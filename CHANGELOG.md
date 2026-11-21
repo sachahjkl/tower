@@ -4,6 +4,16 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.83.0] - 2026-11-21 19:08
+
+### Changed
+- **Scroll wheel on settings controls and instant folded-panel tooltips**: the mouse wheel steps numeric fields, closed drop-downs, segmented controls and closed font pickers; folded side panel rails show their tooltips at once.
+- **An update that shows its progress**: the update button in the title bar turns into its download bar, which fills as the new version comes, then into Restart, in the same place; the Updates page says the sizes. The status bar keeps the letters two texts share when one changes into the other.
+
+### Fixed
+- **Opening files and secondary windows on Linux**: opening a file with its program uses xdg-open so local files open reliably, and pointer or keyboard input on a secondary window under Wayland arrives at once.
+- **Readable details and highlights on selected rows**: secondary text and coloured badges inside a selected row adapt their ink for at least 4.5:1 contrast in every theme, matched letters in the palette are underlined, and find matches adapt their ink.
+
 ## [0.82.0] - 2026-11-20 12:10
 
 ### Changed
@@ -1998,6 +2008,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.83.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.83.0
 [0.82.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.82.0
 [0.81.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.81.0
 [0.80.2]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.80.2
