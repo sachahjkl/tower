@@ -834,7 +834,7 @@ activity_row :: proc(app: ^App, r: Act_Row, i: int, em: f32, now: f64) {
 	opened := r.kind == .Shell && a.opened == r.id
 	running := sub_live(r.state)
 	if running { animate(app) }
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, bg = selected ? list_row_ground(ui.theme_color("card background")) : nil})
 	ui.a11y({role = .Button, name = fmt.tprintf("%s, %s: %s", sub_state_label(r.state), r.name, r.title)})
 	b := chosen_box({.Clickable, .Hot_Within}, fmt.tprintf("###row_%s", r.id), selected, .List)
 	d := ui.frame_new(Row_Draw)

@@ -251,7 +251,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * (project ? SIDE_INBOX_ROW_EM : depth > 0 ? 2.0 : 2.3))), axis = .X, cross = .Center})
 	if ui.row(.Center, id = fmt.tprintf("###r_%s", s.id)) {
 		ui.spacer(ui.px(em * (ui.SPACE_2 + 1.1 * f32(depth))))   // (1.1: a level of the tree, under its parent's badge)
-		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
+		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center, bg = selected ? session_ground() : nil})
 		b := chosen_box({.Clickable, .Focusable}, "###item", selected, .Nav)
 		d := ui.frame_new(Item_Draw)
 		d.selected = selected
@@ -294,9 +294,8 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 			// a sub-agent: lit while it runs, dimmed once it is done
 			tcol := ui.theme_color("soft text")
 			if depth > 0 { tcol = busy ? ui.theme_color("text") : ui.theme_color("weak text") }
-			ground := selected ? session_ground() : ui.theme_color("bar background")
-			if selected { tcol = inked(b, ui.readable(ui.theme_color("bright text"), ground, READABLE_TEXT)) }
-			quiet := selected ? inked(b, ui.readable(ui.theme_color("weak text"), ground, READABLE_QUIET)) : ui.theme_color("faint text")   // (the folder, the age)
+			if selected { tcol = inked(b, ui.theme_color("bright text")) }
+			quiet := selected ? inked(b, ui.theme_color("weak text")) : ui.theme_color("faint text")   // (the folder, the age)
 			title_style := ui.Style_Mod{font_size = math.round(em * (depth > 0 ? FS_NOTE : FS_LABEL))}
 			if project {
 				ui.next({width = ui.fill(), height = ui.pct(1), axis = .Y})

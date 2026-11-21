@@ -195,7 +195,7 @@ rail_set :: proc(dst: ^string, s: string) {
 rail_mark :: proc(app: ^App, s: ^Session_Info, kids: map[string][dynamic]int, em: f32) -> (^ui.Box, ui.Signal) {
 	pane := main_pane(app)
 	selected := s.id == pane.chat.id
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * RAIL_MARK_EM)), axis = .X, cross = .Center})
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * RAIL_MARK_EM)), axis = .X, cross = .Center, bg = selected ? session_ground() : nil})
 	b := chosen_box({.Clickable, .Focusable}, "###rail_mark", selected, .Nav)
 	d := ui.frame_new(Item_Draw)
 	d.selected = selected

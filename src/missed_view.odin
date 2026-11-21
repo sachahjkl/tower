@@ -427,7 +427,7 @@ missed_mark :: proc(e: ^notices.Entry, em: f32) {
 missed_entry_row :: proc(app: ^App, r: ^Missed_Row, k: int, selected, cursor: bool, now: f64, h, em: f32) -> (row: ui.Signal, button, chevron, retry: bool) {
 	e := r.entry
 	open := app.missed.unfolded[e.id]
-	ui.next({width = ui.fill(), height = open ? ui.children_sum() : ui.px(h), axis = .Y})
+	ui.next({width = ui.fill(), height = open ? ui.children_sum() : ui.px(h), axis = .Y, bg = selected ? list_row_ground(ui.theme_color("background")) : nil})
 	ui.a11y({role = .Button, name = missed_words(e), description = e.text})
 	rb := chosen_box({.Clickable}, ui.vlist_row_name(k), selected, .List)
 	rd := ui.frame_new(Missed_Row_Draw)

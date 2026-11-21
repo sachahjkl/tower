@@ -230,7 +230,7 @@ completion_list :: proc(app: ^App, id: string, rows: []Completion_Row, sel: int,
 	if ui.column(id = id) {
 		list = ui.parent_box().key
 		for &r, k in rows {
-			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center, cursor = .Hand})
+			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center, cursor = .Hand, bg = k == sel ? list_row_ground(ui.theme_color("background")) : nil})
 			row := chosen_box({.Clickable}, fmt.tprintf("###row_%d", k), k == sel, .List)
 			d := ui.frame_new(Completion_Row_Draw)
 			d.selected = k == sel

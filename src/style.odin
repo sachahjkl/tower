@@ -472,6 +472,12 @@ chosen_fill :: proc(role: ui.Selection_Role) -> (fill: Color, ok: bool) {
 	return draw.hex(f), f != 0
 }
 
-// The colour of words on a row: the theme's ink when the row is selected and the theme gives one, else `c`. (ocn's words
-// give their own colour, which the toolkit keeps over the ink: the row says it.)
-inked :: proc(row: ^ui.Box, c: Color) -> Color { return row != nil && row.ink.a > 0 ? row.ink : c }
+// The ground of a `.List` row ocn paints itself: the theme's fill when it gives one, else `fallback`.
+list_row_ground :: proc(fallback: Color) -> Color {
+	if fill, ok := chosen_fill(.List); ok { return fill }
+	return fallback
+}
+
+// The colour of words on a row: adapted by the toolkit (`ui.ink_for`) when the row is selected (titles to `row.ink`,
+// quiet text to `row.ink_weak`, semantic colours made readable on the selection's ground), else `c`.
+inked :: proc(row: ^ui.Box, c: Color) -> Color { return ui.ink_for(row, c) }
