@@ -44,7 +44,14 @@ One place to browse every image, video, audio file, file and web link of the ses
   beside it or over it, and it stays. Put in a dialog by the person, Go to message closes it first: a dialog's scrim
   hides the conversation.
 - **The program's state says it is open** (`Media_View.open`), as the Statistics': the user's close comes back in
-  `views_answers`.
+  `views_answers`. Its command and its button close it only when it is seen (`Media_View.built`, cleared at each build
+  of the main window). Open under another tab of its stack, they leave it open: bringing its tab to the front waits for
+  the toolkit (`ui.view_open` of an open view raises a dialog or a floating window, not a panel's tab); its tab does it.
+- **A link opened from it brings the Preview in front of it**, in their stack: the person asked to read that page. The
+  panel stays open, its tab one click away, and the person can drag it to a stack of its own, which the views remember.
+  Refused: a home of its own by rank (`View_Place.stack`): the toolkit compacts the ranks of a zone, so the panel open
+  alone takes rank 0 and the Preview opened next joins it all the same. A home beside another view is the toolkit's to
+  give.
 - **The kinds are a segmented control**, each label with its count once ("Images 4"): the panel does not say the counts
   again. Only the kinds that have items are shown. With none, the toolkit's empty state.
 - **Images: a grid of square tiles** from the picture cache, each asked at the tile's size: a long session's images cost

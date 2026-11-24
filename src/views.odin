@@ -22,6 +22,7 @@ build_ui :: proc(app: ^App) {
 	views_answers(app)
 	palette_build(app)   // (its keys read with the window's, before the views read theirs)
 	app.stats.built = false
+	app.media.built = false
 	terminals_begin(app)
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
 	if ui.column(id = "###root") {

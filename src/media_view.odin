@@ -16,7 +16,7 @@ MEDIA_ROW_EM  :: 2.6   // a row: its name over where it appeared
 // The panel's state: whether it is open (the program's state is the truth: views.md), the kind shown.
 Media_View :: struct {
 	open:  bool,
-	built: bool,         // its view was built in the last frame (a tab under another is not: media_toggle)
+	built: bool,         // its view was built in this frame (build_ui clears it first; a tab under another is not: media_toggle)
 	kind:  Media_Kind,   // the kind chosen; one with no item shows the first that has some
 }
 
