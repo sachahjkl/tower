@@ -149,6 +149,16 @@ media_opened :: proc(s: ^session.Session) -> bool {
 	return len(media_seen.opened) > 0
 }
 
+// A click on the media panel's tab, its middle in its strip (a strip too narrow for its tabs scrolls them: one out of
+// sight takes no click there).
+@(private = "file")
+media_tab_click :: proc(t: ^testing.T, s: ^session.Session, loc := #caller_location) {
+	tab, strip := session.get(s, "view_tab_view_media"), session.get(s, "view_tab_strip")
+	mid := session.center(tab)
+	testing.expectf(t, mid.x >= strip.rect.min.x && mid.x < strip.rect.max.x, "the media's tab in sight: %v in %v", tab.rect, strip.rect, loc = loc)
+	session.click(s, "view_tab_view_media")
+}
+
 // The panel: the images' grid, the links' rows; a link opens in the Preview (the system's browser where there is none,
 // and with Ctrl); Go to message takes the conversation there.
 @(test)
@@ -159,8 +169,8 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 		pane := main_pane(app)
 		media_hooks()
 		testing.cleanup(t, media_hooks_end, nil)
-		// (where the system has a Preview, its pages in made-up views: no WebView2 in a test)
-		app.previews.host = bench_web_host()
+		// (a Preview exists, as on Windows, its pages in made-up views: the same path on every system, no WebView2)
+		app.previews.host = bench_web_host(present = true)
 		media_load(t, app, pane)
 		session.frames(s, 3)
 		testing.expect(t, session.find(s, "media") != nil, "the header's button")
@@ -194,17 +204,20 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 		media_toggle(app)
 		session.frames(s, 2)
 		testing.expect(t, app.media.open && ui.view_is_open(&app.program_views, MEDIA_VIEW), "not seen, the command does not close it")
-		session.click_text(s, "Session media")   // (its tab)
+		media_tab_click(t, s)
 		session.wait_box(s, "mr3")
 		testing.expect(t, app.media.open)
+		// (the Statistics go: with the Preview, three tabs no longer fit the strip, which scrolls the media's out of sight)
+		stats_close(app)
+		session.frames(s, 2)
 		session.click(s, "mr3")
 		session.frames(s, 3)
-		if preview_available() {
+		if preview_available(app) {
 			// (the Preview comes in front of the panel, in their stack; the panel stays open, its tab brings it back)
 			testing.expect(t, app.preview.open, "the link in the Preview")
 			testing.expect(t, len(media_seen.opened) == 0, "not the system's browser")
 			testing.expect(t, session.find(s, "mr4") == nil, "the Preview in front of the panel")
-			session.click_text(s, "Session media")   // (its tab)
+			media_tab_click(t, s)
 			session.wait_box(s, "mr4")
 			testing.expect(t, app.media.open)
 		} else {

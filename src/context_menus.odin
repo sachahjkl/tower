@@ -259,6 +259,8 @@ context_menu :: proc(app: ^App, em: f32) {
 			if !image_view_shown(app) {
 				if ui.menu_item(i18n.tr("Open in the viewer"), icon = lucide.ZOOM_IN).clicked { image_view_open(app, image) }
 			}
+			// (an attachment of that pane's composer is replaced by the drawing; another picture becomes one)
+			if ui.menu_item(i18n.tr("Draw on the image"), icon = lucide.PENCIL).clicked { draw_start(app, image_view_shown(app) ? draw_viewer_pane(app) : pane, image, image_view_shown(app)) }
 		case .Media:
 			t := &app.ctx_menu.target
 			if ui.menu_item(i18n.tr("Go to message"), icon = lucide.LOCATE).clicked { media_go_to(app, pane, t.msg) }

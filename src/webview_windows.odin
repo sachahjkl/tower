@@ -64,6 +64,7 @@ system_open :: proc(app: ^App, v: ^Web_View, parent: ^platform.Window) -> rawptr
 
 web_host_system :: proc() -> Web_Host {
 	return {
+		available = web_available(),
 		open = system_open,
 		close = proc(native: rawptr) { ocn_webview_free(native) },
 		parent = proc(native: rawptr, w: ^platform.Window) { ocn_webview_parent(native, hwnd_of(w)) },

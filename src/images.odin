@@ -188,7 +188,7 @@ image_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 }
 
 // A thumbnail of `ref` fitting `max_w` x `max_h` (frame pixels), clickable: a click opens the viewer.
-image_thumb :: proc(app: ^App, id: string, ref: Image_Ref, max_w, max_h: f32) -> ui.Signal {
+image_thumb :: proc(app: ^App, id: string, ref: Image_Ref, max_w, max_h: f32, pane: ^Chat_Pane = nil) -> ui.Signal {
 	p := picture(app, ref, max(max_w, max_h))
 	w, h := max_w * THUMB_PENDING_SCALE, max_h * THUMB_PENDING_SCALE
 	state := pictures.Picture_State.Pending
@@ -211,7 +211,7 @@ image_thumb :: proc(app: ^App, id: string, ref: Image_Ref, max_w, max_h: f32) ->
 	sig := ui.signal(b)
 	if sig.clicked && state == .Ready { image_view_open(app, ref) }
 	// (before the message's: the innermost takes the right press)
-	if state != .Failed { ctx_check(app, b, .Image, image = ref) }
+	if state != .Failed { ctx_check(app, b, .Image, image = ref, pane = pane) }
 	if state == .Failed {
 		if ui.parent(b) {
 			em := ui.font_size()
@@ -717,6 +717,9 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 				ui.spacer(ui.fill())
 				ui.space(ui.SPACE_3)
 				bh := math.round(em * BUTTON_SMALL_H_EM)
+				// (the picture shown in the mark editor; its result goes to the composer: draw-on-images.md)
+				if ui.button("view_draw", i18n.tr("Draw"), lucide.PENCIL, {height = bh, busy = draw_asking(app, app.viewer.ref.key)}).clicked { draw_start(app, draw_viewer_pane(app), app.viewer.ref, true) }
+				ui.space(ui.SPACE_3)
 				most := max(1, VIEW_NATIVE_MAX * sc / fit)   // (as ui.preview's: its zoom_max over what fits)
 				if ui.button("zoom_out", "−", o = {height = bh}).clicked { ui.preview_zoom_to(&app.viewer.view, app.viewer.view.zoom / ui.PREVIEW_ZOOM_STEP, ui.PREVIEW_ZOOM_MIN, most, {}) }
 				ui.space(ui.SPACE_1)

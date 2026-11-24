@@ -320,7 +320,7 @@ media_open_target :: proc(target: string, kind: ui.Open_Kind) {
 // A link of the media: in the Preview, or (`system`: Ctrl, the menu's line; no Preview on this system) in the system's browser.
 media_link_open :: proc(app: ^App, url: string, system: bool) {
 	if !link_allowed(url) { ui.announce(&app.announcer, .Warn, fmt.tprintf(i18n.tr("Link not opened: %s"), ellipsize(url, TOAST_TITLE_CHARS))); return }
-	if system || !preview_available() { media_open_target(url, .Url); return }
+	if system || !preview_available(app) { media_open_target(url, .Url); return }
 	preview_open(app, url)
 }
 

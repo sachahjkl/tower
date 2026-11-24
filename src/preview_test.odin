@@ -30,9 +30,11 @@ Bench_View :: struct {
 // (Any window that is not the test's: the host only compares them.)
 @(thread_local) bench_views: [dynamic]^Bench_View
 
-bench_web_host :: proc() -> Web_Host {
+// `present`: the system can hold a web view, as Windows with WebView2: the Preview exists (the same path on every system).
+bench_web_host :: proc(present := false) -> Web_Host {
 	clear(&bench_views)
 	return {
+		available = present,
 		open = proc(app: ^App, v: ^Web_View, parent: ^platform.Window) -> rawptr {
 			b := new(Bench_View, runtime.heap_allocator())
 			b.window = parent

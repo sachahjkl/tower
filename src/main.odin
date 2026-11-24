@@ -93,6 +93,7 @@ App :: struct {
 	stats:            Stats_View,     // stats.odin
 	media:            Media_View,     // the session's media panel (media_view.odin)
 	viewer:           Image_Viewer,   // images.odin
+	draw:             Draw,           // a picture decoded for the mark editor (draw_images.odin)
 	diagram_view:     Diagram_Viewer, // diagrams.odin
 	previews:         Previews,       // preview_views.odin
 	ctx_menu:         Ctx_Menu,       // context_menus.odin

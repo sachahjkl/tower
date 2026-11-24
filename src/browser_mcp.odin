@@ -229,7 +229,7 @@ browser_follow :: proc(app: ^App) {
 	if c == nil { return }
 	switch {
 	case c.browser == nil:
-		if app.prefs.browser_tools && online(app) && preview_available() { browser_start(app) }
+		if app.prefs.browser_tools && online(app) && preview_available(app) { browser_start(app) }
 	case !app.prefs.browser_tools:
 		browser_link_end(app, c.browser)
 		c.browser = nil

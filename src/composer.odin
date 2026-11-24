@@ -303,7 +303,7 @@ composer_panels :: proc(app: ^App, em: f32, named: bool) {
 		if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(tip) } }
 		ui.space(ui.SPACE_2)
 	}
-	if preview_available() { panel(app, "preview_btn", lucide.GLOBE, i18n.tr("Preview panel"), i18n.tr("Preview panel  (Ctrl+Shift+B)"), "view.preview", named ? "command:view.preview" : "", app.preview.open, size, em) }
+	if preview_available(app) { panel(app, "preview_btn", lucide.GLOBE, i18n.tr("Preview panel"), i18n.tr("Preview panel  (Ctrl+Shift+B)"), "view.preview", named ? "command:view.preview" : "", app.preview.open, size, em) }
 	panel(app, "terminal_btn", lucide.SQUARE_TERMINAL, i18n.tr("Terminal"), i18n.tr("Terminal  (Ctrl+Shift+T)"), "view.terminal", named ? "command:view.terminal" : "", app.cx.terms.open, size, em)
 }
 

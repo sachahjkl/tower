@@ -75,6 +75,8 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
   interface's thread.
 - **Session media**: a panel with every image, video, audio file, file and link of the session, by kind; a click opens
   the item, a right click goes to its message.
+- **Draw on images**: boxes, arrows, ink, text, blur and crop on an attached image or the viewer's picture (the
+  toolkit's mark editor), the result attached to the prompt.
 - **Sub-agents**: a card for each launch (its agent, state, live activity, duration, model, tokens, cost, prompt and
   result), the result line where it came back, a strip of the running ones above the composer, a header menu of all of
   them; drill down into one and back (breadcrumb, Alt+Left).
@@ -218,6 +220,7 @@ every step is a command of `tools/ocntools` (`help` lists them; `AGENTS.md`). Th
 | `src/subagents.odin` | sub-agent cards, results, navigation, the running strip, the sidebar tree |
 | `src/images.odin` | an image's bytes (base64, data URLs) for the toolkit's picture cache (`gt:pictures`), thumbnails, the viewer, logos |
 | `src/media.odin`, `src/media_view.odin` | the session's media: its list, made again by message; its panel |
+| `src/draw_images.odin` | drawing on a picture (the toolkit's mark editor): its pixels decoded, its result encoded and attached |
 | `src/settings.odin` | preferences (`gt:config`) and the settings dialog, with the server's pages |
 | `src/stats.odin` | the statistics of a session and of its project |
 | `src/style.odin` | the palette, the icons, the machined surfaces |

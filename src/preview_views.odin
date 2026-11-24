@@ -17,6 +17,7 @@ Web_Act :: enum i32 { Back, Forward, Reload, Stop, Focus }
 // What the panel asks of a real web view, and all it asks: the program's is the system's (webview_windows.odin), the tests' counts
 // (preview_test.odin). Empty while there is no window to put a view in, and on a system with no web view.
 Web_Host :: struct {
+	available: bool,   // this system can hold a web view (WebView2 on Windows): the Preview exists (read once, at its making)
 	open:     proc(app: ^App, v: ^Web_View, parent: ^platform.Window) -> rawptr,   // (nil: it did not start)
 	close:    proc(native: rawptr),
 	parent:   proc(native: rawptr, w: ^platform.Window),
@@ -280,7 +281,7 @@ preview_tab_close :: proc(app: ^App, p: ^Preview, t: ^Preview_Tab) {
 
 // The palette's and the keys'. (The panel closed: opening it is what was asked, with a tab of its own if it had others.)
 preview_tab_new :: proc(app: ^App) {
-	if !preview_available() { preview_missing(); return }
+	if !preview_available(app) { preview_missing(); return }
 	p := &app.preview
 	had := len(p.tabs) > 0
 	if !p.open { preview_show(app) }

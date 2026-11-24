@@ -42,6 +42,9 @@ purpose, the decisions, what was refused.
   image is; base64 decoded at a miss only.
 - [features/session-media.md](features/session-media.md): the session's images, videos, audio, files and links in one
   panel, the list made again by message when the messages change; the image viewer walks the images and videos.
+- [features/draw-on-images.md](features/draw-on-images.md): draw on a picture before asking (the toolkit's mark
+  editor): from the composer's attachment, the viewer, the palette; where the result goes; decode and encode off the
+  interface's thread.
 - [features/diagrams.md](features/diagrams.md): Mermaid diagrams: the layouts on the interface's thread and off it;
   the viewer's four directions, remembered per diagram for the program's run; why not a preference.
 - [features/palette.md](features/palette.md): the toolkit's palette with ocn's sources; the shared prefixes; what was

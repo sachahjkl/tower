@@ -49,6 +49,11 @@ One place to browse every image, video, audio file, file and web link of the ses
   the toolkit (`ui.view_open` of an open view raises a dialog or a floating window, not a panel's tab); its tab does it.
 - **A link opened from it brings the Preview in front of it**, in their stack: the person asked to read that page. The
   panel stays open, its tab one click away, and the person can drag it to a stack of its own, which the views remember.
+  A strip too narrow for its tabs scrolls them: with the Preview and the Statistics beside it, the panel's tab can be
+  out of sight, and only the strip's arrows reach it. When the toolkit's `ui.view_open` brings an open panel's tab to
+  the front, the command and the header's button bring the panel back from there (follow-up).
+- **Whether a Preview exists is the web host's** (`Web_Host.available`, read once when the host is made): a test's host
+  says it as Windows does, so the path where a link goes to the Preview runs in the tests of every system.
   Refused: a home of its own by rank (`View_Place.stack`): the toolkit compacts the ranks of a zone, so the panel open
   alone takes rank 0 and the Preview opened next joins it all the same. A home beside another view is the toolkit's to
   give.

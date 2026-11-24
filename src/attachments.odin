@@ -317,18 +317,42 @@ prompt_fields_into :: proc(b: ^strings.Builder, attachments: []Attachment, menti
 }
 
 
+// Draw, over an attached image's top right corner while the pointer is on it (or while its picture is decoded for the
+// editor): the drawing takes that attachment's place (draw-on-images.md).
+@(private = "file")
+attachment_draw_button :: proc(app: ^App, pane: ^Chat_Pane, ref: Image_Ref, i: int, thumb: ^ui.Box, em: f32) {
+	busy := draw_asking(app, ref.key)
+	r := thumb.rect
+	m := ui.mouse_pos()
+	on := m.x >= r.min.x && m.x < r.max.x && m.y >= r.min.y && m.y < r.max.y
+	if !on && !busy { return }
+	side := math.round(em * 1.8)
+	pad := math.round(em * 0.3)
+	if ui.parent(thumb) {
+		ui.next({width = ui.px(side), height = ui.px(side), fixed_x = max(0, r.max.x - r.min.x - side - pad), fixed_y = pad})
+		ui.a11y({role = .Button, name = i18n.tr("Draw on the image")})
+		if ui.button(fmt.tprintf("att_draw%d", i), icon = lucide.PENCIL, o = {face = ui.Button_Face.Raised, busy = busy}).clicked { draw_start(app, pane, ref, false) }
+	}
+}
+
 // Over the text of the composer, in its well.
 attachments_row :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	if len(pane.composer.attachments) == 0 { return }
 	sc := ui.scale()
-	refs := make([dynamic]Image_Ref, context.temp_allocator)
-	for a in pane.composer.attachments { if a.ref.key != 0 { append(&refs, a.ref) } }
-	if len(refs) > 0 {
+	images := 0
+	for a in pane.composer.attachments { if a.ref.key != 0 { images += 1 } }
+	if images > 0 {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 		if ui.row(id = "###att_imgs") {
 			ui.space(ui.SPACE_3)
-			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-			if ui.column() { image_strip(app, "###att", refs[:], ATTACH_THUMB_W_PX * sc, ATTACH_THUMB_H_PX * sc) }
+			ui.next({width = ui.fill(), height = ui.children_sum()})
+			if ui.flow({em * ui.SPACE_2, em * ui.SPACE_2}, "###att") {
+				for a, i in pane.composer.attachments {
+					if a.ref.key == 0 { continue }
+					sig := image_thumb(app, fmt.tprintf("###img%d", i), a.ref, ATTACH_THUMB_W_PX * sc, ATTACH_THUMB_H_PX * sc, pane)
+					attachment_draw_button(app, pane, a.ref, i, sig.box, em)
+				}
+			}
 		}
 		ui.space(ui.SPACE_1)
 	}

@@ -114,12 +114,9 @@ preview_close :: proc(app: ^App) {
 	host.host_settle(&app.window)
 }
 
-// (read once: this is asked at every frame, and it is a look in the registry)
-preview_available :: proc() -> bool {
-	@(static) known, available: bool
-	if !known { known, available = true, web_available() }
-	return available
-}
+// The web host says it (read once, when the host is made: this is asked at every frame, and it is a look in the
+// registry). A test's host says it too, so the Windows path runs in a test on any system.
+preview_available :: proc(app: ^App) -> bool { return app.previews.host.available }
 
 // The Preview panel needs a web view the window can hold: WebView2 on Windows. Linux has none that a Wayland window can
 // hold, so agents there use the user's own browser through OpenCode Browse: the toast opens its page.
@@ -134,7 +131,7 @@ preview_missing :: proc() {
 }
 
 preview_toggle :: proc(app: ^App) {
-	if !preview_available() { preview_missing(); return }
+	if !preview_available(app) { preview_missing(); return }
 	if app.preview.open { preview_close(app) } else { preview_show(app) }
 }
 
@@ -157,7 +154,7 @@ preview_show_in :: proc(app: ^App, p: ^Preview, by: Asked_By) {
 
 // A link: in the panel where there is one, else in the system's browser.
 preview_open :: proc(app: ^App, url: string, by := Asked_By.User) {
-	if !preview_available() { ui.open(url, .Url); return }
+	if !preview_available(app) { ui.open(url, .Url); return }
 	p := &app.preview
 	if !p.open { preview_show(app, by) }
 	preview_go(app, preview_front_made(app, p), url)
