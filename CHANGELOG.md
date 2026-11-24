@@ -4,6 +4,15 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.85.0] - 2026-11-24 12:14
+
+### Changed
+- **Swipe through pictures, middle-click links, panels that come up** (gui_toolkit 0.351 to 0.355):
+  - in the image viewer, a horizontal swipe of the touchpad goes to the next or previous picture, one per swipe, and so does Shift+wheel;
+  - in Session media, a middle click on a link opens it in your browser, as Ctrl+click does;
+  - Session media and the Statistics, open under another tab, come to the front from their command or their button in the header;
+  - in the file browser, names sort as you read them ("file 2" before "file 10"); on this computer, a file's menu has Open with, and the folder shown follows its files without F5.
+
 ## [0.84.1] - 2026-11-24 09:51
 
 ### Fixed
@@ -2027,6 +2036,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.85.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.0
 [0.84.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.84.1
 [0.84.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.84.0
 [0.83.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.83.0
