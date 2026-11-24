@@ -129,6 +129,7 @@ md_text :: proc(t: ^Copy_Text, app: ^App, id, src: string) {
 
 link_clicked :: proc(res: ui.Rich_Result) {
 	if res.link_clicked >= 0 { link_open(res.link) }
+	if res.link_middle_clicked >= 0 { link_open(res.link, system = true) }
 }
 
 // Links come from the model or the server, and the system runs what it is handed (a program, a batch file, a share): only
@@ -147,12 +148,14 @@ session_links_init :: proc "contextless" () {
 
 SESSION_ID_PREFIX :: "ses_"
 
-link_open :: proc(url: string) {
+// `system`: a middle click, the system's browser even for what the Preview is for (session-links.md).
+link_open :: proc(url: string, system := false) {
 	// (a session's id in a message: that session opens, and Back comes here again, as a sub-agent's does)
 	if strings.has_prefix(url, SESSION_ID_PREFIX) { drill_down(the_app, url); return }
 	if link_allowed(url) {
 		// (what an agent serves here is what the panel is for)
-		if strings.contains(url, "://localhost") || strings.contains(url, "://127.0.0.1") { preview_open(the_app, url) } else { ui.open(url, .Url) }
+		local := strings.contains(url, "://localhost") || strings.contains(url, "://127.0.0.1")
+		if local && !system { preview_open(the_app, url) } else { media_open_target(url, .Url) }
 	} else { ui.announce(&the_app.announcer, .Warn, fmt.tprintf(i18n.tr("Link not opened: %s"), ellipsize(url, TOAST_TITLE_CHARS))) }
 }
 

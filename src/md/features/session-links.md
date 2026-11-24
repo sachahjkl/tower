@@ -11,6 +11,13 @@ Markdown, inline code alone too.
 - The link's target is the id. `link_open` opens it as a sub-agent's card does (`drill_down`): Back returns to the
   session it was read in.
 
+## A middle click on a link
+
+- A web address opens in the system's browser, as a browser opens a link elsewhere: a localhost address too, whose
+  left click goes to the Preview. A session's id opens as a left click does: no browser can open it.
+- The toolkit's rich text reports it (`Rich_Result.link_middle_clicked`) and keeps the middle press from the
+  conversation's autoscroll; a middle press on plain text still starts it.
+
 ## Refused
 
 - Finding ids by a pattern in each text at each frame: the runs are made when a text changes, by the same pass that

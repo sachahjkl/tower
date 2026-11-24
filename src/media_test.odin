@@ -322,3 +322,24 @@ the_viewer_steps_through_the_images_and_videos :: proc(t: ^testing.T) {
 		testing.expect_value(t, app.viewer.walk_pane, -1)
 	})
 }
+
+// A middle click on a link of the conversation's text: the system's browser, a localhost address too, whose left
+// click goes to the Preview (session-links.md).
+@(test)
+a_middle_click_on_a_link_opens_the_systems_browser :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		media_hooks()
+		testing.cleanup(t, media_hooks_end, nil)
+		app.previews.host = bench_web_host(present = true)
+		session.frames(s, 2)
+		local :: "http://localhost:3000/"
+		link_clicked({link_clicked = -1, link_middle_clicked = 0, link = local})
+		testing.expect(t, len(media_seen.opened) == 1 && media_seen.opened[0] == local, "the middle click: the system's browser")
+		testing.expect(t, !app.preview.open, "not the Preview")
+		link_clicked({link_clicked = 0, link_middle_clicked = -1, link = local})
+		testing.expect(t, app.preview.open, "a left click on localhost: the Preview")
+		testing.expect_value(t, len(media_seen.opened), 1)
+	})
+}
