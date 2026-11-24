@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.85.1] - 2026-11-24 13:38
+
+### Added
+- **Middle click on a link of the conversation**: it opens the link in your browser, a localhost address too (a left click shows it in the Preview); the conversation no longer scrolls on its own after it.
+
 ## [0.85.0] - 2026-11-24 12:14
 
 ### Changed
@@ -2036,6 +2041,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.85.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.1
 [0.85.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.0
 [0.84.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.84.1
 [0.84.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.84.0
