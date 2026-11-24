@@ -149,18 +149,9 @@ media_opened :: proc(s: ^session.Session) -> bool {
 	return len(media_seen.opened) > 0
 }
 
-// A click on the media panel's tab, its middle in its strip (a strip too narrow for its tabs scrolls them: one out of
-// sight takes no click there).
-@(private = "file")
-media_tab_click :: proc(t: ^testing.T, s: ^session.Session, loc := #caller_location) {
-	tab, strip := session.get(s, "view_tab_view_media"), session.get(s, "view_tab_strip")
-	mid := session.center(tab)
-	testing.expectf(t, mid.x >= strip.rect.min.x && mid.x < strip.rect.max.x, "the media's tab in sight: %v in %v", tab.rect, strip.rect, loc = loc)
-	session.click(s, "view_tab_view_media")
-}
-
-// The panel: the images' grid, the links' rows; a link opens in the Preview (the system's browser where there is none,
-// and with Ctrl); Go to message takes the conversation there.
+// The panel: the images' grid, the links' rows; under another tab, its command brings it up; a link opens in the Preview
+// (with a middle click or Ctrl, the system's browser); Go to message takes the conversation there; seen, the command
+// closes it.
 @(test)
 the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
@@ -197,27 +188,28 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 		testing.expect(t, session.find(s, "mr3") != nil, "the first link's row")
 		session.wait_idle(s)
 		session.save_png(s, "media-links.png")
-		// under another tab of its stack (the Statistics' here): the command leaves it open, its tab brings it back
+		// under another tab of its stack (the Statistics'): the command brings it up, open
 		stats_open(app)
 		session.frames(s, 3)
 		testing.expect(t, session.find(s, "mr3") == nil, "the Statistics in front")
 		media_toggle(app)
-		session.frames(s, 2)
-		testing.expect(t, app.media.open && ui.view_is_open(&app.program_views, MEDIA_VIEW), "not seen, the command does not close it")
-		media_tab_click(t, s)
 		session.wait_box(s, "mr3")
 		testing.expect(t, app.media.open)
-		// (the Statistics go: with the Preview, three tabs no longer fit the strip, which scrolls the media's out of sight)
-		stats_close(app)
-		session.frames(s, 2)
+		// the Statistics' command does the same for them
+		stats_toggle(app)
+		session.wait_box(s, "stats_scroll")
+		testing.expect(t, app.stats.open && session.find(s, "mr3") == nil, "the Statistics up, open")
+		media_toggle(app)
+		session.wait_box(s, "mr3")
 		session.click(s, "mr3")
 		session.frames(s, 3)
 		if preview_available(app) {
-			// (the Preview comes in front of the panel, in their stack; the panel stays open, its tab brings it back)
+			// (the Preview comes in front of the panel, in their stack; the command brings the panel back, its tab out of
+			// sight in a strip of three)
 			testing.expect(t, app.preview.open, "the link in the Preview")
 			testing.expect(t, len(media_seen.opened) == 0, "not the system's browser")
 			testing.expect(t, session.find(s, "mr4") == nil, "the Preview in front of the panel")
-			media_tab_click(t, s)
+			media_toggle(app)
 			session.wait_box(s, "mr4")
 			testing.expect(t, app.media.open)
 		} else {
@@ -225,14 +217,18 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 			testing.expect(t, session.find(s, "mr4") != nil, "the panel stays in front")
 		}
 		clear(&media_seen.opened); clear(&media_seen.kinds)
-		// Ctrl+click: the system's browser
-		at := session.center(session.get(s, "mr4"))
+		// a middle click: the system's browser, and no autoscroll of the list
+		session.click(s, "mr4", .Middle)
+		testing.expectf(t, len(media_seen.opened) == 1 && media_seen.opened[0] == "https://docs.example.org/page" && media_seen.kinds[0] == .Url, "a middle click: the system's browser: %v", media_seen.opened)
+		clear(&media_seen.opened); clear(&media_seen.kinds)
+		// Ctrl+click: the same
+		at := session.center(session.get(s, "mr6"))
 		session.move(s, at)
 		session.event(s, {kind = .Mouse_Press, button = .Left, pos = at, mods = {.Ctrl}})
 		session.frames(s, 1)
 		session.event(s, {kind = .Mouse_Release, button = .Left, pos = at, mods = {.Ctrl}})
 		session.frames(s, 2)
-		testing.expectf(t, len(media_seen.opened) == 1 && media_seen.opened[0] == "https://docs.example.org/page" && media_seen.kinds[0] == .Url, "Ctrl+click: the system's browser: %v", media_seen.opened)
+		testing.expectf(t, len(media_seen.opened) == 1 && media_seen.opened[0] == "https://other.example/x" && media_seen.kinds[0] == .Url, "Ctrl+click: the system's browser: %v", media_seen.opened)
 		// Go to message
 		session.click(s, "mr4", .Right)
 		session.frames(s, 2)
@@ -240,6 +236,10 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 		session.frames(s, 1)
 		r, going := pane.view.chat_scroll.(Scroll_Restoring)
 		testing.expectf(t, going && r.msg == "a1", "the conversation goes to the webfetch's message: %v", pane.view.chat_scroll)
+		// seen, the command closes it
+		media_toggle(app)
+		session.frames(s, 2)
+		testing.expect(t, !app.media.open && !ui.view_is_open(&app.program_views, MEDIA_VIEW), "seen, the command closes it")
 	})
 }
 
@@ -293,6 +293,28 @@ the_viewer_steps_through_the_images_and_videos :: proc(t: ^testing.T) {
 		session.key(s, .End)
 		session.frames(s, 2)
 		testing.expect_value(t, app.viewer.walk_at, 2)
+		// a swipe of the touchpad: one step per gesture, however far it goes; fingers to the right, the next
+		session.key(s, .Home)
+		session.wait_text(s, "1 / 3")
+		at := session.center(session.get(s, "view_well"))
+		for _ in 0 ..< 8 { session.finger_scroll(s, at, {1.5, 0.1}) }
+		session.finger_lift(s)
+		testing.expect_value(t, app.viewer.walk_at, 1)
+		for _ in 0 ..< 3 { session.finger_scroll(s, at, {-1.5, 0}) }
+		session.finger_lift(s)
+		testing.expect_value(t, app.viewer.walk_at, 0)
+		// a wheel's notches across are no swipe
+		session.wait_idle(s)
+		at = session.center(session.get(s, "view_well"))
+		for _ in 0 ..< 6 { session.wheel(s, at, {1, 0}) }
+		testing.expect_value(t, app.viewer.walk_at, 0)
+		// Shift+wheel: a notch down, the next (the video's card: no preview there); up, back
+		session.wheel(s, at, {0, 1}, {.Shift})
+		session.wait_box(s, "view_play")
+		testing.expect_value(t, app.viewer.walk_at, 1)
+		session.wheel(s, session.center(session.get(s, "view_card")), {0, -1}, {.Shift})
+		session.frames(s, 2)
+		testing.expect_value(t, app.viewer.walk_at, 0)
 		// an image in no list is shown alone
 		ui.view_close(&app.program_views, IMAGE_VIEW)
 		session.frames(s, 2)

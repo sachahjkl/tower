@@ -45,13 +45,11 @@ One place to browse every image, video, audio file, file and web link of the ses
   hides the conversation.
 - **The program's state says it is open** (`Media_View.open`), as the Statistics': the user's close comes back in
   `views_answers`. Its command and its button close it only when it is seen (`Media_View.built`, cleared at each build
-  of the main window). Open under another tab of its stack, they leave it open: bringing its tab to the front waits for
-  the toolkit (`ui.view_open` of an open view raises a dialog or a floating window, not a panel's tab); its tab does it.
+  of the main window). Open under another tab of its stack, they bring its tab to the front (`ui.view_open`, which
+  shows a docked view's tab since gui_toolkit 0.355). The Statistics' command and pills do the same.
 - **A link opened from it brings the Preview in front of it**, in their stack: the person asked to read that page. The
-  panel stays open, its tab one click away, and the person can drag it to a stack of its own, which the views remember.
-  A strip too narrow for its tabs scrolls them: with the Preview and the Statistics beside it, the panel's tab can be
-  out of sight, and only the strip's arrows reach it. When the toolkit's `ui.view_open` brings an open panel's tab to
-  the front, the command and the header's button bring the panel back from there (follow-up).
+  panel stays open; its tab, its command or the header's button bring it back, even when a strip too narrow for its
+  tabs has scrolled its tab out of sight.
 - **Whether a Preview exists is the web host's** (`Web_Host.available`, read once when the host is made): a test's host
   says it as Windows does, so the path where a link goes to the Preview runs in the tests of every system.
   Refused: a home of its own by rank (`View_Place.stack`): the toolkit compacts the ranks of a zone, so the panel open
@@ -67,9 +65,11 @@ One place to browse every image, video, audio file, file and web link of the ses
   - an audio file or a file opens with the system's program. When its bytes are in the message, a worker writes them to
     a temp file first (`media_open`). A file of the server's computer opens where it is when the server is this
     computer; else it is downloaded (the Save dialog, `download_ask`);
-  - a link opens in the Preview; Ctrl+click, or Open in the browser in its menu, opens it in the system's browser.
-    Without a Preview on this system, the system's browser. Not a middle click: in a list that scrolls, the toolkit's
-    autoscroll takes the middle button and swallows its click.
+  - a link opens in the Preview; a middle click, Ctrl+click, or Open in the browser in its menu, opens it in the
+    system's browser, as a browser opens a link elsewhere. Without a Preview on this system, the system's browser. The
+    row keeps the middle button (`.Middle_Click`): in the list that scrolls, it starts no autoscroll.
+  - The conversation's links are the toolkit's rich text, which says no middle click: they keep one path
+    (`link_open`) until it does.
 - **A right click**: Go to message, then copy (the link, the path, the image).
 - **Go to message** goes to the message's top (`Scroll_Restore`, as a mark of the prompts' rail). The part's place in
   the message is not known before the message is built. Refused: a second scroll, to the part, after the first.
@@ -83,8 +83,13 @@ One place to browse every image, video, audio file, file and web link of the ses
 - **The viewer opened from a thumbnail starts at that item**: the image is found by its key in the list of the pane
   shown. Two images of the same bytes give the first. An image in no list (`--image=`, an attachment still in the
   composer) is shown alone: no counter, no steps.
-- **Steps**: Left and Right, Home and End, the buttons at the picture's sides. The keys step while the picture is at
-  its fit; zoomed in, the arrows move the picture, as before.
+- **Steps**: Left and Right, Home and End, the buttons at the picture's sides, a horizontal swipe of the touchpad, and
+  Shift+wheel. The keys step while the picture is at its fit; zoomed in, the arrows move the picture, as before.
+  - **A swipe is one step** (`ui.swipe_step` over the viewer's body): the toolkit ends a gesture when the fingers lift
+    or after a pause, and a wheel's notches never count. Its direction is the content's: fingers to the left bring the
+    next, as a page of photos.
+  - **Shift+wheel steps once per notch** (`Preview_Options.shift_wheel_free`, then `ui.wheel_free`): the wheel down is
+    the next, as Shift+wheel scrolls a page to the right. Over the viewer only: the pointer in its body.
 - **The ends stop.** No wrap: in a conversation the first and the last are its start and its end, and a wrap reads as a
   jump in time. The button at an end is disabled.
 - **The counter** ("3 / 12") is in the bar, once; the header keeps the name.
@@ -98,9 +103,6 @@ One place to browse every image, video, audio file, file and web link of the ses
 
 ## Waits for the toolkit
 
-- **A swipe and Shift+wheel step.** A touchpad's horizontal swipe is many small wheel events, and `ui.preview` takes
-  Shift+wheel as a zoom. One step per gesture needs a reader of the gesture (the deltas added up, a pause that ends it)
-  and a preview that leaves Shift+wheel to its program. Both are generic: asked of the toolkit, not written here.
 - **Video and audio played inline**: a player in the toolkit.
-- **A middle click on a link of a list that scrolls**: the toolkit's autoscroll takes every middle press in a scroll
-  region. A box that takes the middle button (a link) must keep it, as in a browser.
+- **A middle click on a link of rich text** (`ui.Rich_Result` says a click only): then the conversation's links open in
+  the system's browser with it too.

@@ -132,7 +132,8 @@ media_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item, i: int, em: f32)
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * MEDIA_ROW_EM)), axis = .X, cross = .Center, cursor = .Hand})
 	name := media_name(it)
 	ui.a11y({role = .Button, name = name})
-	b := ui.build_box({.Clickable, .Focusable}, fmt.tprintf("###mr%d", i))
+	// (a link's row keeps the middle button: it opens the link, and starts no autoscroll in the list)
+	b := ui.build_box(it.kind == .Link ? {.Clickable, .Focusable, .Middle_Click} : {.Clickable, .Focusable}, fmt.tprintf("###mr%d", i))
 	sig := ui.signal(b)
 	b.custom = row_hover_draw
 	if ui.parent(b) {
@@ -162,10 +163,11 @@ row_hover_draw :: proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
 // What a click and a right click on an item do.
 @(private = "file")
 media_item_acts :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item, i: int, sig: ui.Signal) {
-	// (not a middle click: in a list that scrolls, the toolkit's autoscroll takes it; session-media.md)
 	switch {
+	case it.kind == .Link && (sig.clicked || sig.middle_clicked):
+		// (a middle click or Ctrl+click: the system's browser, as a browser opens a link elsewhere)
+		media_link_open(app, it.url, sig.middle_clicked || .Ctrl in sig.mods)
 	case !sig.clicked:
-	case it.kind == .Link: media_link_open(app, it.url, .Ctrl in sig.mods)
 	case it.kind == .Image || it.kind == .Video: image_view_walk(app, pane, i)
 	case: media_open(app, pane, it)
 	}

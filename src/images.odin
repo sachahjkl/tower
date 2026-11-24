@@ -401,6 +401,20 @@ viewer_step_keys :: proc(app: ^App, l: ^Media_List, arrows: bool) {
 	if ui.key_press(.End) { viewer_step(app, l, len(l.walk) - 1) }
 }
 
+// A swipe of the touchpad over `area` (the viewer's body) steps once per gesture; Shift+wheel there, which the preview
+// leaves to the program (shift_wheel_free), once per notch: the wheel down, the next (session-media.md).
+@(private = "file")
+viewer_step_gestures :: proc(app: ^App, l: ^Media_List, area: ui.Rect) {
+	step := ui.swipe_step(&app.viewer.swipe, area)
+	if step == 0 {
+		d, mods := ui.wheel_free()
+		m := ui.mouse_pos()
+		over := m.x >= area.min.x && m.x < area.max.x && m.y >= area.min.y && m.y < area.max.y
+		if w := d.y != 0 ? d.y : d.x; over && .Shift in mods && w != 0 { step = w > 0 ? 1 : -1 }
+	}
+	if step != 0 { viewer_step(app, l, app.viewer.walk_at + step) }
+}
+
 // The pictures before and after are asked of the cache whole now: a step shows at once.
 @(private = "file")
 viewer_ahead :: proc(app: ^App, l: ^Media_List) {
@@ -450,6 +464,7 @@ viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why
 	viewer_step_keys(app, l, true)
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
 	if ui.column(id = "###view_around") {
+		viewer_step_gestures(app, l, ui.parent_box().rect)
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
 		if ui.row(id = "###view_card_row") {
 			viewer_side(app, l, "view_prev", lucide.CHEVRON_LEFT, i18n.tr("Previous"), app.viewer.walk_at - 1, side)
@@ -570,6 +585,7 @@ Image_Viewer :: struct {
 	walk_at:      int,
 	walk_version: u64,
 	spot:         Viewer_Spot,
+	swipe:        ui.Swipe,      // the touchpad's gesture over its body: one step per swipe
 }
 
 // An item of the walk by its message, its part, and how many walked items come before it in that part.
@@ -673,7 +689,8 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 				}
 				// (what fits the area, past its pixels as the person's size asks: grow)
 				pv := &app.viewer.view
-				pv_o := ui.Preview_Options{grow = true, zoom_max = VIEW_NATIVE_MAX * sc}
+				// (Shift+wheel is the walk's: viewer_step_gestures)
+				pv_o := ui.Preview_Options{grow = true, zoom_max = VIEW_NATIVE_MAX * sc, shift_wheel_free = cur != nil}
 				ui.next({width = ui.fill(), height = ui.fill()})
 				well := ui.build_box({.Clip}, "###view_well")
 				well.custom = view_well_draw
@@ -692,6 +709,7 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 				}
 				if cur != nil {
 					viewer_side(app, l, "view_next", lucide.CHEVRON_RIGHT, i18n.tr("Next"), app.viewer.walk_at + 1, side)
+					viewer_step_gestures(app, l, around.rect)
 				} else {
 					ui.spacer(ui.px(pad))
 				}

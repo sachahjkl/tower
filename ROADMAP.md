@@ -18,10 +18,8 @@
 
 ## Later
 
-- **Swipe between pictures, play videos and audio inline.** The viewer steps by a touchpad's swipe and Shift+wheel, and
-  plays a video or an audio file in place of its Play card. Both wait for gui_toolkit: a reader of a swipe gesture and a
-  preview that leaves Shift+wheel to its program, and a player
-  ([session-media.md](src/md/features/session-media.md)).
+- **Play videos and audio inline.** The viewer plays a video or an audio file in place of its Play card. This waits for
+  a player in gui_toolkit ([session-media.md](src/md/features/session-media.md)).
 - **Preview a remote file outside the session's folder.** Today the Files dialog previews and searches a remote server
   only inside the session's folder, because /api/fs/read reads only inside a location; reopen this if the server reads an
   absolute path or offers a read without a location.
