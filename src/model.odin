@@ -75,6 +75,7 @@ Part :: struct {
 	sub_launched: bool,   // its metadata says status "running": the call returned at once, the child works on (background-subagents.md)
 	started_ms, ended_ms: f64,
 	images:    [dynamic]Image_Ref,   // what a tool handed back as images (screenshots, images read)
+	files:     [dynamic]File_Ref,    // ... as other files (a PDF, a video): the session's media lists them (media.odin)
 	// what a call changed in files (tool_views.odin): the server's patch, else made from its input
 	patch:       string,
 	patch_tried: bool,
@@ -134,6 +135,7 @@ Message :: struct {
 	mcp_skipped: bool,         // events before it were skipped
 	mcp_well:    Well_Kept,
 	images:    [dynamic]Image_Ref,   // attached to a user's prompt
+	files:     [dynamic]File_Ref,    // ... its other files, attached or mentioned (media.odin)
 	from_page: bool,                 // read from a page (what the stream builds is only pieces)
 	touched:   Seq,                  // the stream's clock when it last changed it (a page asked before that is older: chat_load)
 }
@@ -180,6 +182,7 @@ Chat :: struct {
 	subs_arena:   virtual.Arena,
 	running:      Sub_Running,             // which sub-agents run now (subagents.odin sub_running; in running_arena)
 	running_arena: virtual.Arena,
+	media:        Media_List,              // its images, videos, audio, files and links (media.odin; on the heap: per message)
 }
 
 // The messages or their parts changed: what is made from them is made again when next asked (Local_Kept).
@@ -215,6 +218,7 @@ Permission :: struct {
 chat_reset :: proc(c: ^Chat) {
 	if c.alloc.procedure != nil { virtual.arena_destroy(&c.arena); virtual.arena_destroy(&c.children_arena) }
 	virtual.arena_destroy(&c.subs_arena)   // (zero when nothing asked for the index: destroying it does nothing)
+	media_free(&c.media)
 	virtual.arena_destroy(&c.running_arena)
 	gen := c.gen
 	c^ = {}
@@ -780,7 +784,7 @@ message_from_json :: proc(it: json.Value, a: mem.Allocator) -> Message {
 	case "user":
 		m.kind = .User
 		m.text = strings.clone(tk_json.text(it, "text"), a)
-		message_images(&m, tk_json.array(it, "files"), a)
+		message_files(&m, tk_json.array(it, "files"), a)
 	case "assistant":
 		m.kind = .Assistant
 		m.agent = strings.clone(tk_json.text(it, "agent"), a)
@@ -832,7 +836,7 @@ message_from_json :: proc(it: json.Value, a: mem.Allocator) -> Message {
 					tool_set_output(&part, error_text(tk_json.get(st, "error")), a)
 				} else {
 					tool_set_output(&part, content_text(tk_json.array(st, "content")), a)
-					content_images(&part, tk_json.array(st, "content"), a)
+					content_files(&part, tk_json.array(st, "content"), a)
 				}
 			} else {
 				part.text = make([dynamic]u8, a)
@@ -876,11 +880,19 @@ message_from_json :: proc(it: json.Value, a: mem.Allocator) -> Message {
 	return m
 }
 
-// The images among the files of a prompt.
-message_images :: proc(m: ^Message, files: json.Array, a: mem.Allocator) {
+// The files of a prompt: its images (shown in it) and its other files (the session's media lists them).
+message_files :: proc(m: ^Message, files: json.Array, a: mem.Allocator) {
 	for f in files {
 		mime := tk_json.text(f, "mime")
-		if !strings.has_prefix(mime, "image/") { continue }
+		if !strings.has_prefix(mime, "image/") {
+			uri := tk_json.text(f, "source", "uri")
+			if uri == "" { uri = tk_json.text(f, "uri") }
+			if ref, ok := file_ref(mime, tk_json.text(f, "name"), tk_json.text(f, "data"), uri, a); ok {
+				if m.files == nil { m.files = make([dynamic]File_Ref, a) }
+				append(&m.files, ref)
+			}
+			continue
+		}
 		if m.images == nil { m.images = make([dynamic]Image_Ref, a) }
 		if src := tk_json.text(f, "source", "uri"); tk_json.text(f, "data") == "" && strings.has_prefix(src, "data:") {
 			append(&m.images, image_ref(strings.clone(src, a), .Data_Url, strings.clone(mime, a), strings.clone(tk_json.text(f, "name"), a)))
@@ -898,12 +910,19 @@ error_text :: proc(v: json.Value) -> string {
 	return ""
 }
 
-// The images among a tool's content (`{type: "file", uri: "data:image/...;base64,...", mime, name}`).
-content_images :: proc(p: ^Part, list: json.Array, a: mem.Allocator) {
+// The files of a tool's content (`{type: "file", uri: "data:image/...;base64,...", mime, name}`): its images (shown in
+// the call) and its other files (the session's media lists them).
+content_files :: proc(p: ^Part, list: json.Array, a: mem.Allocator) {
 	for c in list {
 		if tk_json.text(c, "type") != "file" { continue }
 		mime, uri := tk_json.text(c, "mime"), tk_json.text(c, "uri")
-		if !strings.has_prefix(mime, "image/") && !strings.has_prefix(uri, "data:image/") { continue }
+		if !strings.has_prefix(mime, "image/") && !strings.has_prefix(uri, "data:image/") {
+			if ref, ok := file_ref(mime, tk_json.text(c, "name"), tk_json.text(c, "data"), uri, a); ok {
+				if p.files == nil { p.files = make([dynamic]File_Ref, a) }
+				append(&p.files, ref)
+			}
+			continue
+		}
 		if p.images == nil { p.images = make([dynamic]Image_Ref, a) }
 		if strings.has_prefix(uri, "data:") {
 			append(&p.images, image_ref(strings.clone(uri, a), .Data_Url, strings.clone(mime, a), strings.clone(tk_json.text(c, "name"), a)))
@@ -1153,7 +1172,7 @@ queue_shown_as_sent :: proc(app: ^App, pane: ^Chat_Pane, id: string) -> bool {
 user_message_add :: proc(c: ^Chat, id, text: string, files: json.Array, created: f64) {
 	a := c.alloc
 	append(&c.messages, Message{id = strings.clone(id, a), kind = .User, text = strings.clone(text, a), created = created, parts = make([dynamic]Part, a), touched = c.seq})
-	message_images(&c.messages[len(c.messages) - 1], files, a)
+	message_files(&c.messages[len(c.messages) - 1], files, a)
 }
 
 // A synthetic item of the inbox, as the stored message will be (its id is the item's). A report changes what is known of a
@@ -1439,7 +1458,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		p.status = .Done
 		p.done = true
 		tool_set_output(p, content_text(tk_json.array(d, "content")), a)
-		content_images(p, tk_json.array(d, "content"), a)
+		content_files(p, tk_json.array(d, "content"), a)
 		p.ended_ms = tk_json.number(ev, "created")
 		tool_set_meta(p, tk_json.get(d, "metadata"), a)
 		// (a sub-agent's call that ends launched its child, or handed back its result: which calls launch is read again)

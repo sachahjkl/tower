@@ -70,8 +70,11 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
   End when no field has the keyboard.
 - **Images**: those attached to prompts and those tools hand back (screenshots, images read) as thumbnails, opened in
   a viewer as large as the picture (resized by its edges, its size kept) that zooms where the pointer is and moves by a drag
-  or the arrows, within limits, and copies the image (right click, Ctrl+C); projects' logos in the sidebar, the title bar and the header. PNG, JPEG, WebP, GIF and BMP, decoded off the
+  or the arrows, within limits, and copies the image (right click, Ctrl+C); Left and Right step through the session's
+  pictures and videos; projects' logos in the sidebar, the title bar and the header. PNG, JPEG, WebP, GIF and BMP, decoded off the
   interface's thread.
+- **Session media**: a panel with every image, video, audio file, file and link of the session, by kind; a click opens
+  the item, a right click goes to its message.
 - **Sub-agents**: a card for each launch (its agent, state, live activity, duration, model, tokens, cost, prompt and
   result), the result line where it came back, a strip of the running ones above the composer, a header menu of all of
   them; drill down into one and back (breadcrumb, Alt+Left).
@@ -214,6 +217,7 @@ every step is a command of `tools/ocntools` (`help` lists them; `AGENTS.md`). Th
 | `src/markdown.odin` | Markdown, shown by the toolkit's `markdown` package: ocn's faces, colours, links and code blocks |
 | `src/subagents.odin` | sub-agent cards, results, navigation, the running strip, the sidebar tree |
 | `src/images.odin` | an image's bytes (base64, data URLs) for the toolkit's picture cache (`gt:pictures`), thumbnails, the viewer, logos |
+| `src/media.odin`, `src/media_view.odin` | the session's media: its list, made again by message; its panel |
 | `src/settings.odin` | preferences (`gt:config`) and the settings dialog, with the server's pages |
 | `src/stats.odin` | the statistics of a session and of its project |
 | `src/style.odin` | the palette, the icons, the machined surfaces |

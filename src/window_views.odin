@@ -19,6 +19,7 @@ import i18n "gt:i18n"
 SIDEBAR_VIEW   :: "sidebar"
 PREVIEW_VIEW   :: "preview"
 STATS_VIEW     :: "stats"
+MEDIA_VIEW     :: "media"
 TERMINAL_VIEW  :: "terminal"   // an instance per shell (its server's id); "": what stands there while there is no shell
 OUTPUT_VIEW    :: "output"     // an instance per command (Output_View.name)
 SETTINGS_VIEW  :: "settings"
@@ -81,6 +82,9 @@ panels_register :: proc(app: ^App) {
 		under_children = true, moved = preview_moved})
 	ui.view_register(vs, STATS_VIEW, stats_view, ui.View_Options{title = i18n.later("Statistics"), icon = lucide.GAUGE, quick = true,
 		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM})
+	// (a tab of their stack too: Go to message scrolls the conversation, which must be seen beside it; session-media.md)
+	ui.view_register(vs, MEDIA_VIEW, media_view, ui.View_Options{title = i18n.later("Session media"), icon = lucide.IMAGES, quick = true,
+		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM})
 	// (/btw's fork: its tab, shown with the panel alone, says its title; its strip has "Open in the main view": btw.odin)
 	ui.view_register(vs, BTW_VIEW, btw_view, ui.View_Options{title = i18n.later("Aside"), icon = lucide.MESSAGE_CIRCLE,
 		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, height_em = 40, min_width_em = PANEL_MIN_EM,
@@ -132,6 +136,7 @@ views_answers :: proc(app: ^App) {
 	vs := &app.program_views
 	if _, ok := ui.view_ended(vs, PREVIEW_VIEW); ok { preview_close(app) }
 	if _, ok := ui.view_ended(vs, STATS_VIEW); ok { app.stats.open = false }
+	if _, ok := ui.view_ended(vs, MEDIA_VIEW); ok { app.media.open = false }
 	if _, ok := ui.view_ended(vs, BTW_VIEW); ok { btw_close(app) }
 	if _, ok := ui.view_ended(vs, TERMINAL_VIEW); ok { terminals_hide(app) }
 	s := &app.cx.terms

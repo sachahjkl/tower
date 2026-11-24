@@ -1,0 +1,94 @@
+# Session media
+
+One place to browse every image, video, audio file, file and web link of the session shown (`src/media.odin`,
+`src/media_view.odin`), and an image viewer that walks them (`src/images.odin`).
+
+## The list
+
+- **What counts.** A prompt's files (its attachments and the files it mentions: `files` of a user message), the files
+  a tool hands back (`content` of type `file`: screenshots, images read, a PDF), and the web addresses
+  (`ui.web_address_len`, the toolkit's rule for a link) in a prompt's text, an answer's text, and a tool's input and
+  output (a `webfetch`'s URL is in its input). The reasoning is not read: it is the model's draft, and the answer says
+  again the links that matter.
+- **The kind is the file's.** By its mime, else by its name's extension: `image/*` an Image, `video/*` a Video,
+  `audio/*` an Audio, the rest a File. A web address is a Link.
+- **The order is the conversation's.** Message by message; in each, the prompt's files, then the parts in their order;
+  in each part, its files, then its links. The viewer walks the same order.
+- **A link is listed once**, at its first place: a `webfetch` names its URL in its input and its output, and an answer
+  repeats it. A file or an image is listed at each place it was given: two attachments of the same bytes are two
+  messages a person may look for.
+- **Where it appeared** is the message's time and what said it: "Prompt", "Reply" (the model's text), or the tool's
+  name.
+
+## Kept per session, made again by message
+
+- The list lives in the conversation (`Chat.media`) and goes with it (`chat_reset`): it is the session shown's.
+- **Nothing is done on a frame where the messages did not change.** `media_sync` compares `Chat.changes` with the
+  count it was made at, and returns. The count moves with every event of the stream and every page read.
+- **A change reads again only the messages that changed.** Each message has a record (`Media_Record`, by its id) with
+  a fingerprint of what the scan reads: its parts' count and kinds, the place and length of each text, output and
+  input, the number of files. A record whose fingerprint did not move gives its items as they are; another is scanned
+  again. A page read above shifts the messages and reads nothing again: records go by id, not by place. A text that
+  streams is one message scanned again per change.
+- **The items own nothing of the conversation's text that can move.** A part's text is a growing buffer, so a link is
+  a copy (the record's, freed when the record is scanned again or dropped). An image's or a file's data is a string of
+  the conversation's arena, which never moves while the conversation lives: it is not copied.
+- **Lazy.** `media_sync` runs where something reads the list: the header's button, the panel, the viewer.
+- Refused: **a list made at each event** (a text's delta would scan its message per event, many a frame); **a list made
+  in full at each change** (a long session's text read again at each delta of the stream).
+
+## The panel
+
+- **A panel at the conversation's right** (`MEDIA_VIEW`, home Panel right, a tab in the stack of the Preview and the
+  Statistics). Go to message scrolls the conversation, which must be seen beside it; the viewer and the Preview open
+  beside it or over it, and it stays. Put in a dialog by the person, Go to message closes it first: a dialog's scrim
+  hides the conversation.
+- **The program's state says it is open** (`Media_View.open`), as the Statistics': the user's close comes back in
+  `views_answers`.
+- **The kinds are a segmented control**, each label with its count once ("Images 4"): the panel does not say the counts
+  again. Only the kinds that have items are shown. With none, the toolkit's empty state.
+- **Images: a grid of square tiles** from the picture cache, each asked at the tile's size: a long session's images cost
+  their thumbnails, not their pixels. **The rest: rows** with an icon, the name (a link's address), and where it
+  appeared.
+- **A click acts on the item:**
+  - an image or a video opens the viewer on it;
+  - an audio file or a file opens with the system's program. When its bytes are in the message, a worker writes them to
+    a temp file first (`media_open`). A file of the server's computer opens where it is when the server is this
+    computer; else it is downloaded (the Save dialog, `download_ask`);
+  - a link opens in the Preview; Ctrl+click, or Open in the browser in its menu, opens it in the system's browser.
+    Without a Preview on this system, the system's browser. Not a middle click: in a list that scrolls, the toolkit's
+    autoscroll takes the middle button and swallows its click.
+- **A right click**: Go to message, then copy (the link, the path, the image).
+- **Go to message** goes to the message's top (`Scroll_Restore`, as a mark of the prompts' rail). The part's place in
+  the message is not known before the message is built. Refused: a second scroll, to the part, after the first.
+- **The command** "Session media" in the palette, its button in the session's header beside the sub-agents' (shown when
+  the list has items), and a line in the program's menu.
+
+## The viewer walks the media
+
+- **Images and videos together**, in the list's order. An audio file is not walked: a card with Play at each step of a
+  list of songs is a list, and the panel is one.
+- **The viewer opened from a thumbnail starts at that item**: the image is found by its key in the list of the pane
+  shown. Two images of the same bytes give the first. An image in no list (`--image=`, an attachment still in the
+  composer) is shown alone: no counter, no steps.
+- **Steps**: Left and Right, Home and End, the buttons at the picture's sides. The keys step while the picture is at
+  its fit; zoomed in, the arrows move the picture, as before.
+- **The ends stop.** No wrap: in a conversation the first and the last are its start and its end, and a wrap reads as a
+  jump in time. The button at an end is disabled.
+- **The counter** ("3 / 12") is in the bar, once; the header keeps the name.
+- **The neighbours are asked ahead**: each build asks the cache for the previous and the next pictures whole, so a step
+  shows at once. It costs two pictures more of the cache's budget.
+- **A video is a card**: its name and Play, which opens it with the system's program, as the panel does. The toolkit has
+  no video decoder and no player (`render/video.odin` converts planes only). Inline playback of a video or an audio
+  file waits for a player in the toolkit; then the card becomes the player.
+- **A picture that cannot be read is a card too** (its reason) while the viewer walks: a step onto it must not close the
+  viewer. Alone, it closes as before.
+
+## Waits for the toolkit
+
+- **A swipe and Shift+wheel step.** A touchpad's horizontal swipe is many small wheel events, and `ui.preview` takes
+  Shift+wheel as a zoom. One step per gesture needs a reader of the gesture (the deltas added up, a pause that ends it)
+  and a preview that leaves Shift+wheel to its program. Both are generic: asked of the toolkit, not written here.
+- **Video and audio played inline**: a player in the toolkit.
+- **A middle click on a link of a list that scrolls**: the toolkit's autoscroll takes every middle press in a scroll
+  region. A box that takes the middle button (a link) must keep it, as in a browser.

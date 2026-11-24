@@ -279,6 +279,8 @@ chat_header :: proc(app: ^App, em: f32) {
 			subagents_button(app, pane, em)
 			ui.space(ui.SPACE_2)
 		}
+		// (the session's media, beside its sub-agents: the tools of the session in its header)
+		if !editing && media_button(app, pane, em) { ui.space(ui.SPACE_2) }
 		// (narrow, between panels: the title first, the figures are in the statistics)
 		narrow := editing || thin
 		if !narrow && c.tokens_in + c.tokens_out > 0 {

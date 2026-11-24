@@ -91,6 +91,7 @@ App :: struct {
 	nav:              Nav,            // subagents.odin
 	settings:         Settings_View,  // settings.odin
 	stats:            Stats_View,     // stats.odin
+	media:            Media_View,     // the session's media panel (media_view.odin)
 	viewer:           Image_Viewer,   // images.odin
 	diagram_view:     Diagram_Viewer, // diagrams.odin
 	previews:         Previews,       // preview_views.odin

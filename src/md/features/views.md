@@ -7,8 +7,8 @@ file records what opencode native decided on top of them.
 
 - The conversation is the window's content: `views_frame` goes around it, under the title bar and above the status bar.
   The views dock at its edges, not at the window's: the bars stay whole.
-- Views: the sessions' sidebar (home Panel left, open at the first start), the Preview and the Statistics (home Panel
-  right: one stack, a tab each), the shells (home Panel bottom, an instance per shell, named by the server's id; the
+- Views: the sessions' sidebar (home Panel left, open at the first start), the Preview, the Statistics and the session's media
+  (home Panel right: one stack, a tab each; session-media.md), the shells (home Panel bottom, an instance per shell, named by the server's id; the
   instance `""` stands there while there is no shell), each command's output (home Dialog, an instance per command),
   every dialog (`window_views.odin` declares them all).
 - The ready-made views of the toolkit: the question before a session is deleted (`confirm_open`), its new title

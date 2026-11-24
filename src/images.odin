@@ -162,7 +162,7 @@ SHIMMER_RATE          :: 0.002   // radians per millisecond
 THUMB_PENDING_SCALE   :: 0.6     // of the room given, until its size is known
 
 @(private = "file")
-Image_Draw :: struct { tex: render.Texture, radius: f32, frame: bool, state: pictures.Picture_State }
+Image_Draw :: struct { tex: render.Texture, radius: f32, frame: bool, state: pictures.Picture_State, cover: bool, size: [2]f32 }
 
 @(private = "file")
 image_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
@@ -173,7 +173,8 @@ image_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 	if d.frame { draw.box_shadow(dc, draw.rect_shift(r, {0, 2 * s}), radii4(rad), 5 * s, {0, 0, 0, 0.6}) }
 	switch d.state {
 	case .Ready:
-		draw.image(dc, d.tex, r, {}, draw.WHITE, rad)
+		// (a tile of a grid: the picture fills it, its middle shown)
+		draw.image(dc, d.tex, r, d.cover ? draw.cover_src(d.size, r) : {}, draw.WHITE, rad)
 		if d.frame { draw.rect(dc, r, {1, 1, 1, 0.08 + 0.18 * b.hot_t}, rad, max(1, math.round(s))) }
 	case .Pending:
 		draw_well(dc, r, rad, ui.theme_color("well"))
@@ -231,6 +232,23 @@ image_strip :: proc(app: ^App, id: string, refs: []Image_Ref, max_w, max_h: f32)
 	}
 }
 
+// A square tile of `ref`, `side` frame pixels, the picture filling it (its middle): a grid's (media_view.odin). The
+// caller acts on its click.
+image_tile :: proc(app: ^App, id: string, ref: Image_Ref, side: f32) -> ui.Signal {
+	p := picture(app, ref, side)
+	state := p != nil ? p.state : pictures.Picture_State.Pending
+	if state == .Pending { animate(app) }
+	ui.next({width = ui.px(side), height = ui.px(side), cursor = .Hand})
+	ui.a11y({role = .Button, name = ref.name != "" ? ref.name : i18n.tr("Image")})
+	b := ui.build_box({.Clickable, .Focusable}, id)
+	d := ui.frame_new(Image_Draw)
+	d^ = {radius = 6, frame = true, state = state, cover = true}
+	if state == .Ready { d.tex, d.size = p.texture, {f32(p.size.x), f32(p.size.y)} }
+	b.custom = image_draw
+	b.custom_user = d
+	return ui.signal(b)
+}
+
 // A small square logo (a project's), drawn from its texture; nothing while it decodes.
 logo_of :: proc(app: ^App, id: string, ref: ^Image_Ref, size: f32) -> bool {
 	if ref == nil { return false }
@@ -272,16 +290,193 @@ image_view_wait :: proc(app: ^App) {
 	app.viewer.start.key = 0
 }
 
-// The viewer, on the whole image (decoded now if the thumbnail's was all there was: it waits for it).
+// The viewer, on the whole image (decoded now if the thumbnail's was all there was: it waits for it). An image of a
+// conversation shown starts its walk there (found by its key, the main view's first); another is shown alone.
 image_view_open :: proc(app: ^App, ref: Image_Ref) {
-	_ = picture(app, ref, 0)
+	for i in 0 ..< PANES_MAX {
+		if !pane_open(app, i) { continue }
+		pane := &app.panes[i]
+		media_sync(pane)
+		l := &pane.chat.media
+		for w, k in l.walk {
+			if it := &l.items[w]; it.kind == .Image && it.image.key == ref.key {
+				viewer_walk_set(app, i, k)
+				ui.view_open(&app.program_views, IMAGE_VIEW, app)
+				return
+			}
+		}
+	}
+	viewer_alone(app)
+	viewer_show(app, ref)
+	ui.view_open(&app.program_views, IMAGE_VIEW, app)
+}
+
+// The viewer on item `i` of `pane`'s media (an image or a video): its walk starts there.
+image_view_walk :: proc(app: ^App, pane: ^Chat_Pane, i: int) {
+	l := &pane.chat.media
+	for w, k in l.walk {
+		if w != i { continue }
+		viewer_walk_set(app, pane_index(app, pane), k)
+		ui.view_open(&app.program_views, IMAGE_VIEW, app)
+		return
+	}
+}
+
+// `ref` is what the viewer shows now (none: a video's card): a new opening, sized anew.
+@(private = "file")
+viewer_show :: proc(app: ^App, ref: Image_Ref) {
+	if ref.key != 0 { _ = picture(app, ref, 0) }
 	image_ref_delete(&app.viewer.ref)
 	app.viewer.ref = image_ref_clone(ref)
 	ui.preview_reset(&app.viewer.view)
 	app.viewer.focus = true
 	app.viewer.grown = false
 	app.viewer.opened = true
-	ui.view_open(&app.program_views, IMAGE_VIEW, app)
+}
+
+// The viewer walks nothing: the picture alone.
+@(private = "file")
+viewer_alone :: proc(app: ^App) {
+	delete(app.viewer.spot.msg)
+	app.viewer.spot = {}
+	app.viewer.walk_pane = -1
+}
+
+// The viewer on step `k` of the walk of pane `slot`'s media: the item kept by where it is in the conversation, to be found
+// again when the list is made again (a page read above moves every index).
+@(private = "file")
+viewer_walk_set :: proc(app: ^App, slot, k: int) {
+	l := &app.panes[slot].chat.media
+	it := &l.items[l.walk[k]]
+	nth := 0
+	for j in 0 ..< k {
+		o := &l.items[l.walk[j]]
+		if o.msg == it.msg && o.part == it.part { nth += 1 }
+	}
+	delete(app.viewer.spot.msg)
+	app.viewer.spot = {msg = strings.clone(it.msg), part = it.part, nth = nth}
+	app.viewer.walk_pane, app.viewer.walk_at, app.viewer.walk_version = slot, k, l.version
+	viewer_show(app, it.kind == .Image ? it.image : {})
+}
+
+// The item the viewer is on, its list made as the messages are now (nil, ok: the picture alone). Not ok: its pane closed,
+// or its message is gone (another session is shown): the viewer closes.
+@(private = "file")
+viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool) {
+	vw := &app.viewer
+	if vw.walk_pane < 0 { return nil, nil, true }
+	if !pane_open(app, vw.walk_pane) { return }
+	pane := &app.panes[vw.walk_pane]
+	media_sync(pane)
+	l = &pane.chat.media
+	if l.version != vw.walk_version {
+		found := -1
+		nth := 0
+		for w, k in l.walk {
+			o := &l.items[w]
+			if o.msg != vw.spot.msg || o.part != vw.spot.part { continue }
+			if nth == vw.spot.nth { found = k; break }
+			nth += 1
+		}
+		if found < 0 { return }
+		vw.walk_at, vw.walk_version = found, l.version
+	}
+	return &l.items[l.walk[vw.walk_at]], l, true
+}
+
+// A step to `k` of the walk; the ends stop it (session-media.md: no wrap).
+@(private = "file")
+viewer_step :: proc(app: ^App, l: ^Media_List, k: int) {
+	if k < 0 || k >= len(l.walk) || k == app.viewer.walk_at { return }
+	viewer_walk_set(app, app.viewer.walk_pane, k)
+}
+
+// The keys that step: Left, Right, Home, End. Zoomed in, the arrows are the picture's (they move it): only at its fit or less.
+@(private = "file")
+viewer_step_keys :: proc(app: ^App, l: ^Media_List, arrows: bool) {
+	at := app.viewer.walk_at
+	if arrows && ui.key_press(.Left) { viewer_step(app, l, at - 1); return }
+	if arrows && ui.key_press(.Right) { viewer_step(app, l, at + 1); return }
+	if ui.key_press(.Home) { viewer_step(app, l, 0); return }
+	if ui.key_press(.End) { viewer_step(app, l, len(l.walk) - 1) }
+}
+
+// The pictures before and after are asked of the cache whole now: a step shows at once.
+@(private = "file")
+viewer_ahead :: proc(app: ^App, l: ^Media_List) {
+	for k in ([2]int{app.viewer.walk_at - 1, app.viewer.walk_at + 1}) {
+		if k < 0 || k >= len(l.walk) { continue }
+		if it := &l.items[l.walk[k]]; it.kind == .Image { _ = picture(app, it.image, 0) }
+	}
+}
+
+// A button at the picture's side that steps to `k` (disabled past an end).
+@(private = "file")
+viewer_side :: proc(app: ^App, l: ^Media_List, id, icon, name: string, k: int, side: f32) {
+	em := ui.font_size()
+	ui.next({width = ui.px(side), height = ui.fill()})
+	if ui.column(.Center, id = fmt.tprintf("###%s_col", id)) {
+		ui.spacer(ui.fill())
+		ui.a11y({role = .Button, name = name})
+		if ui.button(id, "", icon, {height = math.round(em * 2.4), disabled = k < 0 || k >= len(l.walk)}).clicked { viewer_step(app, l, k) }
+		ui.spacer(ui.fill())
+	}
+}
+
+// "3 / 12": where the walk is, once, at the bar's start.
+@(private = "file")
+viewer_counter :: proc(app: ^App, l: ^Media_List, em: f32) {
+	if l == nil { return }
+	text("view_count", fmt.tprintf(i18n.tr("%d / %d"), app.viewer.walk_at + 1, len(l.walk)), ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
+	ui.space(ui.SPACE_3)
+}
+
+VIEWER_CARD_W_EM :: 34   // a video's card, or a picture that cannot be read
+VIEWER_CARD_H_EM :: 20
+VIEWER_SIDE_EM   :: 3    // the column of a side's step button
+
+// A video, or a picture of the walk that cannot be read: its name, what can be done or why not, between the side buttons.
+// (The toolkit has no player: Play opens it with the system's program. session-media.md)
+@(private = "file")
+viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why: string) {
+	em := ui.font_size()
+	ui.view_title(v, ellipsize(media_name(it), IMAGE_NAME_CHARS))
+	bar := math.round(em * VIEWER_BAR_EM)
+	side := math.round(em * VIEWER_SIDE_EM)
+	if v.presentation == .Dialog {
+		if app.viewer.opened { ui.view_size(v, 0, 0, VIEWER_MIN_W_EM); app.viewer.opened = false }
+		ui.view_size(v, VIEWER_CARD_W_EM, VIEWER_CARD_H_EM, VIEWER_MIN_W_EM)
+	}
+	viewer_step_keys(app, l, true)
+	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
+	if ui.column(id = "###view_around") {
+		ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
+		if ui.row(id = "###view_card_row") {
+			viewer_side(app, l, "view_prev", lucide.CHEVRON_LEFT, i18n.tr("Previous"), app.viewer.walk_at - 1, side)
+			ui.next({width = ui.fill(), height = ui.fill()})
+			if ui.column(.Center, id = "###view_card") {
+				ui.spacer(ui.fill())
+				glyph(it.kind == .Video ? lucide.FILM : lucide.IMAGE, ui.theme_color("weak text"), math.round(em * 2.4), em * 3.2)
+				ui.space(ui.SPACE_2)
+				if why != "" {
+					text("view_why", why, ui.theme_color("bad text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)})
+				} else {
+					ui.a11y({role = .Button, name = i18n.tr("Play")})
+					if ui.button("view_play", i18n.tr("Play"), lucide.PLAY, {intent = .Primary}).clicked { media_open(app, &app.panes[app.viewer.walk_pane], it) }
+				}
+				ui.spacer(ui.fill())
+			}
+			viewer_side(app, l, "view_next", lucide.CHEVRON_RIGHT, i18n.tr("Next"), app.viewer.walk_at + 1, side)
+		}
+		ui.next({width = ui.fill(), height = ui.px(bar), axis = .X, cross = .Center})
+		if ui.row(.Center, {.Clip}, "###view_bar") {
+			ui.space(ui.SPACE_4)
+			viewer_counter(app, l, em)
+			ui.spacer(ui.fill())
+			if ui.button("close", i18n.tr("Close"), lucide.X, {height = math.round(em * BUTTON_SMALL_H_EM)}).clicked { ui.view_end(v, ui.VIEW_CANCELLED) }
+			ui.space(ui.SPACE_4)
+		}
+	}
 }
 
 image_view_shown :: proc(app: ^App) -> bool { return ui.view_is_open(&app.program_views, IMAGE_VIEW) }
@@ -369,7 +564,16 @@ Image_Viewer :: struct {
 	asked:       [2]f32,      // the size last asked of ui.view_size (em): grown, it is asked again with the least alone moving
 	opened:      bool,        // a picture was just given to it: the size the person gave the last one goes (image_view)
 	start:       Image_Ref,   // --image=<file>: opened in the viewer once it is decoded (its data owned)
+	// the session's media it walks (session-media.md): the pane (-1: the picture alone), the step, the list's version it was
+	// found in, and the item by its place in the conversation (to find it again in a list made again)
+	walk_pane:    int,
+	walk_at:      int,
+	walk_version: u64,
+	spot:         Viewer_Spot,
 }
+
+// An item of the walk by its message, its part, and how many walked items come before it in that part.
+Viewer_Spot :: struct { msg: string, part, nth: int }   // (msg owned)
 
 // An image still being decoded: a moment.
 @(private = "file")
@@ -384,9 +588,18 @@ image_viewer_wait :: proc(app: ^App, em: f32) {
 image_view :: proc(v: ^ui.View, app: ^App) {
 	em := ui.font_size()
 	sc := ui.scale()
+	cur, l, found := viewer_current(app)
+	if !found { ui.view_end(v, ui.VIEW_CANCELLED); return }
+	if cur != nil { viewer_ahead(app, l) }
+	if cur != nil && cur.kind == .Video { viewer_card(v, app, cur, l, ""); return }
 	// what is shown: its pixels, and its texture
 	e := picture(app, app.viewer.ref, 0)
-	if e == nil || e.state == .Failed { ui.view_end(v, ui.VIEW_CANCELLED); return }
+	if e == nil || e.state == .Failed {
+		// (walking, a step onto it must not close the viewer)
+		if cur != nil { viewer_card(v, app, cur, l, e != nil ? picture_failed_words(e) : i18n.tr("image unreadable: the file is empty")); return }
+		ui.view_end(v, ui.VIEW_CANCELLED)
+		return
+	}
 	name := app.viewer.ref.name != "" ? app.viewer.ref.name : i18n.tr("image")
 	ui.view_title(v, ellipsize(name, IMAGE_NAME_CHARS))
 	if e.state == .Pending {
@@ -397,7 +610,9 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 	}
 	source := [2]f32{f32(e.size.x), f32(e.size.y)}
 	pad, bar := math.round(em * VIEWER_PAD_EM), math.round(em * VIEWER_BAR_EM)
-	chrome := [2]f32{2 * pad, pad + bar}
+	// (walking, a step button at each side of the picture in the padding's place)
+	side := cur != nil ? math.round(em * VIEWER_SIDE_EM) : pad
+	chrome := [2]f32{2 * side, pad + bar}
 	if v.presentation == .Dialog {
 		// (the dialog hugs the picture: the share of the window the person chose, its pixels at most)
 		room := built_state(app).window_size - 2 * math.round(em * ui.MODAL_MARGIN_EM)
@@ -448,7 +663,14 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 			// picture grew wider than the dialog. Hugged, the dialog makes this area the picture's shape)
 			ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
 			if ui.row() {
-				ui.spacer(ui.px(pad))
+				if cur != nil {
+					// (before the picture reads its keys: at its fit, the arrows step; zoomed in, they move it)
+					z := app.viewer.view.zoom
+					viewer_step_keys(app, l, z <= 0 || z <= 1.0001)
+					viewer_side(app, l, "view_prev", lucide.CHEVRON_LEFT, i18n.tr("Previous"), app.viewer.walk_at - 1, side)
+				} else {
+					ui.spacer(ui.px(pad))
+				}
 				// (what fits the area, past its pixels as the person's size asks: grow)
 				pv := &app.viewer.view
 				pv_o := ui.Preview_Options{grow = true, zoom_max = VIEW_NATIVE_MAX * sc}
@@ -468,13 +690,18 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 					if ui.context_take(b) { ctx_open(app, .Image, image = app.viewer.ref) }
 					if ui.key_press(.C, {.Ctrl}) { image_copy(app, app.viewer.ref) }
 				}
-				ui.spacer(ui.px(pad))
+				if cur != nil {
+					viewer_side(app, l, "view_next", lucide.CHEVRON_RIGHT, i18n.tr("Next"), app.viewer.walk_at + 1, side)
+				} else {
+					ui.spacer(ui.px(pad))
+				}
 			}
 			// (a stable key: viewer_bar_need reads its last layout. Clipped: a window narrower than the bar's need holds the
 			// dialog under its least, and nothing draws past the dialog's edge)
 			ui.next({width = ui.fill(), height = ui.px(bar), axis = .X, cross = .Center})
 			if ui.row(.Center, {.Clip}, "###view_bar") {
 				ui.space(ui.SPACE_4)
+				viewer_counter(app, l, em)
 				// (no name: the header says it. The size is the bar's one part that gives way in a window narrower than
 				// the bar, after the empty space before the buttons: the buttons stay whole and inside)
 				zoom := fit * app.viewer.view.zoom / sc * 100

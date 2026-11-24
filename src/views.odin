@@ -61,6 +61,7 @@ app_menu :: proc(app: ^App, key: string, em: f32) {
 		if ui.menu_item(i18n.tr("Settings…"), command_shortcut(app, "app.settings"), icon = lucide.SLIDERS_HORIZONTAL).clicked { settings_open(app) }
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }
 		if ui.menu_item(i18n.tr("Statistics panel"), command_shortcut(app, "session.stats"), app.stats.open, icon = lucide.GAUGE, disabled = pane.chat.id == "").clicked { stats_toggle(app) }
+		if ui.menu_item(i18n.tr("Session media"), command_shortcut(app, "session.media"), app.media.open, icon = lucide.IMAGES, disabled = pane.chat.id == "").clicked { media_toggle(app) }
 		if preview_available() {
 			if ui.menu_item(i18n.tr("Preview panel"), command_shortcut(app, "view.preview"), app.preview.open, icon = lucide.GLOBE).clicked { command_run(app, command_find("view.preview")) }
 		}
