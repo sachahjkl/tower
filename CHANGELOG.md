@@ -4,6 +4,20 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.84.0] - 2026-11-24 08:11
+
+### Added
+- **Draw on images**: mark a detail before you ask. Draw on an image attached in the composer (its button, or a right click), on the picture of the viewer, or from the palette: boxes, arrows, lines, ink, a highlighter, text, pixelate, blur and crop. Done puts the drawing in the attachment's place, or, from the viewer, attaches it to the prompt, ready for your question.
+- **The image viewer steps through the session's pictures and videos**: Left and Right, Home and End, or the buttons at its sides go to the previous and next one in the conversation's order, from the one you opened; "3 / 12" says where you are, and the next picture is ready before you step. A video shows its name and Play, which opens it with your video player.
+- **Session media**: a panel beside the conversation shows every image, video, audio file, file and link of the session, a kind at a time with its count. A click opens the item: an image or a video in the viewer, a file with its program (downloaded first from another computer), a link in the Preview (Ctrl+click: in your browser). A right click goes to its message or copies it. Open it from the Media button in the session's header, the palette or the menu.
+
+### Changed
+- **The file browser and the switches** (gui_toolkit 0.343 to 0.348):
+  - in the file browser, your mouse's Back and Forward buttons go back and forward in its history, and Alt+Home goes to your home folder;
+  - a right click on a file of this computer there shows your system's menu for it, with its icons, and closing the window after it no longer hangs;
+  - on Windows, opening the file browser no longer crashes on a folder link or a OneDrive file;
+  - the chosen choice of a switch (Inbox or Projects, and the others) stays readable in every theme.
+
 ## [0.83.0] - 2026-11-21 19:08
 
 ### Changed
@@ -2008,6 +2022,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.84.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.84.0
 [0.83.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.83.0
 [0.82.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.82.0
 [0.81.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.81.0
