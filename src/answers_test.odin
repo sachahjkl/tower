@@ -1291,6 +1291,33 @@ a_shell_call_in_the_background :: proc(t: ^testing.T) {
 	testing.expect(t, bg, "asked for the background in its input")
 }
 
+// A Code Mode script (opencode's full_codemode) that went to the background says so while its job runs, and that it finished
+// there once the session's job list no longer has it. Only a script that says it can move holds the turn as a shell does.
+@(test)
+a_script_in_the_background :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	show(app, "s")
+	plain := test_tool("execute", `{"code":"return 1"}`, status = .Running)
+	testing.expect(t, !script_call_running(&plain), "an inline script (no full_codemode) cannot move")
+	movable := plain
+	meta, _ := json.parse_string(`{"background":true}`, allocator = context.temp_allocator)
+	tool_set_meta(&movable, meta, context.temp_allocator)
+	testing.expect(t, script_call_running(&movable), "a full_codemode script holds the turn")
+	bg, running := part_background(app, &movable)
+	testing.expect(t, !bg && !running, "in the foreground")
+	moved := test_tool("execute", `{"code":"await tools.shell({command:'sleep 99'})"}`, "Script cm_7 is still running; its result will arrive in this session.")
+	testing.expect_value(t, moved.moved_script, "cm_7")
+	jobs, _ := json.parse_string(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","title":"Code Mode script","time":{"started":1}}]}`, allocator = context.temp_allocator)
+	activity_jobs_load(app, jobs, "s")
+	bg, running = part_background(app, &moved)
+	testing.expect(t, bg && running, "in the background, running")
+	none, _ := json.parse_string(`{"data":[]}`, allocator = context.temp_allocator)
+	activity_jobs_load(app, none, "s")
+	bg, running = part_background(app, &moved)
+	testing.expect(t, bg && !running, "in the background, finished")
+}
+
 // The composer's texts go to disk as JSON and come back from it, each in its session; empty ones are not kept.
 @(test)
 the_drafts_survive_a_restart :: proc(t: ^testing.T) {

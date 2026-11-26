@@ -17,6 +17,8 @@ purpose, the decisions, what was refused.
 - [features/job-reports.md](features/job-reports.md): the harness's reports of ended background jobs, read as cards.
 - [features/background-subagents.md](features/background-subagents.md): sub-agents run in the background (opencode
   2.3.0): the child's state and its reports decide, never the call's quick return.
+- [features/background-commands.md](features/background-commands.md): a shell call or a Code Mode script that holds the
+  turn, pushed to the background; how a script's call maps to its `codemode` job.
 - [features/remote-localhost.md](features/remote-localhost.md): a remote server's localhost in the browser panel is
   that server's machine: translated in `web_navigate`, said in the address bar.
 - [features/free-limit.md](features/free-limit.md): the free limit reached: a panel in the composer's place until it

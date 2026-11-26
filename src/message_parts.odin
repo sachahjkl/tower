@@ -137,8 +137,8 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 			glyph(open ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
 			ui.space(ui.ICON_GAP)
 		}
-		// a shell call: it can go to the background while it holds the turn, and says so once it is there
-		if bg, bg_running := part_background(app, p); bg || (running && tool_kind(p.tool_name) == .Shell) {
+		// a shell call or a Code Mode script: it can go to the background while it holds the turn, and says so once it is there
+		if bg, bg_running := part_background(app, p); bg || (running && tool_kind(p.tool_name) == .Shell) || script_call_running(p) {
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), axis = .X, cross = .Center})
 			if ui.row(.Center, id = "###bgrow") {
 				ui.space(ui.SPACE_2)
@@ -149,7 +149,8 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 					background_session(app, pane.chat.id)
 				}
 				// (what it prints, as it prints it: the command at work, whether it holds the turn or runs in the background)
-				if output_view_can(p) {
+				// (a script has no output stream of its own: its shells are their own rows)
+				if tool_kind(p.tool_name) == .Shell && output_view_can(p) {
 					ui.space(ui.SPACE_4)
 					if hint_action("###bginspect", "inspect", em, app.mono, lucide.SQUARE_TERMINAL) { output_view_open_part(app, p) }
 				}

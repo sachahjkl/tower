@@ -2957,6 +2957,43 @@ a_running_command_is_inspected_from_its_row :: proc(t: ^testing.T) {
 	})
 }
 
+// A Code Mode script holds the turn as a shell does (opencode's full_codemode runs the shells inside it): its row, the line over
+// the composer and the palette offer to push it to the background, and the push asks the server for it.
+@(test)
+a_running_script_is_pushed_to_the_background :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		pane := main_pane(app)
+		call: ^Part
+		#reverse for &m in pane.chat.messages {
+			#reverse for &p in m.parts { if p.kind == .Tool { call = &p; break } }
+			if call != nil { break }
+		}
+		if !testing.expect(t, call != nil, "a call") { return }
+		call.tool_name = strings.clone("execute", pane.chat.alloc)
+		call.status = .Running
+		meta, _ := json.parse_string(`{"background":true}`, allocator = context.temp_allocator)
+		tool_set_meta(call, meta, pane.chat.alloc)
+		pane.chat.busy = true
+		pane.chat.seq += 1
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "bgpush") != nil }, "its row offers the background")
+		testing.expect(t, session.find(s, "bginspect") == nil, "a script has no output of its own to inspect")
+		testing.expect(t, session.find(s, "bg") != nil, "the line over the composer offers it")
+		on := false
+		for c in COMMANDS { if c.id == "session.background" { on = c.enabled(app) } }
+		testing.expect(t, on, "the palette's command")
+		session.wait_idle(s)
+		if app.conn == nil { app.conn = bench_conn(app) }   // (the bench has no server: its requests are kept for the test to read)
+		bench_clear(app)
+		session.click(s, "bgpush")
+		session.frames(s, 2)
+		r := bench_take(t, .Action)
+		testing.expect_value(t, r.method, "POST")
+		testing.expect_value(t, r.path, fmt.tprintf("/api/session/%s/background", BENCH_CHAT_ID))
+	})
+}
+
 // Two sub-agents that ended: one done, one failed, their calls folded.
 @(private = "file")
 ended_subagents_page :: proc() -> string {

@@ -68,6 +68,8 @@ Part :: struct {
 	output:    string,        // (set by tool_set_output: what is read of it goes with it)
 	output_numbered: bool,    // it reads as lines of a file (read_view)
 	moved_shell: string,      // the server's command the output says the call went on as ("... (shell ID: sh_...)")
+	moved_script: string,     // the Code Mode job the output says the script went on as ("Script cm_... is still running")
+	movable:   bool,          // its progress metadata says background: a Code Mode script that can go to the background
 	shell_id:  string,        // the command of the server it runs, once it says (output_view.odin)
 	done:      bool,
 	// a sub-agent launched by this call (tool "subagent")
@@ -994,6 +996,8 @@ tool_set_meta :: proc(p: ^Part, meta: json.Value, a: mem.Allocator) {
 	// (a sub-agent's call returns at once with this status: the child it launched works on)
 	if (p.tool_name == "subagent" || p.sub_agent != "") && tk_json.text(meta, "status") == "running" { p.sub_launched = true }
 	if id := tk_json.text(meta, "shellID"); id != "" && p.shell_id == "" { p.shell_id = strings.clone(id, a) }
+	// (a full_codemode script says it at each progress: without that flag an execute call runs inline and cannot move)
+	if tk_json.boolean(meta, "background") { p.movable = true }
 	if files := tk_json.array(meta, "files"); len(files) > 0 {
 		b := strings.builder_make(context.temp_allocator)
 		for f in files { strings.write_string(&b, tk_json.text(f, "patch")) }
@@ -1010,6 +1014,11 @@ tool_set_output :: proc(p: ^Part, output: string, a: mem.Allocator) {
 	if at := strings.index(p.output, "(shell ID: "); at >= 0 {
 		rest := p.output[at + len("(shell ID: "):]
 		if end := strings.index_byte(rest, ')'); end > 0 { p.moved_shell = rest[:end] }
+	}
+	p.moved_script = ""
+	if strings.has_prefix(p.output, "Script cm_") {
+		rest := p.output[len("Script "):]
+		if end := strings.index(rest, " is still running"); end > 0 { p.moved_script = rest[:end] }
 	}
 }
 

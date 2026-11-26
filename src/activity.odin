@@ -49,6 +49,7 @@ Activity :: struct {
 	reveal:     bool,
 	height:     f32,                // the tray's, measured at the last layout
 	jobs:       [dynamic]Shell_Job,
+	scripts:    [dynamic]string,    // the session's Code Mode scripts running in the background, by job id (owned)
 	peeks:      map[string]Peek,    // by session (keys owned)
 	todos:      [dynamic]Todo,      // (strings owned)
 	todo_filter: Todo_Filter,       // what its list shows
@@ -62,7 +63,7 @@ Activity :: struct {
 	by_keys:    bool,               // the selection came from the keyboard: the selected row opens
 }
 
-Act_Kind :: enum u8 { Agent, Shell, Tool }
+Act_Kind :: enum u8 { Agent, Shell, Tool, Script }
 
 Act_Row :: struct {
 	kind:    Act_Kind,
@@ -80,6 +81,7 @@ activity_reset :: proc(app: ^App) {
 	a := &app.activity
 	for &j in a.jobs { job_free(&j) }
 	clear(&a.jobs)
+	scripts_clear(a)
 	for k, p in a.peeks { delete(k); delete(p.text) }
 	clear(&a.peeks)
 	a.sel, a.reveal = 0, false
@@ -118,6 +120,12 @@ todos_remember :: proc(a: ^Activity, session: string) {
 @(private = "file")
 job_free :: proc(j: ^Shell_Job) {
 	delete(j.id); delete(j.command); delete(j.cwd); delete(j.session); delete(j.tail)
+}
+
+@(private = "file")
+scripts_clear :: proc(a: ^Activity) {
+	for id in a.scripts { delete(id) }
+	clear(&a.scripts)
 }
 
 todos_clear :: proc(a: ^Activity) {
@@ -196,6 +204,7 @@ activity_polls :: proc(app: ^App) -> bool {
 	if pane.chat.id == "" || !online(app) || app.conn == nil { return false }
 	if chat_dir(app) == "" && !pane.chat.have_self { return false }
 	for &j in a.jobs { if j.status == .Running { return true } }
+	if len(a.scripts) > 0 { return true }   // (read until it ends: its call then says "finished in background")
 	return a.poll_ms == 0 || a.open
 }
 
@@ -229,7 +238,8 @@ activity_read :: proc(app: ^App) {
 		request(app, .Shell_List, "GET", q != "" ? fmt.tprintf("/api/shell?%s", q) : "/api/shell", tag = dir)
 	}
 	if pane.chat.id != "" && !flying(app, .Job_List, pane.chat.id) {
-		request(app, .Job_List, "GET", fmt.tprintf("/api/experimental/job?sessionID=%s&kind=shell&status=running&descendants=true", pane.chat.id), tag = pane.chat.id)
+		// (no kind: the shells, and the Code Mode scripts, which hold a turn as a shell does)
+		request(app, .Job_List, "GET", fmt.tprintf("/api/experimental/job?sessionID=%s&status=running&descendants=true", pane.chat.id), tag = pane.chat.id)
 	}
 	for &j in a.jobs { if j.status == .Running { job_read(app, &j) } }
 	if !a.open { return }
@@ -286,14 +296,27 @@ job_ours :: proc(app: ^App, j: ^Shell_Job) -> bool {
 	return false
 }
 
-// The answer to GET /api/experimental/job: the session's commands that run in the background (the others hold a turn).
+// The answer to GET /api/experimental/job: the session's commands and scripts that run in the background (the others hold a
+// turn).
 activity_jobs_load :: proc(app: ^App, v: json.Value, session: string) {
 	pane := main_pane(app)
+	a := &app.activity
 	if session != pane.chat.id { return }
-	for &j in app.activity.jobs { j.background = false }
+	for &j in a.jobs { j.background = false }
+	scripts_clear(a)
 	for it in tk_json.array(v, "data") {
-		if j := job_find(&app.activity, tk_json.text(it, "shellID")); j != nil { j.background = true }
+		if tk_json.text(it, "kind") == "codemode" {
+			if id := tk_json.text(it, "id"); id != "" && tk_json.text(it, "status") == "running" { append(&a.scripts, strings.clone(id)) }
+		} else if id := tk_json.text(it, "shellID"); id != "" {   // (the other kinds name no shell)
+			if j := job_find(a, id); j != nil { j.background = true }
+		}
 	}
+}
+
+// Whether the Code Mode script `id` runs in the background now. (One the list does not have is over: its report was delivered.)
+script_running :: proc(app: ^App, id: string) -> bool {
+	for s in app.activity.scripts { if s == id { return true } }
+	return false
 }
 
 // Which sessions still run commands in the background, all of them at once: the sidebar's lamp says it of a session at rest.
@@ -325,9 +348,11 @@ background_session :: proc(app: ^App, session: string) {
 	activity_poke(app)
 }
 
-// Whether a shell call of the conversation went to the background, and whether its command still runs there. Its command is
-// the server's shell its metadata names, or the one its result names ("... moved to the background (shell ID: sh_...)").
+// Whether a shell call or a Code Mode script of the conversation went to the background, and whether it still runs there. A
+// shell's command is the server's shell its metadata names, or the one its result names ("... moved to the background (shell
+// ID: sh_...)"); a script's job, the one its result names ("Script cm_... is still running").
 part_background :: proc(app: ^App, p: ^Part) -> (background, running: bool) {
+	if p.moved_script != "" { return true, script_running(app, p.moved_script) }
 	if tool_kind(p.tool_name) != .Shell { return }
 	id := p.shell_id
 	if p.moved_shell != "" { id, background = p.moved_shell, true }
@@ -600,6 +625,12 @@ shell_call_running :: proc(p: ^Part) -> bool {
 	return p.kind == .Tool && p.status == .Running && (strings.contains(p.tool_name, "shell") || strings.contains(p.tool_name, "bash"))
 }
 
+// A running Code Mode script that holds its turn and can go to the background: with full_codemode a shell runs inside it, so
+// it is what the session waits on (background-commands.md).
+script_call_running :: proc(p: ^Part) -> bool {
+	return p.kind == .Tool && p.status == .Running && p.movable && p.moved_script == ""
+}
+
 // Whether a shell call of the session shown runs in the foreground, holding its turn: what the composer's Background
 // button and session.background act on.
 foreground_command :: proc(app: ^App) -> bool {
@@ -608,6 +639,7 @@ foreground_command :: proc(app: ^App) -> bool {
 	c := &pane.chat
 	for &m in c.messages[max(0, len(c.messages) - ACT_PEEK_LINES):] {
 		for &p in m.parts {
+			if script_call_running(&p) { return true }
 			if !shell_call_running(&p) { continue }
 			command := p.command
 			background := false
@@ -625,6 +657,10 @@ tool_rows :: proc(app: ^App, rows: ^[dynamic]Act_Row) {
 	first := max(0, len(c.messages) - ACT_PEEK_LINES)
 	for &m in c.messages[first:] {
 		for &p in m.parts {
+			if script_call_running(&p) {
+				append(rows, Act_Row{kind = .Script, id = p.tool_id, name = p.tool_name, title = first_line(p.subject), what = i18n.tr("in the conversation"), state = .Running, started = p.started_ms})
+				continue
+			}
 			if !shell_call_running(&p) { continue }
 			command := p.command
 			listed := false
@@ -690,6 +726,7 @@ row_act :: proc(app: ^App, r: Act_Row) {
 	case .Agent:
 		drill_down(app, r.id)
 		activity_close(app)
+	case .Script:
 	case .Shell:
 		same := a.opened == r.id
 		delete(a.opened)
@@ -709,7 +746,7 @@ row_stop :: proc(app: ^App, r: Act_Row) {
 		q := location_query(app.activity.dir)
 		request(app, .Action, "DELETE", fmt.tprintf("/api/shell/%s%s%s", r.id, q != "" ? "?" : "", q), tag = r.id)
 		activity_poke(app)
-	case .Tool: interrupt_session(app, pane.chat.id)
+	case .Tool, .Script: interrupt_session(app, pane.chat.id)
 	}
 }
 
@@ -718,7 +755,7 @@ row_stop :: proc(app: ^App, r: Act_Row) {
 row_inspect :: proc(app: ^App, r: Act_Row) {
 	pane := main_pane(app)
 	switch r.kind {
-	case .Agent:
+	case .Agent, .Script:
 	case .Shell:
 		if j := job_find(&app.activity, r.id); j != nil { output_view_open_shell(app, j.id, j.command, app.activity.dir) }
 	case .Tool:
@@ -759,8 +796,10 @@ activity_strip :: proc(app: ^App, em: f32) {
 	agents, shells := activity_counts(app)
 	done, doing := todos_done(a)
 	open_todos := len(a.todos) > 0 && done < len(a.todos)
-	if agents + shells == 0 && !open_todos && !a.open { return }
-	running := agents + shells > 0
+	// (a script that holds the turn: no command of the list may say so, it runs none or not yet)
+	held := foreground_command(app)
+	if agents + shells == 0 && !open_todos && !a.open && !held { return }
+	running := agents + shells > 0 || held
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * BUTTON_COMPACT_H_EM)), axis = .X, cross = .Center})
 	ui.a11y({role = .Button, name = i18n.tr("Activity")})
 	// (a ghost button's look: no fill at rest, the theme's hover under the pointer, in a light theme as in a dark one)
@@ -797,7 +836,7 @@ activity_strip :: proc(app: ^App, em: f32) {
 		}
 		if !open_todos || doing == "" { ui.spacer(ui.fill()) } else { ui.space(ui.SPACE_3) }
 		// (a command that holds the turn: it can go on in the background while the session does)
-		if foreground_command(app) {
+		if held {
 			if hint_action("###bg", i18n.tr("push to background"), em, app.mono, lucide.SEND_TO_BACK) { background_session(app, pane.chat.id) }
 			ui.space(ui.SPACE_4)
 		}
@@ -865,7 +904,7 @@ activity_row :: proc(app: ^App, r: Act_Row, i: int, em: f32, now: f64) {
 				ui.space(ui.SPACE_2)
 			}
 			if selected || sig.hovering {
-				if running && (r.kind == .Shell || r.kind == .Tool) {
+				if running && (r.kind == .Shell || r.kind == .Tool || r.kind == .Script) {
 					session := pane.chat.id
 					if r.kind == .Shell { j := job_find(a, r.id); session = j != nil && !j.background ? j.session : "" }
 					if session != "" {
@@ -878,7 +917,7 @@ activity_row :: proc(app: ^App, r: Act_Row, i: int, em: f32, now: f64) {
 					ui.space(ui.SPACE_1)
 				}
 				if r.kind == .Agent && ui.button("open", i18n.tr("Open"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked { row_act(app, r) }
-				if r.kind != .Agent && ui.button("inspect", i18n.tr("Inspect"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked { row_inspect(app, r) }
+				if r.kind != .Agent && r.kind != .Script && ui.button("inspect", i18n.tr("Inspect"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked { row_inspect(app, r) }
 				if r.kind == .Shell && r.preview != "" && ui.button("copy", i18n.tr("Copy"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked {
 					clip_set(plain_output(r.preview))
 					ui.announce(&app.announcer, .Good, i18n.tr("Output copied"))
