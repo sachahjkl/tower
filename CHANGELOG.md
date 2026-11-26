@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.85.2] - 2026-11-26 15:57
+
+### Fixed
+- **Push to background with Code Mode**: with opencode 2.4 full Code Mode, a running script (where the commands now run) can again be pushed to the background from its call, the line over the composer, the activity tray and the palette; it then says in background, and finished in background once done.
+
 ## [0.85.1] - 2026-11-24 13:38
 
 ### Added
@@ -2041,6 +2046,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.85.2]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.2
 [0.85.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.1
 [0.85.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.0
 [0.84.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.84.1
