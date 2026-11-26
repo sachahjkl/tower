@@ -4,6 +4,12 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.87.0] - 2026-11-26 21:29
+
+### Added
+- **Install for everyone on this computer**: the install dialog and the Installation page offer Only me or Everyone on this computer (Program Files on Windows, /opt on Linux, one administrator prompt); an install for everyone is updated by an administrator, and the Updates page says so.
+- **Pinned sessions**: pin a session from its right-click menu or the palette (Alt+Enter on a session of @), and it leads the sidebar and the rail in a Pinned section, whatever its state. Pins are kept per server and survive restarts; a deleted session loses its pin.
+
 ## [0.86.0] - 2026-11-26 20:08
 
 ### Added
@@ -2064,6 +2070,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.87.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.87.0
 [0.86.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.86.0
 [0.85.2]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.2
 [0.85.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.1
