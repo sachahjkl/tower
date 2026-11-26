@@ -4,6 +4,24 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.86.0] - 2026-11-26 20:08
+
+### Added
+- **Model speeds**: when the server offers a model's service tiers as speeds (its experimental model_speeds option), the model is listed once and a speed button beside the variant picks fast, flex or the standard speed.
+- **Generated videos**: a video made by generate_video has its card in the conversation, with Play, and it appears in the session's media.
+- **/rename**: /rename with a title renames the session. Without one, the server writes a new title from the conversation, as the palette's 'Write the session's title again' does.
+- **Ctrl+Shift+S archives the open session**, or brings it back when it is archived. A session that the server brings back, such as an archived session that receives a message, now leaves the Archived section at once. The session search shows archived sessions with the archive icon.
+- **A stop before the answer takes your message back**: if the composer is empty and the model has not yet written anything or called a tool, stopping the run (Esc twice, Stop, Ctrl+Esc) removes your message from the session and puts it back in the composer, images included, so you can edit it and send it again.
+
+### Changed
+- **Enter answers a question and moves on**: in the agent's questions, Enter goes to the next question and sends the answers on the last one. The review is still a tab away. Your own answer can span several lines: Shift+Enter breaks the line.
+- **Schedules are now automations**: the session's dialog, now named Automations, uses opencode 2.4's automations. It lists the session's prompts, scripts and shell commands that run at a time, every interval, on a cron or on an MCP event, with their last run's exit code and output. It can create a prompt or a shell command, and pause, resume or delete any of them. 'What you missed' lists the runs they start.
+
+### Fixed
+- **Models, agents and commands appear once the server's plugins load**: opencode 2.4 answers before its plugins are loaded, so the lists it gives at first can be empty or partial. opencode native now reads them again when the server says they changed.
+- **Background job reports from opencode 2.4 show as cards again**: a finished command, a sub-agent, a Code Mode script, a generated image or a generated video is a card, as before, not a raw line of markup.
+- **A Code Mode script in the background is in the activity tray**: a script moved to the background has its own row there, with a Stop that stops only the script, and it lights its session's background lamp in the sidebar. The shells a script runs no longer appear one by one as separate commands.
+
 ## [0.85.2] - 2026-11-26 15:57
 
 ### Fixed
@@ -2046,6 +2064,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.86.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.86.0
 [0.85.2]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.2
 [0.85.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.1
 [0.85.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.0
