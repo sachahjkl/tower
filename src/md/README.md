@@ -13,6 +13,10 @@ purpose, the decisions, what was refused.
 - [features/views.md](features/views.md): the dialogs and the panels as views; the program's state as the truth of what
   is open; a dialog that opens with its answer, or fast when a key summons it; a shell's input in a window of its own;
   the Preview's page across windows.
+- [features/bars.md](features/bars.md): the composer's bar and the header's actions on the toolkit's tool bar: what
+  stays and what folds into "…", by use (an item at its default folds first); the title keeps the room.
+- [features/taskbar.md](features/taskbar.md): the window's taskbar button: a progress while sessions run, the count of
+  sessions waiting for the person, attention once per new wait; computed when the marks change.
 - [features/missed.md](features/missed.md): several entries of What you missed selected and acknowledged at once.
 - [features/job-reports.md](features/job-reports.md): the harness's reports of ended background jobs, read as cards;
   2.4's `<background-result kind>` envelope; a generated video's card and its file.

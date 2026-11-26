@@ -1,0 +1,83 @@
+# The composer's bar and the header's actions
+
+Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is
+`ext/gui_toolkit/src/md/features/toolbar.md`). This file says what opencode native puts in them, in which order they
+fold, and why.
+
+## Purpose
+
+- A narrow pane (a `/btw` panel, a window cut in two) made the composer's row wider than the pane: the model's label
+  wrapped onto two lines, the buttons crowded, and the terminal and send buttons were cut at the right edge. The
+  header had the same fault. A bar must keep one line, cut nothing, and keep every act reachable.
+- ocn had its own fold (`composer_fit`: three levels of "leave the words out"). It shrank the words but never moved an
+  act out of the way, so a narrow enough pane still cut the end. The toolkit's bar folds whole items into a "…" menu,
+  where each act keeps its icon, its label and the menu's filter. ocn's fold is gone.
+
+## What stays, what folds: by use, not by place
+
+The toolkit folds the lowest priority first, and a group's last item first among equals. ocn sets each item's priority
+from how a person uses it. The rule: **what a person acts on or must see stays; what is at its default folds**.
+
+- **An item at its default says nothing a person needs to read.** It shows as a glyph and folds first. An item whose
+  state differs from its default shows that state in one or two words (`plan`, `high`, `all`) and stays longer: a
+  setting that is not the usual one is what a person must notice before sending.
+- **The composer**, from the most kept to the first folded:
+  - **Send (or Save, Queue, Steer) and Stop**: the pinned group; they never fold. They are why the composer exists,
+    and Stop is urgent.
+  - **The terminal's and the Preview's buttons**: a group at the bar's end, before Send (`end`). An open one is held
+    down and kept as long as a set choice (priority 2); closed, the terminal folds early (1) and the Preview first (0).
+    Both are also a key (Ctrl+Shift+T, Ctrl+Shift+B).
+  - **The model** (priority 4): the choice changed most and glanced at before each prompt. It says the model's name
+    ("Opus 5.5"), not "provider/name": the name is what a person reads; the provider is in the tooltip and in the
+    menu row's right column. A very long name is cut in its middle past `COMPOSER_MODEL_MAX_EM` (`ui.elide`).
+  - **The approval mode when it is not the configured one** (priority 3): "all" means nothing is asked. A person must
+    see that before a prompt runs.
+  - **The agent, the thinking variant and the model's speed when they are not the default** (priority 2): `plan`,
+    `high` or `fast` changes what a prompt does.
+  - **Attach, and the agent, the variant, the speed and the approvals at their default** (priority 0): rarely changed. Attach is
+    also a paste and a drop on the composer.
+  - **The keys' hint** (priority −1, a group of words, not of items): it helps a new person and folds before any act.
+    It is in the bar only; folded, it is in no menu (it does nothing that a key does not do).
+- **The header**: the session's title keeps the room. The actions take what the title leaves, at the bar's end.
+  - **Stop** (priority 5): urgent while a run works. It is the composer's Stop too: both take the prompt back
+    (`stop_run`, take-back.md).
+  - **The sub-agents while some run** (priority 3): their count in words ("2 active") and a pulsing dot. The past
+    ones are a glyph (priority 0): history, read rarely.
+  - **Media** (priority 1): a glyph, there only while the session has media, held down while its panel is open.
+  - **The figures** (the tokens, and the cost when there is one; priority 0): one item that opens the Statistics.
+    They are read, not acted on, and the Statistics panel says them in full.
+
+## Layout decisions
+
+- **The composer's bar is the pane's width**: its items at its start; the panels' group, the "…" button and the
+  pinned group (Stop, Send) at its end.
+- **The bar says a state in a word, the menu says what it is** (`bar_label` and `label`): "high" in the bar,
+  "Thinking: high" in the "…" menu, the tooltip and to a screen reader; "Opus 5.5" in the bar, "provider/name" in the
+  menu. A word alone in a menu row says nothing, and a menu filters on its rows' words.
+- **Calm**: a tool in words has no face at rest (the toolkit's default); Send stays raised, the act the bar exists for.
+  The shield's glyph is in its mode's hue (`icon_intent`: nothing asked, yellow). A chooser that a tool opened lights
+  it (`lit`), a mode that is on holds it down (`on`).
+- **The header**: the title column is as wide as its words (`children_sum`, strictness 0); the bar takes the rest
+  (`fill_least`, at least the "…" button's room). The layout takes the room from the bar's share first
+  (`share_slack`), so the title shrinks only when the bar has folded everything. The actions are one `end` group:
+  they stand at the bar's end and fold.
+- **The session's id shows beside the title on hover only when the bar has room for it** (its free width in the last
+  layout). Shown anyway, it took the room of an action under the pointer, and that action jumped into the "…" menu.
+- **The words of a tool are the toolkit's button**: one line, never cut. A label too long for the bar folds; it never
+  wraps.
+- **The menus of the variant, the speed, the approvals and the sub-agents are built after the bar** (`Toolbar_Tool.menu`): a
+  tool opens its menu under itself in the bar, or as the submenu of its row in the "…" menu.
+- **A tool names its palette command only in the main view** (`ui.Command{id}`): a name stated twice goes to the last
+  box built, and the palette's commands act on the main view.
+
+## Refused
+
+- **ocn's own levels of fold** (`composer_fit`): see Purpose.
+- **Pinning the model**: a pinned group stands at the bar's end, far from the agent and the variant that go with it.
+  Priority 4 keeps it until only Send and the "…" button fit.
+- **One fold by position** (the last item first, whatever it is): the approval mode "all" folded before Attach.
+
+## Toolkit requests
+
+None open. gui_toolkit 0.362.0 answered the six this design asked for: `Toolbar_Group_Options.end`,
+`Toolbar_Tool.bar_label`, no face at rest for a tool in words, `icon_intent`, `dot` and `badge`, `lit`.

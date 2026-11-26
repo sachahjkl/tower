@@ -83,8 +83,8 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
   the main view's stays out of the panel: the session header, the column's handles (they set a preference), the
   activity strip and tray. Each pane has its find over its view (find.md): the toolkit holds one per window, which moves
   to the view Ctrl+F is pressed in.
-- **A pane needs no width of its own** (`.Fits_Width` on `###main`, and on the composer's bar, which folds by itself:
-  `composer_fit`). A pane sizes its column and its dock in pixels from the width it had. Counted as what it needs (the
+- **A pane needs no width of its own** (`.Fits_Width` on `###main`, and on the composer's bar, the toolkit's tool bar
+  that folds by itself: bars.md). A pane sizes its column and its dock in pixels from the width it had. Counted as what it needs (the
   toolkit's least width), that width never shrank: the panel kept its width and went past the window's edge.
 - **A narrow window keeps the panel in it**: the toolkit fits both side zones (gui_toolkit 0.324,
   `side-panels.md`, Two sides). The panel's zone narrows to its least (`PANEL_MIN_EM`), then folds to its rail; then

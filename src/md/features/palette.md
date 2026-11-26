@@ -19,12 +19,11 @@ its prefixes, its keys and its look are the toolkit's: `ext/gui_toolkit/src/md/f
 
 ## The composer's buttons
 
-**The model button says the model as the lists say it**: "provider/name" (`model_label`, the one maker of a model's
-label: Set the model's list, the models' chooser and the button). The name alone was ambiguous: two providers serve
-models of one name. The label is long, so the button cuts it in its middle (`ui.elide` `.Middle`, the provider's start
-and the name's end show) past `COMPOSER_MODEL_MAX_EM`, and past `COMPOSER_MODEL_NARROW_EM` once the toolbar has folded
-to its glyphs (`composer_fit` 3); cut, its tip says it whole. A cap, not the room left: the toolbar folds by what went
-past its end, and a label sized to the room would never go past.
+**The lists say a model as "provider/name"** (`model_label`, the one maker of a model's label: Set the model's list
+and the models' chooser): two providers serve models of one name. **The model button says the name alone**, the words a
+person reads before each prompt; its tooltip says "provider/name" and its row in the bar's "…" menu shows the provider
+in its right column (bars.md). A name past `COMPOSER_MODEL_MAX_EM` is cut in its middle (`ui.elide` `.Middle`). A cap,
+not the room left: the bar folds the button whole when it does not fit.
 
 **What the model button opens is a preference**, `composer.model_picker` (Behaviour page): **Form** (the default) or
 **List**. Both set the model of the composer's pane and read the same list (`model_choices`).

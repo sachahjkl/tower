@@ -5,7 +5,6 @@ package ocn
 
 import "core:encoding/json"
 import "core:fmt"
-import "core:math"
 import "core:strings"
 import "gt:ui"
 import tk_json "gt:json"
@@ -56,21 +55,27 @@ model_speeds :: proc(app: ^App, base, provider: string) -> []^Model_Speed {
 	return out[:]
 }
 
-// How fast the model shown answers: a button beside the variant that opens the menu of its speeds. None when it has none.
-// (One call in the composer's bar.)
-speed_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32, glyph := false) {
+// The id of the menu of the model's speeds.
+SPEED_MENU :: "speed_menu"
+
+// How fast the model shown answers: a tool of the composer's bar beside the variant, that opens the menu of its speeds
+// (features/bars.md: at the standard speed a glyph that folds first; another speed says its word and stays). None when it
+// has none. `speeds`: model_speeds of the model shown.
+speed_tool :: proc(app: ^App, pane: ^Chat_Pane, speeds: []^Model_Speed) {
+	if len(speeds) == 0 { return }
+	model, provider := shown_model(app, pane)
+	_, current := model_speed_of(app, model, provider)
+	set := current != ""
+	word := set ? current : i18n.tr("standard")
+	ui.toolbar_tool("speed", {label = fmt.tprintf(i18n.tr("Speed: %s"), word), bar_label = word, icon = lucide.ZAP, words = set, priority = set ? 2 : 0, menu = SPEED_MENU, tip = fmt.tprintf(i18n.tr("How fast the model answers: %s"), word)})
+}
+
+// The speeds' menu, built after the bar.
+speed_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32, speeds: []^Model_Speed) {
+	if len(speeds) == 0 { return }
 	model, provider := shown_model(app, pane)
 	base, current := model_speed_of(app, model, provider)
-	speeds := model_speeds(app, base, provider)
-	if len(speeds) == 0 { return }
-	name := current != "" ? current : i18n.tr("standard")
-	ui.a11y({role = .Button, name = i18n.tr("Speed")})
-	composer_tool_pad(em)
-	sig := ui.button("speed", ui.text_shown(glyph ? "" : name), lucide.ZAP, {face = .Ghost, height = math.round(em * BUTTON_COMPACT_H_EM), quiet = true})
-	key := "speed_menu"
-	if sig.clicked { ui.menu_open(key, sig.box.rect, sig.box.key) }
-	if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(glyph ? fmt.tprintf(i18n.tr("How fast the model answers: %s"), name) : i18n.tr("How fast the model answers")) } }
-	if ui.menu(key, em * 12) {
+	if ui.menu(SPEED_MENU, em * 12) {
 		for s, i in speeds {
 			label := s != nil ? s.name : i18n.tr("standard")
 			if ui.menu_item(fmt.tprintf("%s###sp%d", label_safe(label), i), "", (s != nil ? s.name : "") == current).clicked {

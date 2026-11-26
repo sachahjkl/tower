@@ -167,7 +167,7 @@ THROBBER_LIGHT_MIN  :: 0.42   // a letter out of the wave
 
 TAB_LINE_INSET_EM :: 0.6 // the line under the browser's tab shown, from its ends
 PREVIEW_TAB_H_EM  :: 2.1 // the strip of a session's browser tabs
-HEADER_FIGURES_MIN_EM :: 40   // a conversation narrower than this keeps its title, not its figures
+HEADER_MORE_ROOM_EM :: 2.8   // the header's actions keep at least the room of their "…" button and its gaps (features/bars.md)
 PREVIEW_PLACE_MS :: 40   // the page follows a move at this pace at most
 PREVIEW_VIEWS_MOST :: 8  // web views alive at once, every session's tabs together (preview_views.odin preview_trim)
 PREVIEW_TAB_TITLE_MOST :: 24   // of a tab's title in the panel's strip
@@ -267,9 +267,7 @@ SESSION_BADGE_INBOX_EM :: 1.9    // ... a row of two (the inbox)
 SESSION_BADGE_ALPHA    :: 0.2    // its colour behind its letter
 THEME_CARD_W_EM   :: 12    // a theme's card: its width (on the line, in the grid)
 THEME_CARD_RADIUS :: 8     // its corners, logical px
-COMPOSER_FIT_SLACK_EM :: 3   // the composer's toolbar gives back what it left out once this much wider than where it went past (composer.odin composer_fit)
-COMPOSER_MODEL_MAX_EM    :: 16   // the model button's label, cut past this width (palette.md, "The composer's buttons")
-COMPOSER_MODEL_NARROW_EM :: 8    // ... once the toolbar has folded to its glyphs (composer_fit 3)
+COMPOSER_MODEL_MAX_EM    :: 16   // the model tool's name, cut past this width (features/bars.md)
 MODEL_LABEL_CACHE_BYTES  :: 160  // a model's key and label kept for the button (composer.odin Model_Label_Cache); longer: made at each build
 THEMES_FILE  :: "themes.txt"   // the user's themes, beside the preferences (theme.odin)
 ITEM_HOVER_TINT    :: 0.05   // a row under the pointer: the text's

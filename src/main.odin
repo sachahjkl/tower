@@ -90,6 +90,7 @@ App :: struct {
 	sidebar:          Sidebar,        // sidebar.odin
 	pins:             Pins,           // the sessions pinned on the server connected (pins.odin)
 	chrome:           Chrome,         // chrome.odin
+	taskbar:          Taskbar,        // taskbar.odin
 	nav:              Nav,            // subagents.odin
 	settings:         Settings_View,  // settings.odin
 	stats:            Stats_View,     // stats.odin
@@ -338,6 +339,7 @@ main_build :: proc(app: ^App, size: draw.Vec2, events: []platform.Event, dt: f32
 	missed_sync(app)     // (after the events, before their effects: a notification finds its entry)
 	if !again { themes_poll(app) }   // (the user's themes.txt changed: shown at once)
 	effects_apply(app)   // (what the events begin_build ran asked for: shown in this very build)
+	if !again { taskbar_follow(app) }   // (in a build: the badge takes the theme's accent)
 	// (only now: the answers begin_build ran read the last build's, a page placed by chat_load above all)
 	for &pane in app.panes { pane.conversation.scroll_box = nil }
 	build_ui(app)

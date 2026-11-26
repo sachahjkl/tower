@@ -40,5 +40,7 @@ a_models_speeds_are_offered_beside_it :: proc(t: ^testing.T) {
 	r := bench_take(t, .Session_Choice)
 	testing.expect(t, strings.contains(r.body, `"id":"gpt-5.5-fast"`), r.body)
 	testing.expect(t, strings.contains(r.body, `"variant":"high"`), r.body)
-	testing.expect_value(t, composer_model_label(app, pane), model_label(app.models[0]))
+	label, name := composer_model_label(app, pane)
+	testing.expect_value(t, label, model_label(app.models[0]))
+	testing.expect_value(t, name, "GPT-5.5")
 }

@@ -915,33 +915,6 @@ stats_project :: proc(app: ^App, now: f64, em: f32) {
 	}
 }
 
-// A pill of text that is a button (the header's token count): sunken, lit under the pointer.
-pill_button :: proc(id: string, label: string, color := Color{}, icon := "") -> ui.Signal {
-	em := ui.font_size()
-	fs := math.round(em * FS_SMALL)
-	ui.next({width = ui.children_sum(), height = ui.px(math.round(em * PILL_H_EM)), axis = .X, cross = .Center, cursor = .Hand})
-	b := ui.build_box({.Clickable, .Focusable}, id)
-	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-		h := b.rect.max.y - b.rect.min.y
-		draw_well(dc, b.rect, h * 0.5, ui.theme_color(b.hot_t > FADE_VISIBLE ? "card background" : "well"), b.hot_t * 0.6, ui.hue(.Accent))
-	}
-	sig := ui.signal(b)
-	if ui.parent(b) {
-		ui.space(ui.SPACE_2)
-		fg := color.a > 0 ? color : ui.theme_color("weak text")
-		if sig.hovering { fg = ui.lighten(fg, 0.4) }
-		if icon != "" {
-			ui.next({width = ui.px(em), height = ui.pct(1), font = the_app.icons, font_size = math.round(em * ICON_SMALL), fg = fg, text_pad = 0, text_align = .Center})
-			ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.tprintf("%s###i", icon))
-			ui.space(ui.SPACE_1)
-		}
-		ui.next({width = ui.text_size(0), height = ui.pct(1), font = the_app.mono, font_size = fs, fg = fg, text_pad = 0})
-		ui.build_box({.Draw_Text}, fmt.tprintf("%s###t", label))
-		ui.space(ui.SPACE_2)
-	}
-	return sig
-}
-
 ////////////////////////////////
 // What the answers to its requests do (net.odin REQ_FACTS)
 

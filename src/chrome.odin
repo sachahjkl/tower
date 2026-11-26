@@ -203,6 +203,12 @@ session_id_copy_hint :: proc(app: ^App, id: string, em: f32) -> bool {
 	return sig.clicked
 }
 
+// The room the session's id takes beside the title (session_id_copy_hint).
+@(private = "file")
+session_id_width :: proc(app: ^App, id: string, em: f32) -> f32 {
+	return ui.text_width(app.mono, math.round(em * FS_CAPTION), id) + em * ui.SPACE_2
+}
+
 // The session's id to the clipboard, and said.
 session_id_copy :: proc(app: ^App, id: string) {
 	clip_set(id)
@@ -228,31 +234,39 @@ chat_header :: proc(app: ^App, em: f32) {
 			ui.space(ui.SPACE_3)
 		}
 		if logo_of(app, "###hlogo", project_logo(app, chat_project(app)), math.round(em * 2.3)) { ui.space(ui.SPACE_3) }
-		ui.next({width = ui.fill(), height = ui.pct(1), axis = .Y})
+		c := &pane.chat
+		// (its title edited: the line is the title's, the figures and the sub-agents wait)
+		editing := s != nil && renaming_at(app, s.id, .Header)
+		// (what the actions' bar had beyond what it showed in the last layout: the session's id may take it, nothing else)
+		bar_room: f32
+		if bar := ui.prev_box("###hdr_tools"); bar != nil { bar_room = bar.size.x - ui.natural_width(bar) }
+		// (as wide as its words, and the first to give room only once the actions' bar has folded all it can:
+		// features/bars.md)
+		ui.next({width = editing ? ui.fill() : ui.children_sum(0), height = ui.pct(1), axis = .Y})
 		if ui.column(id = "###titles") {
 			ui.spacer(ui.fill())
 			if pane.chat.have_self && pane.chat.self.parent != "" {
 				// breadcrumb: the parent, then this sub-agent
-				ui.next({width = ui.fill(), height = ui.px(em * 1.2), axis = .X, cross = .Center})
+				ui.next({width = ui.children_sum(0), height = ui.px(em * 1.2), axis = .X, cross = .Center})
 				if ui.row(.Center, id = "###crumb") {
 					parent := pane.chat.parent_title != "" ? pane.chat.parent_title : i18n.tr("parent session")
-					ui.next({width = ui.children_sum(), height = ui.pct(1), axis = .X, cross = .Center, cursor = .Hand})
+					ui.next({width = ui.children_sum(0), height = ui.pct(1), axis = .X, cross = .Center, cursor = .Hand})
 					pb := ui.build_box({.Clickable}, "###crumb_parent")
 					ps := ui.signal(pb)
 					if ps.clicked {
 						if back_target(app) == pane.chat.self.parent { go_back(app) } else { drill_down(app, pane.chat.self.parent) }
 					}
 					if ui.parent(pb) {
-						text("p", ellipsize(parent, CRUMB_PARENT_CHARS), ps.hovering ? ui.hue(.Accent) : ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL)})
+						text("p", ellipsize(parent, CRUMB_PARENT_CHARS), ps.hovering ? ui.hue(.Accent) : ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL)}, ui.text_size(0, 0))
 					}
 					text("s", i18n.tr("  ›  sub-agent"), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL)})
 				}
 			}
 			title := s != nil ? s.title : i18n.tr("New session")
-			if s != nil && renaming_at(app, s.id, .Header) {
+			if editing {
 				rename_in_place(app, em, math.round(em * FS_HEADING), em * 1.5, fit = true)
 			} else {
-				ui.next({width = ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center})
+				ui.next({width = ui.children_sum(0), height = ui.px(em * 1.5), axis = .X, cross = .Center})
 				tb := ui.build_box(s != nil ? {.Clickable} : {}, "###title_b")
 				if s != nil { ui.act_name(tb, "command:session.rename") }   // (a double click renames it in place)
 				if s != nil && ui.signal(tb).double_clicked { rename_inline(app, s.id, .Header) }
@@ -260,45 +274,38 @@ chat_header :: proc(app: ^App, em: f32) {
 					// (as wide as its words, shrinking first: the id goes right after it)
 					text("title", title != "" ? title : i18n.tr("Untitled"), ui.theme_color("bright text"), ui.Style_Mod{font_size = math.round(em * FS_HEADING), height = ui.px(em * 1.5)}, ui.text_size(0, 0))
 					// (the session's id, as opencode 2.3.0 lets it be found: muted beside the title, while the pointer is on the
-					// header; a click copies it. Never there otherwise: it is not something one reads)
-					if s != nil && ui.pointer_on(b) {
+					// header; a click copies it. Never there otherwise: it is not something one reads. Only in the room the
+					// actions do not use: it would push one of them into "…" under the pointer)
+					if s != nil && ui.pointer_on(b) && bar_room >= session_id_width(app, s.id, em) {
 						ui.space(ui.SPACE_2)
 						if session_id_copy_hint(app, s.id, em) { session_id_copy(app, s.id) }
 					}
 				}
 			}
 			dir := s != nil ? s.directory : pane.chat.new_dir
-			text("dir", dir != "" ? dir : i18n.tr("default folder"), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.2), flags = dir != "" ? {.Selectable} : {}}, ui.fill())
+			text("dir", dir != "" ? dir : i18n.tr("default folder"), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.2), flags = dir != "" ? {.Selectable} : {}}, ui.text_size(0, 0))
 			ui.spacer(ui.fill())
 		}
-		c := &pane.chat
-		// (its title edited: the line is the title's, the figures and the sub-agents wait)
-		editing := s != nil && renaming_at(app, s.id, .Header)
-		thin := pane.conversation.width > 0 && pane.conversation.width < em * HEADER_FIGURES_MIN_EM
-		if !editing && len(c.children) > 0 && !(thin && len(active_children(app, pane)) == 0) {
-			subagents_button(app, pane, em)
-			ui.space(ui.SPACE_2)
+		// the session's actions: what is urgent or running stays, the rest folds into "…" (features/bars.md)
+		ui.next({width = ui.fill_least(math.round(em * HEADER_MORE_ROOM_EM)), height = ui.px(math.round(em * 2.8))})
+		if ui.toolbar("hdr_tools") {
+			// (its items at its end, after the title)
+			if ui.toolbar_group("session", {title = i18n.tr("Session"), end = true}) {
+				if !editing {
+					subagents_tool(app, pane)
+					media_tool(app, pane)
+					if c.tokens_in + c.tokens_out > 0 || c.cost > 0 {
+						figures := fmt.tprintf(i18n.tr("%s in · %s out"), kfmt(c.tokens_in + c.cache_read), kfmt(c.tokens_out))
+						if c.tokens_in + c.tokens_out == 0 { figures = dollars(c.cost) } else if c.cost > 0 { figures = fmt.tprintf("%s · %s", figures, dollars(c.cost)) }
+						if ui.toolbar_tool("figures", {label = figures, icon = lucide.ZAP, words = true, on = app.stats.open, command = {id = "session.stats"}, tip = i18n.tr("Statistics")}) { stats_toggle(app) }
+					}
+				}
+				if c.busy {
+					if ui.toolbar_tool("stop", {label = i18n.tr("Stop"), icon = lucide.SQUARE, words = true, intent = .Danger, priority = 5, command = {id = "session.stop"}}) { stop_run(app, pane) }
+				}
+			}
 		}
-		// (the session's media, beside its sub-agents: the tools of the session in its header)
-		if !editing && media_button(app, pane, em) { ui.space(ui.SPACE_2) }
-		// (narrow, between panels: the title first, the figures are in the statistics)
-		narrow := editing || thin
-		if !narrow && c.tokens_in + c.tokens_out > 0 {
-			tok := pill_button("###tok", fmt.tprintf(i18n.tr("%s in · %s out"), kfmt(c.tokens_in + c.cache_read), kfmt(c.tokens_out)), {}, lucide.ZAP)
-			ui.act_name(tok.box, "command:session.stats")
-			if tok.clicked { stats_toggle(app) }
-			ui.space(ui.SPACE_2)
-		}
-		if !narrow && c.cost > 0 {
-			if pill_button("###cost", dollars(c.cost), ui.hue(.Green)).clicked { stats_toggle(app) }
-			ui.space(ui.SPACE_2)
-		}
-		if c.busy {
-			ui.space(ui.SPACE_2)
-			stop := ui.button("stop", i18n.tr("Stop"), lucide.SQUARE, {intent = .Danger, height = math.round(em * BUTTON_COMPACT_H_EM)})
-			ui.act_name(stop.box, "command:session.stop")
-			if stop.clicked { stop_run(app, pane) }
-		}
+		if !editing { subagents_menu(app, pane, em) }
 		ui.space(ui.SPACE_4)
 	}
 	edge_line("###hdredge")

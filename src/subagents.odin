@@ -823,26 +823,28 @@ active_children :: proc(app: ^App, pane: ^Chat_Pane) -> [dynamic]^Session_Info {
 	return list
 }
 
-// The header's button: the running ones first and loud (a lit button, a pulsing lamp, their count); when none runs, a
-// quiet count of the past ones. Its menu lists the running ones, then the finished ones.
-subagents_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
+// The id of the sub-agents' menu.
+SUBAGENTS_MENU :: "subagents_menu"
+
+// The header's tool (features/bars.md): while some run, their count in words, kept late; when none runs, a glyph that
+// folds first (the past ones are history). Its menu lists the running ones, then the finished ones.
+subagents_tool :: proc(app: ^App, pane: ^Chat_Pane) {
+	c := &pane.chat
+	if len(c.children) == 0 { return }
+	past := fmt.tprintf(i18n.tr(len(c.children), "%d past sub-agents", "%d past sub-agents"), len(c.children))
+	if active := len(sub_running(app, pane).listed); active > 0 {
+		ui.toolbar_tool("subs", {label = fmt.tprintf(i18n.tr("%d active"), active), icon = lucide.BOT, words = true, priority = 3, dot = .Pulse, badge_intent = .Warning, menu = SUBAGENTS_MENU, tip = fmt.tprintf("%s · %s", fmt.tprintf(i18n.tr("%d active"), active), past)})
+	} else {
+		ui.toolbar_tool("subs", {label = past, icon = lucide.BOT, menu = SUBAGENTS_MENU})
+	}
+}
+
+// The sub-agents' menu, built after the header's bar: its tool opens it, in the bar or from the "…" menu.
+subagents_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	c := &pane.chat
 	if len(c.children) == 0 { return }
 	active := active_children(app, pane)
-	key := "subagents_menu"
-	sig: ui.Signal
-	if len(active) > 0 {
-		animate(app)
-		lamp("###sub_lamp", ui.hue(.Yellow), 1, pulse = true, size = em * 1.0)
-		ui.space(ui.SPACE_1)
-		sig = ui.button("subs", ui.text_shown(fmt.tprintf(i18n.tr("%d active"), len(active))), lucide.BOT, {height = math.round(em * BUTTON_COMPACT_H_EM)})
-		ui.space(ui.SPACE_1)
-		text("of", fmt.tprintf("/ %d", len(c.children)), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
-	} else {
-		sig = glyph_label_button(app, "###subs", fmt.tprintf(i18n.tr(len(c.children), "%d past sub-agents", "%d past sub-agents"), len(c.children)), em)
-	}
-	if sig.clicked { ui.menu_open(key, sig.box.rect, sig.box.key) }
-	if ui.menu(key, em * 32) {
+	if ui.menu(SUBAGENTS_MENU, em * 32) {
 		if len(active) > 0 {
 			ui.menu_heading(fmt.tprintf(i18n.tr("Active now (%d)"), len(active)))
 			for s in active {

@@ -219,11 +219,11 @@ the_composer_chooses_its_model_and_its_agent :: proc(t: ^testing.T) {
 	})
 }
 
-// The model button says the model as Set the model's list does, "provider/name" (the name alone was the button's).
-// A long one is cut in its middle and said whole in its tip, and the toolbar still folds within itself as the column
-// narrows: the send button stays inside it.
+// The model tool says the model's name, as a person reads it; its tip says "provider/name", as Set the model's list
+// does (features/bars.md). A long name is cut in its middle and said whole in its tip, and the bar still folds within
+// itself as the column narrows: the send button stays inside it.
 @(test)
-the_model_button_says_provider_and_name :: proc(t: ^testing.T) {
+the_model_tool_says_its_name :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
 		app, s := bench_app(t)
@@ -233,19 +233,25 @@ the_model_button_says_provider_and_name :: proc(t: ^testing.T) {
 		app.cx.catalog_version += 1
 		choose_model(app, pane, app.models[0])
 		session.frames(s, 3)
-		testing.expect(t, session.find_text(s, "claude-agent/Opus 5.5") != nil, "the button says provider/name")
-		testing.expect_value(t, composer_model_label(app, pane), "claude-agent/Opus 5.5")
+		testing.expect(t, session.find_text(s, "Opus 5.5") != nil && session.find_text(s, "claude-agent/Opus 5.5") == nil, "the tool says the name")
+		label, name := composer_model_label(app, pane)
+		testing.expect_value(t, label, "claude-agent/Opus 5.5")
+		testing.expect_value(t, name, "Opus 5.5")
 		choose_model(app, pane, app.models[1])
 		width := app.prefs.column_w
 		defer app.prefs.column_w = width
 		for w in ([]f32{900, 760, 640, 560, 500, 440, 380}) {
 			app.prefs.column_w = w
 			session.frames(s, 4)
-			tools, send, model := session.get(s, "tools"), session.get(s, "send"), session.get(s, "model")
+			tools, send := session.get(s, fmt.tprintf("tools_%d", pane_index(app, pane))), session.get(s, "send")
 			testing.expectf(t, send.rect.max.x <= tools.rect.max.x + 0.5, "at %v, the send button within the toolbar: %v past %v", w, send.rect.max.x, tools.rect.max.x)
-			testing.expectf(t, model.rect.max.x <= tools.rect.max.x + 0.5, "at %v, the model button within the toolbar", w)
+			if model := session.find(s, "model"); model != nil {
+				testing.expectf(t, model.rect.max.x <= tools.rect.max.x + 0.5, "at %v, the model tool within the toolbar", w)
+			}
 		}
-		testing.expect(t, session.find_text(s, model_label(app.models[1])) == nil, "the long label cut")
+		app.prefs.column_w = width
+		session.frames(s, 4)
+		testing.expect(t, session.find_text(s, app.models[1].name) == nil, "the long name cut")
 		session.hover(s, "model")
 		session.advance(s, 1500)
 		testing.expect(t, session.find(s, "tooltip") != nil && session.find_text(s, model_label(app.models[1])) != nil, "said whole in its tip")

@@ -17,7 +17,6 @@ Composer :: struct {
 	focused:     bool,
 	focus_next:  bool,                    // the composer takes the focus at its next build
 	edit_key:    ui.Key,                  // the editor's box: what a paste of its menu (ui.edit_menu) answers to
-	fit:         struct { level: int, at: [3]f32 },   // what the toolbar leaves out, and at which widths (composer_fit)
 	history:     History,                 // Up and Down: the session's prompts (history.odin)
 	mentions:    Mentions,                // @ (files.odin)
 	slash_pick:  Slash_Pick,              // / (slash.odin)
@@ -25,16 +24,19 @@ Composer :: struct {
 	attaching:   [dynamic]^Attach_Job,    // files being read and encoded for a composer, on threads (attach_done takes them out)
 	fork_prompt: string,                  // the prompt a fork left out, for the composer of the new session (owned)
 	drafts_seen: string,                  // the composer's text when drafts_track last looked (owned)
-	model_label: Model_Label_Cache,       // what the model button says (composer_model_label)
+	model_label: Model_Label_Cache,       // what the model tool says (composer_model_label)
+	hint:        struct { shown: bool, width: f32 },   // the keys' hint in this build, and its room when it last showed
 }
 
-// The model button's label, found in the server's list when the model or the list changes, not at each frame. Fixed
-// buffers: nothing to free with the pane.
+// The model tool's label and name, found in the server's list when the model or the list changes, not at each frame.
+// Fixed buffers: nothing to free with the pane.
 Model_Label_Cache :: struct {
 	key:     [MODEL_LABEL_CACHE_BYTES]u8,   // model_key of the model it was made for
 	key_len: int,
-	text:    [MODEL_LABEL_CACHE_BYTES]u8,
+	text:    [MODEL_LABEL_CACHE_BYTES]u8,   // model_label: "provider/name"
 	text_len: int,
+	name:    [MODEL_LABEL_CACHE_BYTES]u8,   // the name alone
+	name_len: int,
 	version: u64,                           // catalog_version it was made at
 }
 
@@ -87,7 +89,7 @@ permission_card :: proc(app: ^App, p: ^Permission, em: f32) {
 }
 
 COMPOSER_MAX_LINES   :: 12
-COMPOSER_HINT_MIN_EM :: 44
+COMPOSER_HINT_ROOM_EM :: 1   // the room before the keys' hint in the bar: a group's (toolbar.odin), rounded up
 COMPOSER_BUTTON_W_EM :: 2.6
 
 composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
@@ -172,141 +174,189 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			}
 			ui.space(ui.SPACE_1)
 		}
-		// toolbar
-		fit := composer_fit(app, pane, em)
-		ui.next({width = ui.fill(), height = ui.px(math.round(em * 2.8)), axis = .X, cross = .Center})
-		// (.Fits_Width: it folds to its width itself, composer_fit; what it holds unfolded is not what it needs)
-		if ui.row(.Center, id = "###tools", flags = {.Fits_Width}) {
-			ui.space(ui.SPACE_2)
-			// what goes with the prompt, then who answers it and with what
-			ui.a11y({role = .Button, name = i18n.tr("Attach files")})
-			att := ui.button("attach", icon = lucide.PAPERCLIP, o = {face = .Ghost, height = math.round(em * BUTTON_COMPACT_H_EM), quiet = true})
-			// (the palette's commands act on the main view: only its composer's buttons are theirs, and a name stated twice goes to
-			// the last one built)
-			named := pane == main_pane(app)
-			if named { ui.act_name(att.box, "command:composer.attach") }
-			if att.clicked { attach_pick(app, pane) }
-			if ui.hovered_for(att) { if ui.tooltip() { ui.tooltip_text(i18n.tr("Attach files: images, PDF, text  (or paste, or drop them here)")) } }
-			agent := shown_agent(app, pane)
-			if agent == "" { agent = "build" }
-			// (the narrowest toolbar: the agent and the variant by their glyphs, their names in the tips)
-			composer_tool_pad(em)
-			asig := ui.button("agent", ui.text_shown(fit >= 3 ? "" : agent), lucide.BOT, {face = .Ghost, height = math.round(em * BUTTON_COMPACT_H_EM), quiet = true, lit = chooser_shows(app, .Agents), tip = fit >= 3 ? agent : ""})
-			if asig.clicked { chooser_toggle(app, pane, .Agents) }
-			model := composer_model_label(app, pane)
-			if model == "" { model = i18n.tr("default model") }
-			// (cut in its middle past a cap: the provider's start and the name's end say which; narrower once folded)
-			shown := ui.elide(ui.top_style().font, ui.font_size(), model, math.round(em * (fit >= 3 ? COMPOSER_MODEL_NARROW_EM : COMPOSER_MODEL_MAX_EM)), .Middle)
-			composer_tool_pad(em)
-			msig := ui.button("model", ui.text_shown(shown), lucide.CPU, {face = .Ghost, height = math.round(em * BUTTON_COMPACT_H_EM), quiet = true, lit = model_picker_shows(app, pane), tip = shown != model ? model : ""})
-			if named { ui.act_name(msig.box, "command:session.set_model") }
-			// (for this pane: a panel's composer sets its own session's model)
-			if msig.clicked { model_picker_toggle(app, pane) }
-			variant_button(app, pane, em, fit >= 3)
-			speed_button(app, pane, em, fit >= 3)
-			if pane.chat.id != "" { approval_button(app, pane, em) }   // (a session's: a new one has none yet)
-			ui.spacer(ui.fill())
-			held := composer_held(app, pane)
-			if pane.conversation.column_w > em * COMPOSER_HINT_MIN_EM && fit < 1 {   // (room for it beside the agent and model buttons)
-				if held {
-					// (a panel waiting for its fork says it on its prompt: btw_pending_prompt)
-					if !pane_forking(pane) { text("hint", attaching(app, pane) ? i18n.tr("reading the attachment…") : i18n.tr("starting the session…"), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}) }
-				} else if history_browsing(app, pane) {
-					text("hint", fmt.tprintf(i18n.tr("history %d/%d   ·   "), pane.composer.history.at, len(pane.composer.history.view)), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
-					if hint_action("###hist_back", i18n.tr("Esc  back to your text"), em, app.mono) { history_leave(app, pane, true) }
-				} else if queue_editing(app, pane) {
-					if hint_action("###h_save", app.prefs.ctrl_enter ? i18n.tr("Ctrl+Enter  save") : i18n.tr("Enter  save"), em, app.mono, intent = .Success) { submit = true }
-				} else if as := composer_send_as(app, pane); as != .Idle {
-					// (each says what it does, and does it)
-					first, second := as == .Queue ? i18n.tr("queue") : i18n.tr("steer"), as == .Queue ? i18n.tr("steer") : i18n.tr("queue")
-					if hint_action("###h_first", fmt.tprintf("%s  %s", platform.key_text(app.prefs.ctrl_enter ? "Ctrl+Enter" : "Enter"), first), em, app.mono) { submit = true }
-					text("h_dot", "   ·   ", ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
-					if hint_action("###h_second", fmt.tprintf("%s  %s", platform.key_text(app.prefs.ctrl_enter ? "Ctrl+Shift+Enter" : "Ctrl+Enter"), second), em, app.mono) { submit, other = true, true }
-				} else {
-					text("hint", app.prefs.ctrl_enter ? i18n.tr("Ctrl+Enter  send   ·   Enter  new line") : i18n.tr("Enter  send   ·   Shift+Enter  new line"), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
-				}
-			}
-			ui.space(ui.SPACE_3)
-			composer_panels(app, em, named)
-			if pane.chat.busy {
-				if ui.button("stop2", icon = lucide.SQUARE, o = {intent = .Danger, face = .Raised, width = ui.px(math.round(em * COMPOSER_BUTTON_W_EM)), height = math.round(em * BUTTON_H_EM)}).clicked { stop_run(app, pane) }
-				ui.space(ui.CONTROL_GAP)
-			}
-			empty := len(strings.trim_space(ui.text_edit_string(&pane.composer.area))) == 0 && len(pane.composer.attachments) == 0
-			// (what it does, while that is not what it usually does)
-			send_label, send_icon, send_intent := "", lucide.SEND_HORIZONAL, ui.Intent.Primary
-			if queue_editing(app, pane) {
-				send_label, send_icon, send_intent = i18n.tr("Save"), lucide.CHECK, .Success
-			} else {
-				switch composer_send_as(app, pane) {
-				case .Idle:
-				case .Queue: send_label, send_icon = i18n.tr("Queue"), lucide.LIST
-				case .Steer: send_label, send_icon = i18n.tr("Steer"), lucide.SHIP_WHEEL
-				}
-			}
-			if pane.conversation.column_w <= em * QUEUE_WORDS_MIN_EM || fit >= 2 { send_label = "" }   // (narrow, its glyph says it: the toolbar has no room)
-			send_w: ui.Size = send_label == "" ? ui.px(math.round(em * COMPOSER_BUTTON_W_EM)) : {}
-			if ui.button("send", ui.text_shown(send_label), send_icon, {intent = send_intent, width = send_w, height = math.round(em * BUTTON_H_EM), disabled = empty || !online(app) || held}).clicked { submit = true }
-			ui.space(ui.CONTROL_GAP)
-		}
+		// the bar: what goes with the prompt and who answers it, then Send (src/md/features/bars.md)
+		if s, o := composer_bar(app, pane, em); s { submit, other = true, other || o }
 	}
 	if submit { submit_prompt(app, pane, other, first) }
 }
 
-// What the composer's toolbar leaves out to stay within itself: 1, the keys' hint; 2, the send button's word too. A step is taken
-// when what it held went past its end in the last layout (a long model's name, Stop beside "Steer"), and given back once the row
-// is wider than where it went past (by a margin: what came back would not go past at once).
+// The composer's bar (src/md/features/bars.md): the toolkit's tool bar, each item's priority from how it is used. An item
+// at its default is a glyph that folds first; one that is not shows its state in words and stays longer. Send and Stop
+// are pinned. True: a hint's act asked to send (`other`: the way that is not Enter's).
 @(private = "file")
-composer_fit :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> int {
-	f := &pane.composer.fit
-	tools := ui.prev_box("###tools")
-	if tools == nil { return f.level }
-	w := tools.rect.max.x - tools.rect.min.x
-	end: f32
-	for c := tools.first; c != nil; c = c.next {
-		if .Floating_X not_in c.flags { end = max(end, c.rect.max.x) }
+composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bool) {
+	// (the palette's commands act on the main view: only its composer's tools name them, and a name stated twice goes to the
+	// last box built)
+	named := pane == main_pane(app)
+	command :: proc(named: bool, id: string) -> ui.Command { return named ? ui.Command{id = id} : {} }
+	label, name := composer_model_label(app, pane)
+	if label == "" { label, name = i18n.tr("default model"), i18n.tr("default model") }
+	_, provider := shown_model(app, pane)
+	agent := shown_agent(app, pane)
+	if agent == "" { agent = COMPOSER_DEFAULT_AGENT }
+	agent_set := agent != COMPOSER_DEFAULT_AGENT
+	variants := composer_variants(app, pane)
+	variant := shown_variant(app, pane)
+	base, _ := model_speed_of(app, shown_model(app, pane))
+	speeds := model_speeds(app, base, provider)
+	mode := approval_shown(app, pane)
+	id := fmt.tprintf("tools_%d", pane_index(app, pane))
+	// The keys' hint shows only in room the bar had free in the last layout (its own room counted free). Folded by the
+	// bar, it made the "…" button show over a menu with nothing in it: it has no item.
+	hint := &pane.composer.hint
+	hint.shown = false   // (the bar not laid out yet: its room is not known)
+	if bar := ui.prev_box(fmt.tprintf("###%s", id)); bar != nil {
+		free := bar.size.x - ui.natural_width(bar)
+		group := ui.key_from_string(bar.key, "###tg_hint")
+		for c := bar.first; c != nil; c = c.next {
+			if c.key == group && c.size.x > 0 { free += hint.width }
+		}
+		hint.shown = free >= hint.width
 	}
-	if end > tools.rect.max.x + 0.5 && f.level < len(f.at) {
-		f.at[f.level] = w
-		f.level += 1
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2.8))})
+	if ui.toolbar(id) {
+		ui.space(ui.SPACE_1)
+		if ui.toolbar_group("prompt", {title = i18n.tr("Prompt")}) {
+			if ui.toolbar_tool("attach", {label = i18n.tr("Attach files"), icon = lucide.PAPERCLIP, command = command(named, "composer.attach"), tip = i18n.tr("Attach files: images, PDF, text  (or paste, or drop them here)")}) { attach_pick(app, pane) }
+			// (the bar says the state in a word, the "…" menu's row says what it is too: a menu filters on its label)
+			agent_label := fmt.tprintf(i18n.tr("Agent: %s"), agent)
+			if ui.toolbar_tool("agent", {label = agent_label, bar_label = agent, icon = lucide.BOT, words = agent_set, priority = agent_set ? 2 : 0, lit = chooser_shows(app, .Agents), tip = agent_label}) {
+				chooser_toggle(app, pane, .Agents)
+			}
+			// (the bar: the name, as a person reads it, cut in its middle past a cap; the menu row and the tip: provider/name)
+			shown := ui.elide(ui.top_style().font, ui.font_size(), name, math.round(em * COMPOSER_MODEL_MAX_EM), .Middle)
+			if ui.toolbar_tool("model", {label = label, bar_label = shown, icon = lucide.CPU, words = true, priority = 4, lit = model_picker_shows(app, pane), command = command(named, "session.set_model"), tip = label}) {
+				model_picker_toggle(app, pane)   // (for this pane: a panel's composer sets its own session's model)
+			}
+			if len(variants) > 0 {
+				set := variant != ""
+				word := set ? variant : i18n.tr("default")
+				ui.toolbar_tool("variant", {label = fmt.tprintf(i18n.tr("Thinking: %s"), word), bar_label = word, icon = lucide.GAUGE, words = set, priority = set ? 2 : 0, menu = VARIANT_MENU, tip = fmt.tprintf(i18n.tr("How hard the model thinks: %s"), word)})
+			}
+			speed_tool(app, pane, speeds)
+			if pane.chat.id != "" { approval_tool(app, mode) }   // (a session's: a new one has none yet)
+		}
+		if hint.shown {
+			if ui.toolbar_group("hint", {priority = -1}) {
+				s, o := composer_hint(app, pane, em)
+				submit, other = submit || s, other || o
+				// (with the group's room before it: what it takes from the bar)
+				hint.width = ui.natural_width(ui.parent_box()) + math.round(em * COMPOSER_HINT_ROOM_EM)
+			}
+		}
+		// (the panels beside Send: at the bar's end, an open one kept as long as a set choice, a closed one folded first)
+		if ui.toolbar_group("panels", {title = i18n.tr("Panels"), end = true}) {
+			if preview_available(app) {
+				if ui.toolbar_tool("preview_btn", {label = i18n.tr("Preview panel"), icon = lucide.GLOBE, shortcut = platform.key_text("Ctrl+Shift+B"), on = app.preview.open, priority = app.preview.open ? 2 : 0, command = command(named, "view.preview")}) { command_run(app, command_find("view.preview")) }
+			}
+			if ui.toolbar_tool("terminal_btn", {label = i18n.tr("Terminal"), icon = lucide.SQUARE_TERMINAL, shortcut = platform.key_text("Ctrl+Shift+T"), on = app.cx.terms.open, priority = app.cx.terms.open ? 2 : 1, command = command(named, "view.terminal")}) { command_run(app, command_find("view.terminal")) }
+		}
+		if ui.toolbar_group("send", {pinned = true}) {
+			if pane.chat.busy {
+				if ui.toolbar_control("stop2", {label = i18n.tr("Stop")}) {
+					if ui.button("stop2", icon = lucide.SQUARE, o = {intent = .Danger, face = .Raised, width = ui.px(math.round(em * COMPOSER_BUTTON_W_EM)), height = math.round(em * BUTTON_H_EM), tip = i18n.tr("Stop")}).clicked { stop_run(app, pane) }
+				}
+			}
+			if ui.toolbar_control("send", {label = i18n.tr("Send")}) {
+				if composer_send_button(app, pane, em) { submit = true }
+			}
+		}
+		ui.space(ui.SPACE_1)
 	}
-	for f.level > 0 && w > f.at[f.level - 1] + em * COMPOSER_FIT_SLACK_EM { f.level -= 1 }
-	return f.level
+	// (the tools' menus, built where they always are: a tool opens its own under itself, or as its row's submenu in "…")
+	if len(variants) > 0 { variant_menu(app, pane, em, variants, variant) }
+	speed_menu(app, pane, em, speeds)
+	if pane.chat.id != "" { approval_menu(app, pane, mode) }
+	return
 }
 
-// The label of the model shown for `pane` (model_label), "" with none; a model the server does not list (gone, or
-// before its list comes) says its provider and id. Looked up in the list only when the model or the list changed.
-composer_model_label :: proc(app: ^App, pane: ^Chat_Pane) -> string {
+// The agent a session has when none is chosen: its tool says it as a glyph (features/bars.md).
+COMPOSER_DEFAULT_AGENT :: "build"
+
+// The id of the menu of how hard the model thinks.
+@(private = "file")
+VARIANT_MENU :: "variant_menu"
+
+// The thinking variants of the model shown (none: the model has none, or it is the server's default).
+@(private = "file")
+composer_variants :: proc(app: ^App, pane: ^Chat_Pane) -> []string {
 	model, provider := shown_model(app, pane)
-	if model == "" { return "" }
+	return model_variants(app, model, provider)
+}
+
+@(private = "file")
+variant_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32, variants: []string, current: string) {
+	if ui.menu(VARIANT_MENU, em * 12) {
+		if ui.menu_item(fmt.tprintf("%s###v_default", i18n.tr("default")), "", current == "").clicked { choose_variant(app, pane, "") }
+		for v, i in variants {
+			if ui.menu_item(fmt.tprintf("%s###v%d", label_safe(v), i), "", v == current).clicked { choose_variant(app, pane, v) }
+		}
+	}
+}
+
+// The keys' hint, in the bar only (its group folds first and is in no menu: what it says, the keys do). True: one of its
+// acts asked to send.
+@(private = "file")
+composer_hint :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bool) {
+	style := ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}
+	faint := ui.theme_color("faint text")
+	if composer_held(app, pane) {
+		// (a panel waiting for its fork says it on its prompt: btw_pending_prompt)
+		if !pane_forking(pane) { text("hint", attaching(app, pane) ? i18n.tr("reading the attachment…") : i18n.tr("starting the session…"), faint, style) }
+	} else if history_browsing(app, pane) {
+		text("hint", fmt.tprintf(i18n.tr("history %d/%d   ·   "), pane.composer.history.at, len(pane.composer.history.view)), faint, style)
+		if hint_action("###hist_back", i18n.tr("Esc  back to your text"), em, app.mono) { history_leave(app, pane, true) }
+	} else if queue_editing(app, pane) {
+		if hint_action("###h_save", app.prefs.ctrl_enter ? i18n.tr("Ctrl+Enter  save") : i18n.tr("Enter  save"), em, app.mono, intent = .Success) { submit = true }
+	} else if as := composer_send_as(app, pane); as != .Idle {
+		// (each says what it does, and does it)
+		first, second := as == .Queue ? i18n.tr("queue") : i18n.tr("steer"), as == .Queue ? i18n.tr("steer") : i18n.tr("queue")
+		if hint_action("###h_first", fmt.tprintf("%s  %s", platform.key_text(app.prefs.ctrl_enter ? "Ctrl+Enter" : "Enter"), first), em, app.mono) { submit = true }
+		text("h_dot", "   ·   ", faint, style)
+		if hint_action("###h_second", fmt.tprintf("%s  %s", platform.key_text(app.prefs.ctrl_enter ? "Ctrl+Shift+Enter" : "Ctrl+Enter"), second), em, app.mono) { submit, other = true, true }
+	} else {
+		text("hint", app.prefs.ctrl_enter ? i18n.tr("Ctrl+Enter  send   ·   Enter  new line") : i18n.tr("Enter  send   ·   Shift+Enter  new line"), faint, style)
+	}
+	return
+}
+
+// Send, or what it does while that is not what it usually does (Save, Queue, Steer). Narrow, its glyph alone says it.
+@(private = "file")
+composer_send_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> bool {
+	empty := len(strings.trim_space(ui.text_edit_string(&pane.composer.area))) == 0 && len(pane.composer.attachments) == 0
+	label, icon, intent := "", lucide.SEND_HORIZONAL, ui.Intent.Primary
+	if queue_editing(app, pane) {
+		label, icon, intent = i18n.tr("Save"), lucide.CHECK, .Success
+	} else {
+		switch composer_send_as(app, pane) {
+		case .Idle:
+		case .Queue: label, icon = i18n.tr("Queue"), lucide.LIST
+		case .Steer: label, icon = i18n.tr("Steer"), lucide.SHIP_WHEEL
+		}
+	}
+	if pane.conversation.column_w <= em * QUEUE_WORDS_MIN_EM { label = "" }
+	width: ui.Size = label == "" ? ui.px(math.round(em * COMPOSER_BUTTON_W_EM)) : {}
+	return ui.button("send", ui.text_shown(label), icon, {intent = intent, width = width, height = math.round(em * BUTTON_H_EM), disabled = empty || !online(app) || composer_held(app, pane)}).clicked
+}
+
+// The label of the model shown for `pane` (model_label) and its name alone, "" with none; a model the server does not
+// list (gone, or before its list comes) says its provider and id, and its id. Looked up in the list only when the model
+// or the list changed.
+composer_model_label :: proc(app: ^App, pane: ^Chat_Pane) -> (label, name: string) {
+	model, provider := shown_model(app, pane)
+	if model == "" { return "", "" }
 	c := &pane.composer.model_label
 	key := model_key(provider, model)
-	if c.version == app.cx.catalog_version + 1 && string(c.key[:c.key_len]) == key { return string(c.text[:c.text_len]) }
-	label := key
-	base, _ := model_speed_of(app, model, provider)   // (a speed is its model's: the speed's button says it)
-	for m in app.models { if m.id == base && m.provider == provider { label = model_label(m); break } }
-	if len(key) <= len(c.key) && len(label) <= len(c.text) {
-		c.key_len, c.text_len, c.version = copy(c.key[:], key), copy(c.text[:], label), app.cx.catalog_version + 1
+	if c.version == app.cx.catalog_version + 1 && string(c.key[:c.key_len]) == key { return string(c.text[:c.text_len]), string(c.name[:c.name_len]) }
+	label, name = key, model
+	base, _ := model_speed_of(app, model, provider)   // (a speed is its model's: the speed's tool says it)
+	for m in app.models {
+		if m.id == base && m.provider == provider { label, name = model_label(m), m.name != "" ? m.name : m.id; break }
 	}
-	return label
-}
-
-// The browser and the shells, lit while they are open.
-@(private = "file")
-composer_panels :: proc(app: ^App, em: f32, named: bool) {
-	size := math.round(em * BUTTON_H_EM)
-	panel :: proc(app: ^App, id, icon, name, tip, command, act: string, lit: bool, size, em: f32) {
-		ui.a11y({role = .Button, name = name})
-		ui.next({width = ui.px(size), height = ui.px(size)})
-		if lit { ui.next({width = ui.px(size), height = ui.px(size), fg = ui.hue(.Accent)}) }
-		sig := ui.button(id, icon = icon)
-		ui.act_name(sig.box, act)
-		if sig.clicked { command_run(app, command_find(command)) }
-		if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(tip) } }
-		ui.space(ui.SPACE_2)
+	if len(key) <= len(c.key) && len(label) <= len(c.text) && len(name) <= len(c.name) {
+		c.key_len, c.text_len, c.name_len, c.version = copy(c.key[:], key), copy(c.text[:], label), copy(c.name[:], name), app.cx.catalog_version + 1
 	}
-	if preview_available(app) { panel(app, "preview_btn", lucide.GLOBE, i18n.tr("Preview panel"), i18n.tr("Preview panel  (Ctrl+Shift+B)"), "view.preview", named ? "command:view.preview" : "", app.preview.open, size, em) }
-	panel(app, "terminal_btn", lucide.SQUARE_TERMINAL, i18n.tr("Terminal"), i18n.tr("Terminal  (Ctrl+Shift+T)"), "view.terminal", named ? "command:view.terminal" : "", app.cx.terms.open, size, em)
+	return
 }
 
 // The reader picks one, in the chooser of the composer's button or under `#` in the palette: the session shown takes it, and it stands until that session's end.
@@ -405,36 +455,6 @@ submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := fals
 	if pane.chat.id == "" || !slash_send(app, pane, t, fields) { outgoing_composer(app, pane, t, pane.chat.new_dir, fields) }
 	ui.text_edit_set(&pane.composer.area, "")
 	if as == .Idle { chat_scroll_event(pane, Scroll_Signal.Go_Bottom) }   // (what waits shows over the composer: the conversation stays where it is)
-}
-
-// The room beside the words of a toolbar button (agent, model, variant, approvals), in ems. The toolkit's own (0.95)
-// is a lone button's: four ghost buttons in a row read as far apart, their faces unseen until the pointer comes.
-COMPOSER_TOOL_PAD_EM :: 0.4
-
-// The next toolbar button's room beside its words.
-composer_tool_pad :: proc(em: f32) { ui.next({text_pad = math.round(em * COMPOSER_TOOL_PAD_EM)}) }
-
-// How hard the model thinks: a button beside the model's that opens the menu of its variants. None when the model has none.
-@(private = "file")
-// `glyph`: its glyph alone (a narrow toolbar).
-variant_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32, glyph := false) {
-	model, provider := shown_model(app, pane)
-	variants := model_variants(app, model, provider)
-	if len(variants) == 0 { return }
-	current := shown_variant(app, pane)
-	ui.a11y({role = .Button, name = i18n.tr("Thinking")})
-	name := current != "" ? current : i18n.tr("default")
-	composer_tool_pad(em)
-	sig := ui.button("variant", ui.text_shown(glyph ? "" : name), lucide.GAUGE, {face = .Ghost, height = math.round(em * BUTTON_COMPACT_H_EM), quiet = true})
-	key := "variant_menu"
-	if sig.clicked { ui.menu_open(key, sig.box.rect, sig.box.key) }
-	if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(glyph ? fmt.tprintf(i18n.tr("How hard the model thinks: %s"), name) : i18n.tr("How hard the model thinks")) } }
-	if ui.menu(key, em * 12) {
-		if ui.menu_item(fmt.tprintf("%s###v_default", i18n.tr("default")), "", current == "").clicked { choose_variant(app, pane, "") }
-		for v, i in variants {
-			if ui.menu_item(fmt.tprintf("%s###v%d", label_safe(v), i), "", v == current).clicked { choose_variant(app, pane, v) }
-		}
-	}
 }
 
 // A character typed this build that is not a space.

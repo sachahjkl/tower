@@ -6,7 +6,6 @@ package ocn
 import tk_json "gt:json"
 import "core:encoding/json"
 import "core:fmt"
-import "core:math"
 import "core:strings"
 import "gt:ui"
 import lucide "gt:lucide"
@@ -79,24 +78,31 @@ approval_set :: proc(app: ^App, sid: string, mode: Approval) {
 	approval_seen(app, sid, mode)
 }
 
-// The shield in the composer's toolbar: the session's mode in its colour, a menu of the presets.
-approval_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
-	mode := approval_shown(app, pane)
-	color: Color
+// The id of the menu of the presets.
+APPROVAL_MENU :: "approval_menu"
+
+// The shield in the composer's bar (features/bars.md): at the configured rules a glyph that folds early; another mode
+// says itself in a word and stays. Its glyph is in the mode's hue (nothing asked: yellow).
+approval_tool :: proc(app: ^App, mode: Approval) {
+	set := mode != .Configured
+	ui.toolbar_tool("approval", {label = fmt.tprintf(i18n.tr("Approvals: %s"), i18n.tr(APPROVAL_WORDS[mode])), bar_label = i18n.tr(APPROVAL_SHORT[mode]), icon = lucide.SHIELD, words = set, priority = set ? 3 : 0, icon_intent = approval_intent(mode), menu = APPROVAL_MENU, tip = fmt.tprintf(i18n.tr("Approvals: %s (%s)"), i18n.tr(APPROVAL_WORDS[mode]), i18n.tr(APPROVAL_DETAIL[mode]))})
+}
+
+// The hue of a mode on the shield (nil: the words', the configured rules).
+approval_intent :: proc(mode: Approval) -> Maybe(ui.Intent) {
 	switch mode {
-	case .Configured:  color = ui.theme_color("weak text")
-	case .Allow_Edits: color = ui.hue(.Blue)
-	case .Allow_All:   color = ui.hue(.Yellow)   // (nothing is asked: it says so)
-	case .Ask_All:     color = ui.hue(.Green)
-	case .Custom:      color = ui.hue(.Purple)
+	case .Configured:  return nil
+	case .Allow_Edits: return .Info
+	case .Allow_All:   return .Warning   // (nothing is asked: it says so)
+	case .Ask_All:     return .Success
+	case .Custom:      return .Primary
 	}
-	ui.a11y({role = .Button, name = fmt.tprintf(i18n.tr("Approvals: %s"), i18n.tr(APPROVAL_WORDS[mode]))})
-	key := "approval_menu"
-	composer_tool_pad(em)
-	sig := ui.button("approval", ui.text_shown(i18n.tr(APPROVAL_SHORT[mode])), lucide.SHIELD, {face = .Ghost, height = math.round(em * BUTTON_COMPACT_H_EM), quiet = true, lit = ui.menu_is_open(key), icon_color = color})
-	if sig.clicked { ui.menu_open(key, sig.box.rect, sig.box.key) }
-	if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(fmt.tprintf(i18n.tr("Approvals: %s (%s)"), i18n.tr(APPROVAL_WORDS[mode]), i18n.tr(APPROVAL_DETAIL[mode]))) } }
-	if ui.menu(key) {
+	return nil
+}
+
+// The presets, the session's marked: the shield's menu, built after the bar.
+approval_menu :: proc(app: ^App, pane: ^Chat_Pane, mode: Approval) {
+	if ui.menu(APPROVAL_MENU) {
 		ui.menu_heading(i18n.tr("Approvals in this session"))
 		for m in Approval {
 			if m == .Custom && mode != .Custom { continue }   // (shown only when the session has such rules)

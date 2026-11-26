@@ -182,12 +182,9 @@ media_go_to :: proc(app: ^App, pane: ^Chat_Pane, msg: string) {
 	chat_scroll_event(pane, Scroll_Restore{msg, -math.round(ui.font_size() * PROMPT_RAIL_MARGIN_EM)})
 }
 
-// The header's button: the panel, while the session has media.
-media_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> bool {
+// The header's tool: the panel, while the session has media; held down while it shows (features/bars.md).
+media_tool :: proc(app: ^App, pane: ^Chat_Pane) {
 	media_sync(pane)
-	if len(pane.chat.media.items) == 0 { return false }
-	sig := pill_button("###media", i18n.tr("Media"), {}, lucide.IMAGES)
-	ui.act_name(sig.box, "command:session.media")
-	if sig.clicked { media_toggle(app) }
-	return true
+	if len(pane.chat.media.items) == 0 { return }
+	if ui.toolbar_tool("media", {label = i18n.tr("Media"), icon = lucide.IMAGES, priority = 1, on = app.media.open, command = {id = "session.media"}}) { media_toggle(app) }
 }

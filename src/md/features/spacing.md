@@ -38,8 +38,7 @@ program keeps no spacing constant of its own for these.
   diagram viewers' grips (`VIEWER_PAD_EM`), the home page's top (`HOME_TOP_EM`), the space under the last message
   (`CHAT_FOOT_EM`, a run's line lives in it), the line under the browser's tab (`TAB_LINE_INSET_EM`, an inset of a
   drawn line), and the scroll margins (`PROMPT_RAIL_MARGIN_EM`, `OLDER_MARGIN`).
-- **A control's inside**: the `text_pad` of a field or a composer's tool button (`COMPOSER_TOOL_PAD_EM`) is the inset of
-  its text in the control, as a button's height is its size, not a gap between boxes.
+- **A control's inside**: the `text_pad` of a field is the inset of its text in the control, as a button's height is its size, not a gap between boxes.
 - **Indents that line up with a column**: a sub-agent's rows under their mark (`CARD_INDENT_EM`, the mark and
   `ICON_GAP`), a tray's lines under a row's title (`CARD_PAD + 1.2`), an MCP server's notes under its lamp, the sidebar's
   tree (1.1 em a level, 1.6 em for a sub-agent at the top), its "… more" row (2.6 em), the missed card's brief (3.4 em),
