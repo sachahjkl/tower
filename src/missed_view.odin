@@ -100,7 +100,7 @@ missed_words :: proc(e: ^notices.Entry) -> string {
 	case .Permission: word = i18n.tr("Permission")
 	case .Question:   word = i18n.tr("Question")
 	case .Shell:      word = st == .Failed ? i18n.tr("Command failed") : i18n.tr("Command ended")
-	case .Scheduled:  word = i18n.tr("Scheduled run")
+	case .Automation:  word = i18n.tr("Automation run")
 	case .Sub:        word = st == .Failed ? i18n.tr("Sub-agent failed") : st == .Cancelled ? i18n.tr("Sub-agent stopped") : i18n.tr("Sub-agent done")
 	}
 	if e.count > 1 { return fmt.tprintf("%s ×%d", word, e.count) }
@@ -492,7 +492,7 @@ missed_brief :: proc(app: ^App, e: ^notices.Entry, em: f32) -> (retry: bool) {
 	case .Shell:
 		missed_para("cm", fmt.tprintf("$ %s", e.text), ui.theme_color("soft text"), em, mono = true)
 		missed_shell_exit(app, e, em)
-	case .End, .Sub, .Scheduled:
+	case .End, .Sub, .Automation:
 		rep := missed_report_find(app, missed_report_session(app, e))
 		if missed_report_waits(rep) { missed_faint("rd", i18n.tr("Reading…"), em); return }
 		if rep.state == .Failed { return missed_failed(em) }
@@ -552,7 +552,7 @@ missed_card :: proc(app: ^App, r: ^Missed_Row, now: f64, em: f32) -> (retry: boo
 				ui.space(ui.SPACE_2)
 				text("w", missed_words(e), e.state == .Acknowledged ? ui.theme_color("faint text") : ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL)})
 				kind := Missed_Kind(e.kind)
-				if e.text != "" && (kind == .Sub || kind == .Scheduled) {
+				if e.text != "" && (kind == .Sub || kind == .Automation) {
 					ui.space(ui.SPACE_2)
 					text("x", e.text, ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL)}, ui.fill())
 				}
@@ -570,7 +570,7 @@ missed_card :: proc(app: ^App, r: ^Missed_Row, now: f64, em: f32) -> (retry: boo
 				missed_para("cm_t", fmt.tprintf("$ %s", e.text), ui.theme_color("soft text"), em, mono = true)
 				missed_shell_exit(app, e, em)
 				missed_shell_tail(app, e, em)
-			case .End, .Sub, .Scheduled:
+			case .End, .Sub, .Automation:
 				retry = missed_report_card(app, missed_report_find(app, missed_report_session(app, e)), em)
 			}
 			ui.space(ui.SPACE_4)

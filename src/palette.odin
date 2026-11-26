@@ -410,7 +410,7 @@ server_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palet
 
 // What an item is made from, copied on the interface's thread (the sessions change under a chore).
 @(private = "file")
-Session_Line :: struct { id, title, directory: string }
+Session_Line :: struct { id, title, directory: string, archived: bool }
 
 @(private = "file")
 Sessions_Job :: struct {
@@ -432,7 +432,7 @@ sessions_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Pal
 	lines := make([dynamic]Session_Line, 0, len(app.sessions), al)
 	for &s in app.sessions {
 		if s.parent != "" { continue }
-		append(&lines, Session_Line{strings.clone(s.id, al), strings.clone(s.title, al), strings.clone(s.directory, al)})
+		append(&lines, Session_Line{strings.clone(s.id, al), strings.clone(s.title, al), strings.clone(s.directory, al), s.archived > 0})
 	}
 	job.lines = lines[:]
 	ui.task(&app.state, sessions_work, sessions_done, job, sessions_lost)
@@ -445,7 +445,8 @@ sessions_work :: proc(data: rawptr) {
 	al := ui.palette_answer_allocator(&job.answer)
 	items := make([]ui.Palette_Item, len(job.lines), al)
 	for l, i in job.lines {
-		items[i] = {id = l.id, title = l.title != "" ? l.title : job.untitled, detail = base_name(l.directory), icon = lucide.MESSAGE_SQUARE}
+		// (an archived one is found too, marked by its icon: the toolkit's rows have no dimmed state that can still be chosen)
+		items[i] = {id = l.id, title = l.title != "" ? l.title : job.untitled, detail = base_name(l.directory), icon = l.archived ? lucide.ARCHIVE : lucide.MESSAGE_SQUARE}
 	}
 	job.answer.items = items
 }

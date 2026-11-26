@@ -10,6 +10,8 @@ One place to browse every image, video, audio file, file and web link of the ses
   (`ui.web_address_len`, the toolkit's rule for a link) in a prompt's text, an answer's text, and a tool's input and
   output (a `webfetch`'s URL is in its input). The reasoning is not read: it is the model's draft, and the answer says
   again the links that matter.
+- **A video a job saved**: the report of `generate_video` names its files (job-reports.md); they are the synthetic
+  message's files, listed from it as the tool "generate_video".
 - **The kind is the file's.** By its mime, else by its name's extension: `image/*` an Image, `video/*` a Video,
   `audio/*` an Audio, the rest a File. A web address is a Link.
 - **The order is the conversation's.** Message by message; in each, the prompt's files, then the parts in their order;

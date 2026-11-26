@@ -1,6 +1,7 @@
 // The harness's reports of a background job that ended, which come into the conversation as a synthetic message whose text
-// is markup: `<shell id=".." state=".." command="..">output</shell>`, `<subagent sessionID=".." state=".." description="..">
-// report</subagent>`, one or several in a row. Read once when the message is read (chat_load), shown as one folded card each.
+// is markup: `<background-result kind="shell" id=".." state=".." command="..">output</background-result>` (opencode 2.4;
+// kind also subagent, codemode, image, video), or the older `<shell ...>output</shell>`, `<subagent sessionID=".."
+// state=".." description="..">report</subagent>`, one or several in a row. Read once when the message is read (chat_load), shown as one folded card each.
 // A text that is not only such tags is no report: the message keeps its plain line.
 package ocn
 
@@ -15,9 +16,24 @@ import "gt:ui"
 import lucide "gt:lucide"
 import i18n "gt:i18n"
 
-Job_Kind :: enum u8 { Shell, Subagent }
+// Script: a Code Mode script that went to the background. Image, Video: what generate_image and generate_video made.
+Job_Kind :: enum u8 { Shell, Subagent, Script, Image, Video }
 
-JOB_TAGS :: [Job_Kind]string{ .Shell = "shell", .Subagent = "subagent" }
+// The tags a report comes in: the envelope of 2.4, whose `kind` says the job's, and the older tags of their own kind.
+JOB_ENVELOPE :: "background-result"
+JOB_TAGS :: [?]string{JOB_ENVELOPE, "shell", "subagent"}
+
+// What a report's `kind` says (ok false: a kind this client does not know: the message keeps its plain line).
+job_kind_of :: proc(word: string) -> (k: Job_Kind, ok: bool) {
+	switch word {
+	case "shell":    return .Shell, true
+	case "subagent": return .Subagent, true
+	case "codemode": return .Script, true
+	case "image":    return .Image, true
+	case "video":    return .Video, true
+	}
+	return
+}
 
 // The lines of a command's output an open card shows (the rest is counted).
 JOB_OUTPUT_LINES :: 200
@@ -33,7 +49,9 @@ Job_Report :: struct {
 	description: string,      // a sub-agent's
 	reason:      string,      // why it stopped, when the tag says it
 	exit_code:   string,
-	body:        string,      // a command's output, a sub-agent's report (Markdown)
+	kind_word:   string,      // the envelope's kind (read by job_parse, not kept)
+	body:        string,      // a command's output, a sub-agent's report (Markdown), what a script or a generation said
+	saved:       []string,    // the files a generation saved, from its words: the paths on the server's computer
 	command_well, body_well: Well_Kept,   // what the open card made of its texts, for the next build
 }
 
@@ -58,6 +76,11 @@ jobs_parse :: proc(s: string, a: mem.Allocator) -> (jobs: []Job_Report, ok: bool
 			reason = strings.clone(r.reason, a), exit_code = strings.clone(r.exit_code, a),
 			body = strings.clone(r.body, a),
 		}
+		if (r.kind == .Image || r.kind == .Video) && r.state == .Done {
+			saved := saved_paths(r.body)
+			jobs[k].saved = make([]string, len(saved), a)
+			for p, i in saved { jobs[k].saved[i] = strings.clone(p, a) }
+		}
 	}
 	return jobs, true
 }
@@ -68,14 +91,15 @@ job_parse :: proc(s: string) -> (r: Job_Report, rest: string, ok: bool) {
 	if len(s) < 2 || s[0] != '<' { return }
 	name := ""
 	tags := JOB_TAGS
-	for tag, k in tags {
+	for tag in tags {
 		n := 1 + len(tag)
 		if len(s) > n && s[1:n] == tag && (s[n] == '>' || s[n] == '/' || job_space(s[n])) {
-			r.kind, name = k, tag
+			name = tag
 			break
 		}
 	}
 	if name == "" { return }
+	if name != JOB_ENVELOPE { r.kind, _ = job_kind_of(name) }
 	i := 1 + len(name)
 	attrs: for {
 		for i < len(s) && job_space(s[i]) { i += 1 }
@@ -86,6 +110,11 @@ job_parse :: proc(s: string) -> (r: Job_Report, rest: string, ok: bool) {
 			break attrs
 		case '/':
 			if i + 1 < len(s) && s[i + 1] == '>' {
+				if name == JOB_ENVELOPE {
+					k, known := job_kind_of(r.kind_word)
+					if !known { return }
+					r.kind = k
+				}
 				job_settle(&r)
 				return r, s[i + 2:], true
 			}
@@ -114,6 +143,11 @@ job_parse :: proc(s: string) -> (r: Job_Report, rest: string, ok: bool) {
 		}
 		job_attribute(&r, key, entities_decoded(value))
 	}
+	if name == JOB_ENVELOPE {
+		k, known := job_kind_of(r.kind_word)
+		if !known { return }
+		r.kind = k
+	}
 	body := s[i:]
 	closing := fmt.tprintf("</%s>", name)
 	if e := strings.index(body, closing); e >= 0 {
@@ -135,7 +169,28 @@ job_attribute :: proc(r: ^Job_Report, key, value: string) {
 	case "description":                        r.description = value
 	case "error", "reason":                    r.reason = value
 	case "exit", "exitCode", "exit_code", "code": r.exit_code = value
+	case "kind":                               r.kind_word = value
 	}
+}
+
+// The files a generation's words say it saved (temp memory): "Saved video: <path>.", "Saved 2 videos: <a>, <b>.", "Saved
+// image: <path> (<model>)." The server writes these words (video-generate.ts, image-generate.ts); none: nothing said.
+saved_paths :: proc(body: string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	for line in strings.split_lines(body, context.temp_allocator) {
+		at := strings.index(line, "Saved ")
+		if at < 0 { continue }
+		rest := line[at + len("Saved "):]
+		colon := strings.index(rest, ": ")
+		if colon < 0 { continue }
+		list := strings.trim_space(rest[colon + 2:])
+		list = strings.trim_suffix(list, ".")
+		if p := strings.last_index(list, " ("); p > 0 && strings.has_suffix(list, ")") { list = list[:p] }   // (the image's model)
+		many := strings.contains(rest[:colon], "videos") || strings.contains(rest[:colon], "images")
+		if !many { append(&out, list); continue }
+		for p in strings.split(list, ", ", context.temp_allocator) { if p != "" { append(&out, p) } }
+	}
+	return out[:]
 }
 
 // Its state from its words: a command that exited with another code than 0 failed, whatever its state says.
@@ -241,7 +296,7 @@ jobs_text :: proc(jobs: []Job_Report) -> string {
 				if r.body != "" { strings.write_byte(&b, '\n') }
 			}
 			strings.write_string(&b, r.body)
-		case .Subagent:
+		case .Subagent, .Script, .Image, .Video:
 			strings.write_string(&b, r.body)
 		}
 	}
@@ -271,6 +326,8 @@ job_reports_text :: proc(t: ^Copy_Text, app: ^App, m: ^Message) {
 			mono_well_text(t, r.body != "" ? r.body : i18n.tr("(no output)"), JOB_OUTPUT_LINES)
 		case .Subagent:
 			if r.body != "" { md_text(t, app, key, r.body) }
+		case .Script, .Image, .Video:
+			if r.body != "" { mono_well_text(t, r.body, JOB_OUTPUT_LINES) }
 		}
 	}
 }
@@ -296,8 +353,40 @@ job_title :: proc(r: ^Job_Report) -> string {
 		case .Running:   return i18n.tr("Sub-agent running")
 		}
 		return r.state_word != "" ? fmt.tprintf(i18n.tr("Sub-agent ended (%s)"), r.state_word) : i18n.tr("Sub-agent finished")
+	case .Script:
+		#partial switch r.state {
+		case .Done:      return i18n.tr("Script finished")
+		case .Failed:    return i18n.tr("Script failed")
+		case .Cancelled: return i18n.tr("Script stopped")
+		case .Running:   return i18n.tr("Script running")
+		}
+		return r.state_word != "" ? fmt.tprintf(i18n.tr("Script ended (%s)"), r.state_word) : i18n.tr("Script finished")
+	case .Image:
+		#partial switch r.state {
+		case .Done:      return i18n.tr("Image saved")
+		case .Failed:    return i18n.tr("Image failed")
+		case .Cancelled: return i18n.tr("Image stopped")
+		case .Running:   return i18n.tr("Image running")
+		}
+		return r.state_word != "" ? fmt.tprintf(i18n.tr("Image ended (%s)"), r.state_word) : i18n.tr("Image saved")
+	case .Video:
+		#partial switch r.state {
+		case .Done:      return i18n.tr("Video saved")
+		case .Failed:    return i18n.tr("Video failed")
+		case .Cancelled: return i18n.tr("Video stopped")
+		case .Running:   return i18n.tr("Video running")
+		}
+		return r.state_word != "" ? fmt.tprintf(i18n.tr("Video ended (%s)"), r.state_word) : i18n.tr("Video saved")
 	}
 	return ""
+}
+
+// A generation's file, as the session's media has it: opened as the media opens it (the system's player; downloaded first
+// from a remote server).
+@(private = "file")
+saved_open :: proc(app: ^App, pane: ^Chat_Pane, r: ^Job_Report, path: string) {
+	it := Media_Item{kind = r.kind == .Video ? .Video : .Image, from = .Tool, file = File_Ref{path = path, name = download_name(path)}}
+	media_open(app, pane, &it)
 }
 
 @(private = "file")
@@ -333,6 +422,16 @@ job_card :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, r: ^Job_Report, k: in
 				text("c", line, ui.theme_color("weak text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
 			case .Subagent:
 				text("d", r.description, ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL)}, ui.fill())
+			case .Script:
+				ui.spacer(ui.fill())
+			case .Image, .Video:
+				// (the file it saved, opened from the line itself: the card is the video's)
+				name := len(r.saved) > 0 ? download_name(r.saved[0]) : first_line(r.body)
+				text("f", name, ui.theme_color("weak text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
+				if len(r.saved) > 0 {
+					if hint_action("###play", r.kind == .Video ? i18n.tr("Play") : i18n.tr("Open"), em, app.mono, r.kind == .Video ? lucide.PLAY : lucide.IMAGE) { saved_open(app, pane, r, r.saved[0]) }
+					ui.space(ui.SPACE_2)
+				}
 			}
 			text("at", clock_text(m.created, app.prefs.clock24), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
 			ui.space(ui.SPACE_2)
@@ -361,6 +460,16 @@ job_card :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, r: ^Job_Report, k: in
 							id := fmt.tprintf("%s_job%d", m.id, k)
 							markdown.view(md_doc(&pane.chat, id), id, r.body, md_config(app, ui.theme_color("soft text"), pane), math.round(em * FS_LABEL))
 						}
+					case .Script, .Image, .Video:
+						for p, i in r.saved[min(1, len(r.saved)):] {   // (the first is the header's)
+							ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.6)), axis = .X, cross = .Center})
+							if ui.row(.Center, id = fmt.tprintf("###saved%d", i)) {
+								text("n", download_name(p), ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
+								if hint_action("###open", r.kind == .Video ? i18n.tr("Play") : i18n.tr("Open"), em, app.mono) { saved_open(app, pane, r, p) }
+							}
+						}
+						out := r.body != "" ? r.body : i18n.tr("(no output)")
+						mono_well("###output", out, em, JOB_OUTPUT_LINES, ui.theme_color("soft text"), &r.body_well, pane.chat.alloc)
 					}
 					ui.space(ui.SPACE_1)
 				}

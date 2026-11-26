@@ -1,7 +1,7 @@
 // What a notification of "What you missed" says happened: the request that started the run (the person's prompt, or a
 // command), the agent's last answer, the files its tools wrote and its last todo list. The conversation shown is another
 // session's most of the time, so each report is read from the server for its own session (the root for an end, the child
-// for a sub-agent, the session of a scheduled run) and kept in app.missed.reports while an entry of the log refers to it.
+// for a sub-agent, the session of an automation's run) and kept in app.missed.reports while an entry of the log refers to it.
 //
 // A report is read when its entry is put (a new end: read again), when the view opens (the open entries that lack one), and
 // when the card shown or a row unfolded lacks one. One request at a time per session (flying); a report being read, read or
@@ -51,7 +51,7 @@ missed_report_session :: proc(app: ^App, e: ^notices.Entry) -> string {
 	#partial switch Missed_Kind(e.kind) {
 	case .End, .Sub:
 		if id, _, ok := missed_key_parts(app, e.key); ok { return id }
-	case .Scheduled:
+	case .Automation:
 		if root, ok := missed_unscoped(app, e.group); ok { return root }
 	}
 	return ""

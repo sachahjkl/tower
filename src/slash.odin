@@ -16,6 +16,7 @@ Slash :: struct { name, description: string }   // a command of the server (owne
 // (client_command_run). Their descriptions are English, translated where they are shown.
 CLIENT_COMMANDS := [?]Slash{
 	{"btw", i18n.later("Ask something aside: a fork of this session, in a panel")},
+	{"rename", i18n.later("Rename the session; with no title, the server writes one from the conversation")},
 }
 
 // The client's commands, then the server's: what `/` and the palette's `>` list (temp memory, the descriptions translated).
@@ -29,9 +30,17 @@ slash_entries :: proc(app: ^App) -> []Slash {
 // `t` is a command of this program: it ran (true), or it stays in the composer, with nothing to act on (no text, no session).
 client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string) -> bool {
 	name, rest, ok := slash_split(t)
-	if !ok || name != "btw" { return false }
-	if rest == "" || pane.chat.id == "" { return true }
-	btw_start(app, pane, rest)
+	if !ok { return false }
+	switch name {
+	case "btw":
+		if rest == "" || pane.chat.id == "" { return true }
+		btw_start(app, pane, rest)
+	case "rename":
+		if pane.chat.id == "" { return true }
+		if strings.trim_space(rest) == "" { title_generate(app, pane.chat.id) } else { rename_to(app, pane.chat.id, rest) }
+	case:
+		return false
+	}
 	ui.text_edit_set(&pane.composer.area, "")
 	return true
 }

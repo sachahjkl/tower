@@ -85,6 +85,7 @@ App :: struct {
 
 	// the interface's own state, by feature (each struct is in the file of its feature)
 	escape_stop:      Escape_Stop,    // escape_stop.odin
+	take_back:        Take_Back,      // a stop that takes the prompt back, on its way (take_back.odin)
 	free_limit:       Free_Limit,     // free_limit.odin
 	sidebar:          Sidebar,        // sidebar.odin
 	chrome:           Chrome,         // chrome.odin
@@ -146,6 +147,7 @@ Server_Known :: struct {
 	busy:            map[string]bool,   // sessions running (keys owned)
 	agents:          [dynamic]Agent_Info,
 	models:          [dynamic]Model_Info,
+	speeds:          [dynamic]Model_Speed,   // the models that are a speed of another (speeds.odin)
 	permissions:     [dynamic]Permission,
 	projects:        map[string]Project_Logo,   // by project id (in proj_arena)
 	proj_arena:      virtual.Arena,
@@ -171,10 +173,10 @@ App_Context :: struct {
 	reopen:         Nav_Place,         // what was shown when this computer's server moved (servers_rediscover), owned, id "": none
 	gliding:        bool,              // a panel's height moves in this build
 	was_gliding:    bool,              // ... it did in the last one
-	no_schedules, no_artifacts: bool,     // the server does not offer them (experimental.odin)
+	no_artifacts:   bool,                 // the server does not offer them (experimental.odin)
 	terms:          Terminals,            // the Terminal panel (terminal.odin)
 	outputs:        Output_Views,         // commands' output, read as a terminal shows it (output_view.odin)
-	schedules:      Schedules,            // schedules.odin
+	automations:    Automations,          // automations.odin
 	artifacts:      Artifacts,
 	diff_full:      Diff_Full,            // diff_full.odin
 	plugins:        Plugins,

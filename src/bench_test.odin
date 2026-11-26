@@ -1314,10 +1314,10 @@ the_viewer_s_bar_fits_a_small_picture :: proc(t: ^testing.T) {
 	})
 }
 
-// The schedules' dialog, as tall as what it holds, waits for the server's list: no frame shows "Reading…" before it, and
+// The automations' dialog, as tall as what it holds, waits for the server's list: no frame shows "Reading…" before it, and
 // the first frame shown has the list, at the size it keeps.
 @(test)
-the_schedules_show_with_their_list :: proc(t: ^testing.T) {
+the_automations_show_with_their_list :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
 		app, s := bench_app(t)
@@ -1325,16 +1325,16 @@ the_schedules_show_with_their_list :: proc(t: ^testing.T) {
 		clear(&bench_sent)
 		app.conn = bench_conn(app)
 		defer { bench_clear(app); app.conn = nil }
-		schedules_open(app, BENCH_CHAT_ID)
+		automations_open(app, BENCH_CHAT_ID)
 		for _ in 0 ..< 8 {
 			frame_still(s)
-			testing.expectf(t, dialog_shown(s, SCHEDULES_VIEW) == 0, "unseen while the list is read: %v", dialog_shown(s, SCHEDULES_VIEW))
+			testing.expectf(t, dialog_shown(s, AUTOMATIONS_VIEW) == 0, "unseen while the list is read: %v", dialog_shown(s, AUTOMATIONS_VIEW))
 		}
-		bench_answer(app, bench_take(t, .Schedules), 200, `{"data":[{"id":"x","name":"n","status":"active"},{"id":"y","status":"paused"}]}`)
-		first := first_shown(t, s, SCHEDULES_VIEW)
+		bench_answer(app, bench_take(t, .Automations), 200, `{"data":[{"id":"x","name":"n","status":"active"},{"id":"y","status":"paused"}]}`)
+		first := first_shown(t, s, AUTOMATIONS_VIEW)
 		testing.expect(t, session.find_text(s, "PLANNED (2)") != nil, "the list in the first frame shown")
 		session.frames(s, 3)
-		settled := session.get(s, fmt.tprintf("modal_view_%s", SCHEDULES_VIEW)).rect
+		settled := session.get(s, fmt.tprintf("modal_view_%s", AUTOMATIONS_VIEW)).rect
 		testing.expectf(t, first == settled, "shown at its size: %v, then %v", first, settled)
 	})
 }
@@ -1385,7 +1385,7 @@ a_form_s_long_lines_stay_in_its_card :: proc(t: ^testing.T) {
 		}
 		inside(t, card, session.find(s, "form_o0"), "a long option")
 		f := app.cx.forms[0]
-		ui.line_edit_set(&f.fields[1].text, LONG)
+		ui.text_edit_set(&f.fields[1].text, LONG)
 		f.fields[0].picks[0] = true
 		f.page = 2   // (the review)
 		session.frames(s, 3)
@@ -2448,7 +2448,7 @@ the_composers_prefixes_open_their_lists :: proc(t: ^testing.T) {
 		testing.expect(t, !ui.file_dialog_shown(&app.state), "closed")
 		pane.composer.focus_next = true
 		session.frames(s, 3)
-		session.type_text(s, "/re")
+		session.type_text(s, "/rev")   // (/re: /rename, this program's, comes first)
 		session.frames(s, 3)
 		testing.expect(t, slash_shown(app, pane), "the commands' list")
 		testing.expect(t, session.find(s, "slash_list") != nil, "built over the text")

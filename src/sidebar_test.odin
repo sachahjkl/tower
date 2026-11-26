@@ -327,11 +327,11 @@ the_prompt_a_fork_leaves_out_comes_back_in_the_composer :: proc(t: ^testing.T) {
 }
 
 @(test)
-what_a_schedule_row_says :: proc(t: ^testing.T) {
-	it := Schedule{when_text = "every 1 day", remaining = 3, runs = 2, outcome = "ok"}
-	testing.expect_value(t, schedule_detail(&it), "every 1 day · 3 left · ran 2 (ok)")
-	it = Schedule{when_text = "once, in 2 hours", runs = 1}
-	testing.expect_value(t, schedule_detail(&it), "once, in 2 hours · ran 1")
+what_an_automation_row_says :: proc(t: ^testing.T) {
+	it := Automation{when_text = "every 1 day", runs = 2, outcome = "fired"}
+	testing.expect_value(t, automation_detail(&it), "every 1 day · ran 2 (fired)")
+	it = Automation{when_text = "once, in 2 hours", runs = 1}
+	testing.expect_value(t, automation_detail(&it), "once, in 2 hours · ran 1")
 }
 
 // A toast about another session says which and what it asks; a click on it opens that session. (It said "A session is waiting

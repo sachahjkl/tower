@@ -21,6 +21,7 @@ Job_Status :: enum u8 { Exited, Running, Killed, Timeout }
 Shell_Job :: struct {
 	id, command, cwd: string,           // (owned)
 	session:       string,              // the session that runs it, metadata.sessionID ("": none says; owned)
+	call:          string,              // the tool call that started it, metadata.callID: a script's shell names its execute call (owned)
 	background:    bool,                // a background job of its session (else it holds its session's turn)
 	status:        Job_Status,
 	exit:          int,
@@ -49,7 +50,7 @@ Activity :: struct {
 	reveal:     bool,
 	height:     f32,                // the tray's, measured at the last layout
 	jobs:       [dynamic]Shell_Job,
-	scripts:    [dynamic]string,    // the session's Code Mode scripts running in the background, by job id (owned)
+	scripts:    [dynamic]Moved_Script,   // the session's Code Mode scripts running in the background
 	peeks:      map[string]Peek,    // by session (keys owned)
 	todos:      [dynamic]Todo,      // (strings owned)
 	todo_filter: Todo_Filter,       // what its list shows
@@ -63,7 +64,14 @@ Activity :: struct {
 	by_keys:    bool,               // the selection came from the keyboard: the selected row opens
 }
 
-Act_Kind :: enum u8 { Agent, Shell, Tool, Script }
+// A Code Mode script that went to the background: its job, and what its call in the conversation says it does.
+Moved_Script :: struct {
+	id, title: string,   // (owned)
+	started:   f64,
+}
+
+// Script: a script that holds its turn, in the conversation. Moved: one that went to the background (its job).
+Act_Kind :: enum u8 { Agent, Shell, Tool, Script, Moved }
 
 Act_Row :: struct {
 	kind:    Act_Kind,
@@ -119,12 +127,12 @@ todos_remember :: proc(a: ^Activity, session: string) {
 
 @(private = "file")
 job_free :: proc(j: ^Shell_Job) {
-	delete(j.id); delete(j.command); delete(j.cwd); delete(j.session); delete(j.tail)
+	delete(j.id); delete(j.command); delete(j.cwd); delete(j.session); delete(j.call); delete(j.tail)
 }
 
 @(private = "file")
 scripts_clear :: proc(a: ^Activity) {
-	for id in a.scripts { delete(id) }
+	for s in a.scripts { delete(s.id); delete(s.title) }
 	clear(&a.scripts)
 }
 
@@ -306,7 +314,12 @@ activity_jobs_load :: proc(app: ^App, v: json.Value, session: string) {
 	scripts_clear(a)
 	for it in tk_json.array(v, "data") {
 		if tk_json.text(it, "kind") == "codemode" {
-			if id := tk_json.text(it, "id"); id != "" && tk_json.text(it, "status") == "running" { append(&a.scripts, strings.clone(id)) }
+			if id := tk_json.text(it, "id"); id != "" && tk_json.text(it, "status") == "running" {
+				// (the job's own title is the same for every script: its call says what it does. Read here, not at each frame)
+				title := tk_json.text(it, "title")
+				if p := moved_script_part(app, id); p != nil { if s := script_title(p); s != "" { title = s } }
+				append(&a.scripts, Moved_Script{id = strings.clone(id), title = strings.clone(title), started = tk_json.number(it, "time", "started")})
+			}
 		} else if id := tk_json.text(it, "shellID"); id != "" {   // (the other kinds name no shell)
 			if j := job_find(a, id); j != nil { j.background = true }
 		}
@@ -315,14 +328,47 @@ activity_jobs_load :: proc(app: ^App, v: json.Value, session: string) {
 
 // Whether the Code Mode script `id` runs in the background now. (One the list does not have is over: its report was delivered.)
 script_running :: proc(app: ^App, id: string) -> bool {
-	for s in app.activity.scripts { if s == id { return true } }
+	for s in app.activity.scripts { if s.id == id { return true } }
+	return false
+}
+
+// What a script does, in a line: its call has no description, its code's first line says it.
+script_title :: proc(p: ^Part) -> string {
+	if p.subject != "" { return first_line(p.subject) }
+	for &f in p.fields { if f.key == "code" { return first_line(strings.trim_space(f.value)) } }
+	return ""
+}
+
+// The call of the conversation that moved the script `id` to the background.
+@(private = "file")
+moved_script_part :: proc(app: ^App, id: string) -> ^Part {
+	c := &main_pane(app).chat
+	#reverse for &m in c.messages {
+		for &p in m.parts { if p.kind == .Tool && p.moved_script == id { return &p } }
+	}
+	return nil
+}
+
+// Whether a command is one a Code Mode script runs: the script is the tray's row and the turn's, its shells are not jobs of
+// their own (each would flash as one while it runs). One that went to the background alone (a call of the script that timed
+// out) is a job: it outlives its call. A server that names no call (before 2.4.2) shows each.
+job_in_script :: proc(app: ^App, j: ^Shell_Job) -> bool {
+	if j.call == "" || j.background { return false }
+	c := &main_pane(app).chat
+	for &m in c.messages[max(0, len(c.messages) - ACT_PEEK_LINES):] {
+		for &p in m.parts {
+			if p.kind != .Tool || p.tool_id != j.call { continue }
+			return tool_kind(p.tool_name) != .Shell   // (a shell call's own command is that call's row)
+		}
+	}
 	return false
 }
 
 // Which sessions still run commands in the background, all of them at once: the sidebar's lamp says it of a session at rest.
 background_read :: proc(app: ^App) {
 	if flying(app, .Background, "") { return }
-	request(app, .Background, "GET", "/api/experimental/job?kind=shell&status=running")
+	// (every kind: a Code Mode script, a video, an image run on at rest as a command does)
+	request(app, .Background, "GET", "/api/experimental/job?status=running")
 }
 
 // The answer: those sessions, and the sessions above them (a sub-agent's command keeps its parent's lamp on).
@@ -332,6 +378,7 @@ background_load :: proc(app: ^App, v: json.Value) {
 	clear(bg)
 	mark :: proc(bg: ^map[string]bool, id: string) { if id != "" && id not_in bg^ { bg[strings.clone(id)] = true } }
 	for it in tk_json.array(v, "data") {
+		if tk_json.text(it, "kind") == "subagent" { continue }   // (its child says it works: the lamp of a session that runs)
 		id := tk_json.text(it, "sessionID")
 		mark(bg, id)
 		for s := find_session(app, id); s != nil && s.parent != ""; s = find_session(app, s.parent) { mark(bg, s.parent) }
@@ -373,7 +420,7 @@ activity_shells_load :: proc(app: ^App, v: json.Value, dir: string) {
 		if id == "" { continue }
 		j := job_find(a, id)
 		if j == nil {
-			append(&a.jobs, Shell_Job{id = strings.clone(id), command = strings.clone(tk_json.text(it, "command")), cwd = strings.clone(tk_json.text(it, "cwd")), session = strings.clone(tk_json.text(it, "metadata", "sessionID"))})
+			append(&a.jobs, Shell_Job{id = strings.clone(id), command = strings.clone(tk_json.text(it, "command")), cwd = strings.clone(tk_json.text(it, "cwd")), session = strings.clone(tk_json.text(it, "metadata", "sessionID")), call = strings.clone(tk_json.text(it, "metadata", "callID"))})
 			j = &a.jobs[len(a.jobs) - 1]
 			job_read(app, j)
 		}
@@ -658,7 +705,7 @@ tool_rows :: proc(app: ^App, rows: ^[dynamic]Act_Row) {
 	for &m in c.messages[first:] {
 		for &p in m.parts {
 			if script_call_running(&p) {
-				append(rows, Act_Row{kind = .Script, id = p.tool_id, name = p.tool_name, title = first_line(p.subject), what = i18n.tr("in the conversation"), state = .Running, started = p.started_ms})
+				append(rows, Act_Row{kind = .Script, id = p.tool_id, name = p.tool_name, title = script_title(&p), what = i18n.tr("in the conversation"), state = .Running, started = p.started_ms})
 				continue
 			}
 			if !shell_call_running(&p) { continue }
@@ -687,12 +734,15 @@ activity_rows :: proc(app: ^App) -> []Act_Row {
 	running := sub_running(app, pane)
 	for i in running.listed { agent(app, pane, &rows, &pane.chat.children[i]) }
 	#reverse for &j in a.jobs {
-		if !job_ours(app, &j) { continue }
+		if !job_ours(app, &j) || job_in_script(app, &j) { continue }
 		if j.status == .Running { append(&rows, Act_Row{kind = .Shell, id = j.id, name = "$", title = first_line(j.command), what = j.background ? fmt.tprintf(i18n.tr("in background · %s"), base_name(j.cwd)) : base_name(j.cwd), preview = string(j.tail[:]), state = .Running, started = j.started}) }
+	}
+	for s in a.scripts {
+		append(&rows, Act_Row{kind = .Moved, id = s.id, name = "execute", title = s.title, what = i18n.tr("in background"), state = .Running, started = s.started})
 	}
 	tool_rows(app, &rows)
 	#reverse for &j in a.jobs {
-		if j.status == .Running || !job_ours(app, &j) { continue }
+		if j.status == .Running || !job_ours(app, &j) || job_in_script(app, &j) { continue }
 		what := j.has_exit ? fmt.tprintf(i18n.tr("exit %d"), j.exit) : job_word(&j)
 		append(&rows, Act_Row{kind = .Shell, id = j.id, name = "$", title = first_line(j.command), what = what, preview = string(j.tail[:]), state = job_state(&j), started = j.started, ended = j.ended})
 	}
@@ -712,7 +762,8 @@ activity_counts :: proc(app: ^App) -> (agents, shells: int) {
 	pane := main_pane(app)   // (the activity is the main view's)
 	running := sub_running(app, pane)
 	agents = len(running.listed) + running.unlisted
-	for &j in app.activity.jobs { if j.status == .Running && job_ours(app, &j) { shells += 1 } }
+	for &j in app.activity.jobs { if j.status == .Running && job_ours(app, &j) && !job_in_script(app, &j) { shells += 1 } }
+	shells += len(app.activity.scripts)   // (the list asked is the session's and its sub-agents')
 	return
 }
 
@@ -726,7 +777,7 @@ row_act :: proc(app: ^App, r: Act_Row) {
 	case .Agent:
 		drill_down(app, r.id)
 		activity_close(app)
-	case .Script:
+	case .Script, .Moved:
 	case .Shell:
 		same := a.opened == r.id
 		delete(a.opened)
@@ -747,6 +798,9 @@ row_stop :: proc(app: ^App, r: Act_Row) {
 		request(app, .Action, "DELETE", fmt.tprintf("/api/shell/%s%s%s", r.id, q != "" ? "?" : "", q), tag = r.id)
 		activity_poke(app)
 	case .Tool, .Script: interrupt_session(app, pane.chat.id)
+	case .Moved:   // (the session goes on: only the script stops)
+		request(app, .Action, "POST", fmt.tprintf("/api/experimental/job/%s/cancel", r.id), tag = r.id)
+		activity_poke(app)
 	}
 }
 
@@ -755,7 +809,7 @@ row_stop :: proc(app: ^App, r: Act_Row) {
 row_inspect :: proc(app: ^App, r: Act_Row) {
 	pane := main_pane(app)
 	switch r.kind {
-	case .Agent, .Script:
+	case .Agent, .Script, .Moved:
 	case .Shell:
 		if j := job_find(&app.activity, r.id); j != nil { output_view_open_shell(app, j.id, j.command, app.activity.dir) }
 	case .Tool:
@@ -917,7 +971,7 @@ activity_row :: proc(app: ^App, r: Act_Row, i: int, em: f32, now: f64) {
 					ui.space(ui.SPACE_1)
 				}
 				if r.kind == .Agent && ui.button("open", i18n.tr("Open"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked { row_act(app, r) }
-				if r.kind != .Agent && r.kind != .Script && ui.button("inspect", i18n.tr("Inspect"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked { row_inspect(app, r) }
+				if (r.kind == .Shell || r.kind == .Tool) && ui.button("inspect", i18n.tr("Inspect"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked { row_inspect(app, r) }
 				if r.kind == .Shell && r.preview != "" && ui.button("copy", i18n.tr("Copy"), o = {face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM * 0.82), quiet = true}).clicked {
 					clip_set(plain_output(r.preview))
 					ui.announce(&app.announcer, .Good, i18n.tr("Output copied"))

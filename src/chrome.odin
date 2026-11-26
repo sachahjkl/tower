@@ -297,7 +297,7 @@ chat_header :: proc(app: ^App, em: f32) {
 			ui.space(ui.SPACE_2)
 			stop := ui.button("stop", i18n.tr("Stop"), lucide.SQUARE, {intent = .Danger, height = math.round(em * BUTTON_COMPACT_H_EM)})
 			ui.act_name(stop.box, "command:session.stop")
-			if stop.clicked { interrupt_session(app, c.id) }
+			if stop.clicked { stop_run(app, pane) }
 		}
 		ui.space(ui.SPACE_4)
 	}

@@ -5,7 +5,7 @@
 //     client, the session shown). A run that ends while the entry is open puts it again: it counts one more.
 //   - what waits for the person is app.permissions and app.cx.forms. missed_sync puts an entry for each, and acknowledges it once
 //     it is gone from them: only an answer acknowledges a wait.
-//   - a command in the background that ended, a run that a schedule started, a sub-agent that ended: nothing else keeps them.
+//   - a command in the background that ended, a run that an automation started, a sub-agent that ended: nothing else keeps them.
 //     Their entries come from the event, and a visit of their session (opening it, the window coming in front of it) acknowledges them.
 // The system's notifications are effects of the same entries: an entry keeps the id of its notification, and acknowledging it
 // closes the notification (close_system).
@@ -23,10 +23,10 @@ import "gt:ui"
 import notices "gt:notices"
 import i18n "gt:i18n"
 
-Missed_Kind :: enum u16 { End, Permission, Question, Shell, Scheduled, Sub }
+Missed_Kind :: enum u16 { End, Permission, Question, Shell, Automation, Sub }
 
 @(rodata) MISSED_PREFIX := [Missed_Kind]string{
-	.End = "end", .Permission = "perm", .Question = "form", .Shell = "shell", .Scheduled = "sched", .Sub = "sub",
+	.End = "end", .Permission = "perm", .Question = "form", .Shell = "shell", .Automation = "auto", .Sub = "sub",
 }
 
 MISSED_SCOPE      :: "\x1f"   // after the server's name, in a key and a group
@@ -35,10 +35,10 @@ MISSED_EXCERPT    :: 200      // bytes of an entry's excerpt, at most
 MISSED_ROOT_DEPTH :: 8        // parents climbed to find a session's root
 MISSED_FILE       :: "notices.txt"
 
-// The run a schedule started in a session, until it ends (a scheduled prompt's id is msg_<schedule id>_<run>).
-MISSED_SCHEDULED_ID :: "msg_sch_"
+// The run an automation started in a session, until it ends (its prompt's id is msg_<automation id>_<run>).
+MISSED_AUTOMATION_ID :: "msg_aut_"
 
-Missed_Scheduled :: struct { id, text: string }   // (owned)
+Missed_Automation_Run :: struct { id, text: string }   // (owned)
 
 // A row of the view: a session's header, or one of its entries.
 Missed_Row :: struct {
@@ -59,7 +59,7 @@ Missed :: struct {
 	shown:        string,                        // the main view's chat id (owned)
 	server:       int,
 	front:        bool,                          // the window was in front
-	scheduled:    map[string]Missed_Scheduled,   // by session (keys owned)
+	automation_runs: map[string]Missed_Automation_Run,   // by session (keys owned)
 	reports:      map[string]Missed_Report,      // what the runs did, by session (keys owned; missed_report.odin)
 	// the view (missed_view.odin), made again when the log, the server or the history toggle changes
 	history:      bool,                          // the acknowledged entries are shown too
@@ -95,9 +95,9 @@ missed_close :: proc(app: ^App) {
 	if !m.opened { return }
 	notices.close(&m.log)
 	m.opened = false
-	for k, v in m.scheduled { delete(k); delete(v.id); delete(v.text) }
-	delete(m.scheduled)
-	m.scheduled = nil
+	for k, v in m.automation_runs { delete(k); delete(v.id); delete(v.text) }
+	delete(m.automation_runs)
+	m.automation_runs = nil
 	delete(m.shown)
 	m.shown = ""
 	m.synced = false
@@ -227,7 +227,7 @@ missed_is_open :: proc(log: ^notices.Log, key: string) -> bool { return log.live
 ////////////////////////////////
 // What happens
 
-// A run ended (the stream: it ran here). Its entry, or a sub-agent's; the run a schedule started has one more. Returns the key
+// A run ended (the stream: it ran here). Its entry, or a sub-agent's; the run an automation started has one more. Returns the key
 // that a notification of it goes with ("": none).
 missed_run_ended :: proc(app: ^App, sid, word: string) -> (key: string) {
 	pane := main_pane(app)
@@ -247,9 +247,9 @@ missed_run_ended :: proc(app: ^App, sid, word: string) -> (key: string) {
 		missed_put(app, .Sub, key, root, "Sub-agent", missed_sub_text(app, sid), st, now)
 	}
 	m := &app.missed
-	if sid in m.scheduled {
-		k, run := delete_key(&m.scheduled, sid)
-		if !screen { missed_put(app, .Scheduled, missed_key(app, .Scheduled, run.id), root, "Scheduled run", run.text, st, now) }
+	if sid in m.automation_runs {
+		k, run := delete_key(&m.automation_runs, sid)
+		if !screen { missed_put(app, .Automation, missed_key(app, .Automation, run.id), root, "Automation run", run.text, st, now) }
 		delete(k); delete(run.id); delete(run.text)
 	}
 	return
@@ -273,20 +273,20 @@ missed_sub_text :: proc(app: ^App, sid: string) -> string {
 	return ""
 }
 
-// A message came into a session's inbox: a schedule's prompt starts a run that is that schedule's.
+// A message came into a session's inbox: an automation's prompt starts a run that is that automation's.
 missed_inbox :: proc(app: ^App, sid: string, d: json.Value) {
 	id := tk_json.text(d, "inboxID")
-	if sid == "" || !strings.has_prefix(id, MISSED_SCHEDULED_ID) { return }
-	text := tk_json.text(d, "item", "payload", "metadata", "schedule", "name")
-	if text == "" { text = tk_json.text(d, "item", "metadata", "schedule", "name") }
+	if sid == "" || !strings.has_prefix(id, MISSED_AUTOMATION_ID) { return }
+	text := tk_json.text(d, "item", "payload", "metadata", "automation", "name")
+	if text == "" { text = tk_json.text(d, "item", "metadata", "automation", "name") }
 	if text == "" { text = tk_json.text(d, "item", "payload", "text") }
 	m := &app.missed
-	if old, ok := m.scheduled[sid]; ok {
+	if old, ok := m.automation_runs[sid]; ok {
 		delete(old.id); delete(old.text)
-		m.scheduled[sid] = {strings.clone(id), strings.clone(missed_excerpt(text))}
+		m.automation_runs[sid] = {strings.clone(id), strings.clone(missed_excerpt(text))}
 		return
 	}
-	m.scheduled[strings.clone(sid)] = {strings.clone(id), strings.clone(missed_excerpt(text))}
+	m.automation_runs[strings.clone(sid)] = {strings.clone(id), strings.clone(missed_excerpt(text))}
 }
 
 // A command of the background ended (the tray's reading of the session shown). `session`: whose ("": the session shown).
@@ -316,7 +316,7 @@ missed_visit :: proc(app: ^App, id: string) {
 	keys := make([dynamic]string, context.temp_allocator)
 	for e in log.entries {
 		if e.state == .Acknowledged || e.group != group { continue }
-		if k := Missed_Kind(e.kind); k == .Shell || k == .Scheduled || k == .Sub { append(&keys, e.key) }
+		if k := Missed_Kind(e.kind); k == .Shell || k == .Automation || k == .Sub { append(&keys, e.key) }
 	}
 	for k in keys { notices.acknowledge(log, k) }
 }

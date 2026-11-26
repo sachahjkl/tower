@@ -26,7 +26,7 @@ Form_Field :: struct {
 	shown_if: []Form_When,
 	min, max: Maybe(f64),
 	// what the person says
-	text:   ui.Line_Edit,   // a line to fill, a number, the answer of one's own
+	text:   ui.Text_Edit,   // a text to fill, a number, the answer of one's own (several lines: Shift+Enter)
 	choice: int,             // the option chosen (-1: none)
 	picks:  []bool,          // multiselect: the options ticked
 	on:     bool,
@@ -109,9 +109,9 @@ form_new :: proc(id, session, title: string, question: bool, list: json.Array) -
 			if s == "" { break }
 			known := false
 			for o, k in fd.options { if o.value == s { fd.choice, known = k, true } }
-			if !known { ui.line_edit_set(&fd.text, s) }
+			if !known { ui.text_edit_set(&fd.text, s) }
 		}
-		fd.start_text, fd.start_choice, fd.start_on = strings.clone(ui.line_edit_string(&fd.text), a), fd.choice, fd.on
+		fd.start_text, fd.start_choice, fd.start_on = strings.clone(ui.text_edit_string(&fd.text), a), fd.choice, fd.on
 		fd.start_picks = make([]bool, len(opts), a)
 		copy(fd.start_picks, fd.picks)
 	}
@@ -121,7 +121,7 @@ form_new :: proc(id, session, title: string, question: bool, list: json.Array) -
 // As it came: what was answered goes. (What a way of connecting asks outlives one attempt.)
 form_reset :: proc(f: ^Form_Req) {
 	for &fd in f.fields {
-		ui.line_edit_set(&fd.text, fd.start_text)
+		ui.text_edit_set(&fd.text, fd.start_text)
 		fd.choice, fd.on = fd.start_choice, fd.start_on
 		copy(fd.picks, fd.start_picks)
 	}
@@ -129,7 +129,7 @@ form_reset :: proc(f: ^Form_Req) {
 }
 
 form_free :: proc(f: ^Form_Req) {
-	for &fd in f.fields { ui.line_edit_destroy(&fd.text) }
+	for &fd in f.fields { ui.text_edit_destroy(&fd.text) }
 	virtual.arena_destroy(&f.arena)
 	free(f)
 }
@@ -195,7 +195,7 @@ field_value :: proc(fd: ^Form_Field) -> string {
 	case "boolean": return fd.on ? "true" : "false"
 	case "string":  if fd.choice >= 0 { return fd.options[fd.choice].value }
 	}
-	return strings.trim_space(ui.line_edit_string(&fd.text))
+	return strings.trim_space(ui.text_edit_string(&fd.text))
 }
 
 // Whether the field is asked, given the answers so far.
@@ -356,8 +356,9 @@ form_card :: proc(app: ^App, pane: ^Chat_Pane, f: ^Form_Req, others: int, em: f3
 				if ui.button("form_prev", i18n.tr("Back"), lucide.ARROW_LEFT).clicked { f.page -= 1 }
 				ui.space(ui.CONTROL_GAP)
 			}
-			if wizard && !reviewing {
-				if ui.button("form_next", ui.text_shown(f.page == len(pages) - 1 ? i18n.tr("Review") : i18n.tr("Next")), lucide.ARROW_RIGHT, {intent = .Primary}).clicked { next = true }
+			// (the last question sends, as its Enter does: the review stays a tab away)
+			if wizard && !reviewing && f.page < len(pages) - 1 {
+				if ui.button("form_next", i18n.tr("Next"), lucide.ARROW_RIGHT, {intent = .Primary}).clicked { next = true }
 			} else {
 				if ui.button("form_send", i18n.tr("Send"), lucide.CHECK, {intent = .Primary, disabled = f.sending}).clicked { send = true }
 			}
@@ -439,13 +440,18 @@ form_page :: proc(app: ^App, f: ^Form_Req, pages: []int, reviewing, wizard: bool
 			}
 			if fd.description != "" { info_line(app, "###d", fd.description, em, ui.theme_color("soft text")) }
 			ui.space(ui.LINE_GAP)
-			// (picked, or Enter: on to what comes next, the end of the form if there is nothing else)
+			// (picked, or Enter: on to the next question; on the last one, the answers go: opencode 2.4.2's desktop)
 			done := false
 			form_field(app, fd, em, &done)
-			if done { if wizard { next^ = true } else { send^ = true } }
+			if done { form_done(f, len(pages), send, next) }
 			ui.space(ui.LINE_GAP)
 		}
 	}
+}
+
+// A question answered (picked, or Enter): the next one, or the answers sent from the last one.
+form_done :: proc(f: ^Form_Req, pages: int, send, next: ^bool) {
+	if f.page < pages - 1 { next^ = true } else { send^ = true }
 }
 
 @(private = "file")
@@ -471,7 +477,7 @@ form_field :: proc(app: ^App, fd: ^Form_Field, em: f32, done: ^bool) {
 		for o, k in fd.options {
 			if ui.button(fmt.tprintf("form_o%d", k), ui.text_shown(label_safe(option_label(o))), o = {face = fd.choice == k ? .Toggled : .Raised, width = ui.fill(), height = h, left = true}).clicked {
 				fd.choice = k
-				ui.line_edit_set(&fd.text, "")
+				ui.text_edit_set(&fd.text, "")
 				done^ = true
 			}
 			ui.space(ui.SPACE_1)
@@ -482,18 +488,19 @@ form_field :: proc(app: ^App, fd: ^Form_Field, em: f32, done: ^bool) {
 	}
 }
 
+// One's own answer: as tall as its lines (Shift+Enter breaks one), up to FORM_TEXT_LINES, then it scrolls; Enter answers.
 @(private = "file")
 form_line :: proc(fd: ^Form_Field, em: f32, placeholder: string, done: ^bool) {
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center})
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 	if ui.well("###lw", .X) {
 		ui.space(ui.SPACE_2)
 		if ui.tags("bare") {
-			ui.next({width = ui.fill(), height = ui.pct(1), text_pad = em * 0.3})
-			if ui.line_edit("###form_line", &fd.text, {placeholder = placeholder}).committed { done^ = true }
+			ui.next({width = ui.fill(), text_pad = em * 0.3})
+			if ui.text_edit("###form_line", &fd.text, {placeholder = placeholder, wrap = true, auto_height = true, max_lines = FORM_TEXT_LINES, enter_commits = true}).committed { done^ = true }
 		}
 		ui.space(ui.SPACE_2)
 	}
-	if ui.line_edit_string(&fd.text) != "" { fd.choice = -1 }   // (one's own words instead of an option)
+	if len(fd.text.buf) > 0 { fd.choice = -1 }   // (one's own words instead of an option)
 }
 
 ////////////////////////////////

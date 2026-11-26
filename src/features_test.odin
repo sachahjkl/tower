@@ -288,18 +288,18 @@ a_form_is_answered :: proc(t: ^testing.T) {
 	testing.expect(t, problem != "", "the name is required")
 	testing.expect_value(t, at, 0)
 
-	ui.line_edit_set(&f.fields[0].text, "first")
+	ui.text_edit_set(&f.fields[0].text, "first")
 	f.fields[1].choice = 0
 	testing.expect(t, field_shown(f, &f.fields[2]), "production: the reason is asked")
-	ui.line_edit_set(&f.fields[3].text, "9")
+	ui.text_edit_set(&f.fields[3].text, "9")
 	_, problem, at = form_answer(f)
 	testing.expect(t, problem != "", "9 is over the maximum")
 	testing.expect_value(t, at, 2 + 1)   // (its page among those shown: the reason counts now)
-	ui.line_edit_set(&f.fields[3].text, "2.5")
+	ui.text_edit_set(&f.fields[3].text, "2.5")
 	_, problem, _ = form_answer(f)
 	testing.expect(t, problem != "", "not a whole number")
 
-	ui.line_edit_set(&f.fields[3].text, "3")
+	ui.text_edit_set(&f.fields[3].text, "3")
 	body: string
 	body, problem, _ = form_answer(f)
 	testing.expect_value(t, problem, "")
@@ -323,9 +323,35 @@ a_question_wants_an_answer :: proc(t: ^testing.T) {
 	testing.expect(t, f.question, "a question")
 	_, problem, _ := form_answer(f)
 	testing.expect(t, problem != "", "no answer yet")
-	ui.line_edit_set(&f.fields[0].text, "Teal")
+	ui.text_edit_set(&f.fields[0].text, "Teal")
 	body, _, _ := form_answer(f)
 	testing.expect_value(t, body, `{"answer":{"q0":"Teal"}}`)
+}
+
+// One's own answer spans several lines, as typed; Enter goes on to the next question and, on the last one, sends the answers
+// (opencode 2.4.2), the review a tab away.
+@(test)
+an_answer_of_several_lines_and_enter_on_the_last_question_sends :: proc(t: ^testing.T) {
+	app := new(App)
+	defer free(app)
+	defer delete(app.cx.forms)
+	defer forms_clear(app)
+	v, _ := json.parse_string(`{"id":"frm_3","sessionID":"s","metadata":{"kind":"question"},"fields":[
+		{"key":"q0","type":"string","options":[{"value":"Red","label":"Red"}],"custom":true},
+		{"key":"q1","type":"string"}]}`, parse_integers = true, allocator = context.temp_allocator)
+	form_add(app, v)
+	f := app.cx.forms[0]
+	f.fields[0].choice = 0
+	ui.text_edit_set(&f.fields[1].text, "first line\nsecond line")
+	body, _, _ := form_answer(f)
+	testing.expect_value(t, body, `{"answer":{"q0":"Red","q1":"first line\nsecond line"}}`)
+	send, next := false, false
+	form_done(f, 2, &send, &next)
+	testing.expect(t, next && !send, "the first question: on to the next")
+	f.page = 1
+	send, next = false, false
+	form_done(f, 2, &send, &next)
+	testing.expect(t, send && !next, "the last question: sent")
 }
 
 // What goes in the file is what the import takes, under no "data"; a title makes a file name.
@@ -439,7 +465,7 @@ what_a_method_asks_goes_with_it :: proc(t: ^testing.T) {
 	defer form_free(f)
 	_, problem := connect_extra(f, "")
 	testing.expect(t, problem != "", "the host is required")
-	ui.line_edit_set(&f.fields[0].text, "a.example")
+	ui.text_edit_set(&f.fields[0].text, "a.example")
 	extra, none := connect_extra(f, " work ")
 	testing.expect_value(t, none, "")
 	testing.expect_value(t, extra, `"answer":{"host":"a.example"},"label":"work"`)
@@ -454,19 +480,9 @@ an_artifact_stays_in_its_folder :: proc(t: ^testing.T) {
 	for bad in ([]string{"", "../evil.txt", "a/../../evil", `a\..\..\evil`, "/etc/passwd", `\\host\share\x`, `C:\Windows\x`, "C:x"}) { testing.expect(t, !artifact_path_safe(bad), bad) }
 }
 
-// What the server takes, and what it does not have to refuse.
+// When an automation runs, and when it runs next.
 @(test)
-a_schedule_says_what_and_when :: proc(t: ^testing.T) {
-	body, problem := schedule_body("s", " hello ", "", " 2 hours ", .In)
-	testing.expect_value(t, problem, "")
-	testing.expect_value(t, body, `{"sessionID":"s","when":{"in":"2 hours"},"prompt":"hello"}`)
-	body, _ = schedule_body("s", "x", "morning", "0 9 * * 1", .Cron)
-	testing.expect_value(t, body, `{"sessionID":"s","name":"morning","when":{"cron":"0 9 * * 1"},"prompt":"x"}`)
-	_, problem = schedule_body("s", " ", "", "1 day", .Every)
-	testing.expect(t, problem != "", "no prompt")
-	_, problem = schedule_body("s", "x", "", "", .Every)
-	testing.expect(t, problem != "", "no time")
-
+an_automation_says_when :: proc(t: ^testing.T) {
 	w, _ := json.parse_string(`{"type":"every","every":"1 day"}`, allocator = context.temp_allocator)
 	testing.expect_value(t, when_text(w), "every 1 day")
 	testing.expect_value(t, due_text(0, 1000), "due now")

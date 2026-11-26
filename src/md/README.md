@@ -14,7 +14,8 @@ purpose, the decisions, what was refused.
   is open; a dialog that opens with its answer, or fast when a key summons it; a shell's input in a window of its own;
   the Preview's page across windows.
 - [features/missed.md](features/missed.md): several entries of What you missed selected and acknowledged at once.
-- [features/job-reports.md](features/job-reports.md): the harness's reports of ended background jobs, read as cards.
+- [features/job-reports.md](features/job-reports.md): the harness's reports of ended background jobs, read as cards;
+  2.4's `<background-result kind>` envelope; a generated video's card and its file.
 - [features/background-subagents.md](features/background-subagents.md): sub-agents run in the background (opencode
   2.3.0): the child's state and its reports decide, never the call's quick return.
 - [features/background-commands.md](features/background-commands.md): a shell call or a Code Mode script that holds the
@@ -36,6 +37,12 @@ purpose, the decisions, what was refused.
 - [features/queue-first.md](features/queue-first.md): Alt+Enter queues a prompt first while a run works; the inbox
   re-admitted in order, admit before cancel, the reorder's state machine.
 - [features/escape-stop.md](features/escape-stop.md): Escape stops a run in two presses; the banner in the composer.
+- [features/automations.md](features/automations.md): a session's automations (opencode 2.4, in place of the schedules):
+  a prompt or a command at a time, every interval, on a cron; the last run's exit code and output in its row.
+- [features/model-speeds.md](features/model-speeds.md): a model's service tiers as speeds beside the variant (opencode
+  2.4.1, `experimental.model_speeds`); the pickers list the model once.
+- [features/take-back.md](features/take-back.md): a stop before the model wrote or called anything takes the prompt
+  back into the empty composer, images included (opencode 2.4.2): interrupt, wait, revert without files, commit.
 - [features/sidebar-rail.md](features/sidebar-rail.md): the sidebar minimised to a rail of the sessions' marks, their
   details in a rich tooltip; the toolkit's minimise of a side zone, no fold of ocn's own.
 - [features/single-instance.md](features/single-instance.md): one window per person: a second start hands its

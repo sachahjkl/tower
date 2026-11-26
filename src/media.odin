@@ -121,7 +121,8 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	l.counts = {}
 	links := make(map[string]bool, allocator = context.temp_allocator)
 	for &m in c.messages {
-		if m.kind != .User && m.kind != .Assistant { continue }
+		// (a synthetic message gives what a job saved: generate_video's videos)
+		if m.kind != .User && m.kind != .Assistant && !(m.kind == .Synthetic && len(m.files) > 0) { continue }
 		print := media_print(&m)
 		r := l.records[m.id] or_else nil
 		if r == nil {
@@ -202,6 +203,11 @@ media_scan :: proc(m: ^Message, r: ^Media_Record) {
 		media_add_files(r, base, m.images[:], m.files[:])
 		media_add_links(r, base, m.text)
 		return
+	}
+	if m.kind == .Synthetic && len(m.files) > 0 {   // (a report of a job that saved files: generate_video's)
+		it := base
+		it.from, it.tool = .Tool, "generate_video"
+		media_add_files(r, it, nil, m.files[:])
 	}
 	for &p, i in m.parts {
 		it := base

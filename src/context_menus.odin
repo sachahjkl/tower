@@ -497,6 +497,13 @@ rename_to :: proc(app: ^App, id, title: string) {
 	refresh_soon(app)
 }
 
+// The server writes the session's title again from the conversation so far (opencode 2.4.2: an empty title asks it).
+title_generate :: proc(app: ^App, id: string) {
+	if id == "" { return }
+	request(app, .Action, "PATCH", fmt.tprintf("/api/session/%s", id), `{"title":""}`, id)
+	refresh_soon(app)
+}
+
 ////////////////////////////////
 // What the answers to its requests do (net.odin REQ_FACTS)
 

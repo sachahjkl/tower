@@ -309,7 +309,7 @@ messages :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			ui.space(ui.SPACE_2)
 			throbber(app, pane, "###wl", ui.hue(.Accent), math.round(em * 7), math.round(em * 0.9), em)
 			ui.spacer(ui.fill())
-			if hint_action("###stop_hint", i18n.tr("Esc twice to stop"), em, intent = .Danger) { interrupt_session(app, c.id) }
+			if hint_action("###stop_hint", i18n.tr("Esc twice to stop"), em, intent = .Danger) { stop_run(app, pane) }
 		}
 		foot -= line
 	}

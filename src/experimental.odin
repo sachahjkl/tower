@@ -163,7 +163,7 @@ object_text :: proc(s: string) -> string {
 Experimental_Job :: struct { app: ^App, conn: ^Conn, write: bool }
 
 @(private = "file")
-Experimental_Answer :: struct { app: ^App, conn: ^Conn, known: bool, schedules, artifacts, changed: bool }
+Experimental_Answer :: struct { app: ^App, conn: ^Conn, known: bool, artifacts, changed: bool }
 
 // On a worker of the connection, which it holds until its answer ran: the schema is large, and nothing here is for the interface to wait for.
 experimental_check :: proc(app: ^App) {
@@ -183,7 +183,6 @@ experimental_check :: proc(app: ^App) {
 			if err == nil && len(keys) > 0 {
 				answer.known = true
 				for k in keys {
-					if k == "schedules" { answer.schedules = true }
 					if k == "artifacts" { answer.artifacts = true }
 				}
 				if job.write { answer.changed = experimental_write(job.conn, keys) }
@@ -223,6 +222,6 @@ experimental_answer :: proc(data: rawptr, word: u64) {
 	app := r.app
 	defer { conn_release(app, r.conn); free(r) }
 	if r.conn != app.conn { return }
-	if r.known { app.cx.no_schedules, app.cx.no_artifacts = !r.schedules, !r.artifacts }
+	if r.known { app.cx.no_artifacts = !r.artifacts }
 	if r.changed { ui.announce(&app.announcer, .Good, i18n.tr("The server's experimental options are on")) }
 }

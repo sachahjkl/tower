@@ -36,9 +36,25 @@ four places offer the move. A moved script is read from its result's "Script cm_
 asked without a kind (`status=running`): a `codemode` item with that id means it still runs. An id the list does not have
 is over: the server drops a background job from the list once its report is delivered.
 
+## A script in the background, and its shells
+
+- A moved script is a row of the activity tray of its own ("execute", in background), from the session's job list. Its title
+  is its call's first line of code, read when the list comes: the job's own title is "Code Mode script" for every script. Its
+  Stop cancels the job (`POST /api/experimental/job/:id/cancel`), not the session's run: the session went on without it.
+- The line over the composer counts it with the commands, and the sidebar's lamp lights for it: the lamp reads every
+  running job but a sub-agent's (a sub-agent's child says it works by its own run). A video or an image job lights it too.
+- The shells a script runs are not commands of the tray. Each would flash as one for its life, a script running several
+  in a row. Since 2.4.2 the server stamps each shell with the call that started it (`metadata.callID`): a script's shell
+  names its `execute` call. A shell whose call is a tool call that is not a shell is the script's. One with a job of its
+  own (a call of the script that timed out and left its command running) is a command: it outlives its call. A shell that
+  names no call (an older server, a person's `!` command) shows.
+- `experimental.job.updated` (a job started, moved, ended) reads the tray and the lamps again, as `shell.*` does.
+
 ## Refused
 
 - **Offering the move for every `execute` call.** Without `full_codemode` the request moves nothing. The flag in the
   progress metadata is what the server gives clients for this.
+- **Matching a script's shells by their command** (the desktop's way before 2.4.2): a shell that starts between two
+  progress updates is matched by nothing and flashes. The stamp is exact.
 - **"Inspect" for a script.** A script has no output stream of its own (no `/api/shell/:id`); its shells are their own
   rows. Inspect stays a shell's.

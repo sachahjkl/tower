@@ -16,6 +16,10 @@
   stream, requests, What you missed) and a session identity that carries its server; decide first which servers stay
   connected, the cost of one event stream each, and how to open another server's session without dropping everything.
 
+- **Pinned sessions.** Pinned sessions lead the sidebar's list, whatever their state, as in opencode 2.4.2's desktop. The
+  server has no pins: the desktop keeps them on the client, per server. A pin is a local preference keyed by the server and
+  the session.
+
 ## Later
 
 - **Play videos and audio inline.** The viewer plays a video or an audio file in place of its Play card. This waits for

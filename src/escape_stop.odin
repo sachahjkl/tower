@@ -23,7 +23,7 @@ Escape_Stop :: struct {
 escape_stop :: proc(app: ^App, pane: ^Chat_Pane) {
 	if escape_stop_armed(app, pane) {
 		escape_stop_clear(app)
-		interrupt_session(app, pane.chat.id)
+		stop_run(app, pane)
 		return
 	}
 	e := &app.escape_stop
@@ -67,7 +67,7 @@ escape_stop_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			ui.spacer(ui.fill())
 			if hint_action("###stop_now", i18n.tr("Stop now"), em, app.mono, intent = .Danger) {
 				escape_stop_clear(app)
-				interrupt_session(app, pane.chat.id)
+				stop_run(app, pane)
 			}
 			ui.space(ui.SPACE_2)
 		}

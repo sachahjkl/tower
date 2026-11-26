@@ -24,7 +24,7 @@ TERMINAL_VIEW  :: "terminal"   // an instance per shell (its server's id); "": w
 OUTPUT_VIEW    :: "output"     // an instance per command (Output_View.name)
 SETTINGS_VIEW  :: "settings"
 CHANGES_VIEW   :: "changes"
-SCHEDULES_VIEW :: "schedules"
+AUTOMATIONS_VIEW :: "automations"
 ARTIFACTS_VIEW :: "artifacts"
 DIFF_VIEW      :: "diff"
 IMAGE_VIEW     :: "image"
@@ -116,8 +116,8 @@ dialogs_register :: proc(app: ^App) {
 	// the next pictures take)
 	ui.view_register(vs, IMAGE_VIEW, image_view, ui.View_Options{title = i18n.later("Image"), icon = lucide.IMAGE, width_em = 72, height_em = 50,
 		min_width_em = VIEWER_MIN_W_EM, resizable = true, backdrop = view_backdrop})
-	ui.view_register(vs, SCHEDULES_VIEW, schedules_view, ui.View_Options{title = i18n.later("Schedules of this session"), icon = lucide.HISTORY,
-		width_em = SCHEDULES_W_EM, top = SCHEDULES_TOP, backdrop = view_backdrop})
+	ui.view_register(vs, AUTOMATIONS_VIEW, automations_view, ui.View_Options{title = i18n.later("Automations of this session"), icon = lucide.HISTORY,
+		width_em = AUTOMATIONS_W_EM, top = AUTOMATIONS_TOP, backdrop = view_backdrop})
 	ui.view_register(vs, SERVER_VIEW, server_view, ui.View_Options{title = i18n.later("Add a server"), icon = lucide.GLOBE,
 		width_em = 32, top = SERVER_DIALOG_TOP, backdrop = view_backdrop})
 	ui.view_register(vs, PAIR_VIEW, pair_view, ui.View_Options{title = i18n.later("Pair a device"), icon = lucide.SMARTPHONE,

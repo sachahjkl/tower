@@ -170,9 +170,9 @@ Req_Kind :: enum u8 {
 	Pty_List,       // GET /api/pty (terminal.odin)
 	Pty_Made,       // POST /api/pty
 	Pty_Size,       // PUT /api/pty/:id, one at a time (the tag: the shell)
-	Schedules,      // GET /api/experimental/schedule (schedules.odin)
-	Schedule_Made,  // POST
-	Schedule_Done,  // DELETE, POST .../pause, /resume
+	Automations,    // GET /api/experimental/automation (automations.odin)
+	Automation_Made, // POST
+	Automation_Done, // DELETE, POST .../pause, /resume
 	Artifacts,      // GET /api/experimental/artifacts
 	Artifact_Read,  // GET .../:id
 	Chat_Artifacts, // GET /api/experimental/artifacts: those of the session shown (tag: its id)
@@ -195,6 +195,10 @@ Req_Kind :: enum u8 {
 	Revert_Staged,  // POST /api/session/:id/revert/stage: the files, written back by then
 	Revert_Done,    // POST /api/session/:id/revert/commit
 	Revert_Cancelled, // DELETE /api/session/:id/revert
+	Take_Back_Stop,   // POST /api/session/:id/interrupt: a stop that may take the prompt back (take_back.odin)
+	Take_Back_Wait,   // POST /api/experimental/session/:id/wait: ... once the run settled
+	Take_Back_Stage,  // POST /api/session/:id/revert/stage, without the files: the prompt out
+	Take_Back_Commit, // POST /api/session/:id/revert/commit
 	Forms,          // GET /api/session/:id/form: what it asks and waits for (forms.odin)
 	Form_Reply,     // POST /api/session/:id/form/:form/reply (the tag: the form)
 	Form_Dismiss,   // DELETE /api/session/:id/form/:form (the tag: the form)
@@ -450,9 +454,9 @@ quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 	.Pty_List         = {json = true, on_ok = pty_list_on_ok, on_fail = pty_list_on_fail},
 	.Pty_Made         = {json = true, on_ok = pty_made_on_ok, on_fail = pty_made_on_fail, on_left = pty_made_on_left},
 	.Pty_Size         = {on_ok = pty_size_on_ok, on_fail = pty_size_on_fail},
-	.Schedules        = {json = true, on_ok = schedules_on_ok, on_fail = quiet_on_fail},
-	.Schedule_Made    = {json = true, on_ok = schedule_made_on_ok, on_fail = schedule_made_on_fail},
-	.Schedule_Done    = {on_ok = schedule_done_on_ok},
+	.Automations      = {json = true, on_ok = automations_on_ok, on_fail = quiet_on_fail},
+	.Automation_Made  = {json = true, on_ok = automation_made_on_ok, on_fail = automation_made_on_fail},
+	.Automation_Done  = {on_ok = automation_done_on_ok},
 	.Artifacts        = {json = true, on_ok = artifacts_on_ok, on_fail = quiet_on_fail},
 	.Artifact_Read    = {json = true, on_ok = artifact_read_on_ok, on_fail = quiet_on_fail},
 	.Chat_Artifacts   = {json = true, on_ok = chat_artifacts_on_ok, on_fail = quiet_on_fail},   // (no cards: nothing worth a toast)
@@ -475,6 +479,10 @@ quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 	.Revert_Staged    = {json = true, on_ok = revert_staged_on_ok, on_fail = revert_on_fail, on_left = revert_staged_on_left},
 	.Revert_Done      = {on_ok = revert_done_on_ok, on_fail = revert_on_fail},
 	.Revert_Cancelled = {on_ok = revert_cancelled_on_ok, on_fail = revert_on_fail},
+	.Take_Back_Stop   = {json = true, on_ok = take_back_stop_on_ok, on_fail = take_back_on_fail, on_left = take_back_on_left},
+	.Take_Back_Wait   = {on_ok = take_back_wait_on_ok, on_fail = take_back_on_fail, on_left = take_back_on_left},
+	.Take_Back_Stage  = {on_ok = take_back_stage_on_ok, on_fail = take_back_on_fail, on_left = take_back_on_left},
+	.Take_Back_Commit = {on_ok = take_back_commit_on_ok, on_fail = take_back_on_fail, on_left = take_back_on_left},
 	.Forms            = {json = true, on_ok = forms_on_ok},
 	.Form_Reply       = {on_ok = form_answer_on_ok, on_fail = form_answer_on_fail},
 	.Form_Dismiss     = {on_ok = form_answer_on_ok, on_fail = form_answer_on_fail},
@@ -794,7 +802,7 @@ dialogs_reread :: proc(app: ^App) {
 	if ui.view_is_open(&app.program_views, SETTINGS_VIEW) { server_facts_load(app) }
 	integrations_reread(app)
 	plugins_changed(app)
-	if ui.view_is_open(&app.program_views, SCHEDULES_VIEW) && remote.failed(&cx.schedules.read) { schedules_ask(app) }
+	if ui.view_is_open(&app.program_views, AUTOMATIONS_VIEW) && remote.failed(&cx.automations.read) { automations_ask(app) }
 	if ui.view_is_open(&app.program_views, ARTIFACTS_VIEW) && remote.failed(&cx.artifacts.read) { artifacts_ask(app) }
 	if app.stats.open {
 		if remote.failed(&app.stats.read) { stats_ask(app) }

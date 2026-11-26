@@ -140,6 +140,14 @@ sidebar_sections :: proc(app: ^App, rows: []int, mode: Sidebar_Mode, allocator :
 @(private = "file")
 side_section_lazy_id :: proc(key: u64, a: mem.Allocator) -> string { return fmt.aprintf("###lg%d", key, allocator = a) }
 
+// The server says a session was archived, or brought back (`at`: when; 0: brought back).
+session_archived_seen :: proc(app: ^App, id: string, at: f64) {
+	s := find_session(app, id)
+	if s == nil || (s.archived > 0) == (at > 0) { return }
+	s.archived = at
+	marks_changed(app)
+}
+
 // Archives a session, or brings it back: at once here, the server's list then says it as it stands.
 session_archive :: proc(app: ^App, id: string, archive: bool) {
 	if s := find_session(app, id); s != nil { s.archived = archive ? max(now_epoch_ms(), 1) : 0; marks_changed(app) }

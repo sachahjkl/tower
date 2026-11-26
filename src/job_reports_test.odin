@@ -188,3 +188,71 @@ selectable_within :: proc(b: ^ui.Box) -> bool {
 	for c := b.first; c != nil; c = c.next { if selectable_within(c) { return true } }
 	return false
 }
+// opencode 2.4's envelope: `<background-result kind=".." ...>`; its kind says the job's. A kind this client does not know
+// keeps the plain line.
+@(test)
+the_reports_of_opencode_2_4_are_read_by_their_kind :: proc(t: ^testing.T) {
+	s := `<background-result kind="shell" id="job_1" state="completed" command="make test">
+ok
+</background-result>
+<background-result kind="codemode" id="cm_7" state="error">
+Error: boom
+</background-result>`
+	jobs, ok := jobs_parse(s, context.temp_allocator)
+	if !testing.expect(t, ok && len(jobs) == 2, "two reports") { return }
+	testing.expect_value(t, jobs[0].kind, Job_Kind.Shell)
+	testing.expect_value(t, jobs[0].command, "make test")
+	testing.expect_value(t, jobs[0].body, "ok")
+	testing.expect_value(t, jobs[0].state, Sub_State.Done)
+	testing.expect_value(t, jobs[1].kind, Job_Kind.Script)
+	testing.expect_value(t, jobs[1].id, "cm_7")
+	testing.expect_value(t, jobs[1].state, Sub_State.Failed)
+	testing.expect_value(t, job_title(&jobs[1]), "Script failed")
+	_, unknown := jobs_parse(`<background-result kind="hologram" id="x" state="completed">x</background-result>`, context.temp_allocator)
+	testing.expect(t, !unknown, "a kind not known: the plain line")
+	// a sub-agent's, as its result message has it
+	sub := `<background-result kind="subagent" sessionID="ses_9" state="running" description="d">
+The report.
+</background-result>`
+	testing.expect_value(t, subagent_tag_state(sub), "running")
+	testing.expect_value(t, subagent_body(sub), "The report.")
+}
+
+// What generate_video and generate_image saved, from their words: one file, several, an image's model in brackets.
+@(test)
+a_generation_says_the_files_it_saved :: proc(t: ^testing.T) {
+	jobs, ok := jobs_parse(`<background-result kind="video" id="vid_1" state="completed">
+Video request finished. Saved 2 videos: /w/cat.mp4, /w/cat-1.mp4.
+</background-result>`, context.temp_allocator)
+	if !testing.expect(t, ok && len(jobs) == 1) { return }
+	testing.expect_value(t, jobs[0].kind, Job_Kind.Video)
+	testing.expect_value(t, len(jobs[0].saved), 2)
+	if len(jobs[0].saved) == 2 { testing.expect_value(t, jobs[0].saved[1], "/w/cat-1.mp4") }
+	testing.expect_value(t, job_title(&jobs[0]), "Video saved")
+	one := saved_paths("Image request finished. Saved image: /w/a b.png (openai/gpt-image-2).\nUse the read tool on this path to view the image.")
+	testing.expect_value(t, len(one), 1)
+	if len(one) == 1 { testing.expect_value(t, one[0], "/w/a b.png") }
+	failed, _ := jobs_parse(`<background-result kind="video" id="vid_2" state="error">Video request failed for /w/x.mp4: quota</background-result>`, context.temp_allocator)
+	testing.expect_value(t, len(failed[0].saved), 0)
+}
+
+// A video generate_video saved is in the session's media, from its report; the card's Play opens it.
+@(test)
+a_saved_video_is_in_the_sessions_media :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_clear(app)
+	page := `{"data":[{"id":"n1","type":"synthetic","text":"<background-result kind=\"video\" id=\"vid_1\" state=\"completed\">\nVideo request finished. Saved video: /w/cat.mp4.\n</background-result>","metadata":{"source":"generate_video","jobID":"vid_1","state":"completed","path":"/w/cat.mp4"},"time":{"created":1700000000000}}],"cursor":{"next":""}}`
+	v, _ := json.parse_string(page, allocator = context.temp_allocator)
+	chat_load(app, pane, v, false)
+	testing.expect(t, media_sync(pane))
+	l := &pane.chat.media
+	testing.expect_value(t, l.counts[.Video], 1)
+	if len(l.items) == 1 {
+		testing.expect_value(t, media_name(&l.items[0]), "cat.mp4")
+		testing.expect_value(t, l.items[0].file.path, "/w/cat.mp4")
+		testing.expect_value(t, l.items[0].tool, "generate_video")
+	}
+}

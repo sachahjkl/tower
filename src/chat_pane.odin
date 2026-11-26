@@ -23,7 +23,7 @@ Chat_Pane :: struct {
 	composer:     Composer,           // composer.odin
 	read:         remote.Remote,      // the newest page of its conversation
 	queue:        Queue,              // what waits in the inbox of its session (queue.odin)
-	artifacts:    Chat_Artifacts,     // what its session made: cards in its conversation (schedules.odin)
+	artifacts:    Chat_Artifacts,     // what its session made: cards in its conversation (automations.odin)
 	throbber:     Throbber,           // the word of its run (throbber.odin): two runs shown would flip one board between theirs
 	// its conversation's zoom, keyed by the session shown in App.session_zooms (zooms_load sets the memory): the zoom keys
 	// act on it while the keyboard is in the pane, Ctrl+wheel while the pointer is over it

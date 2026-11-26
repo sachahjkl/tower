@@ -61,6 +61,24 @@ what_does_not_read_is_counted :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(app.cx.unreadable.said), 2)
 }
 
+// opencode 2.4 loads its plugins after it answers: the models, the agents and the commands it lists may come later, and it
+// says so. Each list is read again then, once while a reading is on its way.
+@(test)
+the_lists_are_read_again_when_the_server_says_they_changed :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	bench_clear(app)
+	bench_event(app, `{"type":"model.updated","data":{}}`)
+	bench_event(app, `{"type":"provider.updated","data":{}}`)
+	testing.expect_value(t, bench_count(.Models), 1)
+	testing.expect_value(t, bench_take(t, .Models).path, "/api/model")
+	bench_event(app, `{"type":"agent.updated","data":{}}`)
+	testing.expect_value(t, bench_take(t, .Agents).path, "/api/agent")
+	bench_event(app, `{"type":"command.updated","data":{}}`)
+	testing.expect_value(t, bench_take(t, .Slash).path, "/api/command")
+	bench_clear(app)
+}
+
 // What an event was read into goes as soon as it is applied, whatever became of it: applied, unreadable, of a server left.
 @(test)
 an_events_memory_goes_once_applied :: proc(t: ^testing.T) {

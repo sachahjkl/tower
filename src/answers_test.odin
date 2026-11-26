@@ -1318,6 +1318,53 @@ a_script_in_the_background :: proc(t: ^testing.T) {
 	testing.expect(t, bg && !running, "in the background, finished")
 }
 
+// A script in the background is the tray's row and one of its commands; it lights its session's lamp at rest. A shell the
+// script runs is not a command of its own: it would flash as one at each call. One left running past its call (a job of its
+// own) is.
+@(test)
+a_scripts_work_in_the_tray :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	show(app, "s")
+	pane := main_pane(app)
+	parts := make([dynamic]Part)
+	script := test_tool("execute", `{"code":"await tools.shell({command:'make'})"}`, status = .Running)
+	script.tool_id = "call_x"
+	append(&parts, script)
+	append(&pane.chat.messages, Message{id = "m1", kind = .Assistant, parts = parts})
+	app.activity.dir = strings.clone("/w")
+	shells, _ := json.parse_string(`{"data":[
+		{"id":"sh_1","status":"running","command":"make","cwd":"/w","metadata":{"sessionID":"s","callID":"call_x"},"time":{"started":1}},
+		{"id":"sh_2","status":"running","command":"!serve","cwd":"/w","metadata":{"sessionID":"s","callID":"call_y"},"time":{"started":1}}]}`, allocator = context.temp_allocator)
+	activity_shells_load(app, shells, "/w")
+	_, commands := activity_counts(app)
+	testing.expect_value(t, commands, 1)   // (the person's own command; not the script's)
+	// the script's call timed out and left its command running: a job, a command of the tray
+	jobs, _ := json.parse_string(`{"data":[{"kind":"shell","id":"j","sessionID":"s","status":"running","shellID":"sh_1","command":"make","time":{"started":1}}]}`, allocator = context.temp_allocator)
+	activity_jobs_load(app, jobs, "s")
+	_, commands = activity_counts(app)
+	testing.expect_value(t, commands, 2)
+	// the script went to the background: its job is a command, with what its call says it does
+	pane.chat.messages[0].parts[0] = test_tool("execute", `{"code":"await tools.shell({command:'make'})"}`, "Script cm_7 is still running; its result will arrive in this session.")
+	moved, _ := json.parse_string(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","title":"Code Mode script","time":{"started":5}}]}`, allocator = context.temp_allocator)
+	activity_jobs_load(app, moved, "s")
+	_, commands = activity_counts(app)
+	testing.expect_value(t, commands, 3)
+	testing.expect_value(t, len(app.activity.scripts), 1)
+	if len(app.activity.scripts) == 1 {
+		testing.expect_value(t, app.activity.scripts[0].title, "await tools.shell({command:'make'})")
+		testing.expect_value(t, app.activity.scripts[0].started, 5.0)
+	}
+	// the sidebar's lamp: a script at rest lights it; a sub-agent's job does not (its child's run says it)
+	lamp, _ := json.parse_string(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","time":{"started":5}},
+		{"kind":"subagent","id":"k","sessionID":"other","status":"running","childSessionID":"c","agent":"a","description":"d","time":{"started":5}}]}`, allocator = context.temp_allocator)
+	background_load(app, lamp)
+	testing.expect(t, session_in_background(app, "s"), "a script lights the lamp")
+	testing.expect(t, !session_in_background(app, "other"), "a sub-agent's job does not")
+	delete(app.cx.background)
+	app.cx.background = nil
+}
+
 // The composer's texts go to disk as JSON and come back from it, each in its session; empty ones are not kept.
 @(test)
 the_drafts_survive_a_restart :: proc(t: ^testing.T) {
@@ -1537,6 +1584,27 @@ archiving_asks_the_server_and_shows_at_once :: proc(t: ^testing.T) {
 	session_archive(app, "s1", false)
 	testing.expect_value(t, bench_take(t, .Action).body, `{"archived":false}`)
 	testing.expect(t, !session_is_archived(app, "s1"))
+}
+
+// The server archives a session, or brings it back (2.4.2: a prompt sent to an archived session does): the sidebar moves
+// it at once, before its list is read again. Ctrl+Shift+S does either for the session shown.
+@(test)
+the_servers_archive_and_unarchive_move_the_session_at_once :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	append(&app.sessions, Session_Info{id = "s1", title = "One", archived = 3})
+	sessions_changed(app)
+	bench_event(app, `{"type":"session.unarchived","created":9,"data":{"sessionID":"s1"}}`)
+	testing.expect(t, !session_is_archived(app, "s1"), "brought back")
+	bench_event(app, `{"type":"session.archived","created":12,"data":{"sessionID":"s1"}}`)
+	testing.expect(t, session_is_archived(app, "s1"), "archived")
+	for c in COMMANDS {
+		if c.id != "session.archive" { continue }
+		testing.expect_value(t, len(c.keys), 1)
+		if len(c.keys) == 1 { testing.expect_value(t, c.keys[0], ui.Chord{.S, {.Ctrl, .Shift}}) }
+	}
+	clear(&app.sessions)
+	sessions_changed(app)
 }
 
 ////////////////////////////////

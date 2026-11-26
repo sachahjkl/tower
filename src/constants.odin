@@ -130,16 +130,18 @@ SERVER_TAB_CHARS :: 24     // of a server's name in its tab (an ellipsis for the
 SERVER_TABS_FADE_EM :: 1.2   // how far the tabs fade out beyond the strip's arrow (ui.Strip_Options.fade)
 
 ////////////////////////////////
-// The dialogs of schedules and artifacts (schedules.odin)
+// The dialogs of automations and artifacts (automations.odin)
 
-SCHEDULES_W_EM         :: 42     // as wide as the form's one row needs
-SCHEDULES_TOP          :: 0.2    // of the window: where it starts, it grows down
-SCHEDULES_FIRST_H_EM   :: 3      // what it holds before it was ever measured
-SCHEDULES_HEAD_EM      :: 4.2    // its title and its gaps, which the window keeps
-SCHEDULES_ROW_H_EM     :: 2.8    // one that is planned
-SCHEDULES_MODES_W_EM   :: 17     // In, Every, At, Cron
-SCHEDULES_ONE_ROW_EM   :: 33     // the room for the modes, the value and Plan it side by side
-SCHEDULES_WORDS_MIN_EM :: 30     // ... for Delete to say it in words
+AUTOMATIONS_W_EM         :: 42     // as wide as the form's one row needs
+AUTOMATIONS_TOP          :: 0.2    // of the window: where it starts, it grows down
+AUTOMATIONS_FIRST_H_EM   :: 3      // what it holds before it was ever measured
+AUTOMATIONS_HEAD_EM      :: 4.2    // its title and its gaps, which the window keeps
+AUTOMATIONS_ROW_H_EM     :: 2.8    // one that is planned
+AUTOMATIONS_OUTPUT_H_EM  :: 1.15   // ... and the line of its last run, when it has one
+AUTOMATIONS_ACTIONS_W_EM :: 12     // Prompt, Command
+AUTOMATIONS_MODES_W_EM   :: 17     // In, Every, At, Cron
+AUTOMATIONS_ONE_ROW_EM   :: 33     // the room for the modes, the value and Plan it side by side
+AUTOMATIONS_WORDS_MIN_EM :: 30     // ... for Delete to say it in words
 ARTIFACTS_LIST_SHARE   :: 0.36   // of the dialog, at most: the list
 ARTIFACTS_WORDS_MIN_EM :: 26     // the right side this wide: its buttons have their words
 
@@ -241,6 +243,7 @@ CHANGES_DIFF_LINES :: 400   // of a file, before the rest is counted
 FORM_BODY_H_EM     :: 20     // the most what a form asks takes, then it scrolls
 FORM_BODY_WINDOW   :: 0.45   // and of the height of the window
 FORM_LINE_EM       :: 2.2    // a line of it (form_height: what it would take)
+FORM_TEXT_LINES    :: 6      // the lines of one's own answer shown at once; more scroll
 
 NAV_HISTORY_MAX :: 100   // places remembered for Back and Forward
 NAV_RESTORE_STILL      :: 3     // frames it stays there before it is left alone

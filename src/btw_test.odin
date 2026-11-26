@@ -30,6 +30,28 @@ streamed :: proc(pane: ^Chat_Pane) -> string {
 	return ""
 }
 
+// /rename with a title sets it; with none, an empty title asks the server to write one (opencode 2.4.2). Either leaves the
+// composer empty and sends no prompt.
+@(test)
+rename_sets_the_title_or_asks_the_server_for_one :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	main := main_pane(app)
+	open_chat(app, "a")
+	bench_clear(app)
+	ui.text_edit_set(&main.composer.area, "/rename")
+	submit_prompt(app, main)
+	r := bench_take(t, .Action)
+	testing.expect_value(t, r.method, "PATCH")
+	testing.expect_value(t, r.path, "/api/session/a")
+	testing.expect_value(t, r.body, `{"title":""}`)
+	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "")
+	ui.text_edit_set(&main.composer.area, "/rename Coffee tracker")
+	submit_prompt(app, main)
+	testing.expect_value(t, bench_take(t, .Action).body, `{"title":"Coffee tracker"}`)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+}
+
 // /btw forks the session shown, titles the fork, sends it the preamble then the text in that order, and opens the panel on it;
 // the main view and its composer stay as they were, the text gone from it. Nothing typed after it: nothing happens, the text stays.
 @(test)
@@ -376,7 +398,8 @@ the_panels_composer_acts_on_the_fork :: proc(t: ^testing.T) {
 		testing.expect(t, session.find(s, "stop_armed", within = root) != nil, "the panel says a second one stops")
 		session.key(s, .Escape)
 		session.frames(s, 2)
-		stop := bench_take(t, .Action)
+		// (its composer empty, the prompt not answered yet: the stop may take it back, through the same interrupt)
+		stop := bench_count(.Take_Back_Stop) > 0 ? bench_take(t, .Take_Back_Stop) : bench_take(t, .Action)
 		testing.expect_value(t, stop.path, "/api/session/ses_3/interrupt")
 		testing.expect_value(t, bench_count(.Action), 0)
 		testing.expect(t, pane.composer.focused, "the panel's composer keeps the keyboard")

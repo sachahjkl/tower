@@ -8,7 +8,8 @@ composer, cut a run that the person wanted to keep.
 
 - The first Escape arms the stop. It stops nothing. A banner at the top of the composer says, in the danger colour, that
   a second Escape stops the run.
-- A second Escape while the stop is armed stops the run (`interrupt_session`).
+- A second Escape while the stop is armed stops the run through `stop_run`: before the model answered, with an empty
+  composer, the prompt comes back to it (take-back.md).
 - The arming ends by itself after `ESCAPE_STOP_MS`. It also ends when the run ends or another session is shown: an
   Escape after that arms again.
 - The banner is in the composer, not in a toast: the eyes are on the composer when Escape is pressed. A toast appears

@@ -263,10 +263,10 @@ the_count_is_what_was_not_shown_yet :: proc(t: ^testing.T) {
 	testing.expect_value(t, entries, 2)
 }
 
-// A command of the background that ends, a sub-agent that ends, a run a schedule started: each has its entry, under the session
+// A command of the background that ends, a sub-agent that ends, a run an automation started: each has its entry, under the session
 // at the top. Opening that session acknowledges them.
 @(test)
-a_command_a_sub_agent_and_a_scheduled_run_that_end_are_missed :: proc(t: ^testing.T) {
+a_command_a_sub_agent_and_an_automation_run_that_end_are_missed :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
 	listed(app, MISSED_LIST)
@@ -293,11 +293,11 @@ a_command_a_sub_agent_and_a_scheduled_run_that_end_are_missed :: proc(t: ^testin
 		testing.expect_value(t, e.group, missed_group(app, "seen"))
 		testing.expect_value(t, missed_words(e), "Sub-agent failed")
 	}
-	// a schedule's prompt, then the run it started
-	bench_event(app, `{"type":"session.inbox.enqueued","data":{"sessionID":"waits","inboxID":"msg_sch_1_3","item":{"type":"user","delivery":"steer","payload":{"text":"Check the nightly build\nand say what broke"}}}}`)
+	// an automation's prompt, then the run it started
+	bench_event(app, `{"type":"session.inbox.enqueued","data":{"sessionID":"waits","inboxID":"msg_aut_1_3","item":{"type":"user","delivery":"steer","payload":{"text":"Check the nightly build\nand say what broke"}}}}`)
 	bench_event(app, `{"type":"session.execution.started","data":{"sessionID":"waits"}}`)
 	bench_event(app, `{"type":"session.execution.succeeded","data":{"sessionID":"waits"}}`)
-	if e := open_entry(app, .Scheduled, "msg_sch_1_3"); testing.expect(t, e != nil, "the scheduled run") {
+	if e := open_entry(app, .Automation, "msg_aut_1_3"); testing.expect(t, e != nil, "the automation's run") {
 		testing.expect_value(t, e.group, missed_group(app, "waits"))
 		testing.expect_value(t, e.text, "Check the nightly build")
 	}
@@ -307,7 +307,7 @@ a_command_a_sub_agent_and_a_scheduled_run_that_end_are_missed :: proc(t: ^testin
 	open_chat(app, "seen")
 	testing.expect(t, open_entry(app, .Shell, "sh_1") == nil, "visited")
 	testing.expect(t, open_entry(app, .Sub, "sub") == nil, "visited")
-	testing.expect(t, open_entry(app, .Scheduled, "msg_sch_1_3") != nil, "another session's")
+	testing.expect(t, open_entry(app, .Automation, "msg_aut_1_3") != nil, "another session's")
 }
 
 // An entry whose notification of the system is shown closes it when it is acknowledged, a wait when it is answered; a second

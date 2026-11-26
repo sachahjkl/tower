@@ -1,6 +1,7 @@
-// What happens without anyone at the keyboard, and what the server keeps beside the sessions: a session's schedules (a prompt that wakes it
-// later), the artifacts of a folder (pages an agent published) and the plugins. Schedules and artifacts are experimental on the server,
-// off unless its configuration turns them on: the dialogs say what it answers then. A plugin's GUI bundle is CommonJS for the Electron
+// What happens without anyone at the keyboard, and what the server keeps beside the sessions: a session's automations (a prompt, a
+// script or a shell command that runs later, src/md/features/automations.md), the artifacts of a folder (pages an agent published)
+// and the plugins. Artifacts are experimental on the server, off unless its configuration turns them on; automations are on unless it
+// says "automations": false. The dialogs say what it answers then. A plugin's GUI bundle is CommonJS for the Electron
 // app: there is nothing here to run it.
 package ocn
 
@@ -23,12 +24,12 @@ import remote "gt:remote"
 import i18n "gt:i18n"
 
 ////////////////////////////////
-// Schedules
+// Automations
 
-Schedule_Status :: enum u8 { Unknown, Active, Paused, Done }   // (Unknown: a word of a newer server: it is neither paused nor resumed from here)
+Automation_Status :: enum u8 { Unknown, Active, Paused, Done }   // (Unknown: a word of a newer server: it is neither paused nor resumed from here)
 
 @(private = "file")
-schedule_status :: proc(word: string) -> Schedule_Status {
+automation_status :: proc(word: string) -> Automation_Status {
 	switch word {
 	case "active": return .Active
 	case "paused": return .Paused
@@ -37,34 +38,51 @@ schedule_status :: proc(word: string) -> Schedule_Status {
 	return .Unknown
 }
 
-Schedule :: struct {
-	id, name, prompt, when_text, outcome: string,
-	status:    Schedule_Status,
+Automation :: struct {
+	id, name:  string,
+	what:      string,   // what it does: its prompt, "$ " and its command, or its code's first line
+	when_text: string,
+	outcome:   string,   // of its last run (fired, failed, skipped...)
+	output:    string,   // what its last run said, in a line: a command's exit code and its last line, a script's logs, where a prompt went
+	status:    Automation_Status,
 	next:      f64,
-	remaining: int,
 	runs:      int,
+}
+
+// What the form makes: a prompt to the session, or a command of its folder. (A script, or a watch of an MCP event, is the
+// agent's to write: it authorises its tools at the creation, through its tool calls.)
+Action_Mode :: enum u8 { Prompt, Shell }
+
+ACTION_MODES := [Action_Mode]struct { label, field, hint: string }{
+	.Prompt = {i18n.later("Prompt"), i18n.later("Ask"), i18n.later("what the session does when it wakes")},
+	.Shell  = {i18n.later("Command"), "$", i18n.later("a shell command, run in the session's folder")},
 }
 
 When_Mode :: enum u8 { In, Every, At, Cron }
 
-// (`unit`: stays in the field beside what is typed; `hint`: an example, until something is.)
+// (`unit`: stays in the field beside what is typed; `hint`: an example, until something is. In is a trigger "at" whose time
+// is "in <duration>".)
 WHEN_MODES := [When_Mode]struct { label, key, hint, unit: string }{
-	.In    = {i18n.later("In"), "in", "2 hours", i18n.later("from now")},
+	.In    = {i18n.later("In"), "at", "2 hours", i18n.later("from now")},
 	.Every = {i18n.later("Every"), "every", "1 day", i18n.later("repeats")},
-	.At    = {i18n.later("At"), "at", "2026-12-31T09:00:00", i18n.later("once")},
+	.At    = {i18n.later("At"), "at", "2026-12-31T09:00", i18n.later("once")},
 	.Cron  = {"Cron", "cron", "0 9 * * 1", i18n.later("repeats")},
 }
 
-Schedules :: struct {
+// The name the server needs, when none is given: what it does, in a short line.
+AUTOMATION_NAME_RUNES :: 60
+
+Automations :: struct {
 	session:  string,   // (owned)
 	read:     remote.Remote,   // the list
 	making:   remote.Remote,   // a new one on its way: the form sends nothing else until it is answered, and says why it failed
 	problem:  string,   // what the form lacks (owned)
 	removing: string,   // the one asked about (owned)
-	list:     [dynamic]Schedule,
+	list:     [dynamic]Automation,
 	arena:    virtual.Arena,
 	mode:     When_Mode,
-	prompt, value: ui.Line_Edit,
+	action:   Action_Mode,
+	prompt, value: ui.Line_Edit,   // what it does (a prompt, a command), and when
 	fresh:    bool,     // just opened: the prompt takes the focus
 }
 
@@ -75,107 +93,132 @@ set_text :: proc(s: ^string, value: string) {
 }
 
 @(private = "file")
-schedules_clear :: proc(s: ^Schedules) {
+automations_clear :: proc(s: ^Automations) {
 	virtual.arena_destroy(&s.arena)
 	clear(&s.list)
 }
 
 @(private = "file")
-schedule_form_clear :: proc(s: ^Schedules) {
+automation_form_clear :: proc(s: ^Automations) {
 	ui.line_edit_set(&s.prompt, ""); ui.line_edit_set(&s.value, "")
 	set_text(&s.problem, "")
 }
 
 // What was typed was for one session: it stays for that one alone. What the list said is read again: nothing of it shows until then.
-schedules_open :: proc(app: ^App, id: string) {
-	s := &app.cx.schedules
+automations_open :: proc(app: ^App, id: string) {
+	s := &app.cx.automations
 	if id != s.session {
-		schedule_form_clear(s)
+		automation_form_clear(s)
 		remote.reset(&s.making)
 	} else if s.making.state != .Loading {
 		remote.reset(&s.making)
 	}
 	set_text(&s.session, id)
 	set_text(&s.problem, ""); set_text(&s.removing, "")
-	schedules_clear(s)
+	automations_clear(s)
 	remote.reset(&s.read)
 	s.fresh = true
-	ui.view_open(&app.program_views, SCHEDULES_VIEW, app)
-	schedules_ask(app)
+	ui.view_open(&app.program_views, AUTOMATIONS_VIEW, app)
+	automations_ask(app)
 }
 
-schedules_ask :: proc(app: ^App) {
-	s := &app.cx.schedules
+automations_ask :: proc(app: ^App) {
+	s := &app.cx.automations
 	remote.begin(&s.read)
-	request(app, .Schedules, "GET", fmt.tprintf("/api/experimental/schedule?sessionID=%s", tk_http.component_encode(s.session, context.temp_allocator)), reading = &s.read)
+	request(app, .Automations, "GET", fmt.tprintf("/api/experimental/automation?sessionID=%s", tk_http.component_encode(s.session, context.temp_allocator)), reading = &s.read)
 }
 
-schedules_forget :: proc(app: ^App) {
-	s := &app.cx.schedules
-	ui.view_close(&app.program_views, SCHEDULES_VIEW)
+automations_forget :: proc(app: ^App) {
+	s := &app.cx.automations
+	ui.view_close(&app.program_views, AUTOMATIONS_VIEW)
 	set_text(&s.session, ""); set_text(&s.removing, "")
-	schedule_form_clear(s)
-	schedules_clear(s)
+	automation_form_clear(s)
+	automations_clear(s)
 	remote.reset(&s.read)
 	remote.reset(&s.making)
-	app.cx.no_schedules = false   // (what the next server offers is for it to say: experimental_check)
 }
 
-// How the server's description reads.
+// How the server's trigger reads. (An "at" of "in 2 hours" is stored as its instant: the server resolves it at the creation.)
 when_text :: proc(w: json.Value) -> string {
 	switch tk_json.text(w, "type") {
-	case "in":    return fmt.tprintf("once, in %s", tk_json.text(w, "in"))
 	case "at":    return fmt.tprintf("once, at %s", tk_json.text(w, "at"))
 	case "every": return fmt.tprintf("every %s", tk_json.text(w, "every"))
 	case "cron":  return fmt.tprintf("cron %s", tk_json.text(w, "cron"))
+	case "event": return fmt.tprintf("on %s · %s", tk_json.text(w, "event"), tk_json.text(w, "server"))
 	}
 	return ""
 }
 
-schedules_load :: proc(app: ^App, v: json.Value) {
-	s := &app.cx.schedules
-	schedules_clear(s)
+// What a run said, in a line: its first line ("Exit code: 0" for a command), and its last one when it has more (temp memory).
+output_line :: proc(output: string) -> string {
+	lines := tail_lines(output, 1 << 20)
+	switch len(lines) {
+	case 0: return ""
+	case 1: return strings.trim_space(lines[0])
+	}
+	return fmt.tprintf("%s · %s", strings.trim_space(lines[0]), strings.trim_space(lines[len(lines) - 1]))
+}
+
+// What an automation does, in a line: a prompt, a command, a script.
+what_text :: proc(a: json.Value) -> string {
+	switch tk_json.text(a, "type") {
+	case "prompt": return first_line(tk_json.text(a, "prompt"))
+	case "shell":  return fmt.tprintf("$ %s", first_line(tk_json.text(a, "command")))
+	case "code":   return first_line(strings.trim_space(tk_json.text(a, "code")))
+	}
+	return ""
+}
+
+automations_load :: proc(app: ^App, v: json.Value) {
+	s := &app.cx.automations
+	automations_clear(s)
 	_ = virtual.arena_init_growing(&s.arena)
 	a := virtual.arena_allocator(&s.arena)
 	for it in tk_json.array(v, "data") {
-		append(&s.list, Schedule{
-			id = strings.clone(tk_json.text(it, "id"), a), name = strings.clone(tk_json.text(it, "name"), a), prompt = strings.clone(tk_json.text(it, "action", "prompt"), a),
-			when_text = strings.clone(when_text(tk_json.get(it, "when")), a), status = schedule_status(tk_json.text(it, "status")), outcome = strings.clone(tk_json.text(it, "lastOutcome"), a),
-			next = tk_json.number(it, "nextDueAt"), remaining = int(tk_json.number(it, "remainingRuns")), runs = int(tk_json.number(it, "runCount")),
+		append(&s.list, Automation{
+			id = strings.clone(tk_json.text(it, "id"), a), name = strings.clone(tk_json.text(it, "name"), a), what = strings.clone(what_text(tk_json.get(it, "action")), a),
+			when_text = strings.clone(when_text(tk_json.get(it, "trigger")), a), status = automation_status(tk_json.text(it, "status")), outcome = strings.clone(tk_json.text(it, "lastOutcome"), a),
+			output = strings.clone(output_line(tk_json.text(it, "lastOutput")), a),
+			next = tk_json.number(it, "nextDueAt"), runs = int(tk_json.number(it, "runCount")),
 		})
 	}
 }
 
-schedule_changed :: proc(app: ^App) {
-	if ui.view_is_open(&app.program_views, SCHEDULES_VIEW) { schedules_ask(app) }
+automation_changed :: proc(app: ^App) {
+	if ui.view_is_open(&app.program_views, AUTOMATIONS_VIEW) { automations_ask(app) }
 }
 
 // (Of the session the form is for: a later one of another session has reset `making`, and this answer was dropped.)
-schedule_made :: proc(app: ^App) {
-	schedule_form_clear(&app.cx.schedules)
-	schedule_changed(app)
+automation_made :: proc(app: ^App) {
+	automation_form_clear(&app.cx.automations)
+	automation_changed(app)
 }
 
 // What the form sends, once: a second Enter finds the first on its way.
-schedule_submit :: proc(app: ^App) {
-	s := &app.cx.schedules
+automation_submit :: proc(app: ^App) {
+	s := &app.cx.automations
 	if s.making.state == .Loading { return }
-	body, problem := schedule_body(s.session, ui.line_edit_string(&s.prompt), "", ui.line_edit_string(&s.value), s.mode)
+	body, problem := automation_body(s.session, ui.line_edit_string(&s.prompt), "", ui.line_edit_string(&s.value), s.mode, s.action)
 	set_text(&s.problem, problem)
 	if problem != "" { return }
 	remote.begin(&s.making)
-	request(app, .Schedule_Made, "POST", "/api/experimental/schedule", body, reading = &s.making)
+	request(app, .Automation_Made, "POST", "/api/experimental/automation", body, reading = &s.making)
 }
 
-// The body of a schedule; what is missing, if something is.
-schedule_body :: proc(session, prompt, name, value: string, mode: When_Mode) -> (body, problem: string) {
-	p, n, w := strings.trim_space(prompt), strings.trim_space(name), strings.trim_space(value)
-	if p == "" { return "", i18n.tr("Say what to ask") }
+// The body of an automation; what is missing, if something is. Without a name, its name is what it does.
+automation_body :: proc(session, what, name, value: string, mode: When_Mode, action: Action_Mode) -> (body, problem: string) {
+	p, n, w := strings.trim_space(what), strings.trim_space(name), strings.trim_space(value)
+	if p == "" { return "", action == .Shell ? i18n.tr("Say what to run") : i18n.tr("Say what to ask") }
 	if w == "" { return "", i18n.tr("Say when") }
+	if n == "" { n = ellipsize(first_line(p), AUTOMATION_NAME_RUNES) }
+	if mode == .In { w = fmt.tprintf("in %s", w) }
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"sessionID":%s,`, tk_json.quote(session))
-	if n != "" { fmt.sbprintf(&b, `"name":%s,`, tk_json.quote(n)) }
-	fmt.sbprintf(&b, `"when":{{"%s":%s}},"prompt":%s}}`, WHEN_MODES[mode].key, tk_json.quote(w), tk_json.quote(p))
+	fmt.sbprintf(&b, `{{"sessionID":%s,"name":%s,`, tk_json.quote(session), tk_json.quote(n))
+	fmt.sbprintf(&b, `"trigger":{{"type":"%s","%s":%s}},`, WHEN_MODES[mode].key, WHEN_MODES[mode].key, tk_json.quote(w))
+	switch action {
+	case .Prompt: fmt.sbprintf(&b, `"action":{{"type":"prompt","prompt":%s}}}}`, tk_json.quote(p))
+	case .Shell:  fmt.sbprintf(&b, `"action":{{"type":"shell","command":%s}}}}`, tk_json.quote(p))
+	}
 	return strings.to_string(b), ""
 }
 
@@ -214,21 +257,21 @@ field_line :: proc(id: string, f: ^ui.Line_Edit, hint: string, em: f32, label :=
 
 // As tall as what it holds, as far as the window goes: past that what is planned scrolls, under the form, and nothing is cut at any
 // size. (A small thing: no sizes to choose.)
-schedules_view :: proc(v: ^ui.View, app: ^App) {
-	s := &app.cx.schedules
+automations_view :: proc(v: ^ui.View, app: ^App) {
+	s := &app.cx.automations
 	// (as tall as what it holds: it opens at the size of the list read, not of "Reading…")
 	dialog_reads(app, v)
 	em := ui.font_size()
 	margin := em * ui.MODAL_MARGIN_EM
 	// (docked: the room of its place; else as tall as what it holds, up to its window's: its own size would hold it)
 	win := v.presentation == .Panel ? ui.view_room(v) + 2 * margin : built_state(app).window_size
-	w := min(math.round(em * SCHEDULES_W_EM), win.x - 2 * margin)
+	w := min(math.round(em * AUTOMATIONS_W_EM), win.x - 2 * margin)
 	{
 		ui.space(ui.SPACE_2)
 		// (what it held at the last build: this one is not laid out yet. The title and the gaps are what the window keeps.)
-		held := em * SCHEDULES_FIRST_H_EM
+		held := em * AUTOMATIONS_FIRST_H_EM
 		if b := ui.prev_box("###sc_body"); b != nil && b.view_bounds.y > 0 { held = b.view_bounds.y }
-		room := win.y - 2 * margin - em * SCHEDULES_HEAD_EM
+		room := win.y - 2 * margin - em * AUTOMATIONS_HEAD_EM
 		ui.next({width = ui.fill(), height = ui.px(max(min(held, room), em * FIELD_H_EM))})
 		if ui.scroll_y("###sc_body") {
 			// (the margins inside what scrolls: on its edge a field's rim and glow were cut)
@@ -237,8 +280,8 @@ schedules_view :: proc(v: ^ui.View, app: ^App) {
 				ui.space(ui.PAGE_MARGIN)
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 				if ui.column(id = "###sc_col") {
-					if read_shown(app, "###sc_read", &s.read, em, schedules_ask) {
-						schedule_form(app, w - 2 * math.round(em * ui.PAGE_MARGIN), em)
+					if read_shown(app, "###sc_read", &s.read, em, automations_ask) {
+						automation_form(app, w - 2 * math.round(em * ui.PAGE_MARGIN), em)
 						ui.space(ui.SPACE_3)
 						if len(s.list) == 0 {
 							info_line(app, "###sc_none", i18n.tr("Nothing is planned yet."), em)
@@ -246,7 +289,7 @@ schedules_view :: proc(v: ^ui.View, app: ^App) {
 							section_label("sc_list", fmt.tprintf(i18n.tr("PLANNED (%d)"), len(s.list)), em)
 						}
 						now := f64(now_epoch_ms())
-						for &it, i in s.list { schedule_row(app, &it, i, now, w, em) }
+						for &it, i in s.list { automation_row(app, &it, i, now, w, em) }
 					}
 				}
 				ui.space(ui.PAGE_MARGIN)
@@ -256,9 +299,9 @@ schedules_view :: proc(v: ^ui.View, app: ^App) {
 	}
 }
 
-// What a schedule does next, at the end of its row.
+// What an automation does next, at the end of its row.
 @(private = "file")
-schedule_next :: proc(it: ^Schedule, now: f64) -> string {
+automation_next :: proc(it: ^Automation, now: f64) -> string {
 	switch it.status {
 	case .Paused: return "paused"
 	case .Done:   return "done"
@@ -268,32 +311,35 @@ schedule_next :: proc(it: ^Schedule, now: f64) -> string {
 	return ""
 }
 
-// When it wakes, how many are left, what it did so far.
-schedule_detail :: proc(it: ^Schedule) -> string {
+// What it does when its name does not say it, when it runs, what it did so far.
+automation_detail :: proc(it: ^Automation) -> string {
 	detail := it.when_text
-	if it.remaining > 0 { detail = fmt.tprintf(i18n.tr(it.remaining, "%s · %d left", "%s · %d left"), detail, it.remaining) }
+	if it.what != "" && it.what != it.name { detail = fmt.tprintf("%s · %s", it.what, detail) }
 	if it.runs > 0 { detail = it.outcome != "" ? fmt.tprintf(i18n.tr("%s · ran %d (%s)"), detail, it.runs, it.outcome) : fmt.tprintf(i18n.tr("%s · ran %d"), detail, it.runs) }
 	return detail
 }
 
 @(private = "file")
-schedule_row :: proc(app: ^App, it: ^Schedule, i: int, now: f64, w, em: f32) {
-	s := &app.cx.schedules
+automation_row :: proc(app: ^App, it: ^Automation, i: int, now: f64, w, em: f32) {
+	s := &app.cx.automations
 	small := math.round(em * BUTTON_SMALL_H_EM)
-	words := w >= em * SCHEDULES_WORDS_MIN_EM   // (narrow: the name needs the room more)
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * SCHEDULES_ROW_H_EM)), axis = .X, cross = .Center})
+	words := w >= em * AUTOMATIONS_WORDS_MIN_EM   // (narrow: the name needs the room more)
+	h: f32 = AUTOMATIONS_ROW_H_EM + (it.output != "" ? AUTOMATIONS_OUTPUT_H_EM : 0)
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * h)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = fmt.tprintf("###scr%d", i)) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column() {
-			text("n", first_line(it.name != "" ? it.name : it.prompt), ui.theme_color(it.status == .Done ? "weak text" : "text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL), height = ui.px(em * 1.4)}, ui.fill())
-			text("d", schedule_detail(it), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.15)}, ui.fill())
+			text("n", first_line(it.name != "" ? it.name : it.what), ui.theme_color(it.status == .Done ? "weak text" : "text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL), height = ui.px(em * 1.4)}, ui.fill())
+			text("d", automation_detail(it), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.15)}, ui.fill())
+			// (its last run: a command's exit code and last line, red when it failed)
+			if it.output != "" { text("o", it.output, it.outcome == "failed" ? ui.hue(.Red) : ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION), height = ui.px(em * AUTOMATIONS_OUTPUT_H_EM)}, ui.fill()) }
 		}
 		ui.space(ui.SPACE_2)
-		text("x", schedule_next(it, now), ui.theme_color(it.status == .Active ? "soft text" : "faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
+		text("x", automation_next(it, now), ui.theme_color(it.status == .Active ? "soft text" : "faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
 		ui.space(ui.SPACE_2)
 		if it.id == s.removing {
 			if ui.button("sc_yes", i18n.tr("Delete"), lucide.TRASH_2, {intent = .Danger, height = small}).clicked {
-				request(app, .Schedule_Done, "DELETE", fmt.tprintf("/api/experimental/schedule/%s", tk_http.component_encode(it.id, context.temp_allocator)))
+				request(app, .Automation_Done, "DELETE", fmt.tprintf("/api/experimental/automation/%s", tk_http.component_encode(it.id, context.temp_allocator)))
 				set_text(&s.removing, "")
 			}
 			ui.space(ui.SPACE_1)
@@ -302,7 +348,7 @@ schedule_row :: proc(app: ^App, it: ^Schedule, i: int, now: f64, w, em: f32) {
 			if it.status == .Active || it.status == .Paused {
 				pause := it.status == .Active
 				if ui.button("sc_pause", ui.text_shown(pause ? i18n.tr("Pause") : i18n.tr("Resume")), o = {height = small}).clicked {
-					request(app, .Schedule_Done, "POST", fmt.tprintf("/api/experimental/schedule/%s/%s", tk_http.component_encode(it.id, context.temp_allocator), pause ? "pause" : "resume"), "{}")
+					request(app, .Automation_Done, "POST", fmt.tprintf("/api/experimental/automation/%s/%s", tk_http.component_encode(it.id, context.temp_allocator), pause ? "pause" : "resume"), "{}")
 				}
 				ui.space(ui.SPACE_1)
 			}
@@ -315,15 +361,25 @@ schedule_row :: proc(app: ^App, it: ^Schedule, i: int, now: f64, w, em: f32) {
 // What to ask, then when, on one row, the mode beside its value and Plan it at the end. `w`: the room, this frame's. Too narrow for
 // that, the modes take a row of their own.
 @(private = "file")
-schedule_form :: proc(app: ^App, w, em: f32) {
-	s := &app.cx.schedules
+automation_form :: proc(app: ^App, w, em: f32) {
+	s := &app.cx.automations
 	go := false
-	res := field_line("###sc_prompt", &s.prompt, i18n.tr("what the session does when it wakes"), em, label = i18n.tr("Ask"))
-	if s.fresh { ui.set_focus(res.box.key); s.fresh = false }
-	if res.committed { go = true }
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###sc_what") {
+		labels: [len(Action_Mode)]string
+		for m in Action_Mode { labels[m] = i18n.tr(ACTION_MODES[m].label) }
+		sel := int(s.action)
+		ui.next({width = ui.px(math.round(em * AUTOMATIONS_ACTIONS_W_EM)), height = ui.px(math.round(em * FIELD_H_EM))})
+		if ui.segmented("###sc_action", labels[:], &sel) { s.action = Action_Mode(sel) }
+		ui.space(ui.SPACE_2)
+		am := ACTION_MODES[s.action]
+		res := field_line("###sc_prompt", &s.prompt, i18n.tr(am.hint), em, label = am.field == "$" ? "$" : i18n.tr(am.field))
+		if s.fresh { ui.set_focus(res.box.key); s.fresh = false }
+		if res.committed { go = true }
+	}
 	ui.space(ui.SPACE_2)
-	one_row := w >= em * SCHEDULES_ONE_ROW_EM
-	modes :: proc(s: ^Schedules, width: ui.Size, em: f32) {
+	one_row := w >= em * AUTOMATIONS_ONE_ROW_EM
+	modes :: proc(s: ^Automations, width: ui.Size, em: f32) {
 		labels: [len(When_Mode)]string
 		for m in When_Mode { labels[m] = i18n.tr(WHEN_MODES[m].label) }
 		sel := int(s.mode)
@@ -338,7 +394,7 @@ schedule_form :: proc(app: ^App, w, em: f32) {
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###sc_when") {
 		if one_row {
-			modes(s, ui.px(math.round(em * SCHEDULES_MODES_W_EM)), em)
+			modes(s, ui.px(math.round(em * AUTOMATIONS_MODES_W_EM)), em)
 			ui.space(ui.SPACE_2)
 		}
 		if field_line("###sc_value", &s.value, WHEN_MODES[s.mode].hint, em, unit = i18n.tr(WHEN_MODES[s.mode].unit)).committed { go = true }
@@ -350,7 +406,7 @@ schedule_form :: proc(app: ^App, w, em: f32) {
 		ui.space(ui.SPACE_2)
 		info_line(app, "###sc_failed", s.problem != "" ? s.problem : s.making.message, em, ui.hue(.Red))
 	}
-	if go { schedule_submit(app) }
+	if go { automation_submit(app) }
 }
 
 ////////////////////////////////
@@ -818,14 +874,14 @@ plugin_row :: proc(app: ^App, it: ^Plugin, i: int, em: f32) {
 ////////////////////////////////
 // What the answers to its requests do (net.odin REQ_FACTS)
 
-schedules_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { schedules_load(app, v) }
+automations_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { automations_load(app, v) }
 
-schedule_made_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { schedule_made(app) }
+automation_made_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { automation_made(app) }
 
 // ("Invalid duration": under the form, with what was typed)
-schedule_made_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) { return ui.view_is_open(&app.program_views, SCHEDULES_VIEW) }
+automation_made_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) { return ui.view_is_open(&app.program_views, AUTOMATIONS_VIEW) }
 
-schedule_done_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { schedule_changed(app) }
+automation_done_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { automation_changed(app) }
 
 artifacts_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { artifacts_load(app, v) }
 

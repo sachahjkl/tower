@@ -635,9 +635,9 @@ what_a_way_of_connecting_asked_goes_with_the_attempt :: proc(t: ^testing.T) {
 	n := connections_read(app, t)
 	n.step = Connect_Fill{0}
 	f := n.list[0].methods[0].form
-	ui.line_edit_set(&f.fields[0].text, "typed.example")
+	ui.text_edit_set(&f.fields[0].text, "typed.example")
 	connect_cancel(app)
-	testing.expect_value(t, ui.line_edit_string(&f.fields[0].text), "a.example")
+	testing.expect_value(t, ui.text_edit_string(&f.fields[0].text), "a.example")
 }
 
 // What is filled in stays in front of the reader: the list comes after.
@@ -714,28 +714,28 @@ a_check_answered_replaces_a_reading_asked_before_it :: proc(t: ^testing.T) {
 }
 
 ////////////////////////////////
-// Schedules
+// Automations
 
 @(private = "file")
-SCHEDULES :: `{"data":[{"id":"x","name":"n","status":"active"},{"id":"y","status":"paused"},{"id":"z","status":"done"},{"id":"w","status":"sleeping"}]}`
+AUTOMATIONS :: `{"data":[{"id":"x","name":"n","status":"active"},{"id":"y","status":"paused"},{"id":"z","status":"done"},{"id":"w","status":"sleeping"}]}`
 
 @(test)
-every_way_of_failing_ends_the_reading_of_the_schedules :: proc(t: ^testing.T) {
+every_way_of_failing_ends_the_reading_of_the_automations :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	s := &app.cx.schedules
-	schedules_open(app, "a")
-	bench_lost(app, bench_take(t, .Schedules))
+	s := &app.cx.automations
+	automations_open(app, "a")
+	bench_lost(app, bench_take(t, .Automations))
 	testing.expect_value(t, s.read.state, remote.State.Failed)
-	schedules_open(app, "a")
-	bench_answer(app, bench_take(t, .Schedules), 401, "")
+	automations_open(app, "a")
+	bench_answer(app, bench_take(t, .Automations), 401, "")
 	testing.expect_value(t, s.read.state, remote.State.Failed)
-	schedules_open(app, "a")
-	bench_answer(app, bench_take(t, .Schedules), 200, "<html>")
+	automations_open(app, "a")
+	bench_answer(app, bench_take(t, .Automations), 200, "<html>")
 	testing.expect_value(t, s.read.state, remote.State.Failed)
 	// (a refusal with no words was taken for a list)
-	schedules_open(app, "a")
-	bench_answer(app, bench_take(t, .Schedules), 404, "")
+	automations_open(app, "a")
+	bench_answer(app, bench_take(t, .Automations), 404, "")
 	testing.expect_value(t, s.read.state, remote.State.Refused)
 	testing.expect(t, !remote.shows(&s.read))
 	testing.expect_value(t, s.read.message, "status 404")
@@ -745,17 +745,17 @@ every_way_of_failing_ends_the_reading_of_the_schedules :: proc(t: ^testing.T) {
 the_rows_of_a_session_do_not_show_under_another :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	s := &app.cx.schedules
-	schedules_open(app, "a")
-	bench_answer(app, bench_take(t, .Schedules), 200, SCHEDULES)
+	s := &app.cx.automations
+	automations_open(app, "a")
+	bench_answer(app, bench_take(t, .Automations), 200, AUTOMATIONS)
 	testing.expect_value(t, len(s.list), 4)
-	schedules_open(app, "b")
+	automations_open(app, "b")
 	testing.expect_value(t, len(s.list), 0)
 	testing.expect(t, !remote.shows(&s.read))
-	schedules_open(app, "c")
-	late := bench_take(t, .Schedules)
-	schedules_open(app, "d")
-	bench_answer(app, late, 200, SCHEDULES)
+	automations_open(app, "c")
+	late := bench_take(t, .Automations)
+	automations_open(app, "d")
+	bench_answer(app, late, 200, AUTOMATIONS)
 	testing.expect_value(t, len(s.list), 0)
 }
 
@@ -763,17 +763,56 @@ the_rows_of_a_session_do_not_show_under_another :: proc(t: ^testing.T) {
 a_status_it_does_not_know_is_neither_paused_nor_resumed :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	s := &app.cx.schedules
-	schedules_open(app, "a")
-	bench_answer(app, bench_take(t, .Schedules), 200, SCHEDULES)
-	testing.expect_value(t, s.list[0].status, Schedule_Status.Active)
-	testing.expect_value(t, s.list[1].status, Schedule_Status.Paused)
-	testing.expect_value(t, s.list[2].status, Schedule_Status.Done)
-	testing.expect_value(t, s.list[3].status, Schedule_Status.Unknown)
+	s := &app.cx.automations
+	automations_open(app, "a")
+	bench_answer(app, bench_take(t, .Automations), 200, AUTOMATIONS)
+	testing.expect_value(t, s.list[0].status, Automation_Status.Active)
+	testing.expect_value(t, s.list[1].status, Automation_Status.Paused)
+	testing.expect_value(t, s.list[2].status, Automation_Status.Done)
+	testing.expect_value(t, s.list[3].status, Automation_Status.Unknown)
+}
+
+// The server's automation (opencode 2.4): its trigger and its action read in a line, its last run's exit code and its last line.
+@(test)
+an_automation_says_what_it_does_and_how_its_last_run_ended :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	s := &app.cx.automations
+	automations_open(app, "a")
+	ask := bench_take(t, .Automations)
+	testing.expect_value(t, ask.path, "/api/experimental/automation?sessionID=a")
+	bench_answer(app, ask, 200, `{"data":[
+		{"id":"aut_1","name":"Nightly build","status":"active","trigger":{"type":"cron","cron":"0 2 * * *"},"action":{"type":"shell","command":"make all\nmake test"},
+		 "runCount":3,"lastOutcome":"failed","lastOutput":"Exit code: 2\nbuilding\nmake: *** [all] Error 2\n","nextDueAt":1700000000000},
+		{"id":"aut_2","name":"Check the deploy","status":"paused","trigger":{"type":"every","every":"1 hour"},"action":{"type":"prompt","prompt":"Check the deploy"}},
+		{"id":"aut_3","name":"Watch","status":"active","trigger":{"type":"event","server":"github","event":"push"},"action":{"type":"code","code":"\n return { send: { prompt: 'x' } }"}}]}`)
+	testing.expect_value(t, len(s.list), 3)
+	if len(s.list) != 3 { return }
+	testing.expect_value(t, automation_detail(&s.list[0]), "$ make all · cron 0 2 * * * · ran 3 (failed)")
+	testing.expect_value(t, s.list[0].output, "Exit code: 2 · make: *** [all] Error 2")
+	testing.expect_value(t, automation_detail(&s.list[1]), "every 1 hour")   // (its name says what it does)
+	testing.expect_value(t, automation_detail(&s.list[2]), "return { send: { prompt: 'x' } } · on push · github")
+	testing.expect_value(t, s.list[1].output, "")
+}
+
+// The form makes a prompt or a command; "In" is an "at" in a duration; without a name, its name is what it does.
+@(test)
+the_form_makes_an_automation :: proc(t: ^testing.T) {
+	body, problem := automation_body("s", " hello ", "", " 2 hours ", .In, .Prompt)
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, body, `{"sessionID":"s","name":"hello","trigger":{"type":"at","at":"in 2 hours"},"action":{"type":"prompt","prompt":"hello"}}`)
+	body, _ = automation_body("s", "make test", "nightly", "0 9 * * 1", .Cron, .Shell)
+	testing.expect_value(t, body, `{"sessionID":"s","name":"nightly","trigger":{"type":"cron","cron":"0 9 * * 1"},"action":{"type":"shell","command":"make test"}}`)
+	body, _ = automation_body("s", "x", "", "2026-12-31T09:00", .At, .Prompt)
+	testing.expect(t, strings.contains(body, `"trigger":{"type":"at","at":"2026-12-31T09:00"}`), body)
+	_, problem = automation_body("s", " ", "", "1 day", .Every, .Shell)
+	testing.expect_value(t, problem, "Say what to run")
+	_, problem = automation_body("s", "x", "", "", .Every, .Prompt)
+	testing.expect_value(t, problem, "Say when")
 }
 
 @(private = "file")
-schedule_typed :: proc(s: ^Schedules, prompt: string) {
+automation_typed :: proc(s: ^Automations, prompt: string) {
 	ui.line_edit_set(&s.prompt, prompt)
 	ui.line_edit_set(&s.value, "2 hours")
 }
@@ -782,26 +821,26 @@ schedule_typed :: proc(s: ^Schedules, prompt: string) {
 a_second_enter_plans_nothing_more :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	s := &app.cx.schedules
-	schedules_open(app, "a")
-	bench_answer(app, bench_take(t, .Schedules), 200, `{"data":[]}`)
-	schedule_typed(s, "wake")
-	schedule_submit(app)
-	schedule_submit(app)
-	testing.expect_value(t, bench_count(.Schedule_Made), 1)
-	bench_answer(app, bench_take(t, .Schedule_Made), 200, `{"data":{}}`)
+	s := &app.cx.automations
+	automations_open(app, "a")
+	bench_answer(app, bench_take(t, .Automations), 200, `{"data":[]}`)
+	automation_typed(s, "wake")
+	automation_submit(app)
+	automation_submit(app)
+	testing.expect_value(t, bench_count(.Automation_Made), 1)
+	bench_answer(app, bench_take(t, .Automation_Made), 200, `{"data":{}}`)
 	testing.expect_value(t, ui.line_edit_string(&s.prompt), "")
-	testing.expect_value(t, bench_count(.Schedules), 1)
+	testing.expect_value(t, bench_count(.Automations), 1)
 
 	// refused: what was typed stays, the words are the server's, and it can be sent again
-	schedule_typed(s, "again")
-	schedule_submit(app)
-	bench_answer(app, bench_take(t, .Schedule_Made), 400, `{"message":"Invalid duration"}`)
+	automation_typed(s, "again")
+	automation_submit(app)
+	bench_answer(app, bench_take(t, .Automation_Made), 400, `{"message":"Invalid duration"}`)
 	testing.expect_value(t, s.making.message, "Invalid duration")
 	testing.expect_value(t, ui.line_edit_string(&s.prompt), "again")
-	schedule_submit(app)
-	testing.expect_value(t, bench_count(.Schedule_Made), 1)
-	bench_lost(app, bench_take(t, .Schedule_Made))
+	automation_submit(app)
+	testing.expect_value(t, bench_count(.Automation_Made), 1)
+	bench_lost(app, bench_take(t, .Automation_Made))
 	testing.expect_value(t, s.making.state, remote.State.Failed)
 	testing.expect_value(t, ui.line_edit_string(&s.prompt), "again")
 }
@@ -810,29 +849,29 @@ a_second_enter_plans_nothing_more :: proc(t: ^testing.T) {
 what_a_session_answers_leaves_what_was_typed_for_another :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	s := &app.cx.schedules
-	schedules_open(app, "a")
-	schedule_typed(s, "for a")
-	schedule_submit(app)
-	made := bench_take(t, .Schedule_Made)
-	schedules_open(app, "b")
+	s := &app.cx.automations
+	automations_open(app, "a")
+	automation_typed(s, "for a")
+	automation_submit(app)
+	made := bench_take(t, .Automation_Made)
+	automations_open(app, "b")
 	testing.expect_value(t, ui.line_edit_string(&s.prompt), "")   // (it would go to b)
-	schedule_typed(s, "for b")
+	automation_typed(s, "for b")
 	bench_answer(app, made, 200, `{"data":{}}`)
 	testing.expect_value(t, ui.line_edit_string(&s.prompt), "for b")
-	schedule_submit(app)
-	testing.expect(t, strings.contains(bench_take(t, .Schedule_Made).body, `"sessionID":"b"`))
+	automation_submit(app)
+	testing.expect(t, strings.contains(bench_take(t, .Automation_Made).body, `"sessionID":"b"`))
 }
 
 @(test)
 what_was_typed_stays_for_its_session :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	s := &app.cx.schedules
-	schedules_open(app, "a")
-	schedule_typed(s, "kept")
-	ui.view_close(&app.program_views, SCHEDULES_VIEW)
-	schedules_open(app, "a")
+	s := &app.cx.automations
+	automations_open(app, "a")
+	automation_typed(s, "kept")
+	ui.view_close(&app.program_views, AUTOMATIONS_VIEW)
+	automations_open(app, "a")
 	testing.expect_value(t, ui.line_edit_string(&s.prompt), "kept")
 }
 
@@ -840,9 +879,9 @@ what_was_typed_stays_for_its_session :: proc(t: ^testing.T) {
 what_the_last_server_offered_says_nothing_of_the_next :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	app.cx.no_schedules, app.cx.no_artifacts = true, true
+	app.cx.no_artifacts = true
 	server_forget(app)
-	testing.expect(t, !app.cx.no_schedules && !app.cx.no_artifacts)
+	testing.expect(t, !app.cx.no_artifacts)
 }
 
 ////////////////////////////////
@@ -1268,10 +1307,10 @@ a_server_left_leaves_nothing_in_the_dialogs :: proc(t: ^testing.T) {
 	bench_answer(app, bench_take(t, .Plugins), 200, PLUGINS)
 	remote.begin(&cx.plugins.check)
 	request(app, .Plugins_Check, "POST", "/c", "{}", reading = &cx.plugins.check)
-	schedules_open(app, "s")
-	bench_answer(app, bench_take(t, .Schedules), 200, SCHEDULES)
-	schedule_typed(&cx.schedules, "typed")
-	schedule_submit(app)
+	automations_open(app, "s")
+	bench_answer(app, bench_take(t, .Automations), 200, AUTOMATIONS)
+	automation_typed(&cx.automations, "typed")
+	automation_submit(app)
 	artifacts_open(app)
 	bench_answer(app, bench_take(t, .Artifacts), 200, ARTIFACTS)
 	artifact_show(app, "one")
@@ -1288,7 +1327,7 @@ a_server_left_leaves_nothing_in_the_dialogs :: proc(t: ^testing.T) {
 	facts_answered(app, t)
 	mcp_switch(app, "x", true)
 	staged_with(app, t, "s")
-	cx.no_schedules, cx.no_artifacts = true, true
+	cx.no_artifacts = true
 	bench_clear(app)
 
 	server_forget(app)
@@ -1313,14 +1352,14 @@ a_server_left_leaves_nothing_in_the_dialogs :: proc(t: ^testing.T) {
 	testing.expect_value(t, p.read.state, remote.State.Idle)
 	testing.expect_value(t, p.check.state, remote.State.Idle)
 
-	s := &cx.schedules
-	testing.expect(t, !ui.view_is_open(&app.program_views, SCHEDULES_VIEW))
+	s := &cx.automations
+	testing.expect(t, !ui.view_is_open(&app.program_views, AUTOMATIONS_VIEW))
 	testing.expect_value(t, s.session, "")
 	testing.expect_value(t, len(s.list), 0)
 	testing.expect_value(t, ui.line_edit_string(&s.prompt), "")
 	testing.expect_value(t, s.read.state, remote.State.Idle)
 	testing.expect_value(t, s.making.state, remote.State.Idle)
-	testing.expect(t, !cx.no_schedules && !cx.no_artifacts)
+	testing.expect(t, !cx.no_artifacts)
 
 	a := &cx.artifacts
 	testing.expect(t, !ui.view_is_open(&app.program_views, ARTIFACTS_VIEW))

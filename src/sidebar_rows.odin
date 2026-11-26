@@ -356,7 +356,7 @@ session_menu :: proc(app: ^App, em: f32) {
 		archived := session_is_archived(app, app.sidebar.menu_session)
 		if ui.menu_item(archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), icon = archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE).clicked { session_archive(app, app.sidebar.menu_session, !archived) }
 		if ui.menu_item(i18n.tr("What it changed"), icon = lucide.FILE_DIFF).clicked { changes_open(app, app.sidebar.menu_session) }
-		if !app.cx.no_schedules && ui.menu_item(i18n.tr("Schedules"), icon = lucide.CALENDAR_CLOCK).clicked { schedules_open(app, app.sidebar.menu_session) }
+		if ui.menu_item(i18n.tr("Automations"), icon = lucide.CALENDAR_CLOCK).clicked { automations_open(app, app.sidebar.menu_session) }
 		if ui.menu_item(i18n.tr("Export…"), icon = lucide.DOWNLOAD).clicked { session_export(app, app.sidebar.menu_session) }
 		if ui.menu_item(i18n.tr("Export without the text…"), icon = lucide.FILE_DOWN).clicked { session_export(app, app.sidebar.menu_session, redacted = true) }
 		ui.menu_separator()

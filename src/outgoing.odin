@@ -469,6 +469,14 @@ outgoing_return :: proc(app: ^App, pane: ^Chat_Pane) {
 	}
 }
 
+// A prompt taken out of its session (take_back.odin) comes back to its composer as one that failed does: now if the session
+// is shown, else when it is. `files` become its.
+outgoing_give_back :: proc(app: ^App, session, text: string, files: []Attachment) {
+	o := outgoing_new(app, main_pane(app), .Returned, session, text)
+	append(&o.files, ..files)
+	outgoing_return_shown(app)
+}
+
 // Its session was deleted: it will not come back, the home page takes what was for it.
 outgoing_session_gone :: proc(app: ^App, id: string) {
 	for o in app.cx.outgoing {

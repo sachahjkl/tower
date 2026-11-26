@@ -295,8 +295,9 @@ variant_of :: proc(v: json.Value) -> string {
 
 // The variants of a model (how hard it can think: "low", "high"...), temp memory; none when it has none or is not known.
 model_variants :: proc(app: ^App, model, provider: string) -> []string {
+	base, _ := model_speed_of(app, model, provider)   // (a speed has its model's variants)
 	for m in app.models {
-		if m.id == model && m.provider == provider && m.efforts != "" { return strings.split(m.efforts, ", ", context.temp_allocator) }
+		if m.id == base && m.provider == provider && m.efforts != "" { return strings.split(m.efforts, ", ", context.temp_allocator) }
 	}
 	return nil
 }
@@ -523,6 +524,7 @@ agents_clear :: proc(app: ^App) {
 models_clear :: proc(app: ^App) {
 	for m in app.models { delete(m.id); delete(m.provider); delete(m.name); delete(m.family); delete(m.status); delete(m.inputs); delete(m.efforts) }
 	clear(&app.models)
+	speeds_clear(app)
 	app.cx.catalog_version += 1
 }
 
@@ -543,6 +545,7 @@ models_load :: proc(app: ^App, v: json.Value) {
 	for it in tk_json.array(v, "data") {
 		if tk_json.text(it, "type") != "" && tk_json.text(it, "type") != "chat" { continue }
 		if _, has := tk_json.get(it, "enabled").(json.Boolean); has && !tk_json.boolean(it, "enabled") { continue }
+		if speed_load(app, it) { continue }   // (a speed of a model: the pickers list the model once)
 		m := Model_Info{
 			id = strings.clone(tk_json.text(it, "id")), provider = strings.clone(tk_json.text(it, "providerID")),
 			name = strings.clone(tk_json.text(it, "name")), family = strings.clone(tk_json.text(it, "family")),
@@ -963,13 +966,22 @@ synthetic_set :: proc(m: ^Message, it: json.Value, a: mem.Allocator) {
 		mcp_wake_set(m, it, a)
 	} else if jobs, ok := jobs_parse(m.text, a); ok {
 		m.jobs = jobs
+		// (a video saved by generate_video: a file of the session's media; an image comes back with its bytes, in the
+		// call that read or made it)
+		for &j in jobs {
+			if j.kind != .Video { continue }
+			for p in j.saved {
+				if m.files == nil { m.files = make([dynamic]File_Ref, a) }
+				append(&m.files, File_Ref{path = p, name = download_name(p)})
+			}
+		}
 	}
 }
 
 // The state attribute of a sub-agent report's opening tag ("": none).
 subagent_tag_state :: proc(s: string) -> string {
 	t := strings.trim_space(s)
-	if !strings.has_prefix(t, "<subagent") { return "" }
+	if !strings.has_prefix(t, "<subagent") && !strings.has_prefix(t, "<" + JOB_ENVELOPE) { return "" }
 	end := strings.index_byte(t, '>')
 	if end < 0 { return "" }
 	head := t[:end]
@@ -980,13 +992,16 @@ subagent_tag_state :: proc(s: string) -> string {
 	return ""
 }
 
-// The text of a sub-agent's result without its envelope: `<subagent sessionID=".." state=".." description="..">text</subagent>`.
+// The text of a sub-agent's result without its envelope: `<background-result kind="subagent" sessionID=".." state=".."
+// description="..">text</background-result>` (2.4), or the older `<subagent ...>text</subagent>`.
 subagent_body :: proc(s: string) -> string {
 	t := strings.trim_space(s)
-	if strings.has_prefix(t, "<subagent") {
+	if strings.has_prefix(t, "<subagent") || strings.has_prefix(t, "<" + JOB_ENVELOPE) {
 		if i := strings.index_byte(t, '>'); i >= 0 { t = t[i + 1:] }
 	}
-	t = strings.trim_suffix(strings.trim_space(t), "</subagent>")
+	t = strings.trim_space(t)
+	t = strings.trim_suffix(t, "</subagent>")
+	t = strings.trim_suffix(t, "</" + JOB_ENVELOPE + ">")
 	return strings.trim_space(t)
 }
 
@@ -1242,7 +1257,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	shown := pane_shows(app, sid)   // (some pane shows the session: its conversation changes)
 
 	visible = true
-	if kind == "session.inbox.enqueued" { missed_inbox(app, sid, d) }   // (a schedule's prompt, in any session: its run is the schedule's)
+	if kind == "session.inbox.enqueued" { missed_inbox(app, sid, d) }   // (an automation's prompt, in any session: its run is the automation's)
 	if kind == "session.step.failed" { free_limit_note(app, ev) }   // (the free usage is the network's: any session)
 	switch kind {
 	case "session.execution.started":
@@ -1265,12 +1280,14 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	case "session.viewed":
 		session_viewed(app, sid, tk_json.number(d, "idle"))
 		refresh_soon(app)   // (what is seen is the server's to say: its list has the last word)
-	case "shell.created", "shell.exited", "shell.deleted":
+	case "shell.created", "shell.exited", "shell.deleted", "experimental.job.updated":   // (a job: started, moved to the background, ended)
 		activity_poke(app)
 		background_read(app)
 	case "project.updated", "project.created":
 		request(app, .Projects, "GET", "/api/project")   // (a new logo)
-	case "session.created", "session.renamed", "session.deleted", "session.updated", "session.archived", "session.moved", "session.metadata.updated":
+	case "session.created", "session.renamed", "session.deleted", "session.updated", "session.archived", "session.unarchived", "session.moved", "session.metadata.updated":
+		// (2.4.2: a prompt, a command or a shell sent to an archived session brings it back; here or elsewhere, it moves at once)
+		if kind == "session.archived" || kind == "session.unarchived" { session_archived_seen(app, sid, kind == "session.archived" ? max(tk_json.number(ev, "created"), 1) : 0) }
 		if kind == "session.deleted" && sid != "" {
 			nav_forget(app, sid)
 			missed_session_gone(app, sid)
@@ -1306,6 +1323,13 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 		artifacts_changed(app)
 	case "plugin.updated":
 		plugins_changed(app)
+	// (opencode 2.4: the plugins load after the server answers, and the lists it gave may be empty or partial until then)
+	case "model.updated", "provider.updated":
+		if !flying(app, .Models, "") { request(app, .Models, "GET", "/api/model") }
+	case "agent.updated":
+		if !flying(app, .Agents, "") { request(app, .Agents, "GET", "/api/agent") }
+	case "command.updated":
+		if !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
 	case "integration.updated", "credential.updated", "credential.switched":
 		integrations_changed(app)
 	case "session.revert.staged":

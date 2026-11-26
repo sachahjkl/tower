@@ -203,6 +203,7 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			// (for this pane: a panel's composer sets its own session's model)
 			if msig.clicked { model_picker_toggle(app, pane) }
 			variant_button(app, pane, em, fit >= 3)
+			speed_button(app, pane, em, fit >= 3)
 			if pane.chat.id != "" { approval_button(app, pane, em) }   // (a session's: a new one has none yet)
 			ui.spacer(ui.fill())
 			held := composer_held(app, pane)
@@ -228,7 +229,7 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			ui.space(ui.SPACE_3)
 			composer_panels(app, em, named)
 			if pane.chat.busy {
-				if ui.button("stop2", icon = lucide.SQUARE, o = {intent = .Danger, face = .Raised, width = ui.px(math.round(em * COMPOSER_BUTTON_W_EM)), height = math.round(em * BUTTON_H_EM)}).clicked { interrupt_session(app, pane.chat.id) }
+				if ui.button("stop2", icon = lucide.SQUARE, o = {intent = .Danger, face = .Raised, width = ui.px(math.round(em * COMPOSER_BUTTON_W_EM)), height = math.round(em * BUTTON_H_EM)}).clicked { stop_run(app, pane) }
 				ui.space(ui.CONTROL_GAP)
 			}
 			empty := len(strings.trim_space(ui.text_edit_string(&pane.composer.area))) == 0 && len(pane.composer.attachments) == 0
@@ -282,7 +283,8 @@ composer_model_label :: proc(app: ^App, pane: ^Chat_Pane) -> string {
 	key := model_key(provider, model)
 	if c.version == app.cx.catalog_version + 1 && string(c.key[:c.key_len]) == key { return string(c.text[:c.text_len]) }
 	label := key
-	for m in app.models { if m.id == model && m.provider == provider { label = model_label(m); break } }
+	base, _ := model_speed_of(app, model, provider)   // (a speed is its model's: the speed's button says it)
+	for m in app.models { if m.id == base && m.provider == provider { label = model_label(m); break } }
 	if len(key) <= len(c.key) && len(label) <= len(c.text) {
 		c.key_len, c.text_len, c.version = copy(c.key[:], key), copy(c.text[:], label), app.cx.catalog_version + 1
 	}
