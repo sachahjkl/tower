@@ -4,6 +4,14 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.88.0] - 2026-11-26 22:38
+
+### Added
+- **The taskbar button says what runs and what waits**: it shows a progress while sessions run and the number of sessions waiting for you (a permission, a question or a form), and it flashes when one starts waiting while the window is in the background.
+
+### Fixed
+- **The composer's bar and the session's header fit a narrow pane**: nothing wraps or is cut any more; Send, Stop and the model stay, and what is rarely changed or at its default (Attach, the agent, the thinking level, the approvals) folds into a … menu. The model button says the model's name, with its provider in its tooltip.
+
 ## [0.87.0] - 2026-11-26 21:29
 
 ### Added
@@ -2070,6 +2078,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.88.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.0
 [0.87.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.87.0
 [0.86.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.86.0
 [0.85.2]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.85.2
