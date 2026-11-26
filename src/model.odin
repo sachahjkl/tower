@@ -1291,6 +1291,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 		if kind == "session.deleted" && sid != "" {
 			nav_forget(app, sid)
 			missed_session_gone(app, sid)
+			pins_session_gone(app, sid)
 			outgoing_session_gone(app, sid)
 			preview_session_gone(app, sid)
 			if shown { effect_toast(app, .Warn, i18n.tr("This session was deleted")) }   // (elsewhere: what is shown no longer is)

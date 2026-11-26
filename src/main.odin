@@ -88,6 +88,7 @@ App :: struct {
 	take_back:        Take_Back,      // a stop that takes the prompt back, on its way (take_back.odin)
 	free_limit:       Free_Limit,     // free_limit.odin
 	sidebar:          Sidebar,        // sidebar.odin
+	pins:             Pins,           // the sessions pinned on the server connected (pins.odin)
 	chrome:           Chrome,         // chrome.odin
 	nav:              Nav,            // subagents.odin
 	settings:         Settings_View,  // settings.odin

@@ -135,7 +135,7 @@ sessions_list :: proc(app: ^App, em: f32) {
 			for i in sec.items {
 				s := &app.sessions[i]
 				if ui.lazy_item(lz, s.lazy_id, always = s.id == pane.chat.id) {
-					session_item(app, s, em, now, 0, app.prefs.subagents == "nested" ? children_of(app, s.id, kids) : nil, project = mode == .Inbox)
+					session_item(app, s, em, now, 0, app.prefs.subagents == "nested" ? children_of(app, s.id, kids) : nil, project = mode == .Inbox || sec.across)
 				}
 			}
 		}
@@ -349,6 +349,10 @@ session_menu :: proc(app: ^App, em: f32) {
 	key := "session_menu"
 	if ui.menu(key, em * 17) {
 		if ui.menu_item(i18n.tr("Open"), icon = lucide.EXTERNAL_LINK).clicked { open_root(app, app.sidebar.menu_session) }
+		if session_pinnable(app, app.sidebar.menu_session) {
+			pinned := session_pinned(app, app.sidebar.menu_session)
+			if ui.menu_item(pinned ? i18n.tr("Unpin") : i18n.tr("Pin"), icon = pinned ? lucide.PIN_OFF : lucide.PIN).clicked { session_pin(app, app.sidebar.menu_session, !pinned) }
+		}
 		if ui.menu_item(i18n.tr("Rename…"), command_shortcut(app, "session.rename"), icon = lucide.PENCIL).clicked { rename_open(app, app.sidebar.menu_session) }
 		if ui.menu_item(i18n.tr("Fork"), icon = lucide.GIT_FORK).clicked { fork_session(app, app.sidebar.menu_session, "") }
 		if ui.menu_item(i18n.tr("Move to a folder…"), icon = lucide.FOLDER_INPUT).clicked { session_move_pick(app, app.sidebar.menu_session) }

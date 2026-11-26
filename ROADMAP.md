@@ -16,12 +16,10 @@
   stream, requests, What you missed) and a session identity that carries its server; decide first which servers stay
   connected, the cost of one event stream each, and how to open another server's session without dropping everything.
 
-- **Pinned sessions.** Pinned sessions lead the sidebar's list, whatever their state, as in opencode 2.4.2's desktop. The
-  server has no pins: the desktop keeps them on the client, per server. A pin is a local preference keyed by the server and
-  the session.
-
 ## Later
 
+- **Old pinned sessions.** A pinned session older than the 200 sessions the list reads is read by its id, so it still
+  leads the sidebar ([pinned-sessions.md](src/md/features/pinned-sessions.md)).
 - **Play videos and audio inline.** The viewer plays a video or an audio file in place of its Play card. This waits for
   a player in gui_toolkit ([session-media.md](src/md/features/session-media.md)).
 - **Preview a remote file outside the session's folder.** Today the Files dialog previews and searches a remote server

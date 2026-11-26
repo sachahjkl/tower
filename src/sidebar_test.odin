@@ -6,8 +6,11 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:os"
 import "core:testing"
 import "gt:config"
+import "gt:fsx"
+import store "gt:store"
 import "gt:ui"
 
 // The session `id` asks for a permission.
@@ -371,4 +374,104 @@ a_toast_names_its_session_and_opens_it :: proc(t: ^testing.T) {
 slice_has :: proc(list: []string, s: string) -> bool {
 	for x in list { if x == s { return true } }
 	return false
+}
+
+////////////////////////////////
+// Pinned sessions (src/md/features/pinned-sessions.md)
+
+// The inbox's sessions on this computer's server, with another server beside it.
+@(private = "file")
+pins_app :: proc() -> ^App {
+	app := inbox_app()
+	append(&app.servers, Server{name = "This computer", local = true}, Server{name = "Work", url = "http://work:4096"})
+	app.server = 0
+	return app
+}
+
+// A pin takes the session out of its mode's section into the first one, Pinned, whatever its state, in both modes; an
+// unpin puts it back. The list kept for the builds (and held under the pointer) shows it at once.
+@(test)
+a_pinned_session_leads_the_list_and_an_unpin_puts_it_back :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := pins_app()
+	inbox :: proc(app: ^App) -> string { return dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Inbox)) }
+	before := strings.clone(inbox(app))
+	_ = sidebar_view(app, "", true)   // (the pointer over the list: it holds)
+	session_pin(app, "runs", true)
+	show(app, "new")
+	command_find("session.pin").run(app)   // (the palette's command: the session shown)
+	testing.expect_value(t, inbox(app), "Pinned: runs new | Waits for you: waits | Finished: ended never | Recent: seen")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "Pinned: runs new | alpha: waits seen | beta: ended never")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Pinned: runs new | Waits for you: waits | Finished: ended never | Recent: seen")
+	testing.expect(t, command_find("session.pin").checked(app))
+	session_pin(app, "sub", true)
+	testing.expect(t, !session_pinned(app, "sub"), "a sub-agent has no row of its own: its pin would show nowhere")
+	session_archive(app, "runs", true)
+	testing.expect_value(t, inbox(app), "Pinned: new | Waits for you: waits | Finished: ended never | Recent: seen | Archived: runs")
+	session_archive(app, "runs", false)
+	session_pin(app, "runs", false)
+	command_find("session.pin").run(app)
+	testing.expect_value(t, inbox(app), before)
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), before)
+}
+
+// The pins file is written by the store's worker, never by the interface's thread (it waits a minute here: only the
+// flush writes), and the next start reads it again.
+@(test)
+a_pin_is_written_off_the_interface_and_read_again_at_the_next_start :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fmt.tprintf("%s/ocn_pins_%d", fsx.temp_dir(context.temp_allocator), os.get_pid())
+	testing.expect(t, os.make_directory_all(dir) == nil, dir)
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/%s", dir, PINS_FILE)
+	app := pins_app()
+	store.open(&app.stores.pins, path, wait_ms = 60_000, most_ms = 60_000)
+	session_pin(app, "new", true)
+	_, written := fsx.read_all(path, context.temp_allocator)
+	testing.expect(t, !written, "the pin is in memory: the worker writes it once the changes rest")
+	store.close(&app.stores.pins)
+	data, ok := fsx.read_all(path, context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, string(data), "local new\t\n")
+
+	again := pins_app()
+	store.open(&again.stores.pins, path)
+	testing.expect_value(t, dealt(again, sidebar_sections(again, sidebar_rows(again, ""), .Inbox)), "Pinned: new | Waits for you: waits | Finished: ended never | Running: runs | Recent: seen")
+	session_pin(again, "new", false)
+	store.close(&again.stores.pins)
+	data, ok = fsx.read_all(path, context.temp_allocator)
+	testing.expect_value(t, string(data), "")
+}
+
+// Each server has its own pins: this computer's under "local" (its port changes at its restarts), another under its address.
+@(test)
+each_server_has_its_own_pins :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := pins_app()
+	session_pin(app, "new", true)
+	app.server = 1
+	testing.expect(t, !session_pinned(app, "new"))
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "alpha: waits runs seen | beta: ended never | gamma: new")
+	session_pin(app, "ended", true)
+	app.server = 0
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "Pinned: new | alpha: waits runs seen | beta: ended never")
+	_, here := store.get(&app.stores.pins, "local new")
+	_, there := store.get(&app.stores.pins, "http://work:4096 ended")
+	testing.expect(t, here && there)
+	app.servers[0].url = "http://127.0.0.1:51234"   // (found again on another port)
+	testing.expect(t, session_pinned(app, "new"))
+}
+
+// The server deleted a pinned session: here or elsewhere, its pin goes with it.
+@(test)
+a_deleted_session_loses_its_pin :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := pins_app()
+	session_pin(app, "new", true)
+	session_pin(app, "seen", true)
+	bench_event(app, `{"type":"session.deleted","data":{"sessionID":"new"}}`)
+	testing.expect(t, !session_pinned(app, "new"))
+	testing.expect(t, session_pinned(app, "seen"))
+	_, kept := store.get(&app.stores.pins, "local new")
+	testing.expect(t, !kept)
 }

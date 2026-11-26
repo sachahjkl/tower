@@ -84,8 +84,9 @@ palette_start :: proc(app: ^App) {
 	}
 	p.sessions = {
 		name = "session", title = i18n.later("Sessions"), prefix = .Go_To, plain = true, remember = true,
-		enter = i18n.later("Open"), read = sessions_read, mark = sessions_mark,
-		poll = proc(_: ^ui.Command_Palette, src: ^ui.Palette_Source) { src.version = (^App)(src.user).cx.sessions_ver + 1 },
+		enter = i18n.later("Open"), read = sessions_read, mark = sessions_mark, alternates = {alt = i18n.later("Pin or unpin")},
+		// (a pin changes a row's icon: both counts only grow, so their sum moves when either does)
+		poll = proc(_: ^ui.Command_Palette, src: ^ui.Palette_Source) { app := (^App)(src.user); src.version = app.cx.sessions_ver + app.pins.ver + 1 },
 		user = app,
 	}
 	p.agents = agents_source(app, .Choose)
@@ -370,7 +371,7 @@ palette_run :: proc(app: ^App, c: ui.Palette_Choice) {
 		ui.text_edit_set(&pane.composer.area, fmt.tprintf("/%s ", c.id))
 		pane.composer.focus_next = true
 	} else if c.source == &p.sessions {
-		open_root(app, c.id)
+		if .Alt in c.mods { session_pin_toggle(app, c.id) } else { open_root(app, c.id) }
 	} else {
 		choice_take(app, pane, c)
 	}
@@ -410,7 +411,7 @@ server_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palet
 
 // What an item is made from, copied on the interface's thread (the sessions change under a chore).
 @(private = "file")
-Session_Line :: struct { id, title, directory: string, archived: bool }
+Session_Line :: struct { id, title, directory: string, archived, pinned: bool }
 
 @(private = "file")
 Sessions_Job :: struct {
@@ -432,7 +433,7 @@ sessions_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Pal
 	lines := make([dynamic]Session_Line, 0, len(app.sessions), al)
 	for &s in app.sessions {
 		if s.parent != "" { continue }
-		append(&lines, Session_Line{strings.clone(s.id, al), strings.clone(s.title, al), strings.clone(s.directory, al), s.archived > 0})
+		append(&lines, Session_Line{strings.clone(s.id, al), strings.clone(s.title, al), strings.clone(s.directory, al), s.archived > 0, session_pinned(app, s.id)})
 	}
 	job.lines = lines[:]
 	ui.task(&app.state, sessions_work, sessions_done, job, sessions_lost)
@@ -446,7 +447,7 @@ sessions_work :: proc(data: rawptr) {
 	items := make([]ui.Palette_Item, len(job.lines), al)
 	for l, i in job.lines {
 		// (an archived one is found too, marked by its icon: the toolkit's rows have no dimmed state that can still be chosen)
-		items[i] = {id = l.id, title = l.title != "" ? l.title : job.untitled, detail = base_name(l.directory), icon = l.archived ? lucide.ARCHIVE : lucide.MESSAGE_SQUARE}
+		items[i] = {id = l.id, title = l.title != "" ? l.title : job.untitled, detail = base_name(l.directory), icon = l.archived ? lucide.ARCHIVE : l.pinned ? lucide.PIN : lucide.MESSAGE_SQUARE}
 	}
 	job.answer.items = items
 }

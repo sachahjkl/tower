@@ -48,10 +48,12 @@ Side_Section :: struct {
 	title:   string,   // "": it is a project, named after its folder
 	unseen:  bool,     // what it holds can be marked as seen, all at once
 	shut:    bool,     // folded until it is opened (Archived)
+	across:  bool,     // its rows come from several projects and no project header names them: each says its own (Pinned)
 	items:   [dynamic]int,
 }
 
 ARCHIVED_TITLE := i18n.later("Archived")   // (a section's title: translated where it is shown)
+PINNED_TITLE   := i18n.later("Pinned")
 
 // The server knows what was seen, for every client of it and across restarts: a run ended (time.idle) after the last end someone looked
 // at (time.viewed), POST /view says one was. Its own rule, on the sessions one opens: sub-agents are read through their parent, and
@@ -119,16 +121,29 @@ session_matches :: proc(s: Session_Info, query: string) -> bool {
 	return config.words_match(query, s.title, s.id, s.directory, s.agent, s.model, s.provider, s.parent)
 }
 
-// The one place that knows the modes. What was archived is in none of their sections: it is in the last one, Archived, folded
-// until it is opened, whatever the mode.
+// The one place that knows the modes. What was pinned is in none of their sections: it is in the first one, Pinned, whatever
+// its state (src/md/features/pinned-sessions.md). What was archived is in the last one, Archived, folded until it is opened,
+// even when pinned. Both whatever the mode.
 sidebar_sections :: proc(app: ^App, rows: []int, mode: Sidebar_Mode, allocator := context.temp_allocator) -> []Side_Section {
 	live := make([dynamic]int, 0, len(rows), context.temp_allocator)
 	archived := make([dynamic]int, allocator)
-	for i in rows { append(app.sessions[i].archived > 0 ? &archived : &live, i) }
-	sections: [dynamic]Side_Section
+	pinned := make([dynamic]int, allocator)
+	pins := pins_of(app)
+	for i in rows {
+		s := &app.sessions[i]
+		switch {
+		case s.archived > 0:                                  append(&archived, i)
+		case s.parent == "" && (pins^[s.id] or_else false):   append(&pinned, i)
+		case:                                                 append(&live, i)
+		}
+	}
+	sections := make([dynamic]Side_Section, allocator)
+	if len(pinned) > 0 {
+		append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)string("pinned")), title = PINNED_TITLE, across = true, items = pinned})
+	}
 	switch mode {
-	case .Inbox:    sections = inbox_sections(app, live[:], allocator)
-	case .Projects: sections = project_sections(app, live[:], allocator)
+	case .Inbox:    append(&sections, ..inbox_sections(app, live[:], allocator)[:])
+	case .Projects: append(&sections, ..project_sections(app, live[:], allocator)[:])
 	}
 	if len(archived) > 0 {
 		append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)string("archived")), title = ARCHIVED_TITLE, shut = true, items = archived})
@@ -210,7 +225,7 @@ inbox_sections :: proc(app: ^App, rows: []int, a: mem.Allocator) -> [dynamic]Sid
 // Rows do not move under a pointer about to click one. While it moves over the list, sections and order stay what they were when it came
 // (the sessions in them stay live: a lamp changes at once, a title too); a run that ends meanwhile moves its row when the pointer has
 // left the list, or has stayed still for SIDEBAR_HOLD_MS. New sessions wait as well: a row added above would push the others down.
-Side_Held :: struct { key: u64, dir, title: string, unseen, shut: bool, ids: [dynamic]string }   // (owned)
+Side_Held :: struct { key: u64, dir, title: string, unseen, shut, across: bool, ids: [dynamic]string }   // (owned)
 
 Side_Hold :: struct {
 	on:       bool,
@@ -266,7 +281,7 @@ sidebar_view :: proc(app: ^App, query: string, wanted: bool) -> []Side_Section {
 	if !h.on && wanted {
 		h.on, h.over = true, k.of
 		for &sec in k.sections {
-			held := Side_Held{key = sec.key, dir = strings.clone(sec.dir), title = strings.clone(sec.title), unseen = sec.unseen, shut = sec.shut}
+			held := Side_Held{key = sec.key, dir = strings.clone(sec.dir), title = strings.clone(sec.title), unseen = sec.unseen, shut = sec.shut, across = sec.across}
 			for i in sec.items { append(&held.ids, strings.clone(app.sessions[i].id)) }
 			append(&h.sections, held)
 		}
@@ -319,7 +334,7 @@ held_sections :: proc(app: ^App, rows: []int, a: mem.Allocator) -> []Side_Sectio
 	for i in rows { listed[i] = true }
 	sections := make([dynamic]Side_Section, 0, len(h.sections), a)
 	for &held in h.sections {
-		sec := Side_Section{key = held.key, dir = strings.clone(held.dir, a), title = strings.clone(held.title, a), unseen = held.unseen, shut = held.shut, items = make([dynamic]int, 0, len(held.ids), a)}
+		sec := Side_Section{key = held.key, dir = strings.clone(held.dir, a), title = strings.clone(held.title, a), unseen = held.unseen, shut = held.shut, across = held.across, items = make([dynamic]int, 0, len(held.ids), a)}
 		for id in held.ids { if i, there := app.session_at[id]; there && listed[i] { append(&sec.items, i) } }
 		if len(sec.items) == 0 { continue }
 		sec.lazy_id = side_section_lazy_id(sec.key, a)

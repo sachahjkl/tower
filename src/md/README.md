@@ -45,6 +45,8 @@ purpose, the decisions, what was refused.
   back into the empty composer, images included (opencode 2.4.2): interrupt, wait, revert without files, commit.
 - [features/sidebar-rail.md](features/sidebar-rail.md): the sidebar minimised to a rail of the sessions' marks, their
   details in a rich tooltip; the toolkit's minimise of a side zone, no fold of ocn's own.
+- [features/pinned-sessions.md](features/pinned-sessions.md): pinned sessions lead the sidebar in a section of their
+  own: kept by the client in `pins.txt`, per server; what wins over a pin; where a pin is made.
 - [features/single-instance.md](features/single-instance.md): one window per person: a second start hands its
   command line to the window that runs; `--quit` ends it as Quit does; the starts that stay on their own.
 - [features/images.md](features/images.md): the images and logos over the toolkit's picture cache; which bytes an
