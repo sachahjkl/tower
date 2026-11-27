@@ -57,8 +57,8 @@ purpose, the decisions, what was refused.
   image is; base64 decoded at a miss only.
 - [features/logo.md](features/logo.md): the logo drawn by the tool in the suite's machined family; Tower's three
   designs (A shipped; B and C kept in the tool for the record) and why.
-- [features/rename-to-tower.md](features/rename-to-tower.md): Opencode Native becomes Tower: what moved, the update
-  name kept for one release and why, the old identity's facts, the install's takeover that waits for the toolkit.
+- [features/rename-to-tower.md](features/rename-to-tower.md): Opencode Native becomes Tower: what moved, the two update
+  feeds of each release and the earlier one's repository, the old identity's facts, the adoption at the start.
 - [features/session-media.md](features/session-media.md): the session's images, videos, audio, files and links in one
   panel, the list made again by message when the messages change; the image viewer walks the images and videos.
 - [features/swarm.md](features/swarm.md): the tree of a session's sub-agents, jobs and waits as a live graph; its own

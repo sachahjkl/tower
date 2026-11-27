@@ -630,8 +630,14 @@ fonts_init :: proc(app: ^App) -> bool {
 main :: proc() {
 	opts := cli_start()   // (--help, --version, a line not understood: said, no window; everything else reads app.cli)
 	started := time.tick_now()
-	folders_move()   // (before anything reads the folders: --status and the single instance key on the configuration's)
-	tower_adopt_earlier()   // (an install of the earlier identity becomes Tower's: before --status and the single instance)
+	// what Opencode Native left becomes Tower's, before anything reads the folders: --status and the single instance key
+	// on the configuration's, the log and the settings live there
+	adoption, adopted := tower_adopt_earlier(args = os.args[1:])
+	switch adopted {
+	case .Relaunched: os.exit(0)
+	case .Stop:       os.exit(1)
+	case .Go:
+	}
 	// --install / --uninstall / --status: the install, without a window
 	if setup.command_alone(opts.command) { cli.exit(setup.command_run(opts.command, setup_options(), process.console_write)) }
 	// one window per person: a second start hands what it asks to the first and ends, before it writes or shows anything
@@ -705,6 +711,7 @@ main :: proc() {
 	prefs_page.changelog_after_update(&app.changelog, &app.cfg_prefs, APP_VERSION, &app.announcer, proc(user: rawptr) {
 		settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
 	}, app)
+	tower_adopt_announce(app, &adoption)   // (once: what came along from Opencode Native)
 	// (the install read on a task: the installed copy cleans what an update left; TOWER_NO_SETUP: never offered)
 	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == "")
 	cli_show(app, opts)   // what the line asks to see at start

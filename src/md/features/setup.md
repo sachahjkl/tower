@@ -14,8 +14,8 @@ are gt:setup's, held by `prefs_page.Install` (`app.install`). The program gives 
 
 ## Decisions
 
-- **An install of the earlier identity, Opencode Native, becomes Tower's** at the first start (`tower_adopt_earlier`,
-  desktop.odin, after the folders move). It waits for the toolkit's `Setup_Options.earlier` and `setup.adopt_earlier`
+- **An install of the earlier identity, Opencode Native, becomes Tower's** at the start (`tower_adopt_earlier`,
+  desktop.odin): `Setup_Options.earlier` and `program_folder`, and the toolkit's `setup.adopt_earlier`
   ([rename-to-tower.md](rename-to-tower.md)).
 
 - **No note.** `Setup_Options.note` stays empty: the new screen does not show it, and the description already says

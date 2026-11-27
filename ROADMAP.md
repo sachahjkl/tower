@@ -2,13 +2,6 @@
 
 ## Now
 
-- **The update name becomes Tower's.** The first Tower publishes its updates under the name `opencode-native`, so that
-  every copy of Opencode Native updates by itself; the next release sets `tower_update.UPDATE_NAME` to `tower`, and its
-  files take Tower's name ([rename-to-tower.md](src/md/features/rename-to-tower.md)).
-- **Take over an install of Opencode Native.** At its first start Tower replaces the old shortcuts, Settings > Apps entry,
-  menu entry and install folder with its own, so nothing of the old name stays. This waits for gt:setup's
-  `Setup_Options.earlier` and `setup.adopt_earlier`; `tower_adopt_earlier` is the place to call them
-  ([rename-to-tower.md](src/md/features/rename-to-tower.md)).
 - **Tab numbers while the modifier is held** (opencode 2.3.0). Holding Ctrl shows the number of each tab that Ctrl+1 to Ctrl+9 opens, as
   the desktop does after 400 ms. Tower has no such shortcuts yet: decide first which list gets them (the
   sidebar's sessions, the server tabs).

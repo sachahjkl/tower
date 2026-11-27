@@ -19,6 +19,7 @@ import desktop "gt:desktop"
 import "gt:platform"
 import process "gt:process"
 import setup "gt:setup"
+import "gt:ui"
 import i18n "gt:i18n"
 
 // The name a person reads: the window, the menu entry, the shortcuts, the about page, the setup. APP_SLUG stays the
@@ -43,8 +44,8 @@ APP_SLUG :: "tower"   // the .desktop file, the icon, the windows' class, the ex
 // What the program does for its user: the menu entry's comment, Settings > Apps, the command line's summary.
 APP_DESCRIPTION :: "Run and follow your opencode sessions, on this computer or on a server."
 
-// The earlier identity, Opencode Native (0.88.0 and before): what its installs and folders carry on people's machines.
-// The first Tower moves them over once (src/md/features/rename-to-tower.md).
+// The earlier identity, Opencode Native (0.88.1 and before): what its installs and folders carry on people's machines.
+// Tower takes them over once at its start (adopt_earlier; src/md/features/rename-to-tower.md).
 EARLIER_TITLE         :: "Opencode Native"
 EARLIER_SLUG          :: "opencode-native"
 EARLIER_FOLDER_NAME   :: "OpencodeNative"
@@ -61,7 +62,7 @@ NIXOS_LIBRARIES := [?]string{
 }
 
 // The names and marks of Tower on the desktop. They are what an install carries on users' machines: changing one
-// leaves those files and keys behind, unrecognised, unless the next release takes them over (tower_adopt_earlier). The
+// leaves those files and keys behind, unrecognised, unless a later identity takes them over (earlier, tower_adopt_earlier). The
 // toolkit derives the key (Tower, the AppUserModelID's part), the vendor's key, the marks and the manifest's name
 // (tower_install.txt) from the vendor, the title and the slug.
 identity :: proc() -> desktop.Identity { return the_identity }
@@ -81,7 +82,13 @@ identity_init :: proc "contextless" () {
 	id.nix_runtime_name, id.nixos_libraries = "tower-runtime", NIXOS_LIBRARIES[:]
 	id.cleanup_name = "tower-uninstall"
 	the_identity = id
+	the_earlier[0] = {identity = earlier_identity(runtime.heap_allocator()), install_folder = EARLIER_FOLDER_NAME, program_folder = EARLIER_FOLDER}
 }
+
+// The earlier identities whose installs and folders Tower takes over (Setup_Options.earlier).
+earlier :: proc() -> []setup.Earlier { return the_earlier[:] }
+
+@(private = "file") the_earlier: [1]setup.Earlier
 
 // This copy is a Nix package: it runs from the store, and Nix installs and updates it.
 nix_package :: proc() -> bool { return desktop.in_nix_store(process.executable_path()) }
@@ -96,6 +103,8 @@ setup_options :: proc() -> setup.Setup_Options {
 		// description already says the project is not the OpenCode team's)
 		identity = identity(), version = APP_VERSION, install_folder = APP_FOLDER_NAME, icons = desktop_icons(),
 		vendor_url = APP_PUBLISHER_URL,
+		// (the folders and the install of Opencode Native become Tower's at the start: tower_adopt_earlier)
+		program_folder = APP_FOLDER, earlier = earlier(),
 		running = instance_running, quit = instance_quit,   // (--status, --quit: the single instance, single_instance.odin)
 		// (the dialog in opencode's look: its blurred backdrop, behind it as a dialog only)
 		backdrop = view_backdrop,
@@ -112,33 +121,60 @@ set_app_id :: proc() {
 	platform.notify_set_app({name = APP_TITLE, aumid = desktop.identity_aumid(id)})   // (notifications of the system: under this name, grouped with its windows)
 }
 
-// At the start, before anything reads the folders and before the log: the earlier identity's folders move once into
-// APP_FOLDER (the toolkit's move: a rename of each folder, nothing read or rewritten), so the person's settings, servers,
-// pins, drafts and logs come along. A failure is said on the standard error: the log is not open yet.
-folders_move :: proc() {
-	if _, why := platform.user_dirs_move(EARLIER_FOLDER, APP_FOLDER); why != "" { say("tower: %s\n", why) }
-}
-
-// The earlier identity as gt:desktop knows an identity: its shortcuts, its Settings > Apps record and its marks, its
-// manifest, its NixOS profile and its cleanup batch, and its install folder.
-earlier_identity :: proc(allocator := context.temp_allocator) -> (id: desktop.Identity, install_folder: string) {
-	id = desktop.identity_of(APP_PUBLISHER, EARLIER_TITLE, EARLIER_SLUG, allocator)
+// The earlier identity as gt:desktop knows an identity, with what Opencode Native set after identity_of: its shortcuts,
+// its Settings > Apps record and its marks, its manifest's earlier name, its NixOS profile and its cleanup batch.
+earlier_identity :: proc(allocator := context.allocator) -> desktop.Identity {
+	id := desktop.identity_of(APP_PUBLISHER, EARLIER_TITLE, EARLIER_SLUG, allocator)
 	id.manifest_name = EARLIER_MANIFEST_NAME
 	id.uninstall_arguments = "--setup"
 	id.nix_runtime_name = EARLIER_SLUG + "-runtime"
 	id.cleanup_name = EARLIER_SLUG + "-uninstall"
-	return id, EARLIER_FOLDER_NAME
+	return id
 }
 
-// At the start, after folders_move and before the single instance: an install of the earlier identity becomes Tower's.
-// The old updater put this program in place of opencode-native(.exe), under the old shortcuts and the old Settings > Apps
-// record; the takeover installs Tower beside it with the same scope and shortcuts, removes the old install, deletes the
-// running file later, starts the new copy and quits.
-//
-// WAITS FOR THE TOOLKIT: gt:setup's Setup_Options.earlier and setup.adopt_earlier (not released yet; ROADMAP.md, Now).
-// When they are, give setup_options() its earlier = earlier_identity(), call setup.adopt_earlier, and on a move run
-// setup.launch(the new copy) and exit. Until then an earlier install stays as it is: this copy runs from it.
-tower_adopt_earlier :: proc() {}
+// What the start does after the adoption.
+Adopt_Next :: enum u8 {
+	Go,           // on with the start
+	Stop,         // the earlier folders did not move yet (its words are said): the start ends
+	Relaunched,   // this copy was the earlier install's file: the adopted copy started in its place, this one ends
+}
+
+// The toolkit's adoption and launch, which a test replaces with fakes (no adoption of a real install in a test).
+Adopt_Proc  :: #type proc(o: setup.Setup_Options) -> setup.Adoption
+Launch_Proc :: #type proc(exe: string, args: []string) -> bool
+
+// At the start, before --status, the single instance, the log and the settings: what Opencode Native left becomes
+// Tower's (setup.adopt_earlier: its folders by one rename per kind, and its install when the update placed this program
+// in the earlier install's folder). Waits on the disk, bounded by the toolkit, before any window. The adoption is kept for
+// its news, which the window says once (adopt_announce).
+tower_adopt_earlier :: proc(adopt: Adopt_Proc = adopt_real, launch: Launch_Proc = launch_real, args: []string = nil) -> (a: setup.Adoption, next: Adopt_Next) {
+	a = adopt(setup_options())
+	if a.relaunch != "" {
+		if launch(a.relaunch, args) { return a, .Relaunched }
+		// (this copy still runs: its file goes when it ends, the adopted one is there for the next start)
+		say("tower: %s could not start: this run goes on from here\n", a.relaunch)
+	}
+	if a.stop {
+		words, _ := setup.adoption_words(a)
+		say("tower: %s\n", words)
+		return a, .Stop
+	}
+	return a, .Go
+}
+
+// What the adoption did, said once in the window (Adoption.news), then let go.
+tower_adopt_announce :: proc(app: ^App, a: ^setup.Adoption) {
+	if a.news {
+		if words, bad := setup.adoption_words(a^); words != "" { ui.announce(&app.announcer, bad ? .Bad : .Good, words) }
+	}
+	setup.adoption_destroy(a)
+}
+
+@(private = "file")
+adopt_real :: proc(o: setup.Setup_Options) -> setup.Adoption { return setup.adopt_earlier(o) }
+
+@(private = "file")
+launch_real :: proc(exe: string, args: []string) -> bool { return setup.launch(exe, args) }
 
 // A path made of `parts` (temp memory).
 pjoin :: proc(parts: []string) -> string {

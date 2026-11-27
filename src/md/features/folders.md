@@ -9,10 +9,10 @@ what it chose on top of it.
   is in it: the configuration (`config_dir`: settings, servers, pins, drafts, views, licence, the palette's memory), the
   state (the log and the crash reports: `host.program_start` in `main` gives their folders, their files are named
   `tower`). The folder name is the title without a space: a path a person types in a terminal.
-- **The earlier identity's folders move once** (`folders_move`, `platform.user_dirs_move(EARLIER_FOLDER, APP_FOLDER)`:
+- **The earlier identity's folders move once** with its install (`tower_adopt_earlier`, `setup.adopt_earlier`:
   `FromentSoftware/OpencodeNative` → `FromentSoftware/Tower`, every kind), first in `main`, before `--status`, the
-  single instance and the log read anything. It is the toolkit's move: a rename of each folder, nothing read or
-  rewritten. A folder of Tower's already there is never overwritten. A failure is said on the standard error.
+  single instance and the log read anything. One rename per folder, nothing read or rewritten. A folder of Tower's
+  already there is never overwritten. A folder that cannot move ends the start, so that no settings stay behind.
   [rename-to-tower.md](rename-to-tower.md) says why and for how long.
 - **The single instance follows.** Its name is a hash of `config_dir()` (single-instance.md), so a copy before the move
   and a copy after it do not meet. One person runs one version at a time; refused: a second name kept for the old one.
@@ -28,6 +28,5 @@ what it chose on top of it.
 
 - The move of the layout before toolkit 0.282.0 (`~/.config/opencode-native`, kept apart from its install in the data
   folder) is gone: a person who has not started any version since then starts with empty settings.
-- Windows renames a folder only when no process holds a file in it. If the old copy still holds its log when the new one
-  starts, the move fails, Tower starts with empty settings, and the old folder stays beside it (gui_toolkit's ROADMAP: a
-  bounded wait in `user_dirs_move`).
+- Windows renames a folder only when no process holds a file in it. The adoption waits for the old program to end and
+  tries a rename again for a bounded time; if it still fails, the start ends and the next one tries again, then copies.

@@ -1,8 +1,8 @@
 # The rename: Opencode Native becomes Tower
 
-Up to 0.88.0 the program was Opencode Native. The first release of Tower renames everything a person sees and every
-internal name, and moves each existing copy over by itself: through its own updater, with its settings, and with its
-install. This file records what moved, how an installed copy crosses, and what still waits for the toolkit.
+Up to 0.88.1 the program was Opencode Native. Tower (0.89.0 on) renames everything a person sees and every internal
+name, and moves each existing copy over by itself: through its own updater, with its settings, and with its install.
+This file records what moved and how an installed copy crosses.
 
 ## What moved
 
@@ -21,54 +21,67 @@ install. This file records what moved, how an installed copy crosses, and what s
 - **The licence**: product `tower`, tag `TWR1`, signing context `tower-licence-v1`, file `.towerlicence`, the same
   key pair. Nothing was sold under the old fields, so no issued licence breaks.
 
-## What stays for one release: the update name
+## The updates: two feeds in each release
 
 An installed copy of Opencode Native checks a manifest by its product (`"product"`, `.Wrong_Product`), its signature
 over the product's context (`.Bad_Signature`), and the file it names (`<product>-<version>-<platform>`,
-`.Bad_File_Name`). The manifest's own name carries no product, so one release cannot publish a manifest for each.
+`.Bad_File_Name`), at the URLs compiled into it (`github.com/sachahjkl/opencode_native/releases/...`). It takes only a
+newer version. The toolkit's design is gui_toolkit's `src/md/features/identity-change.md`.
 
-- **The first Tower keeps the update name `opencode-native`** (`tower_update.UPDATE_NAME`), its context and its key.
-  Its manifests and its files (`opencode-native-<version>-windows-x64.exe`, `-linux-x64`, `-linux-x64.tar.gz`) are
-  named after it: the release tool, the site's links and the site's test read the constant. An old copy takes the update
-  as any other, and puts Tower in place of its own file.
-- **The next release switches it to `tower`** (ROADMAP, Now). From then on a copy that did not update in between sees a
-  bad signature and must be downloaded by hand.
-- Refused: a bridge release whose program is named `tower` but whose manifests are signed with the old product. Tower's
-  own check would then read the old product's manifest and fail until the next release; with the one constant, both
-  the old copies and the first Tower read the same manifests.
+- **Tower's own product is `tower`** (`tower_update.PRODUCT`, context `tower-update-v1`), its files
+  `tower-<version>-<platform>`, its channels on `github.com/sachahjkl/tower`.
+- **Each release also writes the earlier feed** (`towertool release dist`, `release_feeds`, `toolbox.update_earlier`):
+  the same program under Opencode Native's file name, with Opencode Native's manifests (`EARLIER_PRODUCT`, its own
+  context), in `build/dist/earlier`. The same key signs both: it is the publisher's.
+- **The earlier feed has a repository of its own: `sachahjkl/opencode_native`** (`EARLIER_REPOSITORY`), made again
+  after the repository is renamed `tower`. Both feeds name their manifests `update-<platform>-<channel>.json`, so they
+  cannot share one release. `release publish` puts the earlier feed in that repository's release of the same tag (its
+  latest: the stable channel) and its `channel-beta`, with the token `EARLIER_GH_TOKEN`. The new repository ends
+  GitHub's redirect of the old URLs, and from then on it answers them.
+- **Tower's versions continue above Opencode Native's last** (`EARLIER_LAST_VERSION`, 0.88.1): Tower starts at 0.89.0.
+  `update_earlier` refuses a version that is not above it, so a release cannot publish a feed every copy ignores.
+- An old copy of any age takes the update as any other and puts Tower in place of its own file. At its next start Tower
+  adopts the install (below).
+- **How long.** The earlier feed is written at each release while it costs little. Then it is frozen at its last release
+  and never deleted: an install older than the freeze arrives in two hops.
+- Refused: one release under the old product only (a bridge). It is the frozen feed from its first day, and Tower's own
+  check would read the old product's manifest until the next release.
 - Refused: keeping `opencode-native` forever as the update name. Every release file would carry the old name.
-- The old repository's URLs redirect to the renamed one, so the channels that old copies have compiled in still answer.
-  A new repository named `opencode_native` would end the redirect: never make one.
 
-## The person's folders and passwords
+## The adoption at the start
 
-- **The folders move once at the first start** (`folders_move`), before anything reads them: settings, servers, pins,
-  drafts, themes and logs come along unchanged. It replaces the move of the layout before toolkit 0.282.0.
+`tower_adopt_earlier` (desktop.odin) calls `setup.adopt_earlier` first in `main`, before `--status`, the single instance,
+the log and the settings, with `Setup_Options.earlier` (`earlier()`: the old identity's facts in `earlier_identity` and
+`EARLIER_*`) and `program_folder` (`APP_FOLDER`). One mechanism moves the folders and the install: the toolkit's.
+
+- **The folders** (`FromentSoftware/OpencodeNative` → `FromentSoftware/Tower`, every kind) move by one rename per kind:
+  settings, servers, pins, drafts, themes and logs come along unchanged. A folder of Tower's already there stays, and the
+  result names the earlier one. A folder that cannot move ends the start (`stop`): the words are said on the console
+  and the next start tries again; after a few such starts the folder is copied.
+- **The install** moves only from the copy that the update placed in the earlier install's folder: Tower is installed
+  with the same choices and desktop shortcut, the old shortcuts, Settings > Apps entry (`Uninstall\OpencodeNative`, mark
+  `OpencodeNativeIntegration`), menu entry (`opencode-native.desktop`, `X-OpencodeNative-Integration`), icons and
+  install folder go, and the result names the adopted copy (`relaunch`): this copy starts it with its arguments and
+  ends. Another copy (a download) installs nothing; the setup offers the install, and the old install goes after.
+- **The news is said once**, in the window, as a toast (`tower_adopt_announce`): what came along, a folder left, the new
+  command, a taskbar pin to make again (Windows).
+- A test adopts no real install: the start's decisions are tested with fakes (`adopt_test.odin`), and the folders' move
+  with the real adoption in test folders on Linux (`app_folders_linux_test.odin`).
+- When the words of a `stop` are said, a start from a menu has no console to show them: the person sees no window and
+  starts Tower again. The toolkit gives no message box before a window.
+
+## The person's passwords
+
 - **Linux passwords are typed once more.** The Secret Service items are found by the app's name, which is now `tower`
   ([server-passwords.md](server-passwords.md)). Refused: reading the old items and sealing them again, a migration that
   would stay in the code for one use. Windows (DPAPI) is not affected.
 - A licence file of the old extension (`licence.ocnlicence`) is not read: none was sold.
-
-## The install: what waits for the toolkit
-
-The old updater writes the new program over the running file: after the update, Tower runs as
-`...\FromentSoftware\OpencodeNative\opencode-native.exe`, under the old shortcuts and the old Settings > Apps record
-(`Uninstall\OpencodeNative`, mark `OpencodeNativeIntegration`). On Linux the old copy is
-`~/.local/opt/FromentSoftware/OpencodeNative/opencode-native` with `opencode-native.desktop` (mark
-`X-OpencodeNative-Integration`) and `hicolor/*/apps/opencode-native.png`; on NixOS a runtime profile
-`opencode-native-runtime`.
-
-`tower_adopt_earlier` (desktop.odin) is the one place that takes that install over, with the old identity's facts in
-`earlier_identity` (`EARLIER_*`: title, slug, folder, the manifest `opencode-native-install.txt`, the cleanup batch
-`opencode-native-uninstall`). It waits for gt:setup's `Setup_Options.earlier` and `setup.adopt_earlier`: install Tower
-with the same scope and shortcuts, remove the old install, delete the running file later, start the new copy. Until the
-toolkit has them, the procedure does nothing and Tower runs from the old install.
-
-- A taskbar pin of the old shortcut belongs to the old AppUserModelID: no API moves it, and the person pins Tower again.
-- The Nix package has no install to take over: `nix profile remove opencode_native`, then `nix profile add
-  git+https://github.com/sachahjkl/tower`.
+- A taskbar pin of the old shortcut belongs to the old AppUserModelID: no API moves it; the adoption's words ask for a
+  new pin.
+- The Nix package has no install to adopt: `nix profile remove opencode_native`, then `nix profile add
+  git+https://github.com/sachahjkl/tower`. Its folders are adopted at its first start.
 
 ## Later
 
-Once no copy below Tower's first release is known, a release removes `EARLIER_*`, `earlier_identity`,
-`tower_adopt_earlier` and the folders' move.
+Once the earlier feed is frozen and no copy below Tower's first release is known, a release removes `EARLIER_*`,
+`earlier_identity`, the adoption, `EARLIER_PRODUCT` and the earlier feed's steps of the release tool.

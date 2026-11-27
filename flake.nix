@@ -5,7 +5,7 @@
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
     # (gui_toolkit docs/toolbox.md, "The flake's toolkit").
     gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/e3a4333e9272156d77dbba0f3b2629e99dc3fba8";
+      url = "github:sachahjkl/gui_toolkit/c33886d49d7bc356717dbb748428ec307d602e3e";
       flake = false;
     };
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
