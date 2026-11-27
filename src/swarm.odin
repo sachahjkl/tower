@@ -29,6 +29,7 @@ Swarm_Node :: struct {
 	cost, tokens_in, tokens_out: f64,
 	tools:     int,               // tool calls seen
 	waits:     int,               // the waits under it
+	jobs:      int,               // its running jobs, when the level shows them as a count (no node of their own)
 	shown:     bool,              // the session the main view shows
 	read:      bool,              // its result was seen: a session's end viewed, a job's report or output shown (hide finished)
 }

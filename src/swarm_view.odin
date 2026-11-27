@@ -19,15 +19,22 @@ SWARM_NODE_W_EM  :: 17
 SWARM_COL_GAP_EM :: 2.5   // between two columns: room for the links
 SWARM_ROW_GAP_EM :: 1.2
 SWARM_SIB_GAP_EM :: 1.5   // Down and Up: between two siblings
-SWARM_LEVEL_GAP_EM :: 3   // Down and Up: between two depths, room for the links that loop round (side ports)
+SWARM_LEVEL_GAP_EM :: 2.5 // Down and Up: between two depths, room for the links between the bottom and top ports
 SWARM_ANIM_MS    :: 260   // a change of layout: the nodes move to their new places
 SWARM_BAR_EM     :: 2.4   // the view's bar: the layout, Hide finished
 SWARM_GRID_MARGIN :: 1.25 // Auto: the grid shows this many times the nodes of the best tree, or the tree is kept
-SWARM_LINE_EM    :: 1.3   // a line of its title
-SWARM_TITLE_EM   :: 2 * SWARM_LINE_EM + 0.1   // its title: two lines, its room held whatever its length (the layout counts it)
 SWARM_STATE_EM   :: 1.5   // its lamp and its run time
 SWARM_ACT_EM     :: 1.3   // its last activity
-SWARM_BODY_EM    :: SWARM_TITLE_EM + 0.25 + SWARM_STATE_EM + SWARM_ACT_EM
+SWARM_BODY_EM    :: SWARM_STATE_EM + SWARM_ACT_EM
+// The widget's header with a title of two lines and a subtitle, its pads (gui_toolkit node_graph.odin: GRAPH_HEADER_SUB_EM,
+// GRAPH_TITLE_LINE_EM, GRAPH_PAD_EM): the most a node's header takes, which the layouts count for every node.
+SWARM_HEADER_EM  :: 2.9 + 1.25
+SWARM_PAD_EM     :: 0.55
+// The body's inset under the header and over the card's end, the same both ways (swarm.md, "The node's body: aligned"): the
+// widget leaves half a pad above the body and 0.7 of one under it (node_graph.odin node_graph_geometry); the body adds the rest.
+SWARM_INSET_EM   :: ui.SPACE_2
+SWARM_TOP_ADD_EM :: SWARM_INSET_EM - SWARM_PAD_EM * 0.5
+SWARM_END_ADD_EM :: SWARM_INSET_EM - SWARM_PAD_EM * 0.7
 SWARM_CARD_EM    :: 24    // the hover card at its widest, as the rail's
 SWARM_CARD_H_EM  :: 8     // ... its height before it was ever measured
 SWARM_TASK_RUNES :: 280   // what the card shows of a task
@@ -61,6 +68,8 @@ Swarm_Kept :: struct {
 	depths:   int,                        // its depths
 	live:     [dynamic]int,               // the model's nodes that run or wait, in its order (the list under the graph)
 	layout:   Swarm_Layout,               // the layout made (Auto's choice)
+	direction: ui.Graph_Direction,        // its ports: on the sides, or the top and the bottom (Down, Up)
+	looks:    [dynamic]ui.Graph_Link_Look, // by link: its kind's (arena)
 	hidden:   int,                        // the nodes hide finished left out
 	next_hide: f64,                       // when the next node kept for its recent end passes its time (epoch ms; 0: none)
 	em:       f32,                        // the em it was made at (the header asks with it: a view's window may differ)
@@ -75,11 +84,19 @@ Swarm_At :: struct {
 	em:                                       f32,
 	look:                                     Swarm_Look,
 	layout:                                   Swarm_Layout,   // the person's choice
+	level:                                    Swarm_Level,
 	hide:                                     bool,
 	hide_min:                                 int,
 	room:                                     [2]f32,         // the graph's place, logical px, by 8
 	sel, read:                                u64,            // the selection, the results read
 }
+
+// What the swarm shows (swarm.md, "Levels"): the agents and what waits on them, or the jobs too.
+Swarm_Level :: enum u8 { Agents, Jobs }
+
+SWARM_LEVEL_WORDS := [Swarm_Level]string{.Agents = "agents", .Jobs = "jobs"}
+
+swarm_level_of :: proc(word: string) -> Swarm_Level { return word == "jobs" ? .Jobs : .Agents }
 
 // The layouts (swarm.md, "The layouts"). Auto is a choice, never a layout made.
 Swarm_Layout :: enum u8 { Auto, Right, Down, Up, Radial, Grid }
@@ -122,8 +139,6 @@ Swarm_Look :: struct { shown, waits, rest: Color }
 
 swarm_look :: proc() -> Swarm_Look { return {ui.hue(.Accent), ui.hue(.Yellow), ui.theme_color("faint text")} }
 
-Swarm_Hover_At :: struct { mouse, offset: [2]f32, zoom: f32, made: int, card: [2]f32 }
-
 // The view as the last fit left it: a view still there was not moved by the person, and the next layout fits it again.
 Swarm_Fit_At :: struct { offset: [2]f32, zoom: f32 }
 
@@ -135,6 +150,7 @@ Swarm_View :: struct {
 	view:     ui.Graph_View,
 	selected: [dynamic]u64,
 	sel_ver:  u64,                // moves with the selection (hide finished keeps the node selected)
+	level_parent: map[u64]u64,    // a job the level leaves out: its session (a selected job gives it its selection)
 	read:     map[string]bool,    // the jobs whose report or output was shown (keys owned): their result is read
 	read_ver: u64,
 	room:     [2]f32,             // the graph's box at the last layout, logical px (0: not laid out yet)
@@ -142,7 +158,6 @@ Swarm_View :: struct {
 	fit:      Swarm_Fit_At,       // the view the last fit left (fitted: there was one)
 	fitted:   bool,
 	fit_w:    f32,                // the graph box's width at the last build while a fit waits (frame px)
-	main:     bool,               // the swarm is the main view: it takes the conversation's place (swarm.md)
 	focus_due: bool,              // give the graph the keyboard at its next build (it became the main view)
 	pane:     int,                // the slot of the pane under the graph (0: none)
 	split:    ui.Pane,            // the pane's height (the toolkit's split)
@@ -150,16 +165,15 @@ Swarm_View :: struct {
 	minimap:  bool,               // shown: the tree does not fit the graph's box
 	menu:     u64,                // the node of the menu open
 	hover:    u64,                // the node under the pointer (0: none)
-	hover_at: Swarm_Hover_At,     // what it and its card's place were found for: found again only when one of them moved
-	card_top: f32,                // where the card goes (frame px): below its node, or above when below covers more
-	card_x:   f32,
-	card:     [2]f32,             // the card's size at its last build (frame px)
+	corner:   ui.Corner,          // the minimap's: the one that covers the fewest nodes (swarm_minimap)
+	corner_at: [3]f32,            // the view it was chosen for (offset, zoom), and the make (swarm_minimap)
+	corner_of: int,
 }
 
+// In a panel (or where its view was put, but not the main zone): from the main zone it goes home.
 swarm_open :: proc(app: ^App) {
 	app.swarm.open = true
-	app.swarm.main = false   // (one place at a time: the graph's view is one)
-	ui.view_open(&app.program_views, SWARM_VIEW, app, owner = &app.state)   // (one open comes forward: its tab in front)
+	if swarm_in_main(app) { ui.view_reattach(&app.program_views, SWARM_VIEW) } else { ui.view_open(&app.program_views, SWARM_VIEW, app, owner = &app.state) }   // (one open comes forward: its tab in front)
 	host.host_settle(&app.window)
 }
 
@@ -170,23 +184,29 @@ swarm_close :: proc(app: ^App) {
 	host.host_settle(&app.window)
 }
 
-// The swarm takes the conversation's place, the keyboard on the graph; the panel, if open, closes (one place at a time).
+// Whether the swarm's view is in the main zone (the toolkit's: in place of the conversation).
+swarm_in_main :: proc(app: ^App) -> bool {
+	id, _, ok := ui.views_main(&app.program_views)
+	return ok && id == SWARM_VIEW
+}
+
+// The swarm takes the conversation's place (the toolkit's main zone: ui.view_show_main), the keyboard on the graph. Its view is
+// one: from a panel it moves there.
 swarm_main_on :: proc(app: ^App) {
 	sv := &app.swarm
-	if sv.open { sv.open = false; ui.view_close(&app.program_views, SWARM_VIEW) }
-	sv.main, sv.focus_due = true, true
+	ui.view_show_main(&app.program_views, SWARM_VIEW, app, owner = &app.state)
+	sv.open, sv.focus_due = true, true
 	host.host_settle(&app.window)
 }
 
-// Back to the conversation, its composer with the keyboard; the graph's pan, zoom and selection stay for the next time.
+// Back to the conversation, its composer with the keyboard: the view closes, the content comes back; the graph's pan, zoom
+// and selection stay for the next time.
 swarm_main_off :: proc(app: ^App) {
-	app.swarm.main = false
-	swarm_left(app)
+	swarm_close(app)
 	main_pane(app).composer.focus_next = true
-	host.host_settle(&app.window)
 }
 
-swarm_main_toggle :: proc(app: ^App) { if app.swarm.main { swarm_main_off(app) } else { swarm_main_on(app) } }
+swarm_main_toggle :: proc(app: ^App) { if swarm_in_main(app) { swarm_main_off(app) } else { swarm_main_on(app) } }
 
 // The swarm is shown nowhere: its pane and its output go (they come back with the selection when it shows again).
 swarm_left :: proc(app: ^App) {
@@ -223,7 +243,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	at := Swarm_At{
 		root = hash.fnv64a(transmute([]u8)root), sessions = app.cx.sessions_ver, marks = app.cx.marks_ver, children = c.children_ver,
 		subs = c.subs_seq, live = c.live_ver, jobs = app.activity.jobs_ver, gen = c.gen, em = em, look = look,
-		layout = app.prefs.swarm_layout, hide = app.prefs.swarm_hide, hide_min = app.prefs.swarm_hide_min, room = room,
+		layout = app.prefs.swarm_layout, level = app.prefs.swarm_level, hide = app.prefs.swarm_hide, hide_min = app.prefs.swarm_hide_min, room = room,
 		sel = sv.sel_ver, read = sv.read_ver,
 	}
 	// (a node kept for its recent end passes its time: the one comparison a frame makes)
@@ -242,12 +262,17 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	a := arena_renew(&k.arena)
 	full: Swarm
 	swarm_from_tower(app, &full, root, a)
-	k.model, k.hidden, k.next_hide = swarm_visible(app, &full, a)
+	leveled := swarm_level_filter(app, &full, a)
+	k.model, k.hidden, k.next_hide = swarm_visible(app, &leveled, a)
 	k.look = look
 	before := k.layout
 	swarm_graph(k, em, room, app.prefs.swarm_layout, animations_on(app), a)
 	k.made, k.at, k.em = true, at, em
 	k.computed += 1
+	// (a selected node the level left out: its parent is selected; swarm.md, "Levels")
+	if len(sv.selected) == 1 && sv.selected[0] not_in k.index {
+		if p, ok := sv.level_parent[sv.selected[0]]; ok && p in k.index { sv.selected[0] = p; sv.sel_ver += 1; at.sel = sv.sel_ver; k.at = at }
+	}
 	// (a view the person has not moved since the last fit is fitted to the new layout; theirs stays)
 	if sv.fitted && !sv.fit_due && (sv.view.offset == sv.fit.offset && sv.view.zoom == sv.fit.zoom || k.layout != before) { sv.fit_due = true }
 	return k
@@ -263,6 +288,8 @@ swarm_free :: proc(app: ^App) {
 	delete(k.ids)
 	delete(k.pos)
 	delete(k.from)
+	delete(sv.level_parent)
+	sv.level_parent = {}
 	delete(sv.selected)
 	for key in sv.read { delete(key) }
 	delete(sv.read)
@@ -276,6 +303,33 @@ swarm_mark_read :: proc(app: ^App, id: string) {
 	if id == "" || id in sv.read { return }
 	sv.read[strings.clone(id)] = true
 	sv.read_ver += 1
+}
+
+// What the bar's level shows (swarm.md, "Levels"): at Agents, the sessions and the sub-agents and what waits on them, a job
+// no node but a count on its session (its running ones); at Agents and jobs, every node. Notes each job's parent, so that a
+// job selected and left out gives its selection to it.
+swarm_level_filter :: proc(app: ^App, full: ^Swarm, a: mem.Allocator) -> (out: Swarm) {
+	if app.prefs.swarm_level == .Jobs { return full^ }
+	sv := &app.swarm
+	clear(&sv.level_parent)
+	n := len(full.nodes)
+	at := make([]int, n, context.temp_allocator)
+	out.nodes = make([dynamic]Swarm_Node, 0, n, a)
+	out.edges = make([dynamic]Swarm_Edge, 0, n, a)
+	for &x, i in full.nodes {
+		if x.edge == .Job && x.parent >= 0 {
+			p := at[x.parent]
+			if x.state == .Running { out.nodes[p].jobs += 1 }
+			if gid, ok := sv.kept.ids[x.id]; ok { if pg, pok := sv.kept.ids[full.nodes[x.parent].id]; pok { sv.level_parent[gid] = pg } }
+			continue
+		}
+		y := x
+		if x.parent >= 0 { y.parent = at[x.parent] }
+		at[i] = len(out.nodes)
+		append(&out.nodes, y)
+		if y.parent >= 0 { append(&out.edges, Swarm_Edge{y.parent, at[i], y.edge}) }
+	}
+	return
 }
 
 // The nodes "Hide finished" keeps (swarm.md): the root, what runs or waits, the selected one, what is unread, what ended less
@@ -319,9 +373,11 @@ swarm_visible :: proc(app: ^App, full: ^Swarm, a: mem.Allocator) -> (out: Swarm,
 	return
 }
 
-// A node's height, graph units, by the toolkit's shape of a node (its header, its rows of ports, its body of fixed height).
-swarm_node_h :: proc(rows: int, em: f32) -> f32 {
-	return em * (1.9 + 0.3 + f32(rows) * 1.55 + 0.3 + SWARM_BODY_EM + 0.4)
+// A node's height at most, graph units, by the toolkit's shape of a node: its header (a title of two lines, a subtitle), its
+// body under it (the ports are on its edges, beside the body: gui_toolkit 0.365), its pads. A title of one line makes it
+// shorter: the layouts place every node in this room.
+swarm_node_h :: proc(em: f32) -> f32 {
+	return em * (SWARM_HEADER_EM + 2 * SWARM_INSET_EM + SWARM_BODY_EM)
 }
 
 // The graph's nodes, ports and links from the model, laid out by `choice` (Auto: swarm_auto) in a place of `room`; the nodes
@@ -348,7 +404,7 @@ swarm_graph :: proc(k: ^Swarm_Kept, em: f32, room: [2]f32, choice: Swarm_Layout,
 			k.ids[strings.clone(sn.id)] = id
 		}
 		gid[i] = id
-		k.heights[i] = swarm_node_h(1, em)   // (one in port, one out port: every node the same size; swarm.md)
+		k.heights[i] = swarm_node_h(em)   // (one in port, one out port: every node the same size; swarm.md)
 		if swarm_live(sn.state) { append(&k.live, i) }
 	}
 	k.layout = choice == .Auto ? swarm_auto(sw, em, room) : choice
@@ -365,26 +421,76 @@ swarm_graph :: proc(k: ^Swarm_Kept, em: f32, room: [2]f32, choice: Swarm_Layout,
 	clear(&k.pos)
 	for i in 0 ..< n { k.pos[gid[i]] = k.to[i] }
 	k.move_ms = ui.now_ms()
+	// (Down and Up: ports on the top and bottom edges. Up's links go from a child's bottom down to its parent's top: the out port
+	// is the child's, so no link climbs back over its node)
+	k.direction = k.layout == .Down || k.layout == .Up ? .Down : .Right
+	up := k.layout == .Up
 	for &sn, i in sw.nodes {
 		first := len(k.ports)
-		if sn.parent >= 0 { append(&k.ports, ui.Graph_Port{id = 0, side = .In}) }
+		toward_parent, toward_kids := sn.parent >= 0, has_kids[i]
+		if up { toward_parent, toward_kids = has_kids[i], sn.parent >= 0 }
+		if toward_parent { append(&k.ports, ui.Graph_Port{id = 0, side = .In}) }
 		middle := len(k.ports)
-		if has_kids[i] { append(&k.ports, ui.Graph_Port{id = 1, side = .Out}) }
-		// (the header says what it is; the title, on two lines, is the body's: the widget's header has one)
+		if toward_kids { append(&k.ports, ui.Graph_Port{id = 1, side = .Out}) }
+		// (the title in the widget's header, on two lines; the agent and the model, or a job's or a wait's kind, under it)
 		head := swarm_subtitle(&sn, a)
 		if head == "" { head = swarm_kind_word(sn.kind) }
+		title := sn.title != "" ? sn.title : i18n.tr("Untitled")
 		at := k.to[i]
 		if p, ok := k.from[gid[i]]; ok && k.moving { at = p }
 		append(&k.nodes, ui.Graph_Node{
-			id = gid[i], title = head, icon = swarm_icon(sn.kind),
+			id = gid[i], title = title, subtitle = head, icon = swarm_icon(sn.kind),
 			color = sn.shown ? k.look.shown : sn.state == .Waiting ? k.look.waits : k.look.rest,
 			pos = at, width = em * SWARM_NODE_W_EM,
 			inputs = k.ports[first:middle], outputs = k.ports[middle:len(k.ports)], state = swarm_graph_state(sn.state),
 		})
 		k.index[gid[i]] = i
 	}
-	for e in sw.edges { append(&k.links, ui.Graph_Link{gid[e.from], 1, gid[e.to], 0}) }
+	// (a look per link by its kind: a child solid in the accent, a job dashed in the success hue, a wait dotted in the
+	// warning hue; swarm.md)
+	k.looks = make([dynamic]ui.Graph_Link_Look, 0, len(sw.edges), a)
+	for e in sw.edges {
+		append(&k.links, up ? ui.Graph_Link{gid[e.to], 1, gid[e.from], 0} : ui.Graph_Link{gid[e.from], 1, gid[e.to], 0})
+		append(&k.looks, SWARM_LINK_LOOKS[e.kind])
+	}
 	swarm_bounds(k)
+}
+
+SWARM_LINK_LOOKS := [Swarm_Edge_Kind]ui.Graph_Link_Look{
+	.Child = {intent = .Primary, dash = .Solid},
+	.Job   = {intent = .Success, dash = .Dashed},
+	.Wait  = {intent = .Warning, dash = .Dotted},
+}
+
+// The minimap while some of the tree is out of the box (two corners compared), in the corner that covers the fewest nodes: chosen
+// again only when the view or the graph moved.
+@(private = "file")
+swarm_minimap :: proc(app: ^App, k: ^Swarm_Kept) {
+	sv := &app.swarm
+	if sv.view.size.x <= 0 { return }
+	a, b := ui.graph_to_screen(&sv.view, k.lo), ui.graph_to_screen(&sv.view, k.hi)
+	o, e := sv.view.origin, sv.view.origin + sv.view.size
+	sv.minimap = a.x < o.x - 1 || a.y < o.y - 1 || b.x > e.x + 1 || b.y > e.y + 1
+	at := [3]f32{sv.view.offset.x, sv.view.offset.y, sv.view.zoom}
+	if !sv.minimap || (at == sv.corner_at && sv.corner_of == k.computed) { return }
+	sv.corner_at, sv.corner_of = at, k.computed
+	// (the toolkit's size: a quarter of the area's width, 100 to 200 px)
+	sc := max(sv.view.scale, 0.01)
+	w := clamp(sv.view.size.x / sc * 0.25, 100, 200) * sc
+	size := [2]f32{w, w * 0.65}
+	best, least := ui.Corner.Bottom_Right, max(int)
+	for c in ([]ui.Corner{.Bottom_Right, .Top_Right, .Bottom_Left, .Top_Left}) {
+		x := c == .Top_Right || c == .Bottom_Right ? e.x - size.x : o.x
+		y := c == .Bottom_Left || c == .Bottom_Right ? e.y - size.y : o.y
+		n := 0
+		for &gn in k.nodes {
+			r := ui.graph_node_rect(&sv.view, &gn)
+			p, q := ui.graph_to_screen(&sv.view, r.min), ui.graph_to_screen(&sv.view, r.max)
+			if p.x < x + size.x && x < q.x && p.y < y + size.y && y < q.y { n += 1 }
+		}
+		if n < least { best, least = c, n }
+	}
+	sv.corner = best
 }
 
 // The nodes' places while they move, eased (swarm.md: only while they move is a node's place set per frame).
@@ -450,7 +556,7 @@ swarm_icon :: proc(k: Swarm_Kind) -> string {
 swarm_layout :: proc(sw: ^Swarm, kind: Swarm_Layout, em: f32, room: [2]f32, out: [][2]f32) {
 	n := len(sw.nodes)
 	if n == 0 { return }
-	w, h := em * SWARM_NODE_W_EM, swarm_node_h(1, em)
+	w, h := em * SWARM_NODE_W_EM, swarm_node_h(em)
 	kids := make([][dynamic]int, n, context.temp_allocator)
 	for &x in kids { x = make([dynamic]int, context.temp_allocator) }
 	for &sn, i in sw.nodes { if sn.parent >= 0 { append(&kids[sn.parent], i) } }
@@ -525,7 +631,7 @@ swarm_layout :: proc(sw: ^Swarm, kind: Swarm_Layout, em: f32, room: [2]f32, out:
 swarm_auto :: proc(sw: ^Swarm, em: f32, room: [2]f32) -> Swarm_Layout {
 	n := len(sw.nodes)
 	if n <= 1 { return .Right }
-	w, h := em * SWARM_NODE_W_EM, swarm_node_h(1, em)
+	w, h := em * SWARM_NODE_W_EM, swarm_node_h(em)
 	inner := [2]f32{max(room.x - 2 * SWARM_FIT_MARGIN, 1), max(room.y - 2 * SWARM_FIT_MARGIN, 1)}
 	best, best_whole, best_score := Swarm_Layout.Right, false, f32(-1)
 	tmp := make([][2]f32, n, context.temp_allocator)
@@ -565,8 +671,8 @@ swarm_tool :: proc(app: ^App, pane: ^Chat_Pane) {
 	if pane != main_pane(app) || pane.chat.id == "" { return }
 	k := &app.swarm.kept
 	k = swarm_sync(app, k.made ? k.em : ui.font_size() / max(ui.scale(), 0.01), swarm_look())
-	if len(k.model.nodes) < 2 && !app.swarm.main { return }
-	if ui.toolbar_tool("swarm", {label = i18n.tr("Swarm"), icon = lucide.NETWORK, priority = 1, on = app.swarm.main, command = {id = "swarm.open"}}) { swarm_main_toggle(app) }
+	if len(k.model.nodes) < 2 { return }
+	if ui.toolbar_tool("swarm", {label = i18n.tr("Swarm"), icon = lucide.NETWORK, priority = 1, on = app.swarm.open, command = {id = "swarm.open"}}) { swarm_main_toggle(app) }
 }
 
 // The panel's view.
@@ -598,12 +704,7 @@ swarm_area :: proc(app: ^App, em: f32) {
 		sv.fit_w = sv.view.size.x
 		animate(app)
 	}
-	// (the minimap while some of the tree is out of the box: two corners compared, by the last layout)
-	if sv.view.size.x > 0 {
-		a, b := ui.graph_to_screen(&sv.view, k.lo), ui.graph_to_screen(&sv.view, k.hi)
-		o, s := sv.view.origin, sv.view.origin + sv.view.size
-		sv.minimap = a.x < o.x - 1 || a.y < o.y - 1 || b.x > s.x + 1 || b.y > s.y + 1
-	}
+	swarm_minimap(app, k)
 	swarm_pane_follow(app)
 	swarm_keys(app, k)
 	room := ui.parent_box().rect
@@ -612,7 +713,8 @@ swarm_area :: proc(app: ^App, em: f32) {
 	colors := [1]Color{ui.hue(.Accent)}
 	ui.next({width = ui.fill(), height = ui.fill()})
 	events := ui.node_graph("###swarm_graph", &sv.view, k.nodes[:], k.links[:], sv.selected[:], {
-		user = app, kind_colors = colors[:], icon_font = app.icons, minimap = sv.minimap, body = swarm_body,
+		user = app, kind_colors = colors[:], icon_font = app.icons, body = swarm_body,
+		minimap = {show = sv.minimap, corner = sv.corner}, direction = k.direction, link_looks = k.looks[:],
 		can_link = proc(_: rawptr, _: ui.Graph_Link) -> bool { return false },   // (a view of what runs: no link is drawn by hand)
 	})
 	if sv.focus_due && sv.view.key != 0 { ui.set_focus(sv.view.key); sv.focus_due = false }
@@ -655,6 +757,10 @@ swarm_bar :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * SWARM_BAR_EM)), axis = .X, cross = .Center})
 	if ui.row(id = "###swarm_bar") {
 		ui.space(ui.SPACE_2)
+		level := int(app.prefs.swarm_level)
+		levels := []string{i18n.tr("Agents"), i18n.tr("Agents and jobs")}
+		if ui.segmented("swarm_level", levels, &level) { pref_set(app, "swarm.level", SWARM_LEVEL_WORDS[Swarm_Level(level)]) }
+		ui.space(ui.SPACE_3)
 		choice := app.prefs.swarm_layout
 		// (Auto says what it chose, once: "Auto · Down")
 		word := choice == .Auto ? fmt.tprintf("%s · %s", swarm_layout_label(.Auto), swarm_layout_label(k.layout)) : swarm_layout_label(choice)
@@ -690,7 +796,7 @@ swarm_keys :: proc(app: ^App, k: ^Swarm_Kept) {
 	pane := swarm_pane(app)
 	if sv.view.key != 0 && ui.focus_key() == sv.view.key {
 		// (the widget's Escape clears the selection: in the main view it goes back to the conversation, the selection kept)
-		if sv.main && ui.key_press(.Escape) { swarm_main_off(app); return }
+		if swarm_in_main(app) && ui.key_press(.Escape) { swarm_main_off(app); return }
 		if ui.key_press(.Left)  { swarm_step(app, .Parent) }
 		if ui.key_press(.Right) { swarm_step(app, .Child) }
 		if ui.key_press(.Up)    { swarm_step(app, .Before) }
@@ -702,8 +808,8 @@ swarm_keys :: proc(app: ^App, k: ^Swarm_Kept) {
 	}
 }
 
-// A node's body: its title on two lines at most, its lamp and its run time, its last activity. Built only for the nodes in
-// view, at the graph's zoom (`em`); each part holds its height, so that the layout's count of it is right.
+// A node's body: its lamp and its run time, its last activity (the title is the widget's header's, on two lines), between
+// two equal insets. Built only for the nodes in view, at the graph's zoom (`em`).
 @(private = "file")
 swarm_body :: proc(user: rawptr, node: u64, em: f32) {
 	app := (^App)(user)
@@ -711,22 +817,32 @@ swarm_body :: proc(user: rawptr, node: u64, em: f32) {
 	i, ok := k.index[node]
 	if !ok { return }
 	n := &k.model.nodes[i]
-	title := n.title != "" ? n.title : i18n.tr("Untitled")
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * SWARM_TITLE_EM)), axis = .Y})
-	if ui.parent(ui.build_box({.Clip}, "###swarm_title")) {
-		ui.next({width = ui.fill(), font = ui.styled_face(app.font, true, false), fg = ui.theme_color("bright text"), text_pad = 0})
-		ui.rich_paragraph("###t", {{text = title}}, max_lines = 2, line_height = math.round(em * SWARM_LINE_EM), selectable = false)
-	}
-	ui.space(0.25)
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * SWARM_STATE_EM)), axis = .X, cross = .Center})
+	// (top-down from the inset, nothing centred: the state, then what it does now when it says something, then the inset)
+	// (exact lengths, not rounded: the widget's insets are not, and the two add up to the inset. The body's whole height a
+	// whole number of pixels: the widget reads it back from its box, which snaps, and adds its pad to it)
+	act := swarm_activity(n)
+	top, state_h, act_h := em * SWARM_TOP_ADD_EM, math.round(em * SWARM_STATE_EM), act != "" ? math.round(em * SWARM_ACT_EM) : 0
+	end := math.round(top + state_h + act_h + em * SWARM_END_ADD_EM) - (top + state_h + act_h)
+	ui.spacer(ui.px(top), exact = true)
+	ui.next({width = ui.fill(), height = ui.px(state_h), axis = .X, cross = .Center})
 	if ui.parent(ui.build_box({}, "###swarm_state")) {
 		swarm_lamp(n, math.round(em * 0.8))
 		ui.space(ui.SPACE_2)
 		ui.next({width = ui.fill(), height = ui.fill(), fg = ui.theme_color("weak text"), font_size = math.round(em * FS_SMALL), text_pad = 0})
 		ui.build_box({.Draw_Text}, fmt.tprintf("%s###w", label_safe(swarm_state_words(n))))
 	}
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * SWARM_ACT_EM)), fg = ui.theme_color("faint text"), font_size = math.round(em * FS_CAPTION), text_pad = 0})
-	ui.build_box({.Draw_Text}, fmt.tprintf("%s###swarm_act", label_safe(n.activity)))
+	if act != "" {
+		ui.next({width = ui.fill(), height = ui.px(act_h), fg = ui.theme_color("faint text"), font_size = math.round(em * FS_CAPTION), text_pad = 0})
+		ui.build_box({.Draw_Text}, fmt.tprintf("%s###swarm_act", label_safe(act)))
+	}
+	ui.spacer(ui.px(end), exact = true)
+}
+
+// What a node does now, in a line: its activity, and at the Agents level its running jobs as a count ("2 commands").
+swarm_activity :: proc(n: ^Swarm_Node) -> string {
+	if n.jobs == 0 { return n.activity }
+	count := fmt.tprintf(i18n.tr(n.jobs, "%d command", "%d commands"), n.jobs)
+	return n.activity != "" ? fmt.tprintf("%s · %s", n.activity, count) : count
 }
 
 // A node's lamp: what runs breathes yellow, what waits breathes in the accent (the hue of a wait elsewhere); what ended, its
@@ -744,77 +860,17 @@ swarm_lamp :: proc(n: ^Swarm_Node, size: f32) {
 	}
 }
 
-// The node under the pointer, found again only when the pointer, the view or the graph moved; its card at once (as the
-// rail's), under the node or over it, whichever covers fewer of the others, never on the pointer (which is on the node).
+// The card of the node under the pointer (the widget's hover_node), at once as the rail's, about the node (ui.tooltip_near:
+// the side that covers the least of it).
 @(private = "file")
 swarm_hover :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
 	sv := &app.swarm
-	area := ui.box_from_key(sv.view.key)
-	if area == nil || !ui.pointer_on(area) || sv.view.gesture != nil || ui.menu_is_open(SWARM_MENU) {
-		sv.hover = 0
-		sv.hover_at.made = -1
-		return
-	}
-	m := ui.mouse_pos()
-	card := sv.card != {} ? sv.card : [2]f32{em * SWARM_CARD_EM, em * SWARM_CARD_H_EM}
-	at := Swarm_Hover_At{m, sv.view.offset, sv.view.zoom, k.computed, card}
-	if at != sv.hover_at {
-		sv.hover_at = at
-		sv.hover = 0
-		p := ui.graph_from_screen(&sv.view, m)
-		for &gn in k.nodes {
-			r := ui.graph_node_rect(&sv.view, &gn)
-			if p.x >= r.min.x && p.x < r.max.x && p.y >= r.min.y && p.y < r.max.y { sv.hover = gn.id }
-		}
-		if sv.hover != 0 { swarm_card_place(app, k, card, em) }
-	}
+	sv.hover = sv.view.gesture == nil && !ui.menu_is_open(SWARM_MENU) ? sv.view.hover_node : 0
 	if sv.hover == 0 { return }
 	i, ok := k.index[sv.hover]
 	if !ok { return }
-	// (the toolkit's card beside a box: a box whose right edge is the card's left less its gap, whose middle is the card's)
-	gap := em * 0.5
-	mid := sv.card_top + card.y * 0.5
-	if ui.tooltip_beside({{sv.card_x - gap - 1, mid}, {sv.card_x - gap, mid}}) { swarm_card(app, k, i, em) }
-}
-
-// Where the hovered node's card goes: under it, over it, or beside it, whichever covers the least of the nodes in view.
-@(private = "file")
-swarm_card_place :: proc(app: ^App, k: ^Swarm_Kept, card: [2]f32, em: f32) {
-	sv := &app.swarm
-	gn := &k.nodes[k.index[sv.hover]]
-	r := ui.graph_node_rect(&sv.view, gn)
-	a, b := ui.graph_to_screen(&sv.view, r.min), ui.graph_to_screen(&sv.view, r.max)
-	gap := em * 0.5
-	win := built_state(app).window_size
-	x := clamp(a.x, gap, max(win.x - card.x - gap, gap))
-	// (how much of the nodes in view it covers; out of the window it cannot go)
-	score :: proc(sv: ^Swarm_View, k: ^Swarm_Kept, self: u64, c: ui.Rect, win: [2]f32) -> f32 {
-		n: f32 = c.min.y < 0 || c.max.y > win.y || c.min.x < 0 || c.max.x > win.x ? max(f32) * 0.5 : 0
-		lo, hi := sv.view.origin, sv.view.origin + sv.view.size
-		for &o in k.nodes {
-			if o.id == self { continue }
-			q := ui.graph_node_rect(&sv.view, &o)
-			oa, ob := ui.graph_to_screen(&sv.view, q.min), ui.graph_to_screen(&sv.view, q.max)
-			if ob.x <= lo.x || oa.x >= hi.x || ob.y <= lo.y || oa.y >= hi.y { continue }
-			n += max(min(c.max.x, ob.x) - max(c.min.x, oa.x), 0) * max(min(c.max.y, ob.y) - max(c.min.y, oa.y), 0)
-		}
-		return n
-	}
-	// (under, over, then beside, at its top or its bottom: a node between its siblings has them under and over it, and its
-	// parent's column or its children's beside)
-	places := [6]ui.Rect{
-		{{x, b.y + gap}, {x + card.x, b.y + gap + card.y}},
-		{{x, a.y - gap - card.y}, {x + card.x, a.y - gap}},
-		{{a.x - gap - card.x, b.y - card.y}, {a.x - gap, b.y}},
-		{{a.x - gap - card.x, a.y}, {a.x - gap, a.y + card.y}},
-		{{b.x + gap, b.y - card.y}, {b.x + gap + card.x, b.y}},
-		{{b.x + gap, a.y}, {b.x + gap + card.x, a.y + card.y}},
-	}
-	best, least := 0, max(f32)
-	for p, i in places {
-		if n := score(sv, k, sv.hover, p, win); n < least { best, least = i, n }
-	}
-	sv.card_x, sv.card_top = places[best].min.x, places[best].min.y
+	r := ui.graph_node_rect(&sv.view, &k.nodes[i])
+	if ui.tooltip_near({ui.graph_to_screen(&sv.view, r.min), ui.graph_to_screen(&sv.view, r.max)}) { swarm_card(app, k, i, em) }
 }
 
 // The card of a node: what the node does not say. Its task, what it does now, its counts, what waits under it.
@@ -828,8 +884,6 @@ swarm_card :: proc(app: ^App, k: ^Swarm_Kept, i: int, em: f32) {
 	if ui.style({text_pad = 0}) {
 		ui.next({width = ui.children_sum(), height = ui.children_sum(), axis = .X})
 		cb := ui.build_box({}, "###swarm_card")
-		// (its size, as last laid out: where it goes is found with it)
-		if sz := cb.rect.max - cb.rect.min; sz.x > 0 { app.swarm.card = sz }
 		if ui.parent(cb) {
 			ui.space(ui.SPACE_3)
 			ui.next({width = ui.children_sum(), height = ui.children_sum(), axis = .Y})

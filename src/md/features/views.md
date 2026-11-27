@@ -14,6 +14,13 @@ file records what Tower decided on top of them.
 - The ready-made views of the toolkit: the question before a session is deleted (`confirm_open`), its new title
   (`prompt_open`), the install's dialog.
 
+## The bottom zone's span
+
+The frame's bottom zone goes across the content alone (`View_Span.Content`, gui_toolkit 0.365's default for a window's
+frame): the shells docked at the bottom stay under the session's column, the sidebar and the right panel go the
+window's full height. Tower keeps the toolkit's default; the person chooses otherwise on the settings' Window page
+(`Page_Options.views`), and the layout keeps it.
+
 ## The shells' strip
 
 The shells' stack always has its tab strip (`tabs_always`), one shell or several, as a terminal has: its tab says which

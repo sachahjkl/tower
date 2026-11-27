@@ -18,10 +18,6 @@
 
 ## Later
 
-- **The swarm's Down and Up layouts on top and bottom ports.** A link leaves a parent at its bottom and enters a child at
-  its top, with no loop round a child left of its parent: waits for the toolkit's node graph to release them
-  ([swarm.md](src/md/features/swarm.md)).
-
 - **Old pinned sessions.** A pinned session older than the 200 sessions the list reads is read by its id, so it still
   leads the sidebar ([pinned-sessions.md](src/md/features/pinned-sessions.md)).
 - **Play videos and audio inline.** The viewer plays a video or an audio file in place of its Play card. This waits for

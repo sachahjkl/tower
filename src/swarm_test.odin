@@ -7,8 +7,11 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:os"
 import "core:testing"
 import "gt:config"
+import "gt:png"
+import "gt:render"
 import "gt:ui"
 import session "gt:testkit/session"
 import "gt:testkit/unwatched"
@@ -40,6 +43,7 @@ swarm_fixture :: proc(t: ^testing.T, app: ^App, open := false) {
 	append(&app.permissions, Permission{id = "per_1", session = "g1", action = "edit", message = "Edit src/png.odin"})
 	marks_changed(app)
 	app.swarm.open = open
+	app.prefs.swarm_level = .Jobs
 	bench_event(app, `{"type":"session.tool.input.started","data":{"sessionID":"k1","assistantMessageID":"a","id":"t1","name":"shell"}}`)
 	bench_event(app, `{"type":"session.tool.called","data":{"sessionID":"k1","assistantMessageID":"a","id":"t1","input":{"command":"cargo build"}}}`)
 	bench_event(app, `{"type":"session.tool.input.started","data":{"sessionID":"g1","assistantMessageID":"b","id":"t2","name":"read"}}`)
@@ -88,7 +92,8 @@ the_swarm_of_a_session_is_its_tree :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(k.links), len(want) - 1)
 	// (the body's lamp says the state: the widget draws no second one)
 	testing.expect_value(t, k.nodes[5].state, ui.Graph_Node_State.Idle)
-	testing.expect_value(t, k.nodes[1].title, "explore")
+	testing.expect_value(t, k.nodes[1].title, "Read the formats")   // (the title in the widget's header: two lines there)
+	testing.expect_value(t, k.nodes[1].subtitle, "explore")
 	testing.expect_value(t, k.links[4].from_port, 1)   // (one out port a node: swarm.md, "The node's body: aligned")
 	// the arrows' steps along the tree: nothing selected the root, then its first child, the next sibling, the parent
 	swarm_step(app, .Child)
@@ -251,6 +256,7 @@ hide_finished_keeps_what_matters :: proc(t: ^testing.T) {
 	app.activity.jobs_ver += 1
 	pref_set(app, "swarm.hide_finished", "true")
 	pref_set(app, "swarm.hide_after", "5")
+	pref_set(app, "swarm.level", "jobs")   // (the job as a node: hidden or kept by itself)
 	shown :: proc(k: ^Swarm_Kept, id: string) -> bool { return swarm_find(k, id) >= 0 }
 	k := swarm_sync(app, 16)
 	testing.expect(t, shown(k, "s"), "the root")
@@ -318,6 +324,7 @@ swarm_window_tree :: proc(t: ^testing.T, app: ^App) -> string {
 	pane := main_pane(app)
 	clear(&bench_sent)
 	app.conn = bench_conn(app)   // (what the acts ask is seen)
+	pref_set(app, "swarm.level", "jobs")   // (the jobs as nodes: these tests act on them)
 	root := strings.clone(pane.chat.id)
 	// (the sub-agents in the list of sessions too: the tree's root is found from the one shown)
 	add :: proc(app: ^App, id, title, parent, agent, outcome: string, created: f64) {
@@ -393,7 +400,7 @@ the_swarm_view_inspects_opens_and_stops :: proc(t: ^testing.T) {
 		// under the graph, with nothing selected: what runs and waits
 		testing.expect(t, session.find(s, "swarm_lower") != nil && session.find_text(s, "Running now") != nil, "under the graph: what runs")
 		testing.expect(t, session.get(s, "swarm_lower").rect.max.y - session.get(s, "swarm_lower").rect.min.y > ui.font_size() * 6, "it uses the height")
-		swarm_aligned(t, s)
+		swarm_aligned(t, s, app)
 
 		// a click selects: its session under the graph, its composer
 		session.click_at(s, swarm_node_at(app, "kid_b"))
@@ -424,7 +431,8 @@ the_swarm_view_inspects_opens_and_stops :: proc(t: ^testing.T) {
 			r := ui.graph_node_rect(&app.swarm.view, &gn)
 			a, b := ui.graph_to_screen(&app.swarm.view, r.min), ui.graph_to_screen(&app.swarm.view, r.max)
 			over := tr.min.x < b.x && a.x < tr.max.x && tr.min.y < b.y && a.y < tr.max.y && b.x > area.min.x && a.x < area.max.x
-			testing.expectf(t, !over, "the card over %q: %v, %v..%v", gn.title, tr, a, b)
+			// (the toolkit's tooltip_near: off its own node, so off the pointer)
+			if gn.id == app.swarm.hover { testing.expectf(t, !over, "the card over its node: %v, %v..%v", tr, a, b) }
 		}
 		session.save_png(s, "swarm-inspect.png")
 		testing.expect(t, in_card(s, "Edit src/png.odin"), "what waits under it")
@@ -455,33 +463,65 @@ the_swarm_view_inspects_opens_and_stops :: proc(t: ^testing.T) {
 	})
 }
 
-// The node's body, aligned (swarm.md, "The node's body: aligned"): the title, the state line and the activity line at the
-// same offsets from their node's top in every node, the body as tall as its content.
+// The node's body, aligned (swarm.md, "The node's body: aligned"), on the frame shown: in every node in view, the state line
+// starts one inset (SWARM_INSET_EM) under the widget's header (a title of one or two lines and a subtitle), the activity line
+// right under it, and the card ends one inset under the last line. No band of ports, no centring. (0.90.0's nodes had a
+// row of ports between the header and the body, and an empty activity line at their end: both fail here.)
 @(private = "file")
-swarm_aligned :: proc(t: ^testing.T, s: ^session.Session) {
-	em := ui.font_size()
-	Offsets :: struct { title, state, act, below: f32 }
-	first: Maybe(Offsets)
+swarm_aligned :: proc(t: ^testing.T, s: ^session.Session, app: ^App) {
+	em := ui.font_size() * app.swarm.view.zoom
+	inset := em * SWARM_INSET_EM
 	seen := 0
 	for i := 0; ; i += 1 {
-		title := session.find(s, "swarm_title", i)
-		if title == nil { break }
-		node := title.parent != nil ? title.parent.parent : nil   // (the body, then the node)
+		state := session.find(s, "swarm_state", i)
+		if state == nil { break }
+		node := state.parent != nil ? state.parent.parent : nil
 		if node == nil { continue }
-		state := session.find(s, "swarm_state", 0, node)
-		act := session.find(s, "swarm_act", 0, node)
-		if state == nil || act == nil { continue }
-		o := Offsets{title.rect.min.y - node.rect.min.y, state.rect.min.y - node.rect.min.y, act.rect.min.y - node.rect.min.y, node.rect.max.y - act.rect.max.y}
-		if f, ok := first.?; ok {
-			testing.expectf(t, abs(o.title - f.title) <= 1 && abs(o.state - f.state) <= 1 && abs(o.act - f.act) <= 1, "node %d's parts at %v, the first's at %v", i, o, f)
-		} else {
-			first = o
+		// (the widget's header: a subtitle and a title of one line, or of two)
+		one, two := node.rect.min.y + em * 2.9, node.rect.min.y + em * (2.9 + 1.25)
+		under := min(abs(state.rect.min.y - one - inset), abs(state.rect.min.y - two - inset))
+		testing.expectf(t, under <= SWARM_SNAP_PX, "node %d: its state %v px off one inset under its header (header ends at %v or %v, state at %v)", i, under, one, two, state.rect.min.y)
+		last := state
+		if act := session.find(s, "swarm_act", 0, node); act != nil {
+			testing.expectf(t, abs(act.rect.min.y - state.rect.max.y) <= 1, "node %d: its activity right under its state", i)
+			last = act
 		}
-		// (under the activity, the widget's inset alone: no band of empty space)
-		testing.expectf(t, o.below <= em * ui.SPACE_3 + 1, "node %d: %v px empty under its content", i, o.below)
+		end := node.rect.max.y - last.rect.max.y
+		testing.expectf(t, abs(end - inset) <= SWARM_SNAP_PX, "node %d: %v px under its last line, the inset is %v", i, end, inset)
 		seen += 1
 	}
 	testing.expectf(t, seen >= 2, "nodes with a body in view: %d", seen)
+}
+
+// (the widget places a node's box at fractional edges, each snapped to a whole pixel on its own, and reads the body's
+// height back from its snapped box: two pixels at most from the inset. gui_toolkit node_graph_draw.odin, the node's box
+// next({fixed_x, fixed_y, fixed_w, fixed_h}): a toolkit request to snap the node and its body together)
+@(private = "file")
+SWARM_SNAP_PX :: 2
+
+// A close look at two nodes, for the eye: the frame cropped to them.
+@(private = "file")
+swarm_crop :: proc(s: ^session.Session, app: ^App, a, b: string, name: string) {
+	k := &app.swarm.kept
+	lo, hi := [2]f32{max(f32), max(f32)}, [2]f32{0, 0}
+	for id in ([]string{a, b}) {
+		i := swarm_find(k, id)
+		if i < 0 { continue }
+		r := ui.graph_node_rect(&app.swarm.view, &k.nodes[i])
+		p, q := ui.graph_to_screen(&app.swarm.view, r.min), ui.graph_to_screen(&app.swarm.view, r.max)
+		lo, hi = {min(lo.x, p.x), min(lo.y, p.y)}, {max(hi.x, q.x), max(hi.y, q.y)}
+	}
+	// (the frame's pixels, the rectangle of the two nodes and a margin, as a PNG of the test's folder)
+	px := render.read_pixels(s.renderer, context.temp_allocator)
+	if px == nil { return }
+	w, h := s.renderer.size.x, s.renderer.size.y
+	x0, y0 := clamp(int(lo.x) - 12, 0, w), clamp(int(lo.y) - 12, 0, h)
+	x1, y1 := clamp(int(hi.x) + 12, 0, w), clamp(int(hi.y) + 12, 0, h)
+	if x1 <= x0 || y1 <= y0 { return }
+	cut := make([]u8, (x1 - x0) * (y1 - y0) * 4, context.temp_allocator)
+	for y in y0 ..< y1 { copy(cut[(y - y0) * (x1 - x0) * 4:][:(x1 - x0) * 4], px[(y * w + x0) * 4:][:(x1 - x0) * 4]) }
+	data := png.encode(cut, x1 - x0, y1 - y0, .Fast, context.temp_allocator)
+	_ = os.write_entire_file(session.out_path(s, name), data)
 }
 
 // A page of kid_d's conversation: its prompt, and an answer under way.
@@ -506,8 +546,11 @@ the_swarm_as_the_main_view_works_on_a_session :: proc(t: ^testing.T) {
 		session.wait_box(s, "swarm_graph")
 		session.wait_until(s, proc(s: ^session.Session) -> bool { return !(^App)(s.user).swarm.fit_due }, "the graph fitted")
 		session.frames(s, 2)
-		testing.expect(t, app.swarm.main && session.find(s, "swarm_main") != nil, "the main view")
-		testing.expect(t, session.find(s, "chat") == nil, "the conversation is not built")
+		testing.expect(t, swarm_in_main(app), "the main view: the toolkit's main zone")
+		// (the content laid out at no size, its state kept; the swarm in its place)
+		chat := session.find(s, "chat")
+		testing.expect(t, chat == nil || chat.rect.max.x - chat.rect.min.x < 1 || chat.rect.max.y - chat.rect.min.y < 1, "the conversation hidden under it")
+		testing.expect(t, session.get(s, "swarm_graph").rect.max.x - session.get(s, "swarm_graph").rect.min.x > 900, "the swarm in its place")
 		k := &app.swarm.kept
 		made := k.computed
 		session.frames(s, 10)
@@ -580,7 +623,8 @@ the_swarm_as_the_main_view_works_on_a_session :: proc(t: ^testing.T) {
 		app.state.focus_key = app.swarm.view.key
 		session.key(s, .Escape)
 		session.frames(s, 3)
-		testing.expect(t, !app.swarm.main && session.find(s, "chat") != nil, "Escape: the conversation")
+		chat = session.find(s, "chat")
+		testing.expect(t, !swarm_in_main(app) && chat != nil && chat.rect.max.x - chat.rect.min.x > 100, "Escape: the conversation")
 		session.key(s, .W, {.Ctrl, .Shift})
 		session.wait_box(s, "swarm_graph")
 		session.frames(s, 2)
@@ -651,6 +695,8 @@ the_swarm_layouts_and_hide_finished_in_the_window :: proc(t: ^testing.T) {
 			testing.expect(t, len(app.swarm.selected) == 1 && app.swarm.selected[0] == chosen, "the selection kept")
 			swarm_shown_whole(t, s, app, l)
 			session.save_png(s, fmt.tprintf("swarm-layout-%s.png", SWARM_LAYOUT_WORDS[l]))
+			swarm_aligned(t, s, app)
+			if l == .Down { swarm_crop(s, app, "kid_b", "kid_a", "swarm-nodes-crop.png") }
 		}
 		pref_set(app, "swarm.layout", "auto")
 		session.frames(s, 3)
@@ -665,4 +711,39 @@ the_swarm_layouts_and_hide_finished_in_the_window :: proc(t: ^testing.T) {
 		session.frames(s, 2)
 		swarm_free(app)
 	})
+}
+
+// Levels (swarm.md, "Levels"): at Agents (the default) no job is a node, its session's activity counts its running ones; a job
+// selected gives its selection to its session when the level leaves it out; Hide finished's count says nothing of the level;
+// the preference persists.
+@(test)
+the_swarm_level_shows_agents_and_counts_their_jobs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	swarm_fixture(t, app)
+	testing.expect_value(t, app.prefs.swarm_level, Swarm_Level.Jobs)   // (the fixture's)
+	k := swarm_sync(app, 16)
+	job := swarm_find(k, "sh_1")
+	if !testing.expect(t, job >= 0, "at Agents and jobs: the shell is a node") { return }
+	swarm_select(app, k.nodes[job].id)
+	fresh := config.prefs_make()
+	prefs_register(&fresh)
+	testing.expect_value(t, config.string_of(&fresh, "swarm.level"), "agents")   // (the default)
+	pref_set(app, "swarm.level", "agents")
+	testing.expect_value(t, app.prefs.swarm_level, Swarm_Level.Agents)
+	k = swarm_sync(app, 16)
+	for &n in k.model.nodes { testing.expectf(t, n.edge != .Job, "no job node at Agents: %s", n.id) }
+	testing.expect(t, swarm_find(k, "per_1") >= 0, "a wait stays: it is something to act on")
+	root := &k.model.nodes[swarm_find(k, "s")]
+	testing.expect_value(t, root.jobs, 1)
+	testing.expect_value(t, swarm_activity(root), "1 command")
+	testing.expect(t, len(app.swarm.selected) == 1 && app.swarm.selected[0] == k.nodes[swarm_find(k, "s")].id, "the job's selection went to its session")
+	testing.expect_value(t, k.hidden, 0)   // (the level is a choice: nothing counted as hidden)
+	path := "build/swarm_level_test.txt"
+	testing.expect(t, config.save_user(&app.cfg_prefs, path))
+	again := config.prefs_make()
+	prefs_register(&again)
+	_, _ = config.load_file(&again, path, .User)
+	testing.expect_value(t, config.string_of(&again, "swarm.level"), "agents")
+	swarm_free(app)
 }

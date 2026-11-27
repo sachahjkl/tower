@@ -74,11 +74,12 @@ panel. A layout now is a function of the tree shown, the place's size and the pe
   when it shows a quarter more nodes than the best tree (`SWARM_GRID_MARGIN`). Ties go in that order. The grid is a
   fallback: its links cross, and a tree read as a tree is worth a few nodes off the place. Computed when the tree, the
   place's size (by 8 px) or the choice changes, never per frame.
-- **Ports**: on a node's sides (`flowgraph.Side` is In or Out): in Down and Up a child left of its parent's right edge
-  has a link that loops round. The toolkit's node-graph branch adds ports at the top and the bottom; at its release,
-  Down and Up take them (follow-up, ROADMAP).
-- **One size per node** (one row of ports, a body of fixed height): the layouts place equal boxes, and a layout's
-  estimate of a node is its size.
+- **Ports**: Right, Radial and Grid have them on a node's sides; Down and Up on its top and bottom edges
+  (`Graph_Options.direction = .Down`, gui_toolkit 0.365): a link leaves a parent at its bottom and enters a child at
+  its top, and none loops round. Up has the toolkit's top-to-bottom ports too: its links go from a child's bottom down
+  to its parent's top (the child's out port), so none climbs back over its node.
+- **One room per node**: the widget's header at its tallest (a title of two lines and a subtitle) and a body of fixed
+  height (`swarm_node_h`). A title of one line leaves its node shorter; the layouts place every node in that room.
 - **The choice** is a preference (`swarm.layout`, Behaviour page) and the menu in the view's bar; the bar says the
   layout Auto chose ("Auto · Down"), once.
 - **A change of layout keeps the selection** and moves the nodes to their new places in `SWARM_ANIM_MS` (260 ms,
@@ -127,28 +128,26 @@ graph and the keys read: the arrows walk what shows.
 
 ## A node
 
-- **A card at the panel's size at zoom 1** (17 em). The widget's header: the kind's icon, "agent · model" (a job's or
-  a wait's kind and folder). The body: the title, bold, two lines at most then "…" (`rich_paragraph`'s
-  `max_lines`); the lamp and the state with its run time on one line; the last activity. The widget's header holds
-  one line, so the title is the body's (toolkit request: a two-line title). The header's icon and words are the
-  widget's, as on its other cards.
+- **A card at the panel's size at zoom 1** (17 em). The widget's header: the kind's icon, the title on two lines at
+  most then "…" (whole in its tooltip), and under it "agent · model" (a job's or a wait's kind and folder). The body:
+  the lamp and the state with its run time on one line; the last activity. Rounds 2 to 4 drew the title in the body,
+  the widget's header holding one line; gui_toolkit 0.365's header has two.
 - **One lamp**: the body's (`swarm_lamp`: running breathes yellow, waiting breathes in the accent, an end its sign).
   The widget draws no state of its own but a failure's red and a stop's fade (`swarm_graph_state`).
 - **The session shown has the accent** on its header: it says where the main view is. The others' headers are quiet
   (the faint text's colour): the toolkit tints every header with the accent by default, which would mark none. A
   waiting one's header is yellow.
-- **Links**: one colour, the out port's (see "The node's body: aligned"). A colour and a dash per kind of link wait
-  for links styled by the toolkit (request).
+- **Links by kind** (`Graph_Options.link_looks`, `SWARM_LINK_LOOKS`): parent to child solid in the primary hue, a
+  session to its job dashed in the success hue, a session to what waits dotted in the warning hue. The hues are the
+  theme's intents: they follow the theme.
 
 ## Interactions
 
 - **Hover**: the card at once (the rail's style): the task, what it does now, the counts (tools, tokens, cost), what
-  waits under it. At once for the same reason as the rail: the card is how one reads the graph. **Where**: under the
-  node, over it, or beside it at its top or its bottom, whichever covers the least area of the nodes in view
-  (`swarm_card_place`), never on the node, so never on the pointer. A node between siblings has them under and over
-  it; beside it, its parent's column or its children's often has room. Found again only when the pointer, the view,
-  the graph or the card's size moved. The toolkit places a card beside a box only: Tower gives it a box whose right
-  edge and middle put the card there (toolkit request: a tooltip at a rectangle).
+  waits under it. At once for the same reason as the rail: the card is how one reads the graph. The node under the
+  pointer is the widget's (`Graph_View.hover_node`), the card's place the toolkit's (`ui.tooltip_near` about the
+  node: below, above or beside it, the side that covers the least of it), so never on the pointer. Rounds 1 to 4 found
+  both by hand: a hit test when the pointer or the view moved, six places scored by the nodes they covered.
 - **Click** selects (the widget's); **double-click or Enter** drills down into a session (`drill_down`), opens a
   shell's output, or opens the session a wait is in.
 - **Under the graph**: the session pane of the node selected ("Working from the swarm"). Round 2's detail (a title, a
@@ -162,21 +161,22 @@ graph and the keys read: the arrows walk what shows.
 
 ## The view: two places, one build
 
-- **The main view** (`Swarm_View.main`): the graph takes the conversation's place under the session's header, which
-  stays (the session's title and acts, its Swarm button held down). The header's button, Ctrl+Shift+W and the
-  palette's "Swarm" toggle it; Escape with the keyboard on the graph, or the same key, returns to the conversation.
-  The conversation's pane is not reset: it is not built meanwhile.
+- **The main view is the toolkit's main zone** (`ui.view_show_main`, gui_toolkit 0.365): the swarm's view takes the
+  content's place (the conversation and its header), the content laid out at no size and its state kept; the sidebar
+  and the panels stay around it. Its tab says "Swarm". The session's header button, Ctrl+Shift+W and the palette's
+  "Swarm" toggle it (`swarm_main_toggle`); Escape with the keyboard on the graph, or the same key, closes the view and
+  the conversation comes back. Whether it is there is the toolkit's to say (`ui.views_main`, `swarm_in_main`).
+- **Why the main zone, not a stack's Maximise.** `ui.views_space_maximise` with kept zones fills the space with a
+  docked stack: the swarm would take the terminal's and the preview's place too, and it is the content's place that it
+  takes. The main zone is meant for a view in place of the content; its place is remembered with the layout.
+- **Refused: the main area choosing what it builds** (round 3): the swarm built in place of the conversation by Tower's
+  own state, under the session's header. It duplicated what the toolkit's views know (where a view is, its focus, F6),
+  and the panel and the main view were two modes of Tower's.
 - **The panel** (`SWARM_VIEW`, 44 em when it opens first, a tab of the stack of the Preview, the Statistics and the
   media; "Swarm in a panel" in the palette and the program's menu) stays for those who want the conversation beside
-  it. One place at a time: the main view closes the panel, the panel ends the main view.
+  it. The view is one: from the main zone it goes home (`ui.view_reattach`).
 - **One build for both** (`swarm_area`): the graph, the toolkit's split, the pane under it. One `Graph_View`, one
-  selection: a move between the two keeps the pan, the zoom and the selection. The fit runs at the first opening of a
-  root, not at each change of place.
-- **Why not the toolkit's views for the main view.** The toolkit has no presentation in a window's content: a panel
-  docks at an edge, floats, or has a window of its own. A docked stack's Maximise fills the dock space, but only from
-  its strip's button (no call of the program sets it), and it hides the sidebar with the conversation. A view
-  presentation of the content (or a public stack Maximise that keeps chosen zones) is a toolkit request; until then
-  the main area chooses what it builds, from the program's state.
+  selection: a move between the two keeps the pan, the zoom and the selection.
 
 ## Working from the swarm: the session pane
 
@@ -205,31 +205,46 @@ graph and the keys read: the arrows walk what shows.
 - **Tab** from the graph goes to the pane's composer; **Tab** or **Escape** from that composer comes back to the
   graph, unless a list of the composer (a mention, a command) takes them. The pane's run is stopped from the node's
   menu: its composer's Escape is the way back.
-- **Escape on the graph**: in the main view, back to the conversation; the selection stays (the widget's Escape,
+- **Escape on the graph**: in the main zone, back to the conversation; the selection stays (the widget's Escape,
   which clears it, is taken first).
 
 ## The node's body: aligned
 
-- **One in port and one out port** per node: every node has one row of ports, so every body starts at the same
-  height. Round 2 gave a port per kind of link: a node with children and jobs had two rows, its title floated under a
-  band one row taller than its neighbours'. The colour of a link by its kind goes with it, until links can be styled
-  one by one (toolkit request).
-- **The body is laid out top-down** from the widget's inset: the title (two lines, its room held), `SPACE_1`, the
-  state line, the activity line. Each part has its height: the same offsets in every node, the body as tall as its
-  content, nothing centred.
-- **The row of ports is the widget's**: the body starts under it (`node_graph.odin` `node_graph_geometry`,
-  `body_top` after `ports_top + rows * row`). Ports beside the body, with no band of their own, is a toolkit request.
+- **Ports beside the body** (gui_toolkit 0.365): on the sides, the ports are spread over the node's edges, and the body
+  starts right under the header; on the top and the bottom, they stand outside the edges. Rounds 2 to 4 had a row of
+  ports between the header and the body, a band above every body.
+- **One in port and one out port** per node, links styled one by one (`link_looks`): a port per kind of link is no
+  longer needed for their colours.
+- **One inset above the body and under it, the same** (`SWARM_INSET_EM`, `ui.SPACE_2`): the widget leaves half a pad
+  above a body and 0.7 of one under it (`node_graph.odin`, `node_graph_geometry`); the body adds the rest at its top
+  and its end, in exact lengths, its whole height a whole number of pixels (the widget reads it back from its snapped
+  box). Then top-down: the state line, the activity line when it says something (none for a finished agent: round 4's
+  empty line was the "empty space at the bottom"), the card ends. Nothing centred.
+- **The test measures the frame shown** (`swarm_aligned`): in every node in view, the state line one inset under the
+  header (a title of one or two lines), the card ending one inset under the last line, within two pixels: the widget
+  snaps a node's box and its body's to whole pixels each on its own (gui_toolkit `node_graph_draw.odin`, the node's
+  `next({fixed_x, fixed_y, fixed_w, fixed_h})`), a toolkit request to snap them together.
+
+## The minimap
+
+- The toolkit's (`Graph_Minimap`): shown while some of the tree is out of the box, a quarter of the area's width (100
+  to 200 px), in the corner that covers the fewest nodes (`swarm_minimap`, chosen again when the view or the graph
+  moved). The fit shows the whole tree, so it shows after the person zooms in or pans.
+
+## Levels
+
+- **What the swarm shows is a choice in its bar** (`swarm.level`, a segmented control, Behaviour page): **Agents** (the
+  default) shows the sessions and the sub-agents and what waits on them: a permission or a question is something to act
+  on. A job (a shell, a script, an image, a video) is no node there: its session's activity line counts its running
+  ones ("2 commands"). **Agents and jobs** shows the jobs as nodes (rounds 1 to 4). Showing every script by default
+  buried the sub-agents, which are what a person follows.
+- **Two levels**: beyond the jobs nothing is a node of its own, so no "Everything".
+- **The level comes before Hide finished** (`swarm_level_filter`, then `swarm_visible`): the count "N hidden" says
+  what Hide finished hides, not what the level leaves out; the level is a choice, not news.
+- **A selected job the level leaves out gives its selection to its session** (`Swarm_View.level_parent`); its pane
+  follows. A change of level lays the tree out again (Auto too: fewer nodes).
 
 ## Waits for the toolkit
 
-- A presentation of a view in the window's content (the main area), or a stack Maximise the program can set and
-  that keeps chosen zones (the sidebar).
-- Ports beside a node's body, with no band of rows of their own (`src/ui/node_graph.odin`, `node_graph_geometry`,
-  around lines 302-313).
-
-- `Graph_View.hover_node`: the node under the pointer. Tower finds it itself, when the pointer or the view moved.
-- Ports on the top and the bottom, for a top-down tree.
-- A style per link (a colour, a dash), not only the out port's kind.
-- A node title of two lines in the header.
-- A tooltip placed at a rectangle (under, over, beside), not only beside a box's right edge.
-- The minimap's size and corner: at its fixed 200 × 130 it covers the nodes of a narrow panel's bottom right.
+- A node's box and its body's snapped to whole pixels together (`node_graph_draw.odin`, the node's `fixed_h`), and
+  the same inset above a node's body as under it (`node_graph_geometry`: half a pad above, 0.7 of one under).
