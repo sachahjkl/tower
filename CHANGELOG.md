@@ -4,6 +4,22 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.91.0] - 2026-11-27 21:23
+
+### Added
+- **Launch a swarm**: /swarm or Launch a swarm in the palette opens a form: a goal, a coordinator, roles with their agent, model, count and mission, a limit at once and the approvals. Presets and templates per server. Tower starts a coordinator session that delegates to sub-agents, then opens the swarm on it.
+- **Other agents, beside opencode**: "Add an agent…" in the servers' menu starts an agent that speaks the Agent Client Protocol (Google Antigravity, Gemini CLI, Claude Code, Codex, or a command of your own) in a tab of its own: its sessions, its answers streamed with its thinking, its tool calls and its plan, its permission requests, Stop. What it cannot do is not shown; if it asks for a sign-in, its home page gives the command to run and Try again.
+
+### Changed
+- **Tabs that read as tabs.** Every strip of tabs, the servers at the top of the sidebar included, has a line along its bottom out of which the chosen tab rises; the strip of a docked panel is a flat bar again; a match of Find is a light fill with an edge, its letters in their own colours. The servers' menu, after their tabs, now adds a server or an agent, and two servers' names fit the sidebar.
+- **A faster start**: the window shows about three times sooner; a very large picture no longer stops the program; in the swarm, the link under the pointer stands out and says what it joins.
+- **No disclaimer about the OpenCode team.** The home screen, the About line of the settings, the setup and the release notes no longer say that Tower is an independent project.
+- **The swarm and the panels with gui_toolkit 0.365**: the swarm shows the agents by default (its bar switches to agents and jobs; an agent counts its running commands), and its cards are tight: the title on two lines in the header, the state and what it does now right under it, no empty band. As the main view it takes the conversation's place among the panels (the sidebar and the shells stay around it); its Down and Up layouts link a parent's bottom to its children's tops, and its links say their kind (a sub-agent solid, a job dashed, a wait dotted); the minimap shows only when the tree does not fit, in the corner that covers the fewest nodes. A terminal docked at the bottom stays under the conversation, the sidebar going the window's full height (the Window page of the settings chooses otherwise). The file picker shows a phone's photos upright and SVG drawings as thumbnails.
+
+### Fixed
+- **Ctrl+Alt+Shift+D opens the debug window again**: the toolkit's View tab, then Tower's own panels (the connection, the sessions, the swarm, the caches, the updates, the feature flags), with their values live and their acts (Reconnect, Rebuild, Fit, Check now).
+- **The run word stands still when motion is off.** With Animations off (or the system asking for less motion), the word that says a run goes on no longer flips its letters nor moves its light.
+
 ## [0.90.0] - 2026-11-27 12:53
 
 ### Added
@@ -2101,6 +2117,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.91.0]: https://github.com/sachahjkl/tower/releases/tag/v0.91.0
 [0.90.0]: https://github.com/sachahjkl/tower/releases/tag/v0.90.0
 [0.89.0]: https://github.com/sachahjkl/tower/releases/tag/v0.89.0
 [0.88.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.1
