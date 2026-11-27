@@ -147,6 +147,10 @@ EARLIER_TOKEN_ENV :: "EARLIER_GH_TOKEN"
 
 // The earlier feed in tower_update.EARLIER_REPOSITORY: the release of the tag (the latest, which the stable channel of
 // Opencode Native reads) and its channel-beta, each with the program under the earlier name and its manifests.
+// The default branch of the earlier repository, where its release tags are made.
+@(private = "file")
+EARLIER_BRANCH :: "master"
+
 @(private = "file")
 release_publish_earlier :: proc(tag, folder: string, beta: bool) -> bool {
 	entries, err := os.read_all_directory_by_path(folder, context.temp_allocator)
@@ -172,12 +176,13 @@ release_publish_earlier :: proc(tag, folder: string, beta: bool) -> bool {
 		} else {
 			append(&cmd, "gh", "release", "create", tag)
 			append(&cmd, ..files[:])
-			append(&cmd, "--title", fmt.tprintf("Tower %s (for Opencode Native)", version), "--notes", notes)
+			// (--target: run inside Tower's checkout, gh sees Tower's tag of the same name and refuses to make the other repo's)
+			append(&cmd, "--target", EARLIER_BRANCH, "--title", fmt.tprintf("Tower %s (for Opencode Native)", version), "--notes", notes)
 		}
 		if !toolbox.run(cmd[:], o) { return false }
 	}
 	if _, code := toolbox.capture({"gh", "release", "view", BETA_RELEASE}, o); code != 0 {
-		if !toolbox.run({"gh", "release", "create", BETA_RELEASE, "--prerelease", "--title", "Beta channel", "--notes", "What the beta channel of Opencode Native's updater reads."}, o) { return false }
+		if !toolbox.run({"gh", "release", "create", BETA_RELEASE, "--target", EARLIER_BRANCH, "--prerelease", "--title", "Beta channel", "--notes", "What the beta channel of Opencode Native's updater reads."}, o) { return false }
 	}
 	cmd := make([dynamic]string, context.temp_allocator)
 	append(&cmd, "gh", "release", "upload", BETA_RELEASE)
