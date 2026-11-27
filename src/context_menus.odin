@@ -55,6 +55,7 @@ Quote_Chip :: struct {
 // chat-panes.md): what is opened in a window is built in that window.
 window_overlays :: proc(app: ^App, em: f32) {
 	context_menu(app, em)
+	swarm_menu(app, em)
 }
 
 // A right press on `b` opens the menu of `kind`: on it with nothing drawn over it there (ui.pointer_on: the composer over the

@@ -51,6 +51,8 @@ Activity :: struct {
 	height:     f32,                // the tray's, measured at the last layout
 	jobs:       [dynamic]Shell_Job,
 	scripts:    [dynamic]Moved_Script,   // the session's Code Mode scripts running in the background
+	gens:       [dynamic]Moved_Script,   // ... and its images and videos being made (the swarm's: the tray does not list them)
+	jobs_ver:   u64,                // a job came, went, changed state or printed: what is made from them is made again (swarm.md)
 	peeks:      map[string]Peek,    // by session (keys owned)
 	todos:      [dynamic]Todo,      // (strings owned)
 	todo_filter: Todo_Filter,       // what its list shows
@@ -64,9 +66,12 @@ Activity :: struct {
 	by_keys:    bool,               // the selection came from the keyboard: the selected row opens
 }
 
-// A Code Mode script that went to the background: its job, and what its call in the conversation says it does.
+// A Code Mode script that went to the background: its job, and what its call in the conversation says it does. (Also an
+// image or a video being made: its kind says which.)
 Moved_Script :: struct {
 	id, title: string,   // (owned)
+	session:   string,   // the session that runs it (owned)
+	kind:      Job_Kind,
 	started:   f64,
 }
 
@@ -89,7 +94,7 @@ activity_reset :: proc(app: ^App) {
 	a := &app.activity
 	for &j in a.jobs { job_free(&j) }
 	clear(&a.jobs)
-	scripts_clear(a)
+	scripts_clear(a)   // (jobs_ver moves)
 	for k, p in a.peeks { delete(k); delete(p.text) }
 	clear(&a.peeks)
 	a.sel, a.reveal = 0, false
@@ -132,8 +137,11 @@ job_free :: proc(j: ^Shell_Job) {
 
 @(private = "file")
 scripts_clear :: proc(a: ^Activity) {
-	for s in a.scripts { delete(s.id); delete(s.title) }
+	for s in a.scripts { delete(s.id); delete(s.title); delete(s.session) }
 	clear(&a.scripts)
+	for s in a.gens { delete(s.id); delete(s.title); delete(s.session) }
+	clear(&a.gens)
+	a.jobs_ver += 1
 }
 
 todos_clear :: proc(a: ^Activity) {
@@ -310,20 +318,37 @@ activity_jobs_load :: proc(app: ^App, v: json.Value, session: string) {
 	pane := main_pane(app)
 	a := &app.activity
 	if session != pane.chat.id { return }
+	was, ver := jobs_sig(a), a.jobs_ver
 	for &j in a.jobs { j.background = false }
 	scripts_clear(a)
 	for it in tk_json.array(v, "data") {
-		if tk_json.text(it, "kind") == "codemode" {
+		kind := tk_json.text(it, "kind")
+		if kind == "codemode" || kind == "image" || kind == "video" {
 			if id := tk_json.text(it, "id"); id != "" && tk_json.text(it, "status") == "running" {
 				// (the job's own title is the same for every script: its call says what it does. Read here, not at each frame)
 				title := tk_json.text(it, "title")
-				if p := moved_script_part(app, id); p != nil { if s := script_title(p); s != "" { title = s } }
-				append(&a.scripts, Moved_Script{id = strings.clone(id), title = strings.clone(title), started = tk_json.number(it, "time", "started")})
+				k, _ := job_kind_of(kind)
+				if k == .Script { if p := moved_script_part(app, id); p != nil { if s := script_title(p); s != "" { title = s } } }
+				ms := Moved_Script{id = strings.clone(id), title = strings.clone(title), session = strings.clone(tk_json.text(it, "sessionID")), kind = k, started = tk_json.number(it, "time", "started")}
+				append(k == .Script ? &a.scripts : &a.gens, ms)
 			}
 		} else if id := tk_json.text(it, "shellID"); id != "" {   // (the other kinds name no shell)
 			if j := job_find(a, id); j != nil { j.background = true }
 		}
 	}
+	// (a list that says the same moves nothing: the answer comes at each reading)
+	a.jobs_ver = was == jobs_sig(a) ? ver : ver + 1
+}
+
+// What the jobs are, in a number: their ids, states and where they run. Two readings that give the same say nothing new.
+@(private = "file")
+jobs_sig :: proc(a: ^Activity) -> u64 {
+	h := u64(14695981039346656037)
+	mix :: proc(h: ^u64, s: string) { for c in transmute([]u8)s { h^ = (h^ ~ u64(c)) * 1099511628211 }; h^ = (h^ ~ 0xff) * 1099511628211 }
+	for &j in a.jobs { mix(&h, j.id); mix(&h, fmt.tprintf("%v%v%d", j.status, j.background, j.exit)) }
+	for s in a.scripts { mix(&h, s.id) }
+	for s in a.gens { mix(&h, s.id) }
+	return h
 }
 
 // Whether the Code Mode script `id` runs in the background now. (One the list does not have is over: its report was delivered.)
@@ -414,6 +439,8 @@ part_background :: proc(app: ^App, p: ^Part) -> (background, running: bool) {
 activity_shells_load :: proc(app: ^App, v: json.Value, dir: string) {
 	a := &app.activity
 	if dir != a.dir { return }
+	sig := jobs_sig(a)
+	defer if jobs_sig(a) != sig { a.jobs_ver += 1 }
 	for &j in a.jobs { j.seen = false }
 	for it in tk_json.array(v, "data") {
 		id := tk_json.text(it, "id")
@@ -449,6 +476,7 @@ activity_shell_load :: proc(app: ^App, v: json.Value, id: string) {
 	was := j.status
 	job_fill(j, tk_json.get(v, "data"))
 	job_ended(app, j, was)
+	if j.status != was { app.activity.jobs_ver += 1 }
 	job_read(app, j)   // (what it printed last)
 }
 
@@ -460,6 +488,7 @@ activity_output_load :: proc(app: ^App, v: json.Value, id: string) {
 	if out != "" {
 		append(&j.tail, out)
 		if over := len(j.tail) - ACT_TAIL_BYTES; over > 0 { remove_range(&j.tail, 0, over) }
+		app.activity.jobs_ver += 1   // (the swarm's detail shows the tail)
 	}
 	if c := int(tk_json.number(v, "data", "cursor")); c > j.cursor { j.cursor = c }
 }

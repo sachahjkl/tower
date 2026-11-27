@@ -7,7 +7,9 @@ install. This file records what moved, how an installed copy crosses, and what s
 ## What moved
 
 - **What a person reads**: "Tower" (`APP_TITLE`), the window, the menus, the setup, the licence card, the site
-  (`tower.froment.software`), the logo (design A, [logo.md](logo.md)). The name is not translated.
+  (`tower.froment.software`), the logo (design A, [logo.md](logo.md)). The name is not translated. The wordmark
+  beside the logo (the title bar, the home page) is `APP_TITLE` in the mono face, one word: the old one spelled
+  "open" "code" "native" in three colours, which "Tower" has no parts for.
 - **The technical names**: `tower` (`APP_SLUG`) for the program, the `.desktop` file, the icon, the window class and
   the Wayland app_id, the Nix package; `tower.exe`, `tower.com`, `assets/tower.ico`; the Windows key and AppUserModelID
   `Tower`, `FromentSoftware.Tower` (from `desktop.identity_of`); the install manifest `tower_install.txt`;

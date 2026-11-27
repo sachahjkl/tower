@@ -20,6 +20,7 @@ SIDEBAR_VIEW   :: "sidebar"
 PREVIEW_VIEW   :: "preview"
 STATS_VIEW     :: "stats"
 MEDIA_VIEW     :: "media"
+SWARM_VIEW     :: "swarm"
 TERMINAL_VIEW  :: "terminal"   // an instance per shell (its server's id); "": what stands there while there is no shell
 OUTPUT_VIEW    :: "output"     // an instance per command (Output_View.name)
 SETTINGS_VIEW  :: "settings"
@@ -40,6 +41,7 @@ RENAME_VIEW    :: "rename"
 SIDEBAR_EM      :: 20
 SIDEBAR_MIN_EM  :: 14
 PREVIEW_EM      :: 32
+SWARM_EM        :: 44
 TERMINAL_EM     :: 16
 PANEL_MIN_EM    :: 18
 
@@ -85,6 +87,10 @@ panels_register :: proc(app: ^App) {
 	// (a tab of their stack too: Go to message scrolls the conversation, which must be seen beside it; session-media.md)
 	ui.view_register(vs, MEDIA_VIEW, media_view, ui.View_Options{title = i18n.later("Session media"), icon = lucide.IMAGES, quick = true,
 		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM})
+	// (a tab of their stack too: a drill-down from it opens the session in the conversation beside it; swarm.md)
+	// (wider than its neighbours when it opens first: a tree takes its columns)
+	ui.view_register(vs, SWARM_VIEW, swarm_view, ui.View_Options{title = i18n.later("Swarm"), icon = lucide.NETWORK, quick = true,
+		home = .Panel, home_place = {edge = .Right}, extent_em = SWARM_EM, width_em = SWARM_EM, height_em = 40, min_width_em = PANEL_MIN_EM})
 	// (/btw's fork: its tab, shown with the panel alone, says its title; its strip has "Open in the main view": btw.odin)
 	ui.view_register(vs, BTW_VIEW, btw_view, ui.View_Options{title = i18n.later("Aside"), icon = lucide.MESSAGE_CIRCLE,
 		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, height_em = 40, min_width_em = PANEL_MIN_EM,
@@ -137,6 +143,7 @@ views_answers :: proc(app: ^App) {
 	if _, ok := ui.view_ended(vs, PREVIEW_VIEW); ok { preview_close(app) }
 	if _, ok := ui.view_ended(vs, STATS_VIEW); ok { app.stats.open = false }
 	if _, ok := ui.view_ended(vs, MEDIA_VIEW); ok { app.media.open = false }
+	if _, ok := ui.view_ended(vs, SWARM_VIEW); ok { app.swarm.open = false }
 	if _, ok := ui.view_ended(vs, BTW_VIEW); ok { btw_close(app) }
 	if _, ok := ui.view_ended(vs, TERMINAL_VIEW); ok { terminals_hide(app) }
 	s := &app.cx.terms

@@ -95,6 +95,7 @@ App :: struct {
 	settings:         Settings_View,  // settings.odin
 	stats:            Stats_View,     // stats.odin
 	media:            Media_View,     // the session's media panel (media_view.odin)
+	swarm:            Swarm_View,     // the tree of the session shown as a graph (swarm_view.odin)
 	viewer:           Image_Viewer,   // images.odin
 	draw:             Draw,           // a picture decoded for the mark editor (draw_images.odin)
 	diagram_view:     Diagram_Viewer, // diagrams.odin

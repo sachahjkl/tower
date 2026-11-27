@@ -90,13 +90,10 @@ home :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(em * 3.2), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###h_logo") {
 		big := ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_WORDMARK * 0.8)}
-		text("l1", "open", ui.theme_color("faint text"), big)
-		text("l2", "code", ui.theme_color("text"), big)
-		ui.space(ui.SPACE_2)
-		text("l3", "native", ui.hue(.Accent), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_WORDMARK * 0.8)})
+		text("l1", APP_TITLE, ui.theme_color("text"), big)
 		ui.spacer(ui.fill())
 	}
-	// (on a line of its own under the logo: beside it, a narrow window ran the address into the word "native")
+	// (on a line of its own under the logo: beside it, a narrow window ran the address into the wordmark)
 	if !online(app) {
 		refused := app.link == .Auth_Refused
 		info_line(app, "###h_link", fmt.tprintf(refused ? i18n.tr("%s refused the password") : i18n.tr("Connecting to %s…"), server_base(app)), em, refused ? ui.hue(.Red) : ui.hue(.Yellow))

@@ -174,6 +174,7 @@ Chat :: struct {
 	children_arena: virtual.Arena,
 	children_ver: u64,                     // a new list of children (children_load): what sub_running keeps is made again
 	live:         map[string]Sub_Live,     // keyed by child session id (keys and strings in the arena)
+	live_ver:     u64,                     // an activity line or a count of `live` changed (not a delta of text: swarm.md)
 	goal:         Goal,                    // its /goal (goal.odin; strings in the arena)
 	has_goal:     bool,
 	markdown:     map[string]^markdown.Doc, // the blocks of each Markdown text shown, by the id it is built under (md_doc; in the arena)
@@ -1206,7 +1207,8 @@ synthetic_add :: proc(c: ^Chat, id: string, payload: json.Value, created: f64) {
 	m := Message{id = strings.clone(id, c.alloc), created = created, parts = make([dynamic]Part, c.alloc), touched = c.seq}
 	synthetic_set(&m, payload, c.alloc)
 	append(&c.messages, m)
-	if m.sub_child != "" { subs_changed(c) }
+	// (a job's report ends a node of the swarm as a sub-agent's does)
+	if m.sub_child != "" || len(m.jobs) > 0 { subs_changed(c) }
 }
 
 // It is delivered: here it takes its place in the conversation, once, after what the model has said so far.
@@ -1394,7 +1396,11 @@ pane_shows_or_child :: proc(app: ^App, sid: string) -> bool {
 pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.Value) -> bool {
 	c := &pane.chat
 	if sid == "" { return false }
-	if sid != c.id { return is_child(c, sid) && child_event(app, pane, kind, sid, d, ev) }
+	if sid != c.id {
+		if is_child(c, sid) { return child_event(app, pane, kind, sid, d, ev) }
+		// (the swarm shows what the deeper sub-agents do too, while it is open: swarm.md)
+		return app.swarm.open && pane == main_pane(app) && swarm_descends(app, c.id, sid) && child_event(app, pane, kind, sid, d, ev)
+	}
 	a := c.alloc
 	chat_changed(c)   // (what follows changes the messages, or their parts)
 
@@ -1571,6 +1577,7 @@ child_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.
 		return false
 	}
 	live.last_ms = now
+	if was, _ := c.live[sid]; was.activity != live.activity || was.tools != live.tools || was.cost != live.cost { c.live_ver += 1 }
 	c.live[key] = live
 	return true
 }

@@ -133,7 +133,7 @@ title_bar :: proc(app: ^App, em: f32) {
 		nav_button(app, "nav_back", lucide.ARROW_LEFT, i18n.tr("Back  (Alt+Left)"), "command:nav.back", -1, math.round(h * 0.78))
 		nav_button(app, "nav_fwd", lucide.ARROW_RIGHT, i18n.tr("Forward  (Alt+Right)"), "command:nav.forward", 1, math.round(h * 0.78))
 		ui.space(ui.SPACE_2)
-		// the logo and the wordmark ("open" dim, "code" bright, "native" in the accent, in the mono face) go home, as on any site
+		// the logo and the wordmark ("Tower", in the mono face, brighter under the pointer) go home, as on any site
 		ui.next({width = ui.children_sum(), height = ui.pct(1), axis = .X, cross = .Center, cursor = .Hand})
 		ui.a11y({role = .Button, name = i18n.tr("Home")})
 		home_link := ui.build_box({.Clickable}, "###home_link")
@@ -143,10 +143,7 @@ title_bar :: proc(app: ^App, em: f32) {
 			logo_box(app, "###tlogo", math.round(h * 0.6))
 			ui.space(ui.SPACE_2)
 			mono := ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_HEADING)}
-			text("w1", "open", ink(hsig.hovering ? ui.theme_color("text") : ui.theme_color("weak text")), mono)
-			text("w2", "code", ink(hsig.hovering ? ui.theme_color("bright text") : ui.theme_color("text")), mono)
-			ui.space(ui.SPACE_2)
-			text("w3", "native", ink(ui.hue(.Accent)), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_HEADING)})
+			text("w1", APP_TITLE, ink(hsig.hovering ? ui.theme_color("bright text") : ui.theme_color("text")), mono)
 		}
 		if hsig.clicked { command_run(app, command_find("nav.home")) }
 		if ui.hovered_for(hsig) { if ui.tooltip() { ui.tooltip_text(i18n.tr("Home  (Ctrl+H)")) } }
@@ -293,6 +290,7 @@ chat_header :: proc(app: ^App, em: f32) {
 			if ui.toolbar_group("session", {title = i18n.tr("Session"), end = true}) {
 				if !editing {
 					subagents_tool(app, pane)
+					swarm_tool(app, pane)
 					media_tool(app, pane)
 					if c.tokens_in + c.tokens_out > 0 || c.cost > 0 {
 						figures := fmt.tprintf(i18n.tr("%s in · %s out"), kfmt(c.tokens_in + c.cache_read), kfmt(c.tokens_out))

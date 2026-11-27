@@ -23,6 +23,7 @@ build_ui :: proc(app: ^App) {
 	palette_build(app)   // (its keys read with the window's, before the views read theirs)
 	app.stats.built = false
 	app.media.built = false
+	app.swarm.built = false
 	terminals_begin(app)
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
 	if ui.column(id = "###root") {
@@ -63,6 +64,7 @@ app_menu :: proc(app: ^App, key: string, em: f32) {
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }
 		if ui.menu_item(i18n.tr("Statistics panel"), command_shortcut(app, "session.stats"), app.stats.open, icon = lucide.GAUGE, disabled = pane.chat.id == "").clicked { stats_toggle(app) }
 		if ui.menu_item(i18n.tr("Session media"), command_shortcut(app, "session.media"), app.media.open, icon = lucide.IMAGES, disabled = pane.chat.id == "").clicked { media_toggle(app) }
+		if ui.menu_item(i18n.tr("Swarm"), command_shortcut(app, "swarm.open"), app.swarm.open, icon = lucide.NETWORK, disabled = pane.chat.id == "").clicked { swarm_toggle(app) }
 		if preview_available(app) {
 			if ui.menu_item(i18n.tr("Preview panel"), command_shortcut(app, "view.preview"), app.preview.open, icon = lucide.GLOBE).clicked { command_run(app, command_find("view.preview")) }
 		}

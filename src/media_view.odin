@@ -151,8 +151,7 @@ media_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item, i: int, em: f32)
 	media_item_acts(app, pane, it, i, sig)
 }
 
-// A row's ground while the pointer is on it.
-@(private = "file")
+// A row's ground while the pointer is on it (the swarm's rows too).
 row_hover_draw :: proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
 	if b.hot_t <= 0 { return }
 	c := ui.theme_color("well")
