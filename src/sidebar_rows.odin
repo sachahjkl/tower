@@ -353,16 +353,16 @@ session_menu :: proc(app: ^App, em: f32) {
 			pinned := session_pinned(app, app.sidebar.menu_session)
 			if ui.menu_item(pinned ? i18n.tr("Unpin") : i18n.tr("Pin"), icon = pinned ? lucide.PIN_OFF : lucide.PIN).clicked { session_pin(app, app.sidebar.menu_session, !pinned) }
 		}
-		if ui.menu_item(i18n.tr("Rename…"), command_shortcut(app, "session.rename"), icon = lucide.PENCIL).clicked { rename_open(app, app.sidebar.menu_session) }
-		if ui.menu_item(i18n.tr("Fork"), icon = lucide.GIT_FORK).clicked { fork_session(app, app.sidebar.menu_session, "") }
-		if ui.menu_item(i18n.tr("Move to a folder…"), icon = lucide.FOLDER_INPUT).clicked { session_move_pick(app, app.sidebar.menu_session) }
-		if s := find_session(app, app.sidebar.menu_session); s != nil { project_icon_items(app, s.project) }
+		if caps_has(app, .Rename) && ui.menu_item(i18n.tr("Rename…"), command_shortcut(app, "session.rename"), icon = lucide.PENCIL).clicked { rename_open(app, app.sidebar.menu_session) }
+		if caps_has(app, .Fork) && ui.menu_item(i18n.tr("Fork"), icon = lucide.GIT_FORK).clicked { fork_session(app, app.sidebar.menu_session, "") }
+		if caps_has(app, .Move) && ui.menu_item(i18n.tr("Move to a folder…"), icon = lucide.FOLDER_INPUT).clicked { session_move_pick(app, app.sidebar.menu_session) }
+		if s := find_session(app, app.sidebar.menu_session); s != nil && caps_has(app, .Projects) { project_icon_items(app, s.project) }
 		archived := session_is_archived(app, app.sidebar.menu_session)
-		if ui.menu_item(archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), icon = archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE).clicked { session_archive(app, app.sidebar.menu_session, !archived) }
-		if ui.menu_item(i18n.tr("What it changed"), icon = lucide.FILE_DIFF).clicked { changes_open(app, app.sidebar.menu_session) }
-		if ui.menu_item(i18n.tr("Automations"), icon = lucide.CALENDAR_CLOCK).clicked { automations_open(app, app.sidebar.menu_session) }
-		if ui.menu_item(i18n.tr("Export…"), icon = lucide.DOWNLOAD).clicked { session_export(app, app.sidebar.menu_session) }
-		if ui.menu_item(i18n.tr("Export without the text…"), icon = lucide.FILE_DOWN).clicked { session_export(app, app.sidebar.menu_session, redacted = true) }
+		if caps_has(app, .Archive) && ui.menu_item(archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), icon = archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE).clicked { session_archive(app, app.sidebar.menu_session, !archived) }
+		if caps_has(app, .Revert) && ui.menu_item(i18n.tr("What it changed"), icon = lucide.FILE_DIFF).clicked { changes_open(app, app.sidebar.menu_session) }
+		if caps_has(app, .Automations) && ui.menu_item(i18n.tr("Automations"), icon = lucide.CALENDAR_CLOCK).clicked { automations_open(app, app.sidebar.menu_session) }
+		if caps_has(app, .Export) && ui.menu_item(i18n.tr("Export…"), icon = lucide.DOWNLOAD).clicked { session_export(app, app.sidebar.menu_session) }
+		if caps_has(app, .Export) && ui.menu_item(i18n.tr("Export without the text…"), icon = lucide.FILE_DOWN).clicked { session_export(app, app.sidebar.menu_session, redacted = true) }
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Copy session ID"), icon = lucide.HASH).clicked { session_id_copy(app, app.sidebar.menu_session) }
 		if s := find_session(app, app.sidebar.menu_session); s != nil {
@@ -371,7 +371,7 @@ session_menu :: proc(app: ^App, em: f32) {
 			if ui.menu_item(i18n.tr("Open a terminal here"), icon = lucide.TERMINAL).clicked { terminal_open(s.directory) }
 		}
 		ui.menu_separator()
-		if ui.menu_item(i18n.tr("Delete…"), icon = lucide.TRASH_2).clicked { delete_ask(app, app.sidebar.menu_session) }
+		if caps_has(app, .Delete) && ui.menu_item(i18n.tr("Delete…"), icon = lucide.TRASH_2).clicked { delete_ask(app, app.sidebar.menu_session) }
 	}
 }
 

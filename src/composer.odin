@@ -217,24 +217,24 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 	if ui.toolbar(id) {
 		ui.space(ui.SPACE_1)
 		if ui.toolbar_group("prompt", {title = i18n.tr("Prompt")}) {
-			if ui.toolbar_tool("attach", {label = i18n.tr("Attach files"), icon = lucide.PAPERCLIP, command = command(named, "composer.attach"), tip = i18n.tr("Attach files: images, PDF, text  (or paste, or drop them here)")}) { attach_pick(app, pane) }
+			if caps_has(app, .Attachments) && ui.toolbar_tool("attach", {label = i18n.tr("Attach files"), icon = lucide.PAPERCLIP, command = command(named, "composer.attach"), tip = i18n.tr("Attach files: images, PDF, text  (or paste, or drop them here)")}) { attach_pick(app, pane) }
 			// (the bar says the state in a word, the "…" menu's row says what it is too: a menu filters on its label)
 			agent_label := fmt.tprintf(i18n.tr("Agent: %s"), agent)
-			if ui.toolbar_tool("agent", {label = agent_label, bar_label = agent, icon = lucide.BOT, words = agent_set, priority = agent_set ? 2 : 0, lit = chooser_shows(app, .Agents), tip = agent_label}) {
+			if caps_has(app, .Agents) && ui.toolbar_tool("agent", {label = agent_label, bar_label = agent, icon = lucide.BOT, words = agent_set, priority = agent_set ? 2 : 0, lit = chooser_shows(app, .Agents), tip = agent_label}) {
 				chooser_toggle(app, pane, .Agents)
 			}
 			// (the bar: the name, as a person reads it, cut in its middle past a cap; the menu row and the tip: provider/name)
 			shown := ui.elide(ui.top_style().font, ui.font_size(), name, math.round(em * COMPOSER_MODEL_MAX_EM), .Middle)
-			if ui.toolbar_tool("model", {label = label, bar_label = shown, icon = lucide.CPU, words = true, priority = 4, lit = model_picker_shows(app, pane), command = command(named, "session.set_model"), tip = label}) {
+			if caps_has(app, .Models) && ui.toolbar_tool("model", {label = label, bar_label = shown, icon = lucide.CPU, words = true, priority = 4, lit = model_picker_shows(app, pane), command = command(named, "session.set_model"), tip = label}) {
 				model_picker_toggle(app, pane)   // (for this pane: a panel's composer sets its own session's model)
 			}
-			if len(variants) > 0 {
+			if len(variants) > 0 && caps_has(app, .Models) {
 				set := variant != ""
 				word := set ? variant : i18n.tr("default")
 				ui.toolbar_tool("variant", {label = fmt.tprintf(i18n.tr("Thinking: %s"), word), bar_label = word, icon = lucide.GAUGE, words = set, priority = set ? 2 : 0, menu = VARIANT_MENU, tip = fmt.tprintf(i18n.tr("How hard the model thinks: %s"), word)})
 			}
-			speed_tool(app, pane, speeds)
-			if pane.chat.id != "" { approval_tool(app, mode) }   // (a session's: a new one has none yet)
+			if caps_has(app, .Models) { speed_tool(app, pane, speeds) }
+			if pane.chat.id != "" && caps_has(app, .Approval) { approval_tool(app, mode) }   // (a session's: a new one has none yet)
 		}
 		if hint.shown {
 			if ui.toolbar_group("hint", {priority = -1}) {
@@ -246,10 +246,10 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 		}
 		// (the panels beside Send: at the bar's end, an open one kept as long as a set choice, a closed one folded first)
 		if ui.toolbar_group("panels", {title = i18n.tr("Panels"), end = true}) {
-			if preview_available(app) {
+			if preview_available(app) && caps_has(app, .Browser) {
 				if ui.toolbar_tool("preview_btn", {label = i18n.tr("Preview panel"), icon = lucide.GLOBE, shortcut = platform.key_text("Ctrl+Shift+B"), on = app.preview.open, priority = app.preview.open ? 2 : 0, command = command(named, "view.preview")}) { command_run(app, command_find("view.preview")) }
 			}
-			if ui.toolbar_tool("terminal_btn", {label = i18n.tr("Terminal"), icon = lucide.SQUARE_TERMINAL, shortcut = platform.key_text("Ctrl+Shift+T"), on = app.cx.terms.open, priority = app.cx.terms.open ? 2 : 1, command = command(named, "view.terminal")}) { command_run(app, command_find("view.terminal")) }
+			if caps_has(app, .Shells) && ui.toolbar_tool("terminal_btn", {label = i18n.tr("Terminal"), icon = lucide.SQUARE_TERMINAL, shortcut = platform.key_text("Ctrl+Shift+T"), on = app.cx.terms.open, priority = app.cx.terms.open ? 2 : 1, command = command(named, "view.terminal")}) { command_run(app, command_find("view.terminal")) }
 		}
 		if ui.toolbar_group("send", {pinned = true}) {
 			if pane.chat.busy {

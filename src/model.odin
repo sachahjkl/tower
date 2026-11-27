@@ -478,7 +478,7 @@ find_child :: proc(c: ^Chat, id: string) -> ^Session_Info {
 }
 
 load_children :: proc(app: ^App, pane: ^Chat_Pane) {
-	if pane.chat.id == "" { return }
+	if pane.chat.id == "" || !caps_has(app, .Children) { return }
 	request(app, .Children, "GET", strings.concatenate({"/api/session?limit=" + SESSIONS_LIMIT + "&parentID=", pane.chat.id}, context.temp_allocator), tag = pane.chat.id, pane = pane)
 }
 

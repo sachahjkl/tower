@@ -20,6 +20,8 @@ Conn :: struct {
 	// thread that reads it until its last post ran. A thread lets go by a post: what it posted before, with this pointer in it, has run
 	// by then, and no newer Conn at the same address can be taken for it.
 	holders:   int,
+	caps:      Backend_Caps,   // what it feeds (backend.odin): opencode's server all, an ACP agent a part
+	acp:       ^Acp,           // an ACP agent's process and its translation (acp.odin; nil: a server)
 	browser:   ^Browser_Link,           // the agents' browser tools on this connection, while they are wanted (browser_mcp.odin)
 	browsers_left: [dynamic]^Browser_Link,   // ... in the folders one left while an agent works there
 }
@@ -68,9 +70,9 @@ http_close :: proc(c: ^Conn) {
 }
 
 // A connection held once, by whoever made it; its workers are started.
-conn_make :: proc(app: ^App, http: Http, transport: Transport, workers: int, clock: ^i64 = nil) -> ^Conn {
+conn_make :: proc(app: ^App, http: Http, transport: Transport, workers: int, clock: ^i64 = nil, caps := BACKEND_ALL) -> ^Conn {
 	c := new(Conn)
-	c^ = {app = app, http = http, transport = transport, holders = 1}
+	c^ = {app = app, http = http, transport = transport, holders = 1, caps = caps}
 	tasks.start(&c.pool, {threads = workers, clock = clock})
 	append(&app.cx.conns, c)
 	return c
@@ -96,7 +98,10 @@ conn_release_post :: proc(c: ^Conn) {
 }
 
 // Its threads are told to stop: a server left, the window closed.
-conn_stop :: proc(c: ^Conn) { tk_http.stop_ask(&c.stop) }
+conn_stop :: proc(c: ^Conn) {
+	tk_http.stop_ask(&c.stop)
+	if c.acp != nil { acp_stop(c.acp) }
+}
 
 conn_stopped :: proc(c: ^Conn) -> bool { return sync.atomic_load(&c.stop.asked) }
 

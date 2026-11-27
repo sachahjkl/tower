@@ -28,7 +28,7 @@ GOAL_EVENT :: "rpc.opencode.goal.changed"
 // The session shown's goal, asked again.
 goal_read :: proc(app: ^App, pane: ^Chat_Pane) {
 	id := pane.chat.id
-	if id == "" || flying(app, .Goal, id) { return }
+	if id == "" || flying(app, .Goal, id) || !caps_has(app, .Goal) { return }
 	q := location_query(pane_dir(app, pane))
 	path := q != "" ? fmt.tprintf("/api/rpc/opencode.goal/get?%s", q) : "/api/rpc/opencode.goal/get"
 	request(app, .Goal, "POST", path, fmt.tprintf(`{{"input":{{"sessionID":%s}}}}`, tk_json.quote(id)), tag = id, pane = pane)

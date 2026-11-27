@@ -30,6 +30,7 @@ ARTIFACTS_VIEW :: "artifacts"
 DIFF_VIEW      :: "diff"
 IMAGE_VIEW     :: "image"
 SERVER_VIEW    :: "server"
+AGENT_VIEW     :: "agent"
 PAIR_VIEW      :: "pair"
 MISSED_VIEW    :: "missed"
 DIAGRAM_VIEW   :: "diagram"
@@ -126,6 +127,8 @@ dialogs_register :: proc(app: ^App) {
 		width_em = AUTOMATIONS_W_EM, top = AUTOMATIONS_TOP, backdrop = view_backdrop})
 	ui.view_register(vs, SERVER_VIEW, server_view, ui.View_Options{title = i18n.later("Add a server"), icon = lucide.GLOBE,
 		width_em = 32, top = SERVER_DIALOG_TOP, backdrop = view_backdrop})
+	ui.view_register(vs, AGENT_VIEW, agent_view, ui.View_Options{title = i18n.later("Add an agent"), icon = lucide.BOT,
+		width_em = AGENT_VIEW_W_EM, top = SERVER_DIALOG_TOP, backdrop = view_backdrop})
 	ui.view_register(vs, PAIR_VIEW, pair_view, ui.View_Options{title = i18n.later("Pair a device"), icon = lucide.SMARTPHONE,
 		width_em = 40, backdrop = view_backdrop})
 }

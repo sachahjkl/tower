@@ -245,6 +245,7 @@ activity_poke :: proc(app: ^App) { app.activity.poll_ms = 0 }
 
 @(private = "file")
 activity_read :: proc(app: ^App) {
+	if !caps_has(app, .Jobs) { return }   // (an agent: its calls run in its own process, backend.odin)
 	pane := main_pane(app)
 	a := &app.activity
 	dir := chat_dir(app)
@@ -276,6 +277,7 @@ job_read :: proc(app: ^App, j: ^Shell_Job) {
 
 @(private = "file")
 peek_read :: proc(app: ^App, id: string) {
+	if !caps_has(app, .Children) { return }
 	a := &app.activity
 	p, known := a.peeks[id]
 	key := id
@@ -391,7 +393,7 @@ job_in_script :: proc(app: ^App, j: ^Shell_Job) -> bool {
 
 // Which sessions still run commands in the background, all of them at once: the sidebar's lamp says it of a session at rest.
 background_read :: proc(app: ^App) {
-	if flying(app, .Background, "") { return }
+	if flying(app, .Background, "") || !caps_has(app, .Jobs) { return }
 	// (every kind: a Code Mode script, a video, an image run on at rest as a command does)
 	request(app, .Background, "GET", "/api/experimental/job?status=running")
 }

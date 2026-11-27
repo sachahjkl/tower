@@ -22,6 +22,7 @@ Command :: struct {
 	keys_elsewhere: bool,
 	run:     proc(app: ^App),
 	enabled: proc(app: ^App) -> bool,   // nil: always
+	needs:   Backend_Caps,              // what the connection must feed (backend.odin): else the command is absent
 	checked: proc(app: ^App) -> bool,   // nil: not a toggle
 	over:    proc(app: ^App) -> bool,   // its key with a dialog over the window (overlay_open): when it still works; nil: never
 	// .Window: the window's (the keys, the settings, quit; the palette's is the toolkit's): its key works in every page, whatever has the
@@ -75,7 +76,8 @@ COMMANDS := [?]Command{
 		for &pane, i in app.panes { if pane_is_shown(app, i) && pane.chat.id != "" { load_messages(app, &pane, pane.chat.id) } }
 	}},
 	{id = "app.add_server", title = i18n.later("Add a server…"), tags = "connect host remote url", group = i18n.later("General"), icon = lucide.PLUG, run = proc(app: ^App) { server_edit_open(app, -1) }},
-	{id = "app.pair", title = i18n.later("Pair a device…"), tags = "phone mobile qr link", group = i18n.later("General"), icon = lucide.GLOBE, run = pair_open, enabled = online},
+	{id = "app.add_agent", title = i18n.later("Add an agent…"), tags = "acp gemini antigravity claude codex", group = i18n.later("General"), icon = lucide.BOT, run = proc(app: ^App) { agent_edit_open(app, -1) }},
+	{id = "app.pair", title = i18n.later("Pair a device…"), tags = "phone mobile qr link", group = i18n.later("General"), icon = lucide.GLOBE, run = pair_open, enabled = online, needs = {.Pairing}},
 	{id = "app.setup", title = i18n.later("Installation and about"), tags = "about version install uninstall setup path info", group = i18n.later("General"), icon = lucide.PACKAGE, run = proc(app: ^App) { settings_open_on(app, prefs_page.INSTALL_PAGE) }},
 	{id = "app.diagnostics", title = i18n.later("Diagnostics"), tags = "gpu graphics slow performance frames renderer report", group = i18n.later("General"), icon = lucide.ACTIVITY, run = proc(app: ^App) { settings_open_on(app, prefs_page.DIAGNOSTICS_PAGE) }},
 	{id = "app.update", title = i18n.later("Check for updates"), tags = "upgrade version new release", group = i18n.later("General"), icon = lucide.REFRESH_CW, run = update_check_now},
@@ -90,45 +92,45 @@ COMMANDS := [?]Command{
 	{id = "nav.composer", title = i18n.later("Focus the composer"), tags = "input prompt type message write", group = i18n.later("Go to"), icon = lucide.PENCIL, keys = {{.L, {.Ctrl}}}, run = proc(app: ^App) { main_pane(app).composer.focus_next = true }},
 
 	{id = "session.new", title = i18n.later("New session"), tags = "chat conversation create start", group = i18n.later("Session"), icon = lucide.PLUS, keys = {{.N, {.Ctrl}}}, run = new_session},
-	{id = "session.background", title = i18n.later("Push the running command to the background"), tags = "detach background shell job", group = i18n.later("Session"), icon = lucide.SEND_TO_BACK, run = proc(app: ^App) { background_session(app, main_pane(app).chat.id) }, enabled = foreground_command},
+	{id = "session.background", title = i18n.later("Push the running command to the background"), tags = "detach background shell job", group = i18n.later("Session"), icon = lucide.SEND_TO_BACK, run = proc(app: ^App) { background_session(app, main_pane(app).chat.id) }, enabled = foreground_command, needs = {.Jobs}},
 	{id = "session.stop", title = i18n.later("Stop the run"), tags = "cancel abort interrupt halt kill", group = i18n.later("Session"), icon = lucide.SQUARE, keys = {{.Escape, {.Ctrl}}}, run = proc(app: ^App) { stop_run(app, main_pane(app)) }, enabled = is_busy},
-	{id = "session.activity", title = i18n.later("What runs in the background"), tags = "jobs tasks processes activity running", group = i18n.later("Session"), icon = lucide.SQUARE_TERMINAL, keys = {{.J, {.Ctrl}}}, run = activity_toggle, enabled = has_session},
+	{id = "session.activity", title = i18n.later("What runs in the background"), tags = "jobs tasks processes activity running", group = i18n.later("Session"), icon = lucide.SQUARE_TERMINAL, keys = {{.J, {.Ctrl}}}, run = activity_toggle, enabled = has_session, needs = {.Jobs}},
 	{id = "session.quote", title = i18n.later("Quote what is selected"), tags = "reply cite selection", group = i18n.later("Session"), icon = lucide.PENCIL, keys = {{.Q, {.Ctrl}}}, run = quote_selection, enabled = proc(app: ^App) -> bool { return ui.has_selection(&app.state) }},
 	{id = "session.find", title = i18n.later("Find in the conversation"), tags = "search look locate", group = i18n.later("Session"), icon = lucide.SEARCH, keys = {{.F, {.Ctrl}}}, run = proc(app: ^App) { find_show(app, keys_pane(app)) }, enabled = can_find},
-	{id = "session.stats", title = i18n.later("Show or hide the Statistics panel"), tags = "stats tokens cost usage numbers", group = i18n.later("Session"), icon = lucide.GAUGE, keys = {{.I, {.Ctrl}}}, run = stats_toggle, enabled = has_session, checked = proc(app: ^App) -> bool { return app.stats.open }},
-	{id = "session.rename", title = i18n.later("Rename the session…"), tags = "title name", group = i18n.later("Session"), icon = lucide.PENCIL, keys = {{.F2, {}}}, run = proc(app: ^App) { rename_open(app, main_pane(app).chat.id) }, enabled = has_session,
+	{id = "session.stats", title = i18n.later("Show or hide the Statistics panel"), tags = "stats tokens cost usage numbers", group = i18n.later("Session"), icon = lucide.GAUGE, keys = {{.I, {.Ctrl}}}, run = stats_toggle, enabled = has_session, needs = {.Statistics}, checked = proc(app: ^App) -> bool { return app.stats.open }},
+	{id = "session.rename", title = i18n.later("Rename the session…"), tags = "title name", group = i18n.later("Session"), icon = lucide.PENCIL, keys = {{.F2, {}}}, run = proc(app: ^App) { rename_open(app, main_pane(app).chat.id) }, enabled = has_session, needs = {.Rename},
 		arguments = RENAME_ARGUMENTS[:], initial = rename_initial, take = proc(app: ^App, values: []string) { if len(values) == 1 { rename_to(app, main_pane(app).chat.id, values[0]) } }},
-	{id = "session.title_generate", title = i18n.later("Write the session's title again"), tags = "rename generate name", group = i18n.later("Session"), icon = lucide.SPARKLES, run = proc(app: ^App) { title_generate(app, main_pane(app).chat.id) }, enabled = has_session},
+	{id = "session.title_generate", title = i18n.later("Write the session's title again"), tags = "rename generate name", group = i18n.later("Session"), icon = lucide.SPARKLES, run = proc(app: ^App) { title_generate(app, main_pane(app).chat.id) }, enabled = has_session, needs = {.Rename}},
 	// (its key and its menu line open its form, as the composer's model button does; it sets the model of model_pane)
-	{id = "session.set_model", title = i18n.later("Set the model…"), tags = "llm provider switch change", group = i18n.later("Session"), icon = lucide.CPU, run = proc(app: ^App) { model_form_open(app, main_pane(app)) }, enabled = proc(app: ^App) -> bool { return len(app.models) > 0 },
+	{id = "session.set_model", title = i18n.later("Set the model…"), tags = "llm provider switch change", group = i18n.later("Session"), icon = lucide.CPU, run = proc(app: ^App) { model_form_open(app, main_pane(app)) }, enabled = proc(app: ^App) -> bool { return len(app.models) > 0 }, needs = {.Models},
 		arguments = MODEL_ARGUMENTS[:], initial = model_initial, choices = proc(app: ^App, _: string) -> (labels, values: []string) { return model_choices(app) },
 		take = proc(app: ^App, values: []string) { if len(values) == 1 { model_choose(app, model_pane(app), values[0]) } }},
 	{id = "session.copy_id", title = i18n.later("Copy the session ID"), tags = "identifier ses clipboard", group = i18n.later("Session"), icon = lucide.HASH, run = proc(app: ^App) { session_id_copy(app, main_pane(app).chat.id) }, enabled = has_session},
-	{id = "session.fork", title = i18n.later("Fork the session"), tags = "branch copy duplicate split", group = i18n.later("Session"), icon = lucide.COPY, run = proc(app: ^App) { fork_session(app, main_pane(app).chat.id, "") }, enabled = has_session},
-	{id = "session.compact", title = i18n.later("Compact the conversation"), tags = "summarize shrink compress context", group = i18n.later("Session"), icon = lucide.LIST, run = proc(app: ^App) { request(app, .Action, "POST", fmt.tprintf("/api/session/%s/compact", main_pane(app).chat.id), "{}", main_pane(app).chat.id) }, enabled = has_session},
-	{id = "session.tools_background", title = i18n.later("Send running tools to the background"), tags = "detach background jobs", group = i18n.later("Session"), icon = lucide.SQUARE_TERMINAL, run = proc(app: ^App) { request(app, .Action, "POST", fmt.tprintf("/api/session/%s/background", main_pane(app).chat.id), "", main_pane(app).chat.id) }, enabled = is_busy},
-	{id = "app.connections", title = i18n.later("Connect an account"), tags = "login provider oauth sign auth", group = i18n.later("General"), icon = lucide.USER, run = proc(app: ^App) { settings_open_on(app, "connections") }},
-	{id = "view.terminal", title = i18n.later("Terminal"), tags = "shell console bash pty", group = i18n.later("View"), icon = lucide.SQUARE_TERMINAL, keys = {{.T, {.Ctrl, .Shift}}}, run = terminal_toggle},
-	{id = "view.terminal_new", title = i18n.later("New terminal"), tags = "shell console bash pty open", group = i18n.later("View"), icon = lucide.SQUARE_TERMINAL, run = terminal_new},
-	{id = "session.automations", title = i18n.later("Automations of this session"), tags = "cron timer planned recurring", group = i18n.later("Session"), icon = lucide.HISTORY, run = proc(app: ^App) { automations_open(app, main_pane(app).chat.id) }, enabled = proc(app: ^App) -> bool { return main_pane(app).chat.id != "" }},
-	{id = "session.artifacts", title = i18n.later("Artifacts of this folder"), tags = "outputs files html pages", group = i18n.later("Session"), icon = lucide.FILE, run = artifacts_open, enabled = proc(app: ^App) -> bool { return !app.cx.no_artifacts }},
-	{id = "session.files", title = i18n.later("Browse the files"), tags = "explorer tree folder open", group = i18n.later("Session"), icon = lucide.FOLDER, keys = {{.P, {.Ctrl}}}, run = proc(app: ^App) { files_open(app, main_pane(app)) }},
-	{id = "session.download", title = i18n.later("Download a file…"), tags = "save copy fetch get remote server transfer", group = i18n.later("Session"), icon = lucide.DOWNLOAD, run = download_pick, enabled = online},
-	{id = "session.draw", title = i18n.later("Draw on the image"), tags = "annotate mark arrow box highlight blur crop sketch picture screenshot", group = i18n.later("Session"), icon = lucide.PENCIL, run = draw_command, enabled = draw_command_can},
+	{id = "session.fork", title = i18n.later("Fork the session"), tags = "branch copy duplicate split", group = i18n.later("Session"), icon = lucide.COPY, run = proc(app: ^App) { fork_session(app, main_pane(app).chat.id, "") }, enabled = has_session, needs = {.Fork}},
+	{id = "session.compact", title = i18n.later("Compact the conversation"), tags = "summarize shrink compress context", group = i18n.later("Session"), icon = lucide.LIST, run = proc(app: ^App) { request(app, .Action, "POST", fmt.tprintf("/api/session/%s/compact", main_pane(app).chat.id), "{}", main_pane(app).chat.id) }, enabled = has_session, needs = {.Compact}},
+	{id = "session.tools_background", title = i18n.later("Send running tools to the background"), tags = "detach background jobs", group = i18n.later("Session"), icon = lucide.SQUARE_TERMINAL, run = proc(app: ^App) { request(app, .Action, "POST", fmt.tprintf("/api/session/%s/background", main_pane(app).chat.id), "", main_pane(app).chat.id) }, enabled = is_busy, needs = {.Jobs}},
+	{id = "app.connections", title = i18n.later("Connect an account"), tags = "login provider oauth sign auth", group = i18n.later("General"), icon = lucide.USER, run = proc(app: ^App) { settings_open_on(app, "connections") }, needs = {.Integrations}},
+	{id = "view.terminal", title = i18n.later("Terminal"), tags = "shell console bash pty", group = i18n.later("View"), icon = lucide.SQUARE_TERMINAL, keys = {{.T, {.Ctrl, .Shift}}}, run = terminal_toggle, needs = {.Shells}},
+	{id = "view.terminal_new", title = i18n.later("New terminal"), tags = "shell console bash pty open", group = i18n.later("View"), icon = lucide.SQUARE_TERMINAL, run = terminal_new, needs = {.Shells}},
+	{id = "session.automations", title = i18n.later("Automations of this session"), tags = "cron timer planned recurring", group = i18n.later("Session"), icon = lucide.HISTORY, run = proc(app: ^App) { automations_open(app, main_pane(app).chat.id) }, enabled = proc(app: ^App) -> bool { return main_pane(app).chat.id != "" }, needs = {.Automations}},
+	{id = "session.artifacts", title = i18n.later("Artifacts of this folder"), tags = "outputs files html pages", group = i18n.later("Session"), icon = lucide.FILE, run = artifacts_open, enabled = proc(app: ^App) -> bool { return !app.cx.no_artifacts }, needs = {.Artifacts}},
+	{id = "session.files", title = i18n.later("Browse the files"), tags = "explorer tree folder open", group = i18n.later("Session"), icon = lucide.FOLDER, keys = {{.P, {.Ctrl}}}, run = proc(app: ^App) { files_open(app, main_pane(app)) }, needs = {.Files}},
+	{id = "session.download", title = i18n.later("Download a file…"), tags = "save copy fetch get remote server transfer", group = i18n.later("Session"), icon = lucide.DOWNLOAD, run = download_pick, enabled = online, needs = {.Files}},
+	{id = "session.draw", title = i18n.later("Draw on the image"), tags = "annotate mark arrow box highlight blur crop sketch picture screenshot", group = i18n.later("Session"), icon = lucide.PENCIL, run = draw_command, enabled = draw_command_can, needs = {.Attachments}},
 	{id = "swarm.open", title = i18n.later("Swarm"), tags = "graph tree sub-agents subagents jobs agents waits map main view", group = i18n.later("Session"), icon = lucide.NETWORK, keys = {{.W, {.Ctrl, .Shift}}}, run = swarm_main_toggle, enabled = has_session, checked = proc(app: ^App) -> bool { return app.swarm.main }},
 	{id = "swarm.panel", title = i18n.later("Swarm in a panel"), tags = "graph tree sub-agents subagents jobs side panel", group = i18n.later("Session"), icon = lucide.NETWORK, run = swarm_toggle, enabled = has_session, checked = proc(app: ^App) -> bool { return app.swarm.open }},
 	{id = "session.media", title = i18n.later("Session media"), tags = "images videos audio files links attachments screenshots gallery", group = i18n.later("Session"), icon = lucide.IMAGES, run = media_toggle, enabled = has_session, checked = proc(app: ^App) -> bool { return app.media.open }},
-	{id = "session.changes", title = i18n.later("What this session changed"), tags = "diff changes edits modified", group = i18n.later("Session"), icon = lucide.FILE, run = proc(app: ^App) { changes_open(app, main_pane(app).chat.id) }, enabled = has_session},
-	{id = "session.archive", title = i18n.later("Archive the session, or bring it back"), tags = "hide restore unarchive", group = i18n.later("Session"), icon = lucide.FILE_ARCHIVE, keys = {{.S, {.Ctrl, .Shift}}}, run = proc(app: ^App) { session_archive(app, main_pane(app).chat.id, !session_is_archived(app, main_pane(app).chat.id)) }, enabled = has_session},
+	{id = "session.changes", title = i18n.later("What this session changed"), tags = "diff changes edits modified", group = i18n.later("Session"), icon = lucide.FILE, run = proc(app: ^App) { changes_open(app, main_pane(app).chat.id) }, enabled = has_session, needs = {.Revert}},
+	{id = "session.archive", title = i18n.later("Archive the session, or bring it back"), tags = "hide restore unarchive", group = i18n.later("Session"), icon = lucide.FILE_ARCHIVE, keys = {{.S, {.Ctrl, .Shift}}}, run = proc(app: ^App) { session_archive(app, main_pane(app).chat.id, !session_is_archived(app, main_pane(app).chat.id)) }, enabled = has_session, needs = {.Archive}},
 	{id = "session.pin", title = i18n.later("Pin the session, or unpin it"), tags = "favorite favourite keep top star", group = i18n.later("Session"), icon = lucide.PIN, run = proc(app: ^App) { session_pin_toggle(app, main_pane(app).chat.id) }, enabled = proc(app: ^App) -> bool { return session_pinnable(app, main_pane(app).chat.id) }, checked = proc(app: ^App) -> bool { return session_pinned(app, main_pane(app).chat.id) }},
 	{id = "session.terminal", title = i18n.later("Open a terminal in the session's folder"), tags = "shell console bash cwd", group = i18n.later("Session"), icon = lucide.SQUARE_TERMINAL, run = proc(app: ^App) { terminal_open(chat_dir(app)) }, enabled = has_session},
-	{id = "session.move", title = i18n.later("Move the session to a folder"), tags = "directory relocate path", group = i18n.later("Session"), icon = lucide.FOLDER, run = proc(app: ^App) { session_move_pick(app, main_pane(app).chat.id) }, enabled = has_session},
-	{id = "session.export", title = i18n.later("Export the session"), tags = "save download markdown json share", group = i18n.later("Session"), icon = lucide.FILE, run = proc(app: ^App) { session_export(app, main_pane(app).chat.id) }, enabled = has_session},
-	{id = "session.export_redacted", title = i18n.later("Export the session without its text"), tags = "redact anonymize share save", group = i18n.later("Session"), icon = lucide.FILE, run = proc(app: ^App) { session_export(app, main_pane(app).chat.id, redacted = true) }, enabled = has_session},
-	{id = "composer.attach", title = i18n.later("Attach files"), tags = "upload image file add", group = i18n.later("Session"), icon = lucide.PAPERCLIP, run = proc(app: ^App) { attach_pick(app, main_pane(app)) }},
-	{id = "session.import", title = i18n.later("Import a session"), tags = "load open json", group = i18n.later("Session"), icon = lucide.FILE, run = session_import_pick},
+	{id = "session.move", title = i18n.later("Move the session to a folder"), tags = "directory relocate path", group = i18n.later("Session"), icon = lucide.FOLDER, run = proc(app: ^App) { session_move_pick(app, main_pane(app).chat.id) }, enabled = has_session, needs = {.Move}},
+	{id = "session.export", title = i18n.later("Export the session"), tags = "save download markdown json share", group = i18n.later("Session"), icon = lucide.FILE, run = proc(app: ^App) { session_export(app, main_pane(app).chat.id) }, enabled = has_session, needs = {.Export}},
+	{id = "session.export_redacted", title = i18n.later("Export the session without its text"), tags = "redact anonymize share save", group = i18n.later("Session"), icon = lucide.FILE, run = proc(app: ^App) { session_export(app, main_pane(app).chat.id, redacted = true) }, enabled = has_session, needs = {.Export}},
+	{id = "composer.attach", title = i18n.later("Attach files"), tags = "upload image file add", group = i18n.later("Session"), icon = lucide.PAPERCLIP, run = proc(app: ^App) { attach_pick(app, main_pane(app)) }, needs = {.Attachments}},
+	{id = "session.import", title = i18n.later("Import a session"), tags = "load open json", group = i18n.later("Session"), icon = lucide.FILE, run = session_import_pick, needs = {.Export}},
 
-	{id = "view.preview", title = i18n.later("Show or hide the Preview panel"), tags = "browser web page", group = i18n.later("View"), icon = lucide.GLOBE, keys = {{.B, {.Ctrl, .Shift}}}, run = preview_toggle, checked = proc(app: ^App) -> bool { return app.preview.open }},
+	{id = "view.preview", title = i18n.later("Show or hide the Preview panel"), tags = "browser web page", group = i18n.later("View"), icon = lucide.GLOBE, keys = {{.B, {.Ctrl, .Shift}}}, run = preview_toggle, needs = {.Browser}, checked = proc(app: ^App) -> bool { return app.preview.open }},
 	// (Their own keys are the panel's, read while it has the keyboard: elsewhere Ctrl+W is a shell's, and a composer's to ignore.)
 	{id = "view.preview_tab", title = i18n.later("New browser tab"), tags = "preview web page url", group = i18n.later("View"), icon = lucide.PLUS, keys = {{.T, {.Ctrl}}}, keys_elsewhere = true, run = preview_tab_new},
 	{id = "view.preview_tab_close", title = i18n.later("Close browser tab"), tags = "preview web page", group = i18n.later("View"), icon = lucide.X, keys = {{.W, {.Ctrl}}}, keys_elsewhere = true, run = preview_tab_close_front, enabled = preview_tab_can_close},
@@ -147,7 +149,10 @@ COMMANDS := [?]Command{
 	{id = "view.chrome_reset", title = i18n.later("Reset the interface's zoom"), tags = "default scale ui", group = i18n.later("View"), icon = lucide.UNDO_2, run = proc(app: ^App) { ui.set_zoom(&app.state, 1) }},
 }
 
-command_enabled :: proc(app: ^App, c: ^Command) -> bool { return c.enabled == nil || c.enabled(app) }
+command_enabled :: proc(app: ^App, c: ^Command) -> bool { return command_offered(app, c) && (c.enabled == nil || c.enabled(app)) }
+
+// Whether the connection feeds what it needs: else it is absent from the palette, the menus and the keys.
+command_offered :: proc(app: ^App, c: ^Command) -> bool { return caps_have(app, c.needs) }
 
 command_find :: proc(id: string) -> ^Command {
 	for &c in COMMANDS { if c.id == id { return &c } }
@@ -199,7 +204,7 @@ help_open :: proc(app: ^App) {
 	p := &app.palette
 	if !p.made { palette_table_keep(app) }
 	help_lines(p)
-	ui.shortcuts_sheet_open(&p.sheet, p.table, version = p.version, extra = p.sheet_lines[:])
+	ui.shortcuts_sheet_open(&p.sheet, p.offered_table[:], version = p.version, extra = p.sheet_lines[:])
 }
 
 // The sheet's lines that no command holds. Keys in English, as a command's: the sheet names them in the language in

@@ -1,0 +1,331 @@
+package tower
+
+// An ACP agent's connection against a fake agent: this test program started again with FAKE_AGENT_ENV set, its
+// @(init) serving ACP v1 on its standard streams (agents.md, "Tests"). Through the real process, pipes and threads:
+// gt:rpc's, the agent's worker, the connection's workers, the posts. Each case is a defect that the design must not
+// have: what it checks fails without the change.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import tk_json "gt:json"
+import process "gt:process"
+import "gt:ui"
+import session "gt:testkit/session"
+import "gt:testkit/unwatched"
+
+FAKE_AGENT_ENV :: "TOWER_FAKE_ACP"
+
+// The fake agent: one script per name.
+//   chat    a turn: thinking, text, a shell call and its output, a plan, then a permission; after its answer the text
+//           says the option chosen and the turn ends (cancelled if the permission was)
+//   auth    session/new asks for a sign-in (ACP's auth_required)
+//   crash   a prompt makes it say why on its standard error and exit
+@(init, private = "file")
+fake_agent_init :: proc "contextless" () {
+	context = runtime.default_context()
+	script, is_agent := os.lookup_env(FAKE_AGENT_ENV, context.temp_allocator)
+	if !is_agent { return }
+	context.allocator = runtime.heap_allocator()
+	os.exit(fake_agent_serve(strings.clone(script)))
+}
+
+@(private = "file")
+fake_send :: proc(text: string) { _, _ = os.write_string(os.stdout, strings.concatenate({text, "\n"}, context.temp_allocator)) }
+
+@(private = "file")
+fake_update :: proc(sid, update: string) {
+	fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":%s,"update":%s}}}}`, tk_json.quote(sid), update))
+}
+
+@(private = "file")
+fake_reply :: proc(id, result: string) { fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"result":%s}}`, id, result)) }
+
+@(private = "file")
+fake_agent_serve :: proc(script: string) -> int {
+	buf: [dynamic]u8
+	chunk: [4096]u8
+	prompt_id := ""   // the turn waiting for its permission's answer (the JSON text of its id)
+	for {
+		nl := strings.index_byte(string(buf[:]), '\n')
+		if nl < 0 {
+			n, err := os.read(os.stdin, chunk[:])
+			if err != nil || n <= 0 { return 0 }
+			append(&buf, ..chunk[:n])
+			continue
+		}
+		line := strings.clone(string(buf[:nl]), context.temp_allocator)
+		remove_range(&buf, 0, nl + 1)
+		v, _ := json.parse_string(line, allocator = context.temp_allocator)
+		id := tk_json.to_text(tk_json.get(v, "id"))
+		switch tk_json.text(v, "method") {
+		case "initialize":
+			fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"},"authMethods":[{"id":"login","name":"Log in"}]}`)
+		case "session/new":
+			if script == "auth" {
+				fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"Authentication required"}}}}`, id))
+			} else {
+				fake_reply(id, `{"sessionId":"ses_fake"}`)
+			}
+		case "session/prompt":
+			if script == "crash" {
+				_, _ = os.write_string(os.stderr, "panic: the model went away\n")
+				return 3
+			}
+			sid := tk_json.text(v, "params", "sessionId")
+			fake_update(sid, `{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Looking at the folder."}}`)
+			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello "}}`)
+			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"world"}}`)
+			fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List the files","kind":"execute","status":"pending","rawInput":{"command":"ls"}}`)
+			fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a.txt"}}]}`)
+			fake_update(sid, `{"sessionUpdate":"plan","entries":[{"content":"Read a.txt","priority":"high","status":"completed"},{"content":"Write b.txt","priority":"medium","status":"pending"}]}`)
+			fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{{"sessionId":%s,"toolCall":{{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{{"path":"/tmp/b.txt"}}]}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}`, tk_json.quote(sid)))
+			prompt_id = strings.clone(id)
+		case "":
+			// an answer: the permission's
+			if tk_json.integer(v, "id") != 900 || prompt_id == "" { continue }
+			if tk_json.text(v, "result", "outcome", "outcome") == "cancelled" {
+				fake_reply(prompt_id, `{"stopReason":"cancelled"}`)
+			} else {
+				fake_update("ses_fake", fmt.tprintf(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"done: %s"}}}}`, tk_json.text(v, "result", "outcome", "optionId")))
+				fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
+			}
+			prompt_id = ""
+		case "session/cancel":
+			// (the client answers the permission with cancelled: the turn ends there)
+		case:
+			if id != "null" && id != "" { fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32601,"message":"no"}}}}`, id)) }
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+// An App of the bench (no window) connected to the fake agent running a script.
+@(private = "file")
+fake_agent_app :: proc(script: string) -> ^App {
+	app := bench_new()
+	the_app = app   // (the posts of the stream and of the agent read it, as they do on the interface's thread)
+	fake_agent_connect(app, script)
+	return app
+}
+
+@(private = "file")
+fake_agent_connect :: proc(app: ^App, script: string, name := "Fake") {
+	env := make([dynamic]string, context.temp_allocator)
+	here, _ := os.environ(context.temp_allocator)
+	for e in here { if !strings.has_prefix(e, FAKE_AGENT_ENV + "=") { append(&env, e) } }
+	append(&env, fmt.tprintf("%s=%s", FAKE_AGENT_ENV, script))
+	dir, _ := os.get_working_directory(context.temp_allocator)
+	s := Server{name = name, command = process.executable_path(), folder = dir}
+	c := acp_conn_make(app, s, env[:])
+	app.conn = c
+	app.link = .Connecting
+	acp_start(c.acp)
+}
+
+// The posts run until the condition holds, within a bound (a test never waits for a fixed time).
+@(private = "file")
+settle :: proc(t: ^testing.T, app: ^App, done: proc(app: ^App) -> bool, what: string, loc := #caller_location) -> bool {
+	start := time.tick_now()
+	for time.tick_since(start) < 15 * time.Second {
+		ui.drain_posts(&app.state, max(int))
+		if done(app) { return true }
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expectf(t, false, "%s: not within the bound", what, loc = loc)
+	return false
+}
+
+// The agent's connection stopped and freed, as the program does when it leaves a server.
+@(private = "file")
+fake_agent_end :: proc(t: ^testing.T, app: ^App) {
+	c := app.conn
+	conn_stop(c)
+	settle(t, app, proc(app: ^App) -> bool { return app.conn.holders == 1 }, "the agent ended")
+	app.conn = nil
+	conn_release(app, c)
+}
+
+@(private = "file")
+shown_text :: proc(app: ^App) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for &m in main_pane(app).chat.messages {
+		if m.kind == .User { fmt.sbprintf(&b, "[user %s]", m.text) }
+		for &p in m.parts {
+			switch p.kind {
+			case .Text:      fmt.sbprintf(&b, "[text %s]", string(p.text[:]))
+			case .Reasoning: fmt.sbprintf(&b, "[thinking %s]", string(p.text[:]))
+			case .Tool:      fmt.sbprintf(&b, "[%s %v %s]", p.tool_name, p.status, p.output)
+			}
+		}
+	}
+	return strings.to_string(b)
+}
+
+// A prompt from the home page: a session made by session/new, the prompt sent, the turn streamed as Tower's events
+// (thinking, text, a call and its output, the plan as a todo list), the permission's card and its answer, the end; then
+// the page read again at the end of the run (from what the connection kept) says the same.
+@(test)
+an_agent_answers_a_prompt_with_its_calls_and_a_permission :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("chat")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	pane := main_pane(app)
+	outgoing_composer(app, pane, "hi", "")
+	settle(t, app, proc(app: ^App) -> bool { return len(app.permissions) == 1 }, "the permission")
+	text := shown_text(app)
+	testing.expectf(t, strings.contains(text, "[user hi]"), "the prompt shows: %s", text)
+	testing.expectf(t, strings.contains(text, "[thinking Looking at the folder.]"), "the thinking: %s", text)
+	testing.expectf(t, strings.contains(text, "[text Hello world]"), "the text, its pieces joined: %s", text)
+	testing.expectf(t, strings.contains(text, "[bash Done a.txt]"), "the call, its output: %s", text)
+	testing.expectf(t, strings.contains(text, "[todowrite Done"), "the plan as a todo list: %s", text)
+	testing.expect(t, pane.chat.busy, "it runs")
+	p := app.permissions[0]
+	testing.expect_value(t, p.session, pane.chat.id)
+	testing.expect_value(t, p.message, "Write b.txt")
+	reply_permission(app, &app.permissions[0], "once")
+	settle(t, app, proc(app: ^App) -> bool { return !main_pane(app).chat.busy && strings.contains(shown_text(app), "done: yes") }, "the turn's end")
+	testing.expect_value(t, len(app.permissions), 0)
+	// (the page read again at the run's end: Messages, answered from what was kept)
+	settle(t, app, proc(app: ^App) -> bool { return main_pane(app).chat.loaded && !main_pane(app).chat.loading && app.pending == 0 }, "the page")
+	text = shown_text(app)
+	testing.expectf(t, strings.contains(text, "[user hi]") && strings.contains(text, "[text Hello world]") && strings.contains(text, "done: yes"), "the page says it all: %s", text)
+	testing.expect_value(t, len(app.sessions), 1)
+	testing.expect_value(t, app.conn.acp.unsupported, 0)
+	testing.expect_value(t, app.cx.refused, 0)
+	fake_agent_end(t, app)
+}
+
+// Stop while the agent waits for a permission: session/cancel, the permission answered cancelled (ACP v1), its card
+// gone, the turn ended by the agent with the stop reason cancelled.
+@(test)
+stop_cancels_the_turn_and_its_permission :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("chat")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	pane := main_pane(app)
+	outgoing_composer(app, pane, "hi", "")
+	settle(t, app, proc(app: ^App) -> bool { return len(app.permissions) == 1 }, "the permission")
+	stop_run(app, pane)
+	settle(t, app, proc(app: ^App) -> bool { return !main_pane(app).chat.busy && len(app.permissions) == 0 }, "the stop")
+	text := shown_text(app)
+	testing.expectf(t, !strings.contains(text, "done:"), "no option was chosen: %s", text)
+	settle(t, app, proc(app: ^App) -> bool { return app.pending == 0 }, "the page")
+	msgs := main_pane(app).chat.messages
+	testing.expect_value(t, msgs[len(msgs) - 1].finish, "cancelled")
+	fake_agent_end(t, app)
+}
+
+// An agent that asks for a sign-in: the link says so, the home page has the command to run; the prompt comes back to
+// the composer.
+@(test)
+a_sign_in_shows_its_command :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("auth")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	outgoing_composer(app, main_pane(app), "hi", "")
+	settle(t, app, proc(app: ^App) -> bool { return app.link == .Agent_Sign_In && app.pending == 0 }, "the sign-in")
+	testing.expectf(t, strings.has_suffix(app.conn.acp.login, " --login"), "the command: %q", app.conn.acp.login)
+	testing.expect_value(t, link_word(app), "sign-in needed")
+	testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "hi")
+	fake_agent_end(t, app)
+}
+
+// The agent ends mid-turn: the run ends, the link says it stopped, and its last words on its standard error are kept
+// for the home page.
+@(test)
+an_agent_that_ends_says_why :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("crash")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	outgoing_composer(app, main_pane(app), "hi", "")
+	settle(t, app, proc(app: ^App) -> bool { return app.link == .Agent_Ended }, "the end")
+	testing.expectf(t, strings.contains(app.conn.acp.end_text, "the model went away"), "its words: %q", app.conn.acp.end_text)
+	testing.expect(t, !main_pane(app).chat.busy, "no run goes on")
+	c := app.conn
+	settle(t, app, proc(app: ^App) -> bool { return app.conn.holders == 1 }, "its hold let go")
+	app.conn = nil
+	conn_release(app, c)
+}
+
+// The views a command can open, closed between two commands.
+@(private = "file")
+DIALOG_VIEWS := [?]string{SETTINGS_VIEW, STATS_VIEW, MEDIA_VIEW, SWARM_VIEW, CHANGES_VIEW, AUTOMATIONS_VIEW, ARTIFACTS_VIEW, SERVER_VIEW, AGENT_VIEW, PAIR_VIEW, MISSED_VIEW, DELETE_VIEW, RENAME_VIEW}
+
+// The design's test (agents.md, "Tests"): with an agent connected, every command the palette offers runs and every
+// view it opens is built; no request leaves that the agent cannot answer, and the agent is asked nothing it has no
+// answer for. A view or a command that the agent cannot feed and that is not absent fails here. The picture of the
+// conversation: build/session/<this test>/acp-agent.png.
+@(test)
+with_an_agent_nothing_asks_what_it_cannot_answer :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		// (the tab of the agent, as "Add an agent" makes it: the picture shows it)
+		append(&app.servers, Server{name = "Antigravity", command = "agy acp"})
+		app.server = len(app.servers) - 1
+		fake_agent_connect(app, "chat", "Antigravity")
+		chat_home(app)
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return online((^App)(s.user)) }, "initialize")
+		pane := main_pane(app)
+		outgoing_composer(app, pane, "List the files and write b.txt", "")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return len((^App)(s.user).permissions) == 1 }, "the permission")
+		session.frames(s, 4)
+		session.click_text(s, "Allow once")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { app := (^App)(s.user); return !main_pane(app).chat.busy && app.pending == 0 }, "the turn's end")
+		session.advance(s, 2000)   // (the list read again once things are quiet: the title the agent's session took)
+		session.frames(s, 4)
+		session.save_png(s, "acp-agent.png")
+		testing.expect(t, session.find_text(s, "Hello world") != nil, "the answer shows")
+		testing.expect_value(t, app.cx.refused, 0)
+		skip := []string{"app.quit", "app.restart", "app.update_install", "app.update_restart", "session.copy_id", "session.pin", "session.new", "nav.home"}
+		commands: for &c in COMMANDS {
+			for id in skip { if c.id == id { continue commands } }
+			if !command_enabled(app, &c) { continue }
+			c.run(app)
+			commands_apply(app)
+			session.frames(s, 3)
+			for name in DIALOG_VIEWS { ui.view_close(&app.program_views, name) }
+			ui.palette_close(&app.palette.pal)
+			ui.shortcuts_sheet_close(&app.palette.sheet)
+			session.frames(s, 2)
+			testing.expectf(t, app.cx.refused == 0, "%s: a request outside the agent's caps (%v)", c.id, app.cx.refused_last)
+			app.cx.refused = 0
+		}
+		testing.expect_value(t, app.conn.acp.unsupported, 0)
+		c := app.conn
+		conn_stop(c)
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return (^App)(s.user).conn.holders == 1 }, "the agent ended")
+		app.conn = nil
+		conn_release(app, c)
+	})
+}
+
+// A line of servers.txt says an agent or a server, and reads back as it was written; a command line splits as a
+// shell would, quotes kept together; a preset's sign-in command is its own.
+@(test)
+an_agent_entry_reads_back :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	a := Server{name = "Antigravity", command = "agy acp", folder = "/home/me/code"}
+	b := server_entry_read(a.name, server_entry_value(a, context.temp_allocator))
+	defer server_free(b)
+	testing.expect_value(t, b.command, "agy acp")
+	testing.expect_value(t, b.folder, "/home/me/code")
+	testing.expect_value(t, b.url, "")
+	s := server_entry_read("Work", "http://host:4096	sealed")
+	defer server_free(s)
+	testing.expect_value(t, s.url, "http://host:4096")
+	testing.expect_value(t, s.field, "sealed")
+	testing.expect_value(t, s.command, "")
+	parts := acp_split_command(`"C:/Program Files/agent.exe" --acp`)
+	defer { for p in parts { delete(p) }; delete(parts) }
+	testing.expect_value(t, len(parts), 2)
+	testing.expect_value(t, parts[0], "C:/Program Files/agent.exe")
+	login := acp_login_command("agy acp")
+	defer delete(login)
+	testing.expect_value(t, login, "agy acp --login")
+}

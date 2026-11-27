@@ -867,6 +867,7 @@ queue_edit_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 // taking fails it stays in the inbox. Nothing is lost. What was queued is left where it is: the reader stopped the run, and queued it
 // for after that run, not for a new one started without a word. It stays parked in the list over the composer, Steer at hand.
 inbox_resume :: proc(app: ^App, id: string) {
+	if !caps_has(app, .Queue) { return }
 	request(app, .Inbox, "GET", fmt.tprintf("/api/session/%s/inbox", id), tag = id)
 }
 

@@ -145,6 +145,7 @@ fork_from :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
 
 @(private = "file")
 fork_item :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
+	if !caps_has(app, .Fork) { return }
 	if ui.menu_item(m.streaming ? i18n.tr("Fork before this answer") : i18n.tr("Fork from here"), icon = lucide.COPY).clicked { fork_from(app, pane, m) }
 }
 
@@ -172,7 +173,7 @@ message_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
 		if ui.menu_item(i18n.tr("Quote"), "", icon = lucide.QUOTE).clicked { quote_text(app, pane, sel, false) }
 		if ui.menu_item(i18n.tr("Quote with a comment"), command_shortcut(app, "session.quote"), icon = lucide.MESSAGE_SQUARE_QUOTE).clicked { quote_text(app, pane, sel, true) }
 		if ui.menu_item(i18n.tr("Copy the selection"), "Ctrl+C", icon = lucide.COPY).clicked { copied(sel, i18n.tr("Selection copied")) }
-		if path, ok := download_path_of(sel); ok {
+		if path, ok := download_path_of(sel); ok && caps_has(app, .Files) {
 			if ui.menu_item(i18n.tr("Download the selected path…"), icon = lucide.DOWNLOAD).clicked { download_ask(app, path, pane_dir(app, pane)) }
 		}
 		ui.menu_separator()
@@ -186,8 +187,8 @@ message_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
 		}
 		ui.menu_separator()
 		fork_item(app, pane, m)
-		if ui.menu_item(i18n.tr("What this prompt changed"), icon = lucide.FILE).clicked { changes_open(app, pane.chat.id, m.id) }
-		if ui.menu_item(i18n.tr("Go back to here…"), icon = lucide.UNDO_2, disabled = pane.chat.busy).clicked { revert_stage(app, pane.chat.id, m.id, m.text) }
+		if caps_has(app, .Revert) && ui.menu_item(i18n.tr("What this prompt changed"), icon = lucide.FILE).clicked { changes_open(app, pane.chat.id, m.id) }
+		if caps_has(app, .Revert) && ui.menu_item(i18n.tr("Go back to here…"), icon = lucide.UNDO_2, disabled = pane.chat.busy).clicked { revert_stage(app, pane.chat.id, m.id, m.text) }
 	case .Assistant:
 		t := answer_text(m)
 		if ui.menu_item(i18n.tr("Copy the answer"), icon = lucide.COPY, disabled = t == "").clicked { copied(t, i18n.tr("Answer copied")) }
@@ -200,7 +201,7 @@ message_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
 		// (reports of background jobs: what their cards show, not their markup)
 		t := len(m.jobs) > 0 ? jobs_text(m.jobs) : m.text
 		if ui.menu_item(i18n.tr("Copy"), icon = lucide.COPY, disabled = t == "").clicked { copied(t, i18n.tr("Text copied")) }
-		if m.shell_id != "" { if ui.menu_item(i18n.tr("Inspect the output"), icon = lucide.SQUARE_TERMINAL).clicked { output_view_open_shell(app, m.shell_id, m.text, chat_dir(app)) } }
+		if m.shell_id != "" && caps_has(app, .Jobs) { if ui.menu_item(i18n.tr("Inspect the output"), icon = lucide.SQUARE_TERMINAL).clicked { output_view_open_shell(app, m.shell_id, m.text, chat_dir(app)) } }
 		ui.menu_separator()
 		fork_item(app, pane, m)
 	case .Compaction, .Idle, .Switch, .Other:
@@ -216,14 +217,14 @@ tool_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, p: ^Part) {
 	if c := p.command; c != "" {
 		if ui.menu_item(i18n.tr("Copy the command"), icon = lucide.SQUARE_TERMINAL).clicked { copied(c, i18n.tr("Command copied")) }
 	}
-	if tool_kind(p.tool_name) == .Shell && output_view_can(p) {
+	if tool_kind(p.tool_name) == .Shell && output_view_can(p) && caps_has(app, .Jobs) {
 		if ui.menu_item(i18n.tr("Inspect the output"), icon = lucide.SQUARE_TERMINAL).clicked { output_view_open_part(app, p) }
 	}
 	if path := p.file_path; path != "" {
 		if ui.menu_item(i18n.tr("Copy the path"), icon = lucide.FILE).clicked { copied(path, i18n.tr("Path copied")) }
 		if ui.menu_item(i18n.tr("Show in the folder"), icon = lucide.FOLDER).clicked { reveal_path(path) }
 		// (the file is the server's, which may be another computer: it comes here)
-		if ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { download_ask(app, path, pane_dir(app, pane)) }
+		if caps_has(app, .Files) && ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { download_ask(app, path, pane_dir(app, pane)) }
 	}
 	if ui.menu_item(i18n.tr("Copy the input"), icon = lucide.COPY, disabled = p.input == "").clicked { copied(p.input, i18n.tr("Input copied")) }
 	if url := first_url(p.output); url != "" {

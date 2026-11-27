@@ -8,6 +8,9 @@
 
 ## Next
 
+- **The rest of ACP for agents.** An agent's models, modes and effort in the composer, its slash commands, its
+  questions (elicitation), its sub-agents, its notices, files sent with a prompt, and a restart after a crash
+  ([agents.md](src/md/infrastructure/agents.md)).
 - **The pictures of the documentation, again.** The README's and the site's pictures still show the old model picker and
   the colours before the theme. `towertool shots` needs the demo sessions on the local server; make them reproducible
   so the pictures can be made again on any machine.
@@ -18,6 +21,10 @@
 
 ## Later
 
+- **The swarm across agents.** One task sent to several agents and opencode at once, watched in the swarm, their reports
+  side by side. This waits for several connections live at once ([agents.md](src/md/infrastructure/agents.md)).
+- **ACP v2, as an option.** A setting asks an agent for ACP v2 while v2 is in Preview
+  ([agents.md](src/md/infrastructure/agents.md)).
 - **The swarm's Down and Up layouts on top and bottom ports.** A link leaves a parent at its bottom and enters a child at
   its top, with no loop round a child left of its parent: waits for the toolkit's node graph to release them
   ([swarm.md](src/md/features/swarm.md)).
