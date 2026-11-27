@@ -8,10 +8,16 @@ import toolbox "gt:toolbox"
 
 app_start :: proc(app: ^App, command: []string) -> bool {
 	s := &app.session
-	// (HOME stays the user's: the program finds the local server by what it wrote there, service.json)
+	// (HOME stays the user's: the program finds the local server by what it wrote there, service.json; a picture's program
+	// has no server to find, and keeps its state and cache in its folder too)
+	env := make([dynamic]string, context.temp_allocator)
+	append(&env, fmt.tprintf("XDG_CONFIG_HOME=%s/config", app.settings), "TOWER_NO_SETUP=1")
+	if app.own_state {
+		append(&env, fmt.tprintf("XDG_STATE_HOME=%s/state", app.settings), fmt.tprintf("XDG_CACHE_HOME=%s/cache", app.settings), fmt.tprintf("XDG_DATA_HOME=%s/data", app.settings))
+	}
 	o := toolbox.Program_Options{
 		command = command,
-		env     = {fmt.tprintf("XDG_CONFIG_HOME=%s/config", app.settings), "TOWER_NO_SETUP=1"},
+		env     = env[:],
 		log     = app.log,
 	}
 	if why := toolbox.program_session_start(s, app.settings, o); why != "" {
@@ -30,6 +36,10 @@ app_start :: proc(app: ^App, command: []string) -> bool {
 	toolbox.program_session_stop(s)
 	return false
 }
+
+// Where the pictures' programs keep their settings: a fixed place, since the settings page shows it (nix develop sets
+// TMPDIR to a folder of its own, a new name at each shell).
+shots_temp_root :: proc() -> string { return "/tmp" }
 
 app_stop :: proc(app: ^App) {
 	toolbox.program_session_stop(&app.session)

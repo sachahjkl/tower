@@ -16,8 +16,11 @@ app_start :: proc(app: ^App, command: []string) -> bool {
 	log, err := os.open(app.log, os.O_WRONLY | os.O_CREATE | os.O_TRUNC | os.O_INHERITABLE, os.Permissions_Read_Write_All)   // (a child only writes to what it may inherit)
 	if err != nil { fmt.eprintfln("live: %s: %v", app.log, err); return false }
 	defer os.close(log)
-	env := toolbox.env_with({"APPDATA", "TOOLKIT_DEVTOOLS", "TOWER_NO_SETUP"},
-		fmt.tprintf("APPDATA=%s", app.settings), fmt.tprintf("TOOLKIT_DEVTOOLS=%d", port), "TOWER_NO_SETUP=1")
+	set := make([dynamic]string, context.temp_allocator)
+	append(&set, fmt.tprintf("APPDATA=%s", app.settings), fmt.tprintf("TOOLKIT_DEVTOOLS=%d", port), "TOWER_NO_SETUP=1")
+	// (a picture's program keeps its state and cache, crash reports among them, in its folder too)
+	if app.own_state { append(&set, fmt.tprintf("LOCALAPPDATA=%s/local", app.settings)) }
+	env := toolbox.env_with({"APPDATA", "TOOLKIT_DEVTOOLS", "TOWER_NO_SETUP"}, ..set[:])
 	app.started = time.now()
 	p, start_err := os.process_start({command = command, env = env, stdout = log, stderr = log})
 	if start_err != nil { fmt.eprintfln("live: %s does not start: %v", command[0], start_err); return false }
@@ -31,6 +34,12 @@ app_start :: proc(app: ^App, command: []string) -> bool {
 		_ = os.process_kill(p)
 	}
 	return false
+}
+
+// Where the pictures' programs keep their settings: the system's temporary folder (the settings page shows it).
+shots_temp_root :: proc() -> string {
+	temp, _ := os.temp_directory(context.temp_allocator)
+	return temp
 }
 
 app_stop :: proc(app: ^App) {

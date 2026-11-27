@@ -19,7 +19,10 @@ MINUTES_PER_HOUR :: timefmt.MINUTES_PER_HOUR
 MINUTES_PER_DAY  :: timefmt.MINUTES_PER_DAY
 
 // Now, as the server counts time: milliseconds since 1970.
-now_epoch_ms :: proc() -> f64 { return f64(time.time_to_unix_nano(time.now())) / NS_PER_MS }
+now_epoch_ms :: proc() -> f64 {
+	when TOWER_DEMO { return DEMO_NOW }   // (a picture says the same age from one run to the next: demo-data.md)
+	return f64(time.time_to_unix_nano(time.now())) / NS_PER_MS
+}
 
 // How long ago `t` was (epoch ms), seen at `now`: "now", "3m", "2h", "5d", "1w". "": not known.
 age_text :: proc(now, t: f64) -> string {

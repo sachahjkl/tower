@@ -327,6 +327,10 @@ server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server 
 server_connect :: proc(app: ^App, i: int, all := false) {
 	if i < 0 || i >= len(app.servers) { return }
 	app.connect_seq += 1
+	when TOWER_DEMO {   // (no server to look for, no password to read: demo-data.md)
+		server_connect_now(app, i)
+		return
+	}
 	job := new(Servers_Read)
 	job^ = {app = app, seq = app.connect_seq, index = i}
 	for s, k in app.servers {
@@ -352,7 +356,12 @@ server_connect :: proc(app: ^App, i: int, all := false) {
 server_connect_now :: proc(app: ^App, i: int) {
 	if i < 0 || i >= len(app.servers) { return }
 	s := app.servers[i]
-	c := s.command != "" ? acp_conn_make(app, s) : conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
+	c: ^Conn
+	when TOWER_DEMO {
+		c = demo_conn_make(app)
+	} else {
+		c = s.command != "" ? acp_conn_make(app, s) : conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
+	}
 	if old := app.conn; old != nil {
 		conn_stop(old)
 		server_forget(app)   // (app.conn is still that one: what must be undone there is asked of it)
@@ -361,6 +370,7 @@ server_connect_now :: proc(app: ^App, i: int) {
 	app.conn = c
 	app.server = i
 	if !s.argv { settings_set(app, "server", s.name) }
+	when TOWER_DEMO { demo_start(app, c); return }
 	if c.acp != nil { acp_start(c.acp); return }   // (its process is its event stream: acp.odin)
 	conn_hold(c)   // (the event thread's: conn_release_post at its end)
 	thread.create_and_start_with_data(c, events_thread, self_cleanup = true)

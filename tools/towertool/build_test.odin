@@ -68,16 +68,17 @@ the_scroll_goes_towards_the_text :: proc(t: ^testing.T) {
 @(test)
 the_pictures_of_a_run :: proc(t: ^testing.T) {
 	pictures := PICTURES
-	all, on_linux := 0, 0
+	all, here_only := 0, 0
 	for p in pictures {
-		if wanted(p, nil, false) { all += 1 }
-		if wanted(p, nil, true) { on_linux += 1 }
+		if wanted(p, nil) { all += 1 }
+		if _, has := p.system.?; has { here_only += 1 }
 	}
-	testing.expect_value(t, all, len(pictures) - 1)
-	testing.expect_value(t, on_linux, 1)
+	// (the Linux picture is taken on Linux alone)
+	testing.expect_value(t, all, ODIN_OS == .Linux ? len(pictures) : len(pictures) - here_only)
+	testing.expect(t, !wanted({name = "x", system = ODIN_OS == .Linux ? .Windows : .Linux}, nil))
 	only := []string{"palette"}
-	testing.expect(t, wanted({name = "palette"}, only, false))
-	testing.expect(t, !wanted({name = "find"}, only, false))
+	testing.expect(t, wanted({name = "palette"}, only))
+	testing.expect(t, !wanted({name = "find"}, only))
 	seen := make(map[string]bool, context.temp_allocator)
 	for p in pictures {
 		testing.expectf(t, !seen[p.name], "%s twice: the second would overwrite the first", p.name)

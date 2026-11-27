@@ -39,7 +39,7 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
 | ![The tray under the composer, the todo list](docs/screenshots/activity.webp) | ![Settings: updates](docs/screenshots/updates.webp) |
 | **What runs in the background** (Down from the composer, Ctrl+J) | **Updates**: signed, stable or beta |
 | ![The conversation of a sub-agent: where it comes from, the way back](docs/screenshots/subagent-session.webp) | ![The model chooser, searched as one types](docs/screenshots/picker.webp) |
-| **A sub-agent's own conversation**: the breadcrumb, Back | **The model chooser**: search by name or provider ("sonnet"), the matched letters lit |
+| **A sub-agent's own conversation**: the breadcrumb, Back | **The model chooser**: search by name or provider ("claude"), the matched letters lit |
 | ![Session statistics](docs/screenshots/statistics.webp) | ![Settings: the themes, each in its own colours](docs/screenshots/settings.webp) |
 | **Statistics** (click the token count): totals, context window, time, tools, models, the project | **Themes**: twenty-seven, dark and light or as the system, machined, edged or flat, and your own in themes.txt |
 | ![Gruvbox, light](docs/screenshots/theme-gruvbox-light.webp) | ![Nord, flat](docs/screenshots/theme-nord-flat.webp) |
@@ -48,10 +48,14 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
 | **Retro**: a black that holds, colours that pop | **OpenCode**, its own black and peach |
 | ![An image in the viewer, zoomed in](docs/screenshots/viewer.webp) | ![On Linux](docs/screenshots/linux.webp) |
 | **The image viewer**: zoom where the pointer is, drag to move | **On Linux** (Wayland, Vulkan): the same program |
-| ![The terminal panel under the conversation](docs/screenshots/terminal.webp) | ![@ in the composer, the files of the folder proposed](docs/screenshots/mention.webp) |
-| **A terminal** (Ctrl+Shift+T): Ghostty's emulation, the shells of the server | **@** names a file or a sub-agent, as you type |
+| ![A command's output in the terminal view](docs/screenshots/terminal.webp) | ![@ in the composer, the files of the folder proposed](docs/screenshots/mention.webp) |
+| **A command's output** (Inspect the output): Ghostty's emulation, as in the terminal (Ctrl+Shift+T) | **@** names a file or a sub-agent, as you type |
 | ![The files of the session's folder, one of them read](docs/screenshots/files.webp) | ![Settings: the integrations of the server](docs/screenshots/connections.webp) |
 | **The files of a session** (Ctrl+P): browse, search, read, mention | **Connections**: every integration of the server, several accounts of each |
+| ![The swarm: a session's sub-agents as a graph, one of them open below](docs/screenshots/swarm.webp) | ![Session media: the images, files and links of a session](docs/screenshots/media.webp) |
+| **The swarm** (Ctrl+Shift+W): every sub-agent, what it does, what waits for you | **Session media**: a session's images, files and links in one panel |
+| ![The mark editor open on a chart](docs/screenshots/draw.webp) | ![Pinned sessions at the top of the sidebar, a question of the agent](docs/screenshots/pinned.webp) |
+| **Draw on an image** before you send it: arrows, boxes, text, blur, crop | **Pinned sessions** stay at the top; a question of the agent waits in the composer's place |
 
 ## What it does
 
@@ -227,7 +231,7 @@ every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). T
 | `native/tower_native` | the Rust library: the toolkit's Mermaid and WebP crates, the text backend on Linux, the Preview's WebView2 on Windows (`src/native.odin` links it) |
 | `src/bench_test.odin` | the heavy cases in the test's process (a long conversation, hundreds of sessions); timed with `-define:TOWER_BENCH=true` ([docs/performance.md](docs/performance.md)) |
 | `site/` | the GitHub Pages site |
-| `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol; `--linux-build` builds the Linux one in WSL with `flake.nix`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `tk doc_check --root . --extra ext/gui_toolkit` |
+| `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol, from a build whose server is the demo's fixtures: `src/md/infrastructure/demo-data.md`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `tk doc_check --root . --extra ext/gui_toolkit` |
 | `assets/` | the logo and the exe's icon (the toolkit's build makes the exe's resource from `TOWER_PROJECT`), Lucide (`assets/fonts`, ISC) |
 
 ## License
