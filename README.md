@@ -4,8 +4,6 @@
 
 <p align="center"><b>Run and follow your <a href="https://opencode.ai">opencode</a> sessions, on this computer or on a server.</b></p>
 
-<p align="center"><i>An independent project: it is not built by the OpenCode team, and it is not affiliated with them in any way.</i></p>
-
 <p align="center">
 <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.90.0-fab283" alt="version 0.90.0"></a>
 <a href="https://tower.froment.software/"><img src="https://img.shields.io/badge/site-tower.froment.software-56b6c2" alt="site"></a>
@@ -235,4 +233,4 @@ every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). T
 ## License
 
 MIT, see [LICENSE](LICENSE). Hanken Grotesk, Newsreader, DM Mono and Fira Mono: SIL Open Font License, see `assets/fonts/*-LICENSE.txt`. Lucide's icons (gui_toolkit's `lucide`): ISC, see `ext/gui_toolkit/src/lucide/LICENSE.txt`.
-opencode is a project of its own ([opencode.ai](https://opencode.ai)). This client is not built by the OpenCode team and is not affiliated with them in any way. Its logo is its own.
+Tower is a client for opencode ([opencode.ai](https://opencode.ai)).

@@ -19,6 +19,6 @@ are gt:setup's, held by `prefs_page.Install` (`app.install`). The program gives 
   ([rename-to-tower.md](rename-to-tower.md)).
 
 - **No note.** `Setup_Options.note` stays empty: the new screen does not show it, and the description already says
-  that the project is independent. The same fact twice on one screen is refused.
+  what the program does. The same fact twice on one screen is refused.
 - **No screen of the program's own.** A program draws its own only for another layout (`setup.start`); Tower
   needs none.

@@ -25,7 +25,6 @@ NOTES_TAIL :: `
 It finds the opencode server of the computer by itself (another one: --url, or the status bar's server menu).`
 
 LINUX_README :: `Tower %s for Linux (x64): run and follow your opencode sessions, on this computer or on a server.
-An independent project: not built by the OpenCode team, and not affiliated with them.
 
   ./tower              run it (it finds the opencode server of this computer by itself)
   ./tower --install    install it for your user: ~/.local/opt/FromentSoftware/Tower, an entry in the applications

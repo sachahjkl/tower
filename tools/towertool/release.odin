@@ -70,7 +70,6 @@ release_feeds :: proc(program, version: string, beta: bool, dist: string) -> (wh
 	return ""
 }
 
-NOT_THEIRS_NOTE :: "\n---\n\nAn independent project: not built by the OpenCode team, and not affiliated with them.\n"
 BETA_RELEASE    :: "channel-beta"
 
 @(private = "file")
@@ -115,9 +114,6 @@ release_publish :: proc(tag, folder: string) -> cli.Exit {
 		append(&cmd, "--clobber")
 		if !toolbox.run(cmd[:], in_folder) { return .Failed }
 	} else {
-		notes := fmt.tprintf("%s/NOTES.md", folder)
-		text := read_text(notes)
-		if os.write_entire_file(notes, strings.concatenate({text, NOT_THEIRS_NOTE}, context.temp_allocator)) != nil { return .Failed }
 		cmd := make([dynamic]string, context.temp_allocator)
 		append(&cmd, "gh", "release", "create", tag)
 		append(&cmd, ..files[:])
