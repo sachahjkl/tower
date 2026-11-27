@@ -65,7 +65,7 @@ session_unseen :: proc(app: ^App, s: ^Session_Info) -> bool {
 // Says that the end of its last run was seen, once it is known: `idle` must be the server's. (A failure says nothing: the next list
 // shows it as it stands.)
 session_seen :: proc(app: ^App, s: ^Session_Info) {
-	if s.idle <= s.viewed { return }
+	if s.idle <= s.viewed || !caps_has(app, .Viewed) { return }
 	request(app, .Session_Viewed, "POST", fmt.tprintf("/api/session/%s/view", s.id), fmt.tprintf(`{{"idle":%.0f}}`, s.idle), s.id)
 	s.viewed = s.idle
 	marks_changed(app)

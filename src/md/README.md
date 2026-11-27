@@ -93,5 +93,8 @@ purpose, the decisions, what was refused.
   notification of the system, else the status bar's pill; the file browser's row action.
 - [features/server-thumbnails.md](features/server-thumbnails.md): the cards of the file browser show the server's
   pictures: fetched and reduced on two workers of their own, bounded in bytes; the toolkit's cache keyed by the server.
+- [infrastructure/agents.md](infrastructure/agents.md): opencode first, other agents through ACP: opencode v2's wire as
+  the model's language, an ACP connection as a translating transport; capabilities that make a view absent, never
+  degraded; the swarm across backends; what is lost, the order of work, the fake agent of the tests.
 - [infrastructure/transport.md](infrastructure/transport.md): requests, the event stream and the sockets over the
   toolkit's gt:http; the limits, the stream up at its first event, why sockets send from their own thread.

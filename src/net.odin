@@ -279,6 +279,10 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 		if reading != nil { remote.settle(reading, .Failed, i18n.tr("Not connected")) }
 		return
 	}
+	if req_refused(app, to, kind) {
+		if reading != nil { remote.settle(reading, .Failed, i18n.tr("Not offered here")) }
+		return
+	}
 	p := pane != nil ? pane : main_pane(app)
 	r := new(Request)
 	r^ = {kind = kind, method = strings.clone(method), path = strings.clone(path), body = strings.clone(body), tag = strings.clone(tag), pane = pane_index(app, p), gen = p.chat.gen, conn = to, app = app, delay = delay, reading = reading, out = out, asked_at = app.cx.stream_seq, prompt = prompt}
@@ -619,8 +623,8 @@ chat_read :: proc(app: ^App, pane: ^Chat_Pane) {
 	if !c.have_self { request(app, .Self, "GET", strings.concatenate({"/api/session/", id}, context.temp_allocator), tag = id, pane = pane) }
 	load_children(app, pane)
 	session_waits_load(app, id)
-	queue_read(app, pane)
-	chat_artifacts_ask(app, pane)
+	if caps_has(app, .Queue) { queue_read(app, pane) }
+	if caps_has(app, .Artifacts) { chat_artifacts_ask(app, pane) }
 }
 
 // How near, in screens: the page is there before the reader, unless they scroll fast (then messages() shows it coming).
@@ -766,6 +770,8 @@ Conn_State :: enum u8 {
 	Online,
 	Retrying,       // it dropped, or does not answer: tried again every STREAM_RETRY_S
 	Auth_Refused,   // it says 401: tried again too, a password corrected elsewhere clears it
+	Agent_Ended,    // an agent's process ended: the home page says why, Try again starts it again (acp.odin)
+	Agent_Sign_In,  // an agent asks for a sign-in: the home page shows its command (acp.odin)
 }
 
 online :: proc(app: ^App) -> bool { return app.link == .Online }
@@ -785,13 +791,14 @@ stream_up :: proc(app: ^App) {
 	refresh_sessions(app)
 	for &pane, i in app.panes { if pane_is_shown(app, i) { chat_read(app, &pane) } }
 	for id in waits_sessions(app) { if !pane_shows(app, id) { session_waits_load(app, id) } }   // (chat_read read those of each pane's)
-	request(app, .Agents, "GET", "/api/agent")
-	request(app, .Models, "GET", "/api/model")
-	request(app, .Slash, "GET", "/api/command")
-	request(app, .Info, "GET", "/api/info")
-	request(app, .Projects, "GET", "/api/project")
+	// (what the connection does not feed is not asked: backend.odin)
+	if caps_has(app, .Agents) { request(app, .Agents, "GET", "/api/agent") }
+	if caps_has(app, .Models) { request(app, .Models, "GET", "/api/model") }
+	if caps_has(app, .Commands) { request(app, .Slash, "GET", "/api/command") }
+	if caps_has(app, .Info) { request(app, .Info, "GET", "/api/info") }
+	if caps_has(app, .Projects) { request(app, .Projects, "GET", "/api/project") }
 	dialogs_reread(app)
-	experimental_check(app)
+	if caps_has(app, .Server_Config) { experimental_check(app) }
 }
 
 // The server answers again, or for the first time: what a dialog has on screen and could not read is tried again, and the pages of the

@@ -501,6 +501,7 @@ server_facts_forget :: proc(app: ^App) {
 
 // Every page, again. What each shows stays until its answer: a read after an action does not blank what is looked at.
 server_facts_load :: proc(app: ^App) {
+	if !caps_has(app, .Server_Config) { return }   // (an agent: its pages are absent, settings_options)
 	for k in Fact { fact_read(app, k) }
 }
 
@@ -710,6 +711,9 @@ SETTINGS_PAGES := [?]prefs_page.Page_Info{
 	{category = "catalog", title = i18n.later("Providers & skills"), icon = lucide.LIST, build = proc(user: rawptr, em: f32) { page_catalog((^App)(user), em) }},
 }
 
+// The client's pages: those before the server's ("server", the first under OPENCODE).
+SETTINGS_CLIENT_PAGES :: 12
+
 // The preferences whose control is this program's: the terminal font (font_button). The toolkit's three family
 // settings have the toolkit's picker.
 @(private = "file")
@@ -735,7 +739,8 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 	return {
 		user = app,
 		changed = proc(user: rawptr, _: string) { prefs_refresh((^App)(user)) },   // (main_after_frame's writer saves)
-		pages = SETTINGS_PAGES[:],   // (in English: the toolkit's page translates their titles and headings)
+		// (in English: the toolkit's page translates their titles and headings. An agent has no server's pages: backend.odin)
+		pages = caps_has(app, .Server_Config) ? SETTINGS_PAGES[:] : SETTINGS_PAGES[:SETTINGS_CLIENT_PAGES],
 		icon_font = app.icons, search_icon = lucide.SEARCH, reset_icon = lucide.ROTATE_CCW,
 		file = app.prefs_file,
 		version = fmt.tprintf("%s %s", APP_TITLE, APP_VERSION),

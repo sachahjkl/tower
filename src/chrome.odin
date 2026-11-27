@@ -289,10 +289,10 @@ chat_header :: proc(app: ^App, em: f32) {
 			// (its items at its end, after the title)
 			if ui.toolbar_group("session", {title = i18n.tr("Session"), end = true}) {
 				if !editing {
-					subagents_tool(app, pane)
+					if caps_has(app, .Children) { subagents_tool(app, pane) }
 					swarm_tool(app, pane)
 					media_tool(app, pane)
-					if c.tokens_in + c.tokens_out > 0 || c.cost > 0 {
+					if (c.tokens_in + c.tokens_out > 0 || c.cost > 0) && caps_has(app, .Statistics) {
 						figures := fmt.tprintf(i18n.tr("%s in · %s out"), kfmt(c.tokens_in + c.cache_read), kfmt(c.tokens_out))
 						if c.tokens_in + c.tokens_out == 0 { figures = dollars(c.cost) } else if c.cost > 0 { figures = fmt.tprintf("%s · %s", figures, dollars(c.cost)) }
 						if ui.toolbar_tool("figures", {label = figures, icon = lucide.ZAP, words = true, on = app.stats.open, command = {id = "session.stats"}, tip = i18n.tr("Statistics")}) { stats_toggle(app) }

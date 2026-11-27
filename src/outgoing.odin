@@ -413,7 +413,8 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 	o := outgoing_find(app, out)
 	if o == nil || o.stage >= .Sending { return }
 	p := &app.cfg_prefs
-	if next == .Agent {
+	// (a step the connection cannot take is skipped: a refused request would leave the prompt waiting, backend.odin)
+	if next == .Agent && caps_has(app, .Agents) {
 		if agent := config.string_of(p, "session.agent"); agent != "" {
 			o.stage = .Agent
 			request(app, .Session_Agent, "POST", fmt.tprintf("/api/session/%s/agent", o.session), fmt.tprintf(`{{"agent":%s}}`, tk_json.quote(agent)), o.session, out = o.id)
@@ -424,7 +425,7 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 			return
 		}
 	}
-	if next <= .Model {
+	if next <= .Model && caps_has(app, .Models) {
 		if model := config.string_of(p, "session.model"); model != "" {
 			provider, variant := config.string_of(p, "session.provider"), config.string_of(p, "session.variant")
 			o.stage = .Model

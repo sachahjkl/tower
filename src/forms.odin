@@ -185,7 +185,7 @@ session_waits :: proc(app: ^App, id: string) -> bool {
 
 // The forms and the permissions a session waits on (those asked before the stream connected: only a session at work can wait).
 session_waits_load :: proc(app: ^App, id: string) {
-	request(app, .Forms, "GET", fmt.tprintf("/api/session/%s/form", id), tag = id)
+	if caps_has(app, .Questions) { request(app, .Forms, "GET", fmt.tprintf("/api/session/%s/form", id), tag = id) }
 	request(app, .Permissions, "GET", fmt.tprintf("/api/session/%s/permission", id), tag = id)
 }
 

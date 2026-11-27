@@ -44,7 +44,16 @@ Palette :: struct {
 	// palette is open, the main view's again when it closes (palette_choose)
 	model_for: int,
 	model_due: int,   // model_form_open: its form opened at the build of that pane's window (pane + 1; 0: none)
-	// F1: the toolkit's sheet of the keys over `table`, and its lines that are no command (help_open)
+	// The commands the connection feeds (command_offered): what the palette and the sheet list, by their COMMANDS index.
+	// Made again with the table, or when the connection's caps change: the toolkit's palette greys a disabled command,
+	// a command that a backend cannot feed is absent (agents.md, "As built").
+	offered:          [dynamic]int,
+	offered_table:    [dynamic]ui.Command,
+	offered_disabled: [dynamic]bool,
+	offered_details:  [dynamic]string,
+	offered_caps:     Backend_Caps,
+	offered_made:     bool,
+	// F1: the toolkit's sheet of the keys over `offered_table`, and its lines that are no command (help_open)
 	sheet:       ui.Shortcuts_Sheet,
 	sheet_lines: [5]ui.Sheet_Line,
 
@@ -112,6 +121,7 @@ palette_destroy :: proc(app: ^App) {
 	delete(p.detail_id)
 	delete(p.detail_title)
 	delete(p.disabled)
+	delete(p.offered); delete(p.offered_table); delete(p.offered_disabled); delete(p.offered_details)
 	delete(p.gated)
 	delete(p.enabled)
 	delete(p.due_typed)
@@ -297,12 +307,29 @@ palette_table_keep :: proc(app: ^App) {
 		}
 		changed = true
 	}
-	if changed { p.version += 1 }
-	// (the sheet holds the table it was given, and that one is freed: it takes the new one, and the lines' words in the
-	// new language, open or not)
+	caps := app.conn != nil ? app.conn.caps : BACKEND_ALL
+	if remade || !p.offered_made || caps != p.offered_caps {
+		p.offered_made, p.offered_caps = true, caps
+		clear(&p.offered)
+		clear(&p.offered_table)
+		for &c, i in COMMANDS {
+			if !command_offered(app, &c) { continue }
+			append(&p.offered, i)
+			append(&p.offered_table, p.table[i])
+		}
+		changed, remade = true, true
+	}
+	if changed {
+		resize(&p.offered_disabled, len(p.offered))
+		resize(&p.offered_details, len(p.offered))
+		for ci, k in p.offered { p.offered_disabled[k], p.offered_details[k] = p.disabled[ci], p.details[ci] }
+		p.version += 1
+	}
+	// (the sheet holds the table it was given, and that one is freed or moved: it takes the new one, and the lines'
+	// words in the new language, open or not)
 	if remade {
 		help_lines(p)
-		ui.shortcuts_sheet_set(&p.sheet, p.table, p.version, p.sheet_lines[:])
+		ui.shortcuts_sheet_set(&p.sheet, p.offered_table[:], p.version, p.sheet_lines[:])
 	}
 }
 
@@ -333,25 +360,35 @@ model_choose :: proc(app: ^App, pane: ^Chat_Pane, key: string) {
 @(private = "file")
 palette_commands_give :: proc(app: ^App) {
 	p := &app.palette
-	ui.palette_commands(&p.pal, p.table, p.disabled[:], {
-		details = p.details, version = p.version, user = app,
+	// (a row's index is an offered one: offered_command gives its command)
+	ui.palette_commands(&p.pal, p.offered_table[:], p.offered_disabled[:], {
+		details = p.offered_details[:], version = p.version, user = app,
 		choices = proc(user: rawptr, index: int, argument: string) -> (labels, values: []string) {
-			if index < 0 || index >= len(COMMANDS) || COMMANDS[index].choices == nil { return nil, nil }
-			return COMMANDS[index].choices((^App)(user), argument)
+			c := offered_command((^App)(user), index)
+			if c == nil || c.choices == nil { return nil, nil }
+			return c.choices((^App)(user), argument)
 		},
 		// (read once per argument when its form opens; the form copies the value)
 		initial = proc(user: rawptr, index: int, argument: string, allocator: runtime.Allocator) -> (string, bool) {
-			if index < 0 || index >= len(COMMANDS) || COMMANDS[index].initial == nil { return "", false }
-			value, ok := COMMANDS[index].initial((^App)(user), argument)
+			c := offered_command((^App)(user), index)
+			if c == nil || c.initial == nil { return "", false }
+			value, ok := c.initial((^App)(user), argument)
 			return strings.clone(value, allocator), ok
 		},
 		// (read for the rows in view, at each build: a switch's state is not versioned)
 		checked = proc(user: rawptr, index: int) -> bool {
-			if index < 0 || index >= len(COMMANDS) { return false }
-			c := &COMMANDS[index]
-			return c.checked != nil && c.checked((^App)(user))
+			c := offered_command((^App)(user), index)
+			return c != nil && c.checked != nil && c.checked((^App)(user))
 		},
 	})
+}
+
+// The command of an offered row (nil: none).
+@(private = "file")
+offered_command :: proc(app: ^App, index: int) -> ^Command {
+	p := &app.palette
+	if index < 0 || index >= len(p.offered) { return nil }
+	return &COMMANDS[p.offered[index]]
 }
 
 // A choice of one of Tower's sources (the toolkit's acted already).

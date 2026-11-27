@@ -8,6 +8,9 @@
 
 ## Next
 
+- **The rest of ACP for agents.** An agent's models, modes and effort in the composer, its slash commands, its
+  questions (elicitation), its sub-agents, its notices, files sent with a prompt, and a restart after a crash
+  ([agents.md](src/md/infrastructure/agents.md)).
 - **The pictures of the documentation, again.** The README's and the site's pictures still show the old model picker and
   the colours before the theme. `towertool shots` needs the demo sessions on the local server; make them reproducible
   so the pictures can be made again on any machine.
@@ -17,6 +20,11 @@
   connected, the cost of one event stream each, and how to open another server's session without dropping everything.
 
 ## Later
+
+- **The swarm across agents.** One task sent to several agents and opencode at once, watched in the swarm, their reports
+  side by side. This waits for several connections live at once ([agents.md](src/md/infrastructure/agents.md)).
+- **ACP v2, as an option.** A setting asks an agent for ACP v2 while v2 is in Preview
+  ([agents.md](src/md/infrastructure/agents.md)).
 
 - **Old pinned sessions.** A pinned session older than the 200 sessions the list reads is read by its id, so it still
   leads the sidebar ([pinned-sessions.md](src/md/features/pinned-sessions.md)).

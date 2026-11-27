@@ -94,7 +94,9 @@ home :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		ui.spacer(ui.fill())
 	}
 	// (on a line of its own under the logo: beside it, a narrow window ran the address into the wordmark)
-	if !online(app) {
+	if app.conn != nil && app.conn.acp != nil {
+		agent_home_card(app, em)
+	} else if !online(app) {
 		refused := app.link == .Auth_Refused
 		info_line(app, "###h_link", fmt.tprintf(refused ? i18n.tr("%s refused the password") : i18n.tr("Connecting to %s…"), server_base(app)), em, refused ? ui.hue(.Red) : ui.hue(.Yellow))
 	}
@@ -104,6 +106,16 @@ home :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	// where a new session starts
 	section_label("h_start", i18n.tr("START IN"), em)
 	folders := home_folders(app)
+	if c := app.conn; c != nil && c.acp != nil && c.acp.folder != "" {   // (an agent's own folder, before its first session says one)
+		listed := false
+		for d in folders { if d == c.acp.folder { listed = true } }
+		if !listed {
+			with := make([]string, len(folders) + 1, context.temp_allocator)
+			with[0] = c.acp.folder
+			copy(with[1:], folders)
+			folders = with
+		}
+	}
 	if pane.chat.new_dir == "" && len(folders) > 0 { pane.chat.new_dir = strings.clone(folders[0], pane.chat.alloc) }
 	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_2, em * ui.SPACE_2}})
 	if ui.flow({em * ui.SPACE_2, em * ui.SPACE_2}, "###h_folders") {

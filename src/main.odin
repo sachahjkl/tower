@@ -56,6 +56,7 @@ App :: struct {
 	server:         int,               // the one connected
 	conn:           ^Conn,             // its connection
 	server_edit:    Server_Edit,
+	agent_edit:     Agent_Edit,        // the dialog that adds or edits an agent (agents.odin)
 	activity:       Activity,          // what runs behind the conversation (activity.odin)
 	palette:        Palette,           // Ctrl+K: the toolkit's palette and Tower's sources; the composer's chooser (palette.odin)
 	changelog:      prefs_page.Changelog,   // What's new: CHANGELOG.md on a page of the settings, said once after an update
@@ -190,6 +191,8 @@ App_Context :: struct {
 	shared_moved:   bool,                 // something of what every window shows may have changed this frame (posts_moved)
 	posts_run_seen: u64,                  // ... the count of posts run at the last frame, the events of the stream left out (posts_moved)
 	events_run:     u64,                  // the events of the stream applied (event_take: each says itself whether it moved anything)
+	refused:        int,                  // requests that the connection could not answer, not sent (backend.odin req_refused)
+	refused_last:   Req_Kind,             // ... the last one's kind (what the caps test names)
 	unreadable:     Unreadable_Log,       // what could not be read as JSON (unreadable.odin)
 	commands_due:   [dynamic]^Command, // to run after this frame, in order (commands.odin)
 	slash:          [dynamic]Slash,    // the server's commands

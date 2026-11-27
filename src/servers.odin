@@ -26,6 +26,32 @@ Server :: struct {
 	field:    string,   // what the file holds for the password ("" : none): a forget must name the item the field names
 	local:    bool,     // the desktop app's (found again at every start, not saved)
 	argv:     bool,     // given by --url (not saved)
+	// an ACP agent (agents.md): the command line that starts it ("": an opencode server), the folder its new sessions start in
+	command:  string,
+	folder:   string,
+}
+
+// The value of an agent's line in servers.txt starts with this word and a tab: no address does.
+AGENT_ENTRY :: "agent"
+
+// What servers.txt holds of a server or an agent after its name.
+server_entry_value :: proc(s: Server, allocator := context.allocator) -> string {
+	if s.command != "" { return fmt.aprintf("%s	%s	%s", AGENT_ENTRY, s.command, s.folder, allocator = allocator) }
+	return fmt.aprintf("%s	%s", s.url, s.field, allocator = allocator)
+}
+
+// A line's value read back: an agent, or a server's address and password field (all cloned).
+server_entry_read :: proc(name, value: string) -> Server {
+	first, _, rest := strings.partition(value, "	")
+	if first == AGENT_ENTRY {
+		command, _, folder := strings.partition(rest, "	")
+		return Server{name = strings.clone(name), command = strings.clone(command), folder = strings.clone(folder)}
+	}
+	return Server{name = strings.clone(name), url = strings.clone(first), field = strings.clone(rest)}
+}
+
+server_free :: proc(s: Server) {
+	delete(s.name); delete(s.url); delete(s.password); delete(s.field); delete(s.command); delete(s.folder)
 }
 
 // The `app` of every gt:secrets call: the attribute that keeps this program's items apart in a keyring.
@@ -58,8 +84,7 @@ servers_init :: proc(app: ^App) {
 	append(&app.servers, Server{name = strings.clone(i18n.later("This computer")), local = true})
 	for e in store.list(&app.stores.servers) {   // (read at the start, stores_open: the name, then "url<TAB>field")
 		if strings.trim_space(e.key) == "" { continue }
-		url, _, field := strings.partition(e.value, "\t")
-		append(&app.servers, Server{name = strings.clone(e.key), url = strings.clone(url), field = strings.clone(field)})
+		append(&app.servers, server_entry_read(e.key, e.value))
 	}
 	app.server = 0
 	if argv {
@@ -149,7 +174,7 @@ servers_save :: proc(app: ^App, forget := "") {
 	job.forget = strings.clone(forget)
 	for s in app.servers {
 		if s.local || s.argv { continue }
-		append(&job.servers, Server{name = strings.clone(s.name), url = strings.clone(s.url), password = strings.clone(s.password), field = strings.clone(s.field)})
+		append(&job.servers, Server{name = strings.clone(s.name), url = strings.clone(s.url), password = strings.clone(s.password), field = strings.clone(s.field), command = strings.clone(s.command), folder = strings.clone(s.folder)})
 	}
 	tasks.add(&app.cx.chores, servers_save_work, job)
 }
@@ -173,7 +198,7 @@ servers_save_work :: proc(data: rawptr) {
 			delete(s.field)
 			s.field = field
 		}
-		append(&job.entries, store.Entry{strings.clone(s.name), fmt.aprintf("%s\t%s", s.url, s.field)})
+		append(&job.entries, store.Entry{strings.clone(s.name), server_entry_value(s)})
 	}
 	if server_forget_after(job.forget, job.servers[:]) { secrets.forget(SECRETS_APP, job.forget) }
 	if !ui.post(&job.app.state, servers_saved, job) { servers_save_free(job) }
@@ -207,7 +232,7 @@ servers_saved :: proc(data: rawptr, word: u64) {
 
 @(private = "file")
 servers_save_free :: proc(job: ^Servers_Save) {
-	for s in job.servers { delete(s.name); delete(s.url); delete(s.password); delete(s.field) }
+	for s in job.servers { server_free(s) }
 	for e in job.entries { delete(e.key); delete(e.value) }
 	delete(job.servers); delete(job.entries)
 	delete(job.forget)
@@ -288,8 +313,11 @@ server_normalize :: proc(url: string) -> string {
 	return u
 }
 
-// The base of the server connected ("" : none).
-server_base :: proc(app: ^App) -> string { return app.conn != nil ? app.conn.http.base : "" }
+// The base of the server connected ("" : none); an agent's command line.
+server_base :: proc(app: ^App) -> string {
+	if app.conn != nil && app.conn.acp != nil { return app.conn.acp.command_line }
+	return app.conn != nil ? app.conn.http.base : ""
+}
 
 server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server < len(app.servers) ? app.servers[app.server].name : "" }
 
@@ -324,7 +352,7 @@ server_connect :: proc(app: ^App, i: int, all := false) {
 server_connect_now :: proc(app: ^App, i: int) {
 	if i < 0 || i >= len(app.servers) { return }
 	s := app.servers[i]
-	c := conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
+	c := s.command != "" ? acp_conn_make(app, s) : conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
 	if old := app.conn; old != nil {
 		conn_stop(old)
 		server_forget(app)   // (app.conn is still that one: what must be undone there is asked of it)
@@ -333,6 +361,7 @@ server_connect_now :: proc(app: ^App, i: int) {
 	app.conn = c
 	app.server = i
 	if !s.argv { settings_set(app, "server", s.name) }
+	if c.acp != nil { acp_start(c.acp); return }   // (its process is its event stream: acp.odin)
 	conn_hold(c)   // (the event thread's: conn_release_post at its end)
 	thread.create_and_start_with_data(c, events_thread, self_cleanup = true)
 }
@@ -449,7 +478,7 @@ link_lamp :: proc(app: ^App, id: string, size: f32) {
 link_color :: proc(app: ^App) -> Color {
 	switch app.link {
 	case .Online:       return ui.hue(.Green)
-	case .Auth_Refused: return ui.hue(.Red)
+	case .Auth_Refused, .Agent_Ended, .Agent_Sign_In: return ui.hue(.Red)
 	case .Connecting, .Retrying:
 	}
 	return ui.hue(.Yellow)
@@ -461,6 +490,8 @@ link_word :: proc(app: ^App) -> string {
 	case .Online:       return i18n.tr("connected")
 	case .Retrying:     return i18n.tr("reconnecting")
 	case .Auth_Refused: return i18n.tr("auth refused")
+	case .Agent_Ended:   return i18n.tr("stopped")
+	case .Agent_Sign_In: return i18n.tr("sign-in needed")
 	}
 	return ""
 }
@@ -538,7 +569,7 @@ server_tab :: proc(app: ^App, s: Server, i: int, h, em: f32) -> ^ui.Box {
 	case sig.clicked && current: ui.menu_open(SERVER_MENU_KEY, b.rect, b.key)
 	case sig.clicked:            server_connect(app, i)
 	}
-	if s.url != "" && ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(s.url) } }
+	if at := s.command != "" ? s.command : s.url; at != "" && ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(at) } }
 	return b
 }
 
@@ -571,20 +602,27 @@ server_menu :: proc(app: ^App, key: string, em: f32) {
 	if !ui.menu_is_open(key) { app.facts.shell_menu_read = false }
 	if ui.menu(key, em * 26) {
 		// (once per opening: what its shell submenu shows, read again)
-		if !app.facts.shell_menu_read && app.conn != nil {
+		if !app.facts.shell_menu_read && app.conn != nil && caps_has(app, .Server_Config) {
 			app.facts.shell_menu_read = true
 			shell_menu_read(app)
 		}
 		for s, i in app.servers {
-			label := fmt.tprintf("%s   %s###srv%d", label_safe(i18n.tr(s.name)), label_safe(s.url), i)
-			if ui.menu_item(label, "", i == app.server, icon = lucide.SERVER).clicked && i != app.server { server_connect(app, i) }
+			label := fmt.tprintf("%s   %s###srv%d", label_safe(i18n.tr(s.name)), label_safe(s.command != "" ? s.command : s.url), i)
+			if ui.menu_item(label, "", i == app.server, icon = s.command != "" ? lucide.BOT : lucide.SERVER).clicked && i != app.server { server_connect(app, i) }
 		}
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }
+		if ui.menu_item(i18n.tr("Add an agent…"), icon = lucide.BOT).clicked { agent_edit_open(app, -1) }
 		cur := app.server >= 0 && app.server < len(app.servers) ? app.servers[app.server] : Server{local = true}
-		if ui.menu_item(i18n.tr("Edit this server…"), icon = lucide.PENCIL, disabled = cur.local || cur.argv).clicked { server_edit_open(app, app.server) }
-		// (this server's terminal shell, as opencode 2.3.0's server menu)
-		if ui.menu_submenu(i18n.tr("Terminal shell"), lucide.SQUARE_TERMINAL, disabled = app.conn == nil) { shell_menu_items(app) }
+		if cur.command != "" {
+			if ui.menu_item(i18n.tr("Edit this agent…"), icon = lucide.PENCIL).clicked { agent_edit_open(app, app.server) }
+		} else {
+			if ui.menu_item(i18n.tr("Edit this server…"), icon = lucide.PENCIL, disabled = cur.local || cur.argv).clicked { server_edit_open(app, app.server) }
+		}
+		// (this server's terminal shell, as opencode 2.3.0's server menu; an agent has none)
+		if caps_has(app, .Server_Config) {
+			if ui.menu_submenu(i18n.tr("Terminal shell"), lucide.SQUARE_TERMINAL, disabled = app.conn == nil) { shell_menu_items(app) }
+		}
 	}
 }
 
@@ -666,7 +704,7 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 				field, drop := server_password_moves(old, s)
 				s.field = strings.clone(field)
 				forget = strings.clone(drop, context.temp_allocator)
-				delete(old.name); delete(old.url); delete(old.password); delete(old.field)
+				server_free(old)
 				app.servers[i] = s
 			} else {
 				append(&app.servers, s)
@@ -724,13 +762,12 @@ server_password_moves :: proc(old, new: Server) -> (field, forget: string) {
 	return "", old.field
 }
 
-@(private = "file")
 server_remove :: proc(app: ^App, i: int) {
 	if i <= 0 || i >= len(app.servers) || app.servers[i].local { return }
 	s := app.servers[i]
 	ordered_remove(&app.servers, i)
 	servers_save(app, forget = s.field)
-	delete(s.name); delete(s.url); delete(s.password); delete(s.field)
+	server_free(s)
 	if app.server == i {
 		server_connect(app, 0)
 	} else if app.server > i {
