@@ -17,6 +17,7 @@ Slash :: struct { name, description: string }   // a command of the server (owne
 CLIENT_COMMANDS := [?]Slash{
 	{"btw", i18n.later("Ask something aside: a fork of this session, in a panel")},
 	{"rename", i18n.later("Rename the session; with no title, the server writes one from the conversation")},
+	{"swarm", i18n.later("Launch a swarm: a coordinator and its sub-agents on a goal")},
 }
 
 // The client's commands, then the server's: what `/` and the palette's `>` list (temp memory, the descriptions translated).
@@ -38,6 +39,10 @@ client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string) -> bool {
 	case "rename":
 		if pane.chat.id == "" { return true }
 		if strings.trim_space(rest) == "" { title_generate(app, pane.chat.id) } else { rename_to(app, pane.chat.id, rest) }
+	case "swarm":
+		// (the composer keeps "/swarm …" until the launch: a cancel loses nothing; swarm-launch.md)
+		swarm_launch_open(app, rest, pane)
+		return true
 	case:
 		return false
 	}

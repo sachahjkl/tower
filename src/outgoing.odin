@@ -41,6 +41,14 @@ Outgoing :: struct {
 	mentions: [dynamic]Mention,
 	path, body: string,            // what goes when it is not a prompt of the composer: a command, one out of the inbox (owned, "": built)
 	fields:   string,              // more for the prompt's JSON: how it is delivered (not owned: a literal)
+	launch:   Launch_Choice,       // a launch's new session: its own agent and model, not the preferences' (owned)
+}
+
+// What a launch sets on the session it makes (swarm_launch.odin): "" the preferences of new sessions; `swarm`: the swarm view
+// opens on it once it is made and shown.
+Launch_Choice :: struct {
+	agent, model, provider, variant: string,
+	swarm: bool,
 }
 
 // Starting a session from the composer shown, or reading a file for it: nothing more goes from it until that is done.
@@ -73,6 +81,7 @@ outgoing_find :: proc(app: ^App, id: u64) -> ^Outgoing {
 outgoing_free :: proc(app: ^App, o: ^Outgoing) {
 	for x, i in app.cx.outgoing { if x == o { ordered_remove(&app.cx.outgoing, i); break } }
 	delete(o.session); delete(o.text); delete(o.path); delete(o.body)
+	delete(o.launch.agent); delete(o.launch.model); delete(o.launch.provider); delete(o.launch.variant)
 	for a in o.files { delete(a.name); delete(a.uri) }
 	for m in o.mentions { delete(m.text); delete(m.target); delete(m.name) }
 	delete(o.files); delete(o.mentions)
@@ -162,6 +171,14 @@ outgoing_composer :: proc(app: ^App, pane: ^Chat_Pane, text, directory: string, 
 	o.fields = fields
 	outgoing_takes_composer(app, pane, o)
 	outgoing_send(app, o)
+}
+
+// A launch's first prompt (swarm_launch.odin): a new session made with `body` (its place and its approvals), set to `choice`'s agent
+// and model, then `text`. The composer keeps what it holds: the prompt is not its.
+outgoing_launch :: proc(app: ^App, pane: ^Chat_Pane, text, directory, body: string, choice: Launch_Choice) {
+	o := outgoing_new(app, pane, .Creating, "", text)
+	o.launch = {strings.clone(choice.agent), strings.clone(choice.model), strings.clone(choice.provider), strings.clone(choice.variant), choice.swarm}
+	request(app, .Created, "POST", "/api/session", body, out = o.id, pane = pane)
 }
 
 // `/btw <text>` from `pane`: the panel opens at once, waiting for the fork of its session (`before`: fork_before's message, "" all of
@@ -397,12 +414,14 @@ outgoing_created :: proc(app: ^App, r: ^Request, id: string) {
 	pane := req_pane(app, r)
 	refresh_sessions(app)
 	// (the pane it left from still shows the home page it was typed in. Only the main view has one: open_chat is its)
-	if r.gen == pane.chat.gen {
+	shown := r.gen == pane.chat.gen
+	if shown {
 		open_chat(app, id)
 		preview_adopt(app, id)
 	}
 	o := outgoing_find(app, r.out)
 	if o == nil { return }
+	if shown && o.launch.swarm { swarm_main_on(app) }   // (swarm-launch.md: on the session made, where it is shown)
 	delete(o.session)
 	o.session = strings.clone(id)
 	outgoing_setup(app, o.id, .Agent)
@@ -414,7 +433,7 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 	if o == nil || o.stage >= .Sending { return }
 	p := &app.cfg_prefs
 	if next == .Agent {
-		if agent := config.string_of(p, "session.agent"); agent != "" {
+		if agent := o.launch.agent != "" ? o.launch.agent : config.string_of(p, "session.agent"); agent != "" {
 			o.stage = .Agent
 			request(app, .Session_Agent, "POST", fmt.tprintf("/api/session/%s/agent", o.session), fmt.tprintf(`{{"agent":%s}}`, tk_json.quote(agent)), o.session, out = o.id)
 			for &pane, i in app.panes {
@@ -425,8 +444,10 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 		}
 	}
 	if next <= .Model {
-		if model := config.string_of(p, "session.model"); model != "" {
-			provider, variant := config.string_of(p, "session.provider"), config.string_of(p, "session.variant")
+		launched := o.launch.model != ""
+		if model := launched ? o.launch.model : config.string_of(p, "session.model"); model != "" {
+			provider := launched ? o.launch.provider : config.string_of(p, "session.provider")
+			variant := launched ? o.launch.variant : config.string_of(p, "session.variant")
 			o.stage = .Model
 			request(app, .Session_Model, "POST", fmt.tprintf("/api/session/%s/model", o.session), model_body(model, provider, variant), o.session, out = o.id)
 			for &pane, i in app.panes {

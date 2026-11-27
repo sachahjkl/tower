@@ -63,6 +63,8 @@ purpose, the decisions, what was refused.
   panel, the list made again by message when the messages change; the image viewer walks the images and videos.
 - [features/swarm.md](features/swarm.md): the tree of a session's sub-agents, jobs and waits as a live graph; its own
   small model (the seam a backend-neutral agent model will feed), made on a change; a stable layout; hover, drill-down, acts.
+- [features/swarm-launch.md](features/swarm-launch.md): `/swarm` launches a hierarchy of agents: the form, what
+  opencode's `subagent` tool allows, the generated instruction, the launch as a new session, the templates per server.
 - [features/draw-on-images.md](features/draw-on-images.md): draw on a picture before asking (the toolkit's mark
   editor): from the composer's attachment, the viewer, the palette; where the result goes; decode and encode off the
   interface's thread.
