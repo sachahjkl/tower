@@ -4,6 +4,12 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.88.1] - 2026-11-27 10:25
+
+### Fixed
+- **A turning wheel keeps scrolling**: a list or the conversation keeps scrolling while the wheel turns, even when a field slides under the pointer.
+- **Shift+Enter with the find open**: while the find in the conversation is open, Shift+Enter in the composer breaks the line again; before, it did nothing until the find closed.
+
 ## [0.88.0] - 2026-11-26 22:38
 
 ### Added
@@ -2078,6 +2084,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.88.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.1
 [0.88.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.0
 [0.87.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.87.0
 [0.86.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.86.0
