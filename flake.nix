@@ -195,7 +195,7 @@
           name = "tower";
           desktopName = "Tower";
           genericName = "opencode client";
-          comment = "Run and follow your opencode sessions, on this computer or on a server. Not affiliated with the OpenCode team.";
+          comment = "Run and follow your opencode sessions, on this computer or on a server.";
           exec = "tower %U";
           icon = "tower";
           categories = ["Development"];

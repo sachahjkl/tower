@@ -81,7 +81,6 @@ site_meta :: proc() -> tk_site.Meta {
 	m.card_size = 132
 	m.card_logo = 168
 	m.card_font = `"Segoe UI Variable Display", "Segoe UI", sans-serif`
-	m.footer_note = `Not affiliated with <a href="https://opencode.ai">OpenCode</a>`
 	ld := SITE_LD
 	m.ld_fields = make([][2]string, len(ld), context.temp_allocator)
 	copy(m.ld_fields, ld[:])

@@ -98,7 +98,6 @@ home :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		refused := app.link == .Auth_Refused
 		info_line(app, "###h_link", fmt.tprintf(refused ? i18n.tr("%s refused the password") : i18n.tr("Connecting to %s…"), server_base(app)), em, refused ? ui.hue(.Red) : ui.hue(.Yellow))
 	}
-	info_line(app, "###h_not_theirs", i18n.tr(APP_NOT_THEIRS), em, ui.theme_color("faint text"))
 	ui.space(ui.SPACE_3)
 
 	// where a new session starts

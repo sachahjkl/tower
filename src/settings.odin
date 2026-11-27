@@ -764,7 +764,7 @@ settings_page_foot :: proc(user: rawptr, category: string, em: f32) {
 	switch category {
 	case "advanced":
 		ui.space(ui.SPACE_2)
-		info_line(app, "###adv_about", fmt.tprintf(i18n.tr("%s %s, a client of the OpenCode server. %s"), APP_TITLE, APP_VERSION, i18n.tr(APP_NOT_THEIRS)), em)
+		info_line(app, "###adv_about", fmt.tprintf(i18n.tr("%s %s, a client of the OpenCode server."), APP_TITLE, APP_VERSION), em)
 		ui.space(ui.SPACE_3)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###adv_b") {

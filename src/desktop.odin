@@ -20,13 +20,10 @@ import "gt:platform"
 import process "gt:process"
 import setup "gt:setup"
 import "gt:ui"
-import i18n "gt:i18n"
 
 // The name a person reads: the window, the menu entry, the shortcuts, the about page, the setup. APP_SLUG stays the
 // technical name.
 APP_TITLE     :: "Tower"
-// (said wherever this program presents itself: their README asks it of a project with "opencode" in its name, and it is the truth)
-APP_NOT_THEIRS := i18n.later("An independent project: not built by the OpenCode team, and not affiliated with them.")
 APP_PUBLISHER :: "Froment Software"
 APP_PUBLISHER_URL :: "https://froment.software"   // (the setup's "By" line opens it)
 APP_PUBLISHER_MARK :: #load("../site/img/froment-software-64.png")
@@ -75,7 +72,7 @@ identity :: proc() -> desktop.Identity { return the_identity }
 identity_init :: proc "contextless" () {
 	context = runtime.default_context()
 	id := desktop.identity_of(APP_PUBLISHER, APP_TITLE, APP_SLUG, runtime.heap_allocator())
-	id.description = APP_DESCRIPTION + " Not affiliated with the OpenCode team."
+	id.description = APP_DESCRIPTION
 	id.manifest_header = "Written by Tower's Setup: the files it placed in this folder. Uninstalling removes exactly these."
 	id.uninstall_arguments = "--setup"   // (Settings > Apps: the install's dialog, its Uninstall)
 	id.generic_name, id.categories = "opencode client", "Development;"
