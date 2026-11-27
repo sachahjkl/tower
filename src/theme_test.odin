@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 import "core:os"
 import "core:strings"
@@ -50,7 +50,7 @@ every_name_a_view_asks_for_is_the_themes :: proc(t: ^testing.T) {
 			testing.expect_value(t, ui.theme_lookup(&th, nil, "weak text"), draw.hex(c.texts[1]))
 			testing.expect_value(t, ui.theme_lookup(&th, nil, "text"), draw.hex(c.texts[2]))
 			testing.expect_value(t, ui.theme_lookup(&th, nil, "bright text"), draw.hex(c.texts[3]))
-			// (the toolkit's soft text is the one ocn made: 70 % of the way from weak to text, in sRGB steps)
+			// (the toolkit's soft text is the one Tower made: 70 % of the way from weak to text, in sRGB steps)
 			testing.expect_value(t, ui.theme_lookup(&th, nil, "soft text"), ui.srgb_step(draw.hex(c.texts[1]), draw.hex(c.texts[2]), 0.7))
 			testing.expect_value(t, ui.theme_lookup(&th, nil, "well"), draw.hex(c.steps[0]))
 			testing.expect_value(t, ui.theme_lookup(&th, nil, "background"), draw.hex(c.steps[1]))

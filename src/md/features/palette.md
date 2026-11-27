@@ -1,8 +1,8 @@
 # The command palette
 
-opencode native uses the toolkit's palette (`ui.Command_Palette`), the same in every program of the family. Its design,
+Tower uses the toolkit's palette (`ui.Command_Palette`), the same in every program of the family. Its design,
 its prefixes, its keys and its look are the toolkit's: `ext/gui_toolkit/src/md/features/palette.md` and
-`ext/gui_toolkit/docs/palette.md`. This file says what opencode native gives it (`src/palette.odin`) and why.
+`ext/gui_toolkit/docs/palette.md`. This file says what Tower gives it (`src/palette.odin`) and why.
 
 ## The sources
 
@@ -72,7 +72,7 @@ source and no prefix: the toolkit's chooser (no Recent, no hint row). Its agents
 
 ## Decisions
 
-- **The shared table first.** Before, ocn had its own prefixes: `@` sessions and agents, `/` the server's commands,
+- **The shared table first.** Before, Tower had its own prefixes: `@` sessions and agents, `/` the server's commands,
   `#` models. Now `@` is Go to (the sessions), `#` is Choose (its one source, the agents, names it; the one in use
   marked), and the
   server's commands are commands (`>`, and the plain search). `/` means a path in every program.
@@ -86,7 +86,7 @@ source and no prefix: the toolkit's chooser (no Recent, no hint row). Its agents
 - **The sessions are answered on a chore.** There are thousands. `sessions_read` copies what a line needs into the
   answer's arena once per `sessions_ver`; a chore makes the items; `sessions_done` gives the arena to the palette. A copy
   at each build was refused: work in proportion to the data at each frame.
-- **The server's commands are what ocn read at the connection** (`stream_up`). The old palette read them again at each
+- **The server's commands are what Tower read at the connection** (`stream_up`). The old palette read them again at each
   opening. The composer's `/` list still reads them again when it opens (a server's plugins add theirs later), and
   `slash_forget` (called by `slash_load`) bumps the source's version.
 - **Opened from outside a build too.** `palette_show` and `palette_hide` note the wish; the next `palette_build` opens or
@@ -107,11 +107,11 @@ source and no prefix: the toolkit's chooser (no Recent, no hint row). Its agents
   a session that is not shown), and a double click on a title still edits it in place.
 - **A form starts from the value in use** (`Command.initial`, given to the toolkit as
   `Palette_Commands_Options.initial`): Rename's field holds the session's title, Set the model's list has the model
-  in use selected. The toolkit reads it once per argument when the form opens and copies it, so ocn keeps nothing.
+  in use selected. The toolkit reads it once per argument when the form opens and copies it, so Tower keeps nothing.
 - **Set the model is a command with a closed list** (`Command.choices`, given as `Palette_Commands_Options.choices`):
   the models the server lists, "provider/name", the value `provider/id`. Enter sets the model of `model_pane`
   (`model_choose`). It replaces the models of `#`: one list in the palette. `model_choices` makes the list in the temp
-  allocator: the toolkit reads it once when the step opens and keeps a copy, so ocn keeps none. Its key and its menu
+  allocator: the toolkit reads it once when the step opens and keeps a copy, so Tower keeps none. Its key and its menu
   line (`run`) open its form, whatever `composer.model_picker` says: the preference is the button's.
 - **Shift+Enter goes to the button.** A button that runs a palette command names it (`ui.act_name(box,
   "command:<id>")`): the title bar's Back, Forward, Home and bell; the header's title, figures and Stop; the main

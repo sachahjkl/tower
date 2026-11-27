@@ -1,7 +1,7 @@
 // Several opencode servers: the desktop app's on this computer (service.json, always first), those the user added
-// (config_dir(): %APPDATA%\FromentSoftware\OpencodeNative\servers.txt), the one of --url. One is connected at a time; switching drops everything
+// (config_dir(): %APPDATA%\FromentSoftware\Tower\servers.txt), the one of --url. One is connected at a time; switching drops everything
 // read from the last one and reads the new one.
-package ocn
+package tower
 
 import "core:fmt"
 import tasks "gt:tasks"
@@ -29,7 +29,7 @@ Server :: struct {
 }
 
 // The `app` of every gt:secrets call: the attribute that keeps this program's items apart in a keyring.
-SECRETS_APP :: "opencode-native"
+SECRETS_APP :: "tower"
 
 servers_path :: proc() -> string {
 	return pjoin({config_dir(), "servers.txt"})

@@ -1,0 +1,121 @@
+package towertool
+
+// The release files of a finished build, in build/dist. On Windows the program, one file, its SHA-256 and the notes of the release;
+// on Linux an archive with the program, the licences and a README, and the program alone (for the updater). Every file is
+// named after the update name (tower_update.UPDATE_NAME), which the installed copies' updater looks for; the program
+// inside the archive is tower.
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import tk_changelog "gt:changelog"
+import cli "gt:cli"
+import update "gt:update"
+import tower_update "../../src/update"
+import toolbox "gt:toolbox"
+
+DIST_DIR  :: "build/dist"
+STAGE_DIR :: "build/stage"
+
+NOTES_TAIL :: `
+
+**Windows 10 and 11 (x64)**: one executable; run it, or install it for your user from its Setup (title bar menu > Setup...).
+**Linux (x64)**: the archive holds one program; run it, or ./tower --install (an entry in the applications menu). Needs Vulkan, libxkbcommon, fontconfig, Wayland or X11.
+
+It finds the opencode server of the computer by itself (another one: --url, or the status bar's server menu).`
+
+LINUX_README :: `Tower %s for Linux (x64): run and follow your opencode sessions, on this computer or on a server.
+An independent project: not built by the OpenCode team, and not affiliated with them.
+
+  ./tower              run it (it finds the opencode server of this computer by itself)
+  ./tower --install    install it for your user: ~/.local/opt/FromentSoftware/Tower, an entry in the applications
+                                 menu, its icon (or from its Setup: title bar menu > Setup...)
+  ./tower --url=https://host:port --password=...    another server
+
+Needs: Vulkan (mesa-vulkan-drivers or your GPU's driver, libvulkan1), libxkbcommon, fontconfig, and Wayland or X11.
+On NixOS: nix profile add git+https://github.com/sachahjkl/tower (or start it once with nix-ld or steam-run and --install:
+the installed copy gets its libraries from nix-build and runs by itself).
+https://github.com/sachahjkl/tower
+`
+
+// A version's section of the CHANGELOG.md in `root`, then where the program runs.
+release_notes :: proc(root, version: string) -> (notes: string, ok: bool) {
+	section, found := tk_changelog.section(root, version)
+	if !found { return "", false }
+	return strings.concatenate({strings.trim_right_space(section), NOTES_TAIL}, context.temp_allocator), true
+}
+
+// What is published is optimized: a program built otherwise (build.bat with no word, debug) is no release.
+@(private = "file")
+package_is_release :: proc(program: string) -> bool {
+	if mode, known := toolbox.build_mode_of(program); !known || mode != .Release {
+		fmt.eprintfln("package: %s was built %s, not for release: build release (build.bat release, ./build.sh release)", program, known ? toolbox.build_mode_name(mode) : "in a way not known")
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+package_windows :: proc(version: string) -> bool {
+	program := "build/tower.exe"
+	if !os.exists(program) { fmt.eprintfln("package: %s is missing: build it first", program); return false }
+	if !package_is_release(program) { return false }
+	_ = os.remove_all(DIST_DIR)
+	if !make_folder(DIST_DIR) { return false }
+	name := update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_WINDOWS_X64, context.temp_allocator)
+	path := fmt.tprintf("%s/%s", DIST_DIR, name)
+	if os.copy_file(path, program) != nil { return false }
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil { return false }
+	sum := toolbox.sha256_hex(data, context.temp_allocator)
+	sums := fmt.tprintf("%s  %s", sum, name)
+	if os.write_entire_file(DIST_DIR + "/SHA256SUMS.txt", transmute([]byte)sums) != nil { return false }
+	notes, found := release_notes(".", version)
+	if !found { fmt.eprintfln("package: CHANGELOG.md has no section for %s", version); return false }
+	if os.write_entire_file(DIST_DIR + "/NOTES.md", transmute([]byte)notes) != nil { return false }
+	fmt.printfln("packaged %s (%s)", path, sum)
+	return true
+}
+
+@(private = "file")
+package_linux :: proc(version: string) -> bool {
+	program := "build/tower"
+	if !os.exists(program) { fmt.eprintfln("package: %s is missing: build it first", program); return false }
+	if !package_is_release(program) { return false }
+	name := fmt.tprintf("%s-%s", tower_update.UPDATE_NAME, version)
+	stage := fmt.tprintf("%s/%s", STAGE_DIR, name)
+	_ = os.remove_all(STAGE_DIR)
+	if !make_folder(stage) || !make_folder(DIST_DIR) { return false }
+	inside := fmt.tprintf("%s/tower", stage)
+	if os.copy_file(inside, program) != nil { return false }
+	if !run("chmod", "+x", inside) { return false }   // (what is copied here is bytes: it must stay a program in the archive)
+
+	// (the program's licence, and every other work's in one file: the notices command writes it, the check keeps it current)
+	for f in ([]string{"LICENSE", toolbox.NOTICES_FILE}) {
+		if os.copy_file(fmt.tprintf("%s/%s", stage, f), f) != nil { fmt.eprintfln("package: no %s", f); return false }
+	}
+	readme := fmt.tprintf(LINUX_README, version)
+	if os.write_entire_file(fmt.tprintf("%s/README.txt", stage), transmute([]byte)readme) != nil { return false }
+	archive := fmt.tprintf("%s/%s-linux-x64.tar.gz", DIST_DIR, name)
+	if !run("tar", "-C", STAGE_DIR, "-czf", archive, name) { return false }
+	// the program alone too: what the updater downloads (update.expected_file_name)
+	alone := fmt.tprintf("%s/%s", DIST_DIR, update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_LINUX_X64, context.temp_allocator))
+	if os.copy_file(alone, program) != nil || !run("chmod", "+x", alone) { return false }
+	fmt.printfln("packaged %s, %s", archive, alone)
+	return true
+}
+
+run_package :: proc(args: []string) -> cli.Exit {
+	version := ""
+	if len(args) > 1 { fmt.eprintln("package: [version]"); return .Usage }
+	if len(args) == 1 {
+		version = args[0]
+	} else {
+		found: bool
+		version = toolbox.project_version(TOWER_PROJECT)
+		found = version != ""
+		if !found { fmt.eprintfln("package: no version in %s", SETUP_FILE); return .Failed }
+	}
+	done := package_windows(version) when ODIN_OS == .Windows else package_linux(version)
+	return toolbox.ended(done)
+}

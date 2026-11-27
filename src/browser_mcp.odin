@@ -13,7 +13,7 @@
 //
 // A client's tools are its folder's. The link follows the session shown, unless a session of the folder it is in is at work: it stays there for
 // that agent, and another takes what is shown, until the agent is done (browser_links_follow).
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:encoding/base64"
@@ -99,8 +99,8 @@ BROWSER_TOOLS :: `[` +
 	`]`
 
 // Every element that matters, numbered in the page itself: a ref stays good until the page changes.
-SNAPSHOT_JS :: `(()=>{let n=0,out=[];document.querySelectorAll('a,button,input,textarea,select,summary,label,h1,h2,h3,[role],[onclick],[contenteditable]').forEach(e=>{const r=e.getBoundingClientRect();if(!r.width||!r.height)return;const ref='e'+(++n);e.setAttribute('data-ocn-ref',ref);const t=(e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||e.alt||'').trim().replace(/\s+/g,' ').slice(0,120);out.push('['+ref+'] '+(e.getAttribute('role')||e.tagName.toLowerCase())+(e.type?' '+e.type:'')+' "'+t+'"'+(e.href?' -> '+e.href:''))});return document.title+'\n'+location.href+'\n\n'+out.join('\n')+'\n\n'+((document.body&&document.body.innerText)||'').slice(0,12000)})()`
-CONSOLE_HOOK_JS :: `(()=>{if(window.__ocn_log)return;window.__ocn_log=[];const add=(l,a)=>{window.__ocn_log.push(l+': '+[...a].map(String).join(' '));if(window.__ocn_log.length>200)window.__ocn_log.shift()};for(const l of ['log','info','warn','error']){const f=console[l];console[l]=(...a)=>{add(l,a);f.apply(console,a)}}addEventListener('error',e=>add('uncaught',[e.message,e.filename+':'+e.lineno]));addEventListener('unhandledrejection',e=>add('unhandled',[e.reason]))})()`
+SNAPSHOT_JS :: `(()=>{let n=0,out=[];document.querySelectorAll('a,button,input,textarea,select,summary,label,h1,h2,h3,[role],[onclick],[contenteditable]').forEach(e=>{const r=e.getBoundingClientRect();if(!r.width||!r.height)return;const ref='e'+(++n);e.setAttribute('data-tower-ref',ref);const t=(e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||e.alt||'').trim().replace(/\s+/g,' ').slice(0,120);out.push('['+ref+'] '+(e.getAttribute('role')||e.tagName.toLowerCase())+(e.type?' '+e.type:'')+' "'+t+'"'+(e.href?' -> '+e.href:''))});return document.title+'\n'+location.href+'\n\n'+out.join('\n')+'\n\n'+((document.body&&document.body.innerText)||'').slice(0,12000)})()`
+CONSOLE_HOOK_JS :: `(()=>{if(window.__tower_log)return;window.__tower_log=[];const add=(l,a)=>{window.__tower_log.push(l+': '+[...a].map(String).join(' '));if(window.__tower_log.length>200)window.__tower_log.shift()};for(const l of ['log','info','warn','error']){const f=console[l];console[l]=(...a)=>{add(l,a);f.apply(console,a)}}addEventListener('error',e=>add('uncaught',[e.message,e.filename+':'+e.lineno]));addEventListener('unhandledrejection',e=>add('unhandled',[e.reason]))})()`
 
 ////////////////////////////////
 // The link, on its thread
@@ -377,7 +377,7 @@ run_script :: proc(app: ^App, t: ^Preview_Tab, to: Browser_To, id, code: string)
 // `ref` and the words of a script: quoted for the page, whatever they hold.
 @(private = "file")
 element_js :: proc(ref, body: string) -> string {
-	return fmt.tprintf(`(()=>{{const e=document.querySelector('[data-ocn-ref="'+%s+'"]');if(!e)return 'no element with that ref: take a new snapshot';%s}})()`, tk_json.quote(ref), body)
+	return fmt.tprintf(`(()=>{{const e=document.querySelector('[data-tower-ref="'+%s+'"]');if(!e)return 'no element with that ref: take a new snapshot';%s}})()`, tk_json.quote(ref), body)
 }
 
 // A step of the page's history, when it has one to take: a step that cannot happen would be waited for until the call's limit.
@@ -475,7 +475,7 @@ tool_call :: proc(app: ^App, to: Browser_To, id, name: string, args: json.Value,
 	case "evaluate":
 		run_script(app, t, to, id, tk_json.text(args, "expression"))
 	case "console":
-		run_script(app, t, to, id, `(window.__ocn_log||[]).join('\n')||'(nothing logged)'`)
+		run_script(app, t, to, id, `(window.__tower_log||[]).join('\n')||'(nothing logged)'`)
 	case "screenshot":
 		// (a page out of sight is not painted: what would come back is nothing, or an old picture)
 		if !preview_tab_shown(app, t) {
@@ -503,12 +503,12 @@ browser_message :: proc(app: ^App, to: Browser_To, text: string) {
 	case "initialize":
 		version := tk_json.text(v, "params", "protocolVersion")
 		if version == "" { version = BROWSER_PROTOCOL }
-		reply(to, id, fmt.tprintf(`{{"protocolVersion":%s,"capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"opencode-native","version":%s}}}}`, tk_json.quote(version), tk_json.quote(APP_VERSION)))
+		reply(to, id, fmt.tprintf(`{{"protocolVersion":%s,"capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"tower","version":%s}}}}`, tk_json.quote(version), tk_json.quote(APP_VERSION)))
 	case "ping":
 		reply(to, id, "{}")
 	case "tools/list":
 		reply(to, id, fmt.tprintf(`{{"tools":%s}}`, BROWSER_TOOLS))
-		// (the socket opens on a thread of its own: this line is what says the agents of the folder have the tools, ocntools live waits for it)
+		// (the socket opens on a thread of its own: this line is what says the agents of the folder have the tools, towertool live waits for it)
 		log.infof("browser: tools listed for %s", to.link.dir)
 	case "tools/call":
 		tool_call(app, to, id, tk_json.text(v, "params", "name"), tk_json.get(v, "params", "arguments"), tk_json.text(v, "params", "_meta", BROWSER_SESSION_META))

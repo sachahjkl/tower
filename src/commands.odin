@@ -1,7 +1,7 @@
 // Everything the program can be asked to do, in one table: the keyboard, the palette (palette.odin) and the help read it, so
 // that a key shown is a key that works. A command runs after the frame (command_run): it may drop what the boxes of this
 // frame still read.
-package ocn
+package tower
 
 import host "gt:host"
 import "core:fmt"
@@ -81,7 +81,7 @@ COMMANDS := [?]Command{
 	{id = "app.update", title = i18n.later("Check for updates"), tags = "upgrade version new release", group = i18n.later("General"), icon = lucide.REFRESH_CW, run = update_check_now},
 	{id = "app.update_install", title = i18n.later("Install the update"), tags = "upgrade download version", group = i18n.later("General"), icon = lucide.REFRESH_CW, run = update_install_now, enabled = proc(app: ^App) -> bool { return update_phase(app) == .Available }},
 	{id = "app.update_restart", title = i18n.later("Restart to update"), tags = "relaunch reload reboot upgrade", group = i18n.later("General"), icon = lucide.REFRESH_CW, run = app_restart, enabled = proc(app: ^App) -> bool { return update_phase(app) == .Installed }},
-	{id = "app.restart", title = i18n.later("Restart Opencode Native"), tags = "relaunch reload reboot reopen", group = i18n.later("General"), icon = lucide.POWER, run = app_restart},
+	{id = "app.restart", title = i18n.later("Restart Tower"), tags = "relaunch reload reboot reopen", group = i18n.later("General"), icon = lucide.POWER, run = app_restart},
 	{id = "app.quit", title = i18n.later("Quit"), tags = "exit close leave", group = i18n.later("General"), icon = lucide.X, keys = {{.F4, {.Alt}}}, keys_elsewhere = true, run = proc(app: ^App) { app.quit = true }, scope = .Window},
 
 	{id = "nav.home", title = i18n.later("Home"), tags = "start welcome new", group = i18n.later("Go to"), icon = lucide.MESSAGE_SQUARE, keys = {{.H, {.Ctrl}}}, run = new_session},

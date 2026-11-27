@@ -1,8 +1,8 @@
 // opencode, native: a desktop client for the opencode v2 server, on gui_toolkit (Direct3D 11, DirectWrite).
-//   build.bat            -> build\opencode-native.exe
-//   opencode-native.exe [--url=http://127.0.0.1:4096] [--password=...]
+//   build.bat            -> build\tower.exe
+//   tower.exe [--url=http://127.0.0.1:4096] [--password=...]
 // Without arguments it finds this computer's opencode server (~/.local/state/opencode/service.json, else ~/.config/opencode/service.json).
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"
@@ -57,7 +57,7 @@ App :: struct {
 	conn:           ^Conn,             // its connection
 	server_edit:    Server_Edit,
 	activity:       Activity,          // what runs behind the conversation (activity.odin)
-	palette:        Palette,           // Ctrl+K: the toolkit's palette and ocn's sources; the composer's chooser (palette.odin)
+	palette:        Palette,           // Ctrl+K: the toolkit's palette and Tower's sources; the composer's chooser (palette.odin)
 	changelog:      prefs_page.Changelog,   // What's new: CHANGELOG.md on a page of the settings, said once after an update
 	term_zooms:     ui.Zoom_Memory,    // each shell's zoom, by its id: its grid's zone (terminal.odin)
 	session_zooms:  ui.Zoom_Memory,    // each session's conversation zoom, by its id: every pane's zone (conversation.odin)
@@ -123,7 +123,7 @@ App :: struct {
 	seek_subagent:    bool,   // --seek-subagent (tests): scroll to the first sub-agent card
 	logo:             Logo,
 	pictures:         pictures.Cache,   // the textures of the images, by Image_Ref.key and size (images.odin)
-	devtools:         ^devtools.Server,   // TOOLKIT_DEVTOOLS=<port>: driven over the Chrome DevTools Protocol (the toolkit's tk cdp, or gt:cdp in ocntools)
+	devtools:         ^devtools.Server,   // TOOLKIT_DEVTOOLS=<port>: driven over the Chrome DevTools Protocol (the toolkit's tk cdp, or gt:cdp in towertool)
 	install:          prefs_page.Install,   // the install: its offer, its dialog, the settings' Installation page (setup.odin)
 	crash_bar:        crash_bar.Bar,        // the last session's crash, said in a bar under the title bar
 	quit:             bool,
@@ -514,7 +514,7 @@ own_text_faces :: proc(app: ^App) -> ui.Text_Faces {
 	return {.Interface = app.own.ui[0], .Mono = app.own.mono[0], .Prose = app.own.prose[0]}
 }
 
-// --font-dir=<folder>: the client's own faces tried from files, nothing installed (ocntools font_proposals): ui,
+// --font-dir=<folder>: the client's own faces tried from files, nothing installed (towertool font_proposals): ui,
 // ui-bold, ui-italic, ui-bold-italic, mono, mono-bold and, for the answers when they are another family than the
 // interface, prose, prose-bold, prose-italic, prose-bold-italic (.ttf). A file that is not there leaves the embedded one.
 @(private = "file")
@@ -630,6 +630,7 @@ main :: proc() {
 	opts := cli_start()   // (--help, --version, a line not understood: said, no window; everything else reads app.cli)
 	started := time.tick_now()
 	folders_move()   // (before anything reads the folders: --status and the single instance key on the configuration's)
+	tower_adopt_earlier()   // (an install of the earlier identity becomes Tower's: before --status and the single instance)
 	// --install / --uninstall / --status: the install, without a window
 	if setup.command_alone(opts.command) { cli.exit(setup.command_run(opts.command, setup_options(), process.console_write)) }
 	// one window per person: a second start hands what it asks to the first and ends, before it writes or shows anything
@@ -657,13 +658,13 @@ main :: proc() {
 	// top-left part 1:1, clipped by its client area, so a frame of the old size is never stretched over the new one (as
 	// Wren's browser.window.fixed_surface). Where DirectComposition is missing it is an ordinary swap chain.
 	app.win = platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, transparent = true, integrated_title = true)
-	if app.win == nil { fmt.eprintln("opencode-native: no window"); os.exit(1) }
+	if app.win == nil { fmt.eprintln("tower: no window"); os.exit(1) }
 	title_apply(app)   // (the preferences were read before the window was there)
-	if !fonts_init(app) { fmt.eprintln("opencode-native: no UI font"); os.exit(1) }
-	if wh, ok := opts.size.?; ok {   // --size=<w>x<h>: the window's size in pixels, whichever screen it opens on (ocntools shots)
+	if !fonts_init(app) { fmt.eprintln("tower: no UI font"); os.exit(1) }
+	if wh, ok := opts.size.?; ok {   // --size=<w>x<h>: the window's size in pixels, whichever screen it opens on (towertool shots)
 		platform.set_size(app.win, {int(math.round(wh.x / app.win.dpi_scale)), int(math.round(wh.y / app.win.dpi_scale))})
 	}
-	if !render.init_window(&app.r, app.win, app.win.size, transparent = true) { fmt.eprintln("opencode-native: no renderer"); os.exit(1) }
+	if !render.init_window(&app.r, app.win, app.win.size, transparent = true) { fmt.eprintln("tower: no renderer"); os.exit(1) }
 	if !opts.no_fixed_surface { render.set_fixed_surface(&app.r, platform.monitor_size(app.win)) }
 	_ = platform.drop_target_enable(app.win, true)   // (files dropped on the window are attached: attach_drop)
 	app_init(app, prefs_path())
@@ -692,7 +693,7 @@ main :: proc() {
 			if i == 0 { first = time.tick_since(started) }
 			time.sleep(CHECK_FRAME_SLEEP_MS * time.Millisecond)
 		}
-		fmt.printfln("opencode-native: %d frames, %d boxes, online=%v, %d sessions, %d messages, first frame %.1f ms", frames, app.state.boxes_built, online(app), len(app.sessions), len(main_pane(app).chat.messages), time.duration_milliseconds(first))
+		fmt.printfln("tower: %d frames, %d boxes, online=%v, %d sessions, %d messages, first frame %.1f ms", frames, app.state.boxes_built, online(app), len(app.sessions), len(main_pane(app).chat.messages), time.duration_milliseconds(first))
 		stores_close(app)
 		host.program_end(&program)
 		os.exit(0)
@@ -703,8 +704,8 @@ main :: proc() {
 	prefs_page.changelog_after_update(&app.changelog, &app.cfg_prefs, APP_VERSION, &app.announcer, proc(user: rawptr) {
 		settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
 	}, app)
-	// (the install read on a task: the installed copy cleans what an update left; OPENCODE_NATIVE_NO_SETUP: never offered)
-	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env("OPENCODE_NATIVE_NO_SETUP", context.temp_allocator) == "")
+	// (the install read on a task: the installed copy cleans what an update left; TOWER_NO_SETUP: never offered)
+	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == "")
 	cli_show(app, opts)   // what the line asks to see at start
 	if opts.slow_motion != 0 { film_slow_start(app, opts.slow_motion) }
 	// (the posts' queue exists: a second start's message reaches the window from here on)

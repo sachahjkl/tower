@@ -88,7 +88,7 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
   toolkit's least width), that width never shrank: the panel kept its width and went past the window's edge.
 - **A narrow window keeps the panel in it**: the toolkit fits both side zones (gui_toolkit 0.324,
   `side-panels.md`, Two sides). The panel's zone narrows to its least (`PANEL_MIN_EM`), then folds to its rail; then
-  the sidebar narrows to `SIDEBAR_MIN_EM` and folds. ocn adds nothing for it. Before, under about 52 em, the two zones
+  the sidebar narrows to `SIDEBAR_MIN_EM` and folds. Tower adds nothing for it. Before, under about 52 em, the two zones
   at their own widths went past the window's edge (`a_narrow_window_keeps_the_panel_in_it` stopped at 55 em).
 - **The keyboard's pane** (`keys_pane`): the panel's when the focus is in its view, else the main view's. Page Up and
   Down scroll that pane only. Each composer reads its own keys (Enter, Escape twice, `@`, `/`, the history) while it

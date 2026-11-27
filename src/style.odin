@@ -1,6 +1,6 @@
 // The look: opencode's dark palette (near-black steps, warm peach accent) with machined surfaces drawn by hand —
 // bevelled and ridged buttons, sunken wells, carved grooves, glowing status lamps.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"
@@ -455,7 +455,7 @@ chosen_ground :: proc() -> Color {
 	return ui.from_oklch({clamp(base[0] + CHOSEN_LIGHTNESS, 0, 1), CHOSEN_CHROMA, acc[2]})
 }
 
-// A selected row of ocn's own, as the toolkit's rows are (gui_toolkit docs/themes.md, "A theme's selections"): built
+// A selected row of Tower's own, as the toolkit's rows are (gui_toolkit docs/themes.md, "A theme's selections"): built
 // `.Chosen` under its role's tags, it reads the theme's ink (Box.ink), which its words take (inked). Not selected: a plain box.
 // `.Nav`: the session shown (the sidebar, the rail); `.List`: the row the keys are on in a list.
 chosen_box :: proc(flags: ui.Box_Flags, id: string, selected: bool, role: ui.Selection_Role) -> ^ui.Box {
@@ -465,14 +465,14 @@ chosen_box :: proc(flags: ui.Box_Flags, id: string, selected: bool, role: ui.Sel
 	return ui.build_box(flags + {.Chosen}, id)
 }
 
-// The fill a theme gives a selected row of this role (Old Head's navy). ok false: it gives none, the row keeps ocn's own
+// The fill a theme gives a selected row of this role (Old Head's navy). ok false: it gives none, the row keeps Tower's own
 // ground, made for the themes that say nothing.
 chosen_fill :: proc(role: ui.Selection_Role) -> (fill: Color, ok: bool) {
 	f := theme_shown().look.selections[role].fill
 	return draw.hex(f), f != 0
 }
 
-// The ground of a `.List` row ocn paints itself: the theme's fill when it gives one, else `fallback`.
+// The ground of a `.List` row Tower paints itself: the theme's fill when it gives one, else `fallback`.
 list_row_ground :: proc(fallback: Color) -> Color {
 	if fill, ok := chosen_fill(.List); ok { return fill }
 	return fallback

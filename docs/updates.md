@@ -15,7 +15,9 @@ runs from `/nix/store`) never updates itself: Nix updates it.
 | `beta` | `releases/download/channel-beta/` (a rolling pre-release) | betas `vX.Y.Z-beta.N`, and every release |
 
 Each channel publishes `update-<platform>-<channel>.json` (`windows-x64`, `linux-x64`), its `.sig` and the program: on Linux the
-program alone, `opencode-native-<version>-linux-x64`, beside the archive. The check (`update.check_release` with
+program alone, `<name>-<version>-linux-x64`, beside the archive. `<name>` is the update name, `UPDATE_NAME` in
+`src/update/product.odin`: `opencode-native` for the first release of Tower, which the copies of Opencode Native accept,
+then `tower` ([src/md/features/rename-to-tower.md](../src/md/features/rename-to-tower.md)). The check (`update.check_release` with
 this program's `PRODUCT`, `src/update/product.odin`) refuses, in this order: a signature that is not the built-in key's (the
 product's signing context + the manifest's bytes, Ed25519; the manifest is read only once it is signed), another channel (it is in what is signed: a beta's
 manifest served to stable is refused), another platform, a version that is not strictly newer, a file name that is not the
@@ -35,7 +37,7 @@ already out: they would refuse what the new key signs.
 
 The commands are the toolkit's (`toolbox.update_command`), as in every program:
 
-    ocntools update keygen <file outside the repository>
-    ocntools update pubkey                                          (key: $UPDATE_SIGNING_KEY)
-    ocntools update manifest <exe> <version> <channel> <out.json>   (key: $UPDATE_SIGNING_KEY)
-    ocntools update verify <file.json> <channel>
+    towertool update keygen <file outside the repository>
+    towertool update pubkey                                          (key: $UPDATE_SIGNING_KEY)
+    towertool update manifest <exe> <version> <channel> <out.json>   (key: $UPDATE_SIGNING_KEY)
+    towertool update verify <file.json> <channel>

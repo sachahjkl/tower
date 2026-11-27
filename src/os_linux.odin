@@ -1,5 +1,5 @@
 // What the client asks of Linux itself: the server's folders.
-package ocn
+package tower
 
 import "gt:platform"
 

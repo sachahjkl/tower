@@ -1,6 +1,6 @@
 // The first page: what runs now, where one was, a folder to start in. The composer under it starts a session in the folder
 // chosen; a click on a session opens it.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

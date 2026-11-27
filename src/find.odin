@@ -1,7 +1,7 @@
 // Find in a conversation (src/md/features/find.md): the toolkit's find (gt:ui find_bar), one per view, over the
-// conversation's scroll box. ocn gives it the messages as rows: each one's whole text (message_text, every fold open), a
+// conversation's scroll box. Tower gives it the messages as rows: each one's whole text (message_text, every fold open), a
 // stamp that moves when that text does, the way to open what holds a match (message_reveal), and the scopes All and Prompts.
-package ocn
+package tower
 
 import "core:hash"
 import "core:strings"

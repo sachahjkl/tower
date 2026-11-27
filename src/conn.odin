@@ -2,7 +2,7 @@
 // more: the App lets go of it when another server is chosen, and each request, each thread that reads it holds it until its end
 // (Conn.holders). The last to let go hands it to the App's chores, which stop and join its workers and close its client: the
 // interface never waits for that.
-package ocn
+package tower
 
 import "core:mem"
 import tasks "gt:tasks"

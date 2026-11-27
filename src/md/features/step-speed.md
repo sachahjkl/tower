@@ -1,6 +1,6 @@
 # A step's speed (opencode 2.3.0)
 
-opencode 2.3.0 records when a step's first token came. ocn reads from it how long a model waits before it answers and
+opencode 2.3.0 records when a step's first token came. Tower reads from it how long a model waits before it answers and
 how fast it writes.
 
 ## What the server sends
@@ -40,7 +40,7 @@ fell under `STEP_WRITE_MIN_MS` and the footer showed no speed at all ("5.8 s fir
 
 - **The output came at once** when end − first token is less than `STEP_BURST_SHARE` of end − start. On 67 real
   answers, steps that streamed had a share of 37 % or more; the others 9 % or less.
-- **Such a step has no first token.** The time ocn has is the arrival of the output, not of its first token.
+- **Such a step has no first token.** The time Tower has is the arrival of the output, not of its first token.
 - **Its speed is a floor**: (output + reasoning) / (end − start). The model wrote within that time, which also holds
   the provider's wait before it, so it wrote at least that fast. It shows as "≥ 82 tokens/s". A model's line in the
   Statistics panel shows "≥" when one of its steps gave a floor.
@@ -54,7 +54,7 @@ the session's totals after it. Text and reasoning deltas give characters only.
 
 - **Refused: an estimate from characters.** It is a guess that changes with the language and the tokenizer, and the
   text of a provider that sends it whole comes in one delta.
-- **The run's speed so far.** When a step starts, ocn sums the steps of the same run that ended before it (back to the
+- **The run's speed so far.** When a step starts, Tower sums the steps of the same run that ended before it (back to the
   prompt) and keeps their writing speed in the new step. The step's footer shows it while it streams; it changes once a
   step, from real counts. At the end, the footer shows the last step's own figures.
 - A page read while a run goes on gives its last step the same sum.

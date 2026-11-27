@@ -1,7 +1,7 @@
 // The version, the logo, and the install: the toolkit's (prefs_page.Install over gt:setup: the offer at a start, the
-// install's dialog, the settings' Installation page, --install / --uninstall / --setup), with opencode native's options
+// install's dialog, the settings' Installation page, --install / --uninstall / --setup), with Tower's options
 // (desktop.odin setup_options) and its logo in the dialog.
-package ocn
+package tower
 
 import "gt:draw"
 import "gt:png"
@@ -25,7 +25,7 @@ Logo :: struct {
 	tint: u32,      // the accent it was painted in
 }
 
-// The edge of the bolt takes the accent. All the rest of the picture is grey, so what has a colour is that edge, its soft pixels included:
+// The lit window of the tower takes the accent. All the rest of the picture is grey, so what has a colour is that window, its soft pixels included:
 // how much of the peach of the file a pixel holds is how much of the accent it gets. (0xRRGGBBAA)
 logo_tint_pixels :: proc(pixels: []u8, accent: u32) {
 	to := [3]f32{f32(u8(accent >> 24)), f32(u8(accent >> 16)), f32(u8(accent >> 8))}

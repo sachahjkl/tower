@@ -1,5 +1,5 @@
 // The window's button in the task bar: what runs and what waits for the person (src/md/features/taskbar.md).
-package ocn
+package tower
 
 import "core:fmt"
 import "gt:platform"

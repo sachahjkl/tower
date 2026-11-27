@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The server's terminal shell from its menu (opencode 2.3.0): the menu reads the configuration and the shells when it
 // opens; its submenu lists Auto and the shells, a shell the agents cannot use says "terminal only" and can be chosen;

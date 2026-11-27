@@ -2,7 +2,7 @@
 // path selected in a message, the palette, or a row of the file browser; one streamed request on the downloads' own
 // workers, through a temp that takes the target's name at the end; its progress in the status bar's pill, and in a
 // notification of the system when there is one. src/md/features/remote-download.md says why it is made this way.
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"

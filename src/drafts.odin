@@ -6,7 +6,7 @@
 // DRAFTS_SAVE_MOST_MS while it goes on), and when the program closes: a crash loses that second at most. The file is read at
 // the start and written by a worker (app.stores.drafts, stores.odin). Only the texts: an attachment is an image's data, and
 // a mention's file is the server's; they live as long as the program.
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:encoding/json"

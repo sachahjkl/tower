@@ -1,4 +1,4 @@
-# Setup: the toolkit's screen with opencode native's content
+# Setup: the toolkit's screen with Tower's content
 
 The install's screen, the settings' Installation page and `--install`, `--uninstall`, `--status`, `--quit`, `--setup`
 are gt:setup's, held by `prefs_page.Install` (`app.install`). The program gives only its content, through
@@ -14,7 +14,11 @@ are gt:setup's, held by `prefs_page.Install` (`app.install`). The program gives 
 
 ## Decisions
 
+- **An install of the earlier identity, Opencode Native, becomes Tower's** at the first start (`tower_adopt_earlier`,
+  desktop.odin, after the folders move). It waits for the toolkit's `Setup_Options.earlier` and `setup.adopt_earlier`
+  ([rename-to-tower.md](rename-to-tower.md)).
+
 - **No note.** `Setup_Options.note` stays empty: the new screen does not show it, and the description already says
   that the project is independent. The same fact twice on one screen is refused.
-- **No screen of the program's own.** A program draws its own only for another layout (`setup.start`); opencode native
+- **No screen of the program's own.** A program draws its own only for another layout (`setup.start`); Tower
   needs none.

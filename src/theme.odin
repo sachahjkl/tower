@@ -2,7 +2,7 @@
 // themes: docs/themes.md). The views draw with the theme shown, by role and by hue (ui.theme_color, ui.hue): opencode's own colours are
 // the theme OpenCode, the only place that holds them (src/md/features/colours.md). The themes: OpenCode, then the toolkit's;
 // themes of the user's own come from themes.txt, beside the preferences (themes_poll).
-package ocn
+package tower
 
 
 import "core:path/filepath"

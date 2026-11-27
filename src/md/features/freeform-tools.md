@@ -11,7 +11,7 @@ the input is the normal object `{<field>: <text>}`, the tool's one required stri
   re-encoded so that its fragments match a JSON tool's: the first is `{"<field>":"` and the escaped text, the next
   are escaped text, the last closes with `"}`.
 - **`session.tool.input.ended`**: `{id, text}`, the whole JSON text.
-- **`session.tool.called`**: `{id, input}`, the object. `native` may say `custom: true` (OpenAI only): ocn does not
+- **`session.tool.called`**: `{id, input}`, the object. `native` may say `custom: true` (OpenAI only): Tower does not
   rely on it.
 - **A stored call still streaming**: `state: {status: "streaming", input: "<the JSON text so far>"}`, a string.
 
@@ -21,7 +21,7 @@ the input is the normal object `{<field>: <text>}`, the tool's one required stri
   longer than a line) shows that text as it is, in a well, without its key. The tool's name in the header already says
   what the text is for, and the key alone adds nothing. That is the shape a freeform tool has by definition, and it
   also fits a JSON tool of one long field.
-- **The stream shows it as it comes.** ocn reads the deltas of every call into `Input_Stream`, an explicit state
+- **The stream shows it as it comes.** Tower reads the deltas of every call into `Input_Stream`, an explicit state
   machine: `Head` (until `{"<field>":"` is whole), `Text` (the string's characters, unescaped as they come), `Closed`
   (its quote came), `Not_One_Field` (another field, or a value that is not a string: nothing is shown until the call).
   The streamed text shows while the call is pending, once it is long, by the same rule as above.
@@ -31,4 +31,4 @@ the input is the normal object `{<field>: <text>}`, the tool's one required stri
   only if the result differs.
 - **A stored string input is a stream, not an input.** Before, it showed as one quoted JSON string. Now it goes through
   the same decoder, and the call has no input until it is called.
-- **This decoder could move to `gt:json`** if another program reads streamed JSON. ocn alone does now.
+- **This decoder could move to `gt:json`** if another program reads streamed JSON. Tower alone does now.

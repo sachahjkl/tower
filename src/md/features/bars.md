@@ -1,7 +1,7 @@
 # The composer's bar and the header's actions
 
 Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is
-`ext/gui_toolkit/src/md/features/toolbar.md`). This file says what opencode native puts in them, in which order they
+`ext/gui_toolkit/src/md/features/toolbar.md`). This file says what Tower puts in them, in which order they
 fold, and why.
 
 ## Purpose
@@ -9,13 +9,13 @@ fold, and why.
 - A narrow pane (a `/btw` panel, a window cut in two) made the composer's row wider than the pane: the model's label
   wrapped onto two lines, the buttons crowded, and the terminal and send buttons were cut at the right edge. The
   header had the same fault. A bar must keep one line, cut nothing, and keep every act reachable.
-- ocn had its own fold (`composer_fit`: three levels of "leave the words out"). It shrank the words but never moved an
+- Tower had its own fold (`composer_fit`: three levels of "leave the words out"). It shrank the words but never moved an
   act out of the way, so a narrow enough pane still cut the end. The toolkit's bar folds whole items into a "…" menu,
-  where each act keeps its icon, its label and the menu's filter. ocn's fold is gone.
+  where each act keeps its icon, its label and the menu's filter. Tower's fold is gone.
 
 ## What stays, what folds: by use, not by place
 
-The toolkit folds the lowest priority first, and a group's last item first among equals. ocn sets each item's priority
+The toolkit folds the lowest priority first, and a group's last item first among equals. Tower sets each item's priority
 from how a person uses it. The rule: **what a person acts on or must see stays; what is at its default folds**.
 
 - **An item at its default says nothing a person needs to read.** It shows as a glyph and folds first. An item whose
@@ -72,7 +72,7 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
 
 ## Refused
 
-- **ocn's own levels of fold** (`composer_fit`): see Purpose.
+- **Tower's own levels of fold** (`composer_fit`): see Purpose.
 - **Pinning the model**: a pinned group stands at the bar's end, far from the agent and the variant that go with it.
   Priority 4 keeps it until only Send and the "…" button fit.
 - **One fold by position** (the last item first, whatever it is): the approval mode "all" folded before Attach.

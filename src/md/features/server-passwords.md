@@ -1,6 +1,6 @@
 # The servers' passwords
 
-A saved server's password is sealed with the toolkit's `gt:secrets` (app `opencode-native`, the secret's name is the
+A saved server's password is sealed with the toolkit's `gt:secrets` (app `tower`, the secret's name is the
 server's name): DPAPI on Windows, the Secret Service on Linux. `servers.txt` keeps only the field that `seal` returned.
 The toolkit decides how a secret is sealed; this file records what the program decides on top of it.
 
@@ -18,13 +18,16 @@ The toolkit decides how a secret is sealed; this file records what the program d
   user can read, and the server dialog says so. The next save tries the store again. There is no failure path that
   keeps the old list.
 - **A field in clear at the start is sealed at once** (`App.servers_in_clear`): the next save moves it to the store.
+- **The app's name is the program's slug** (`SECRETS_APP`). With the rename to Tower it changed from `opencode-native`:
+  on Linux the Secret Service items of the old name are not found, and the person types each server's password once
+  more ([rename-to-tower.md](rename-to-tower.md)). DPAPI on Windows does not use the name: nothing changes there.
 - **The program keeps whether the store answers.** `secret_available` asks `secrets.available` on a chore at most every
   five seconds and posts a frame when the answer changes; the dialog reads the cached answer in a frame.
 
 ## Refused
 
-- **A migration of the fields of ocn's own store** (`dpapi:` without a version, `secret-service:v1` with the attribute
+- **A migration of the fields of Tower's own store** (`dpapi:` without a version, `secret-service:v1` with the attribute
   `server`). A server saved with them has its password asked for again: the toolkit opens nothing of the old Linux
   items, and reads an old unversioned field as a value in clear.
-- **A copy of the store in ocn** for an option that the toolkit lacks: the program asks nothing that `gt:secrets` does
+- **A copy of the store in Tower** for an option that the toolkit lacks: the program asks nothing that `gt:secrets` does
   not give.

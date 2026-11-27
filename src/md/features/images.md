@@ -26,7 +26,7 @@ bytes an image is and how it is shown.
 
 ## Refused
 
-- **ocn's own cache** (its eviction, its decode queue, its texture bookkeeping): a copy of `gt:pictures` with its own
+- **Tower's own cache** (its eviction, its decode queue, its texture bookkeeping): a copy of `gt:pictures` with its own
   bugs.
 - **The base64 decoded at a miss on the interface's thread**, before the cache had `prepare`: a few milliseconds a
   screenshot, in a frame.

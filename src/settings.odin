@@ -1,7 +1,7 @@
 // Settings: the client's own preferences (the toolkit's typed registry, gt:config: named, bounded, documented, saved to
 // config_dir()'s prefs.txt, applied at once) and what the opencode server lets one see and change (its shell,
 // its MCP servers, its saved permissions, its usage, its providers, agents, skills, commands, its configuration files).
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "base:runtime"
@@ -127,7 +127,7 @@ Prefs :: struct {
 CONTENT_ZOOM_MIN :: 0.5
 CONTENT_ZOOM_MAX :: 3
 
-// The program's texts in other languages (English is the code's own), beside the toolkit's: tools/ocntools `i18n fr`
+// The program's texts in other languages (English is the code's own), beside the toolkit's: tools/towertool `i18n fr`
 // writes the catalogue from the tr calls.
 PROGRAM_CATALOGUES :: []i18n.Catalog{{"fr", #load("../i18n/fr.txt", string)}}
 

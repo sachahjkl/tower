@@ -3,7 +3,7 @@
 // thread); this file says which bytes an image is (its file, base64 text, a data URL) and how it is shown (src/md/features/images.md).
 // Thumbnails open the viewer, a dialog exactly around the image fitted to the window, at the size the person chose; both copy
 // the image (image_copy).
-package ocn
+package tower
 
 import "base:runtime"
 import "core:encoding/base64"

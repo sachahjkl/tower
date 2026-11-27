@@ -1,7 +1,7 @@
-# Views in opencode native
+# Views in Tower
 
 The dialogs and the panels are gui_toolkit's views (its `docs/views.md`, its intent `src/md/features/views.md`). This
-file records what opencode native decided on top of them.
+file records what Tower decided on top of them.
 
 ## What is a view, what is content
 

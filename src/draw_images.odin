@@ -1,6 +1,6 @@
 // Draw on images: a picture of the composer, the viewer or the conversation in the toolkit's mark editor; the result to
 // the composer (src/md/features/draw-on-images.md). The pixels are decoded and the result encoded on the chores.
-package ocn
+package tower
 
 import "base:runtime"
 import "core:encoding/base64"

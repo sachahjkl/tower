@@ -2,11 +2,11 @@
 
 The window's button in the task bar (Windows) or the dock (Linux) says what runs and what waits for the person, as
 opencode 2.4's desktop does. The toolkit draws and sends it (`platform.taskbar_progress`, `ui.taskbar_badge`,
-`platform.taskbar_attention`; ext/gui_toolkit/src/md/features/taskbar.md). This file says what ocn shows on it and why.
+`platform.taskbar_attention`; ext/gui_toolkit/src/md/features/taskbar.md). This file says what Tower shows on it and why.
 
 ## What it says
 
-- **A progress while sessions run**: indeterminate. A run has no fraction ocn can know (a turn ends when the model
+- **A progress while sessions run**: indeterminate. A run has no fraction Tower can know (a turn ends when the model
   says so); a bar that moved by a guess would lie. No session runs: no progress.
 - **A count of the sessions that wait for the person**: a permission, a question or a form waiting (`waits_sessions`).
   It counts sessions, not requests: a session with three questions is one place to go. Its words to a screen reader

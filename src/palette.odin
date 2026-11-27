@@ -1,12 +1,12 @@
 // The command palette (Ctrl+K, Ctrl+Shift+P): the toolkit's (ui.Command_Palette), the same in every program of the
-// family. opencode native gives it its sources (src/md/features/palette.md):
+// family. Tower gives it its sources (src/md/features/palette.md):
 //   >  its commands (COMMANDS, as the toolkit's table), the views' moves (the toolkit's), the server's commands ("Server")
 //   @  the root sessions, their answer made on a chore (thousands of them)
 //   #  the agents, the one in use marked (the models: Set the model's list)
 //   :  the settings (prefs_page's source on cfg_prefs)
 // The toolkit ranks on its chores, remembers the choices (palette_choices.txt) and owns its keys: COMMANDS has no line
-// for it. What is chosen in one of ocn's sources is done in palette_choose, at the top of the next build.
-package ocn
+// for it. What is chosen in one of Tower's sources is done in palette_choose, at the top of the next build.
+package tower
 
 import "core:fmt"
 import "core:mem/virtual"
@@ -65,7 +65,7 @@ Palette :: struct {
 // What a composer's button opens the chooser on.
 Chooser_Kind :: enum { Agents, Models }
 
-// Once, after app_init's views: the sources (the toolkit's settings source on cfg_prefs, ocn's own), and the commands'.
+// Once, after app_init's views: the sources (the toolkit's settings source on cfg_prefs, Tower's own), and the commands'.
 palette_start :: proc(app: ^App) {
 	p := &app.palette
 	if ui.palette_has(&p.pal, &p.sessions) { return }
@@ -354,7 +354,7 @@ palette_commands_give :: proc(app: ^App) {
 	})
 }
 
-// A choice of one of ocn's sources (the toolkit's acted already).
+// A choice of one of Tower's sources (the toolkit's acted already).
 @(private = "file")
 palette_run :: proc(app: ^App, c: ui.Palette_Choice) {
 	pane := main_pane(app)

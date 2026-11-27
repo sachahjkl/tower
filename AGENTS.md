@@ -1,7 +1,8 @@
-# opencode native
+# Tower
 
-A native desktop client for the opencode v2 server, in Odin, for Windows and Linux. The UI comes from the `ext/gui_toolkit`
-submodule (its packages are in `ext/gui_toolkit/src`, the collection `gt`); a small Rust library (`native/ocn_native`) does HTTP
+Tower runs and follows a person's opencode sessions, on their computer or on a server: a desktop client for the
+opencode v2 server, in Odin, for Windows and Linux (Opencode Native until 0.88.0). The UI comes from the `ext/gui_toolkit`
+submodule (its packages are in `ext/gui_toolkit/src`, the collection `gt`); a small Rust library (`native/tower_native`) does HTTP
 and images, and libghostty-vt the terminal's emulation.
 
 Read first: [README.md](README.md) (what it does, the command line, the files), [docs/updates.md](docs/updates.md),
@@ -9,11 +10,11 @@ Read first: [README.md](README.md) (what it does, the command line, the files), 
 
 ## Build and test
 
-Every step is a command of `tools/ocntools` (`help` lists them), on Windows and Linux:
+Every step is a command of `tools/towertool` (`help` lists them), on Windows and Linux:
 
-    odin run tools/ocntools -collection:gt=ext/gui_toolkit/src -out:build/ocntools -keep-executable -- <command>
+    odin run tools/towertool -collection:gt=ext/gui_toolkit/src -out:build/towertool -keep-executable -- <command>
 
-- `build [release|debug] [--force]` builds the program into `build/opencode-native` (`build.bat` and `./build.sh` are its
+- `build [release|debug] [--force]` builds the program into `build/tower` (`build.bat` and `./build.sh` are its
   shortcuts): dev (`-o:minimal`) with no word. `GT=<folder>` builds against another toolkit checkout.
 - `test` runs the tests of the program, of `src/update` and of the tool.
 - `check` is the toolkit's check (`toolbox.build_commands`): the changelog, the scopes, the Rust tests, the catalogues, the
@@ -39,7 +40,7 @@ Apply these to every task, before you write code:
 - A preference is a `config.Def` in `src/settings.odin`, with its control on a settings page.
 - Tests with a window (testkit/session) run one at a time: `-define:ODIN_TEST_THREADS=1`.
 - `ext/gui_toolkit` points only to tagged commits that are pushed to its own repository.
-- Automation is a command of `tools/ocntools`, never a shell, batch, PowerShell, Python or Node script.
+- Automation is a command of `tools/towertool`, never a shell, batch, PowerShell, Python or Node script.
 - Comments and commit messages are in English. Comments say why.
 - Commits: author and committer `sachahjkl <sacha@sacha.house>`, no attribution trailer, no session link.
 
@@ -47,9 +48,9 @@ Apply these to every task, before you write code:
 
 - `CHANGELOG.md` follows Keep a Changelog and semantic versioning. It is never edited by hand.
 - A change a user can see is one fragment in `changelog.d/` (its README says the format), written by
-  `ocntools changelog new <type> <text>` in the same commit as the change.
-- `ocntools prepare <version>` assembles the fragments into the version's section and writes the version; `ship` then
-  publishes it. `ocntools check` checks the fragments and the file.
+  `towertool changelog new <type> <text>` in the same commit as the change.
+- `towertool prepare <version>` assembles the fragments into the version's section and writes the version; `ship` then
+  publishes it. `towertool check` checks the fragments and the file.
 
 ## Intent
 
@@ -59,11 +60,11 @@ design changes its intent file in the same commit.
 
 ## Roadmap
 
-- `ROADMAP.md`, next to `CHANGELOG.md`, holds the planned work of opencode native; no global to-do file keeps it. A work that
+- `ROADMAP.md`, next to `CHANGELOG.md`, holds the planned work of Tower; no global to-do file keeps it. A work that
   touches several programs goes in the roadmap of gui_toolkit.
 - Plain Markdown: the title `# Roadmap`, then `## Now`, `## Next` and `## Later` in this order, each a list. No front matter,
   no metadata, no dates.
 - An entry starts with a short bold summary, then one or two sentences on what it gives the user; continuation lines are
   indented. If its design exists, it links its intent file in `src/md`.
 - When a work is done, its entry is removed in the same commit as its changelog fragment.
-- `ocntools check` checks the format: the toolkit's changelog check reads `ROADMAP.md` beside `CHANGELOG.md`.
+- `towertool check` checks the format: the toolkit's changelog check reads `ROADMAP.md` beside `CHANGELOG.md`.

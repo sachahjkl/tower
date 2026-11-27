@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The thumbnails of the server's pictures (server_thumbs.odin): a connection whose transport streams a file in chunks
 // as gt:http.receive gives them (a refusal gives none), the thumbnails' real workers, and hooks that see each answer

@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // Every time the program shows, in one place: the toolkit's timefmt formats them, with the local clock's offset it keeps
 // (timefmt.local_offset_minutes, read off the interface thread); this file adds the 24-hour preference, the server's epoch

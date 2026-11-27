@@ -3,7 +3,7 @@
 // one card at a time, its whole report (missed_report.odin), or a list whose rows unfold in place. Only the rows in view
 // are built: the rows are made again when the log, the server or the history toggle changes, never at a frame that
 // changes none of them.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:hash"

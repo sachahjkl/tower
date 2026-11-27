@@ -1,5 +1,5 @@
 // Text in wells (a tool's input and output, cut to a number of lines, its addresses links), and the captions over them.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

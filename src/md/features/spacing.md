@@ -1,6 +1,6 @@
 # Spacing: the toolkit's scale
 
-The gaps and insets of opencode native's cards, lists and wells are the toolkit's spacing scale (its own
+The gaps and insets of Tower's cards, lists and wells are the toolkit's spacing scale (its own
 `src/md/features/spacing.md`): `ui.space(role)`, `ui.well(id, pad = ui.INNER_PAD)`, `ui.list_card` and `ui.card_row`. The
 program keeps no spacing constant of its own for these.
 

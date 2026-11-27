@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // What could not be read as JSON, of the server (an event, an answer) or of what this client keeps (a queued prompt's payload): counted,
 // and said in the log. A `_` that dropped the error hid a defect of either side; this shows it, without a line per event of a stream that

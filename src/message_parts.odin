@@ -1,5 +1,5 @@
 // The parts of an agent's message that open and close: a tool call on the timeline, a reasoning.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:hash"

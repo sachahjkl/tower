@@ -1,6 +1,6 @@
 // The program's command line: every option it reads, in one table (gui_toolkit's cli). --help says them, an option not here
 // is refused before a window opens (it started the program as if nothing was said, the terminal held by it).
-package ocn
+package tower
 
 import "core:os"
 import "core:slice"
@@ -40,20 +40,20 @@ all_options :: proc() -> []cli.Option {
 // The command line, read once at start: --help, --version, or an option this program does not have is said, and the
 // process ends (no window); else what it asks (cli_read).
 cli_start :: proc() -> Cli_Options {
-	program := cli.Program{name = "opencode-native", summary = "a native desktop client for opencode", version = APP_VERSION,
+	program := cli.Program{name = "tower", summary = "run and follow your opencode sessions, on this computer or on a server", version = APP_VERSION,
 		examples = {
-			{"opencode-native --session=ses_abc", "open that session"},
-			{"opencode-native --url=http://host:4096 --password=…", "another server, for this run"},
-			{"opencode-native --pref appearance.theme=Kernel", "a preference, for this run"},
-			{"opencode-native --settings=connections", "the settings, on their page Connections"},
-			{"opencode-native --install", "install this copy for you"},
-			{"opencode-native --status", "is it installed? (exit code)"},
+			{"tower --session=ses_abc", "open that session"},
+			{"tower --url=http://host:4096 --password=…", "another server, for this run"},
+			{"tower --pref appearance.theme=Kernel", "a preference, for this run"},
+			{"tower --settings=connections", "the settings, on their page Connections"},
+			{"tower --install", "install this copy for you"},
+			{"tower --status", "is it installed? (exit code)"},
 		},
 		environment = {
-			{"OPENCODE_NATIVE_NO_SETUP=1", "never offer Setup"},
+			{"TOWER_NO_SETUP=1", "never offer Setup"},
 			{"TOOLKIT_DEVTOOLS=<port>", "let the Chrome DevTools Protocol drive the window on 127.0.0.1 (development)"},
 		},
-		footer = "Files: ~/.config/FromentSoftware/OpencodeNative/ (Windows: %APPDATA%\\FromentSoftware\\OpencodeNative\\): prefs.txt, servers.txt, themes.txt."}
+		footer = "Files: ~/.config/FromentSoftware/Tower/ (Windows: %APPDATA%\\FromentSoftware\\Tower\\): prefs.txt, servers.txt, themes.txt."}
 	if out, code, stop := cli.check(program, all_options(), os.args[1:]); stop {
 		say("%s", out)
 		cli.exit(code)

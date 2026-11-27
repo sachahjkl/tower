@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // A command's output as a terminal shows it, with nothing to type into: colours, what a progress bar redraws, the scrollback, a selection. A
 // view (OUTPUT_VIEW, an instance per command): a dialog first, floated, docked or in a window of its own for a large or a second screen,

@@ -12,7 +12,7 @@
 // show) and no frame waits yet. Then they are kept in memory and written by gt:store's workers, once the changes rest,
 // through a temporary file renamed over them: the interface's thread never waits on the disk, and a crash leaves the old
 // file or the new one.
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"

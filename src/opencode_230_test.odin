@@ -1,6 +1,6 @@
-package ocn
+package tower
 
-// What opencode 2.3.0 added and ocn shows: a freeform tool's text (freeform-tools.md), a step's speed (step-speed.md), MCP events
+// What opencode 2.3.0 added and Tower shows: a freeform tool's text (freeform-tools.md), a step's speed (step-speed.md), MCP events
 // (mcp-events.md).
 
 import "base:runtime"

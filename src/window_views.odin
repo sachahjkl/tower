@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The views (gui_toolkit's views, its docs/views.md): every dialog, the sessions' sidebar and the panels beside the
 // conversation (the Preview, the Statistics, /btw's aside, each shell). Each is a build procedure on the program's data, declared once

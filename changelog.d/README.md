@@ -16,6 +16,6 @@ type: Fixed
   sub-items are indented `  - ` lines; no blank line, no heading.
 - One change, one fragment. Two fragments may share a subject (the time keeps them apart).
 
-`ocntools changelog new Fixed "**...**: ..."` writes one; `ocntools changelog check` (also in `ocntools check`) says whether
-they are all well formed; `ocntools changelog preview` prints what the next version brings. `ocntools prepare <version>`
+`towertool changelog new Fixed "**...**: ..."` writes one; `towertool changelog check` (also in `towertool check`) says whether
+they are all well formed; `towertool changelog preview` prints what the next version brings. `towertool prepare <version>`
 assembles them into a `## [<version>]` section, writes the version and deletes them (gui_toolkit's `changelog` package).

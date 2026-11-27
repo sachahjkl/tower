@@ -1,7 +1,7 @@
 // The sidebar minimised: its rail (src/md/features/sidebar-rail.md). The toolkit gives the sidebar's view a column
 // SIDEBAR_RAIL_EM wide and builds it with View.rail; this is what the sidebar builds there: its zone's Restore, New
 // session, Search, the server's mark, then a mark per session of the list, its details in a card beside it.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

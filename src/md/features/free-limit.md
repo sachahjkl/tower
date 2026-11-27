@@ -2,7 +2,7 @@
 
 opencode's free models (OpenCode Zen) refuse a step once the free usage of the network is used up: the step fails with
 an error of type `provider.free-limit`, often with `retryAfterMs`. With no paid provider, nothing the composer sends
-can run until it resets. opencode 2.3.0's desktop shows a panel in the composer's place; opencode native does the same.
+can run until it resets. opencode 2.3.0's desktop shows a panel in the composer's place; Tower does the same.
 
 ## The decision
 

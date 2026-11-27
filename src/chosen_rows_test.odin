@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 import "base:runtime"
 import "core:testing"
@@ -19,7 +19,7 @@ the_main_window_shot :: proc(t: ^testing.T) {
 }
 
 // The session shown in the sidebar is a selected row as the toolkit's are (.Chosen, under "nav selected"): the toolkit
-// computes readable inks (ink, ink_weak) against the row's ground for every theme. OpenCode keeps ocn's own ground with
+// computes readable inks (ink, ink_weak) against the row's ground for every theme. OpenCode keeps Tower's own ground with
 // AA inks; Old Head gives white on navy, and its title takes the white.
 @(test)
 the_session_shown_is_a_chosen_row :: proc(t: ^testing.T) {
@@ -33,7 +33,7 @@ the_session_shown_is_a_chosen_row :: proc(t: ^testing.T) {
 		shown, other := item_of(s, "r_ses_bench"), item_of(s, "r_ses_1")
 		testing.expect(t, .Chosen in shown.flags, "the session shown: .Chosen")
 		testing.expect(t, .Chosen not_in other.flags, "another session: not .Chosen")
-		testing.expect(t, session_ground() == chosen_ground(), "OpenCode gives no fill: ocn's own ground")
+		testing.expect(t, session_ground() == chosen_ground(), "OpenCode gives no fill: Tower's own ground")
 		testing.expectf(t, shown.ink.a > 0 && ui.contrast(shown.ink, session_ground()) >= READABLE_TEXT, "OpenCode's ink reads on its ground: %v (%.2f)", shown.ink, ui.contrast(shown.ink, session_ground()))
 		testing.expectf(t, shown.ink_weak.a > 0 && ui.contrast(shown.ink_weak, session_ground()) >= READABLE_TEXT, "OpenCode's weak ink reads on its ground: %v (%.2f)", shown.ink_weak, ui.contrast(shown.ink_weak, session_ground()))
 		testing.expectf(t, other.ink.a == 0, "another session: no ink")

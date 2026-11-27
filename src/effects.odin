@@ -1,7 +1,7 @@
 // What the model asks of the interface: a toast, a notification. The model records it where its state changes (apply_event), and
 // the build does it (effects_apply, on the interface's thread, right after the answers and events begin_build ran). The model then
 // runs where there is no window (a test, a thread of its own) and never reaches a toast or the system's notifications itself.
-package ocn
+package tower
 
 import "core:strings"
 import "gt:ui"

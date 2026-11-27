@@ -1,7 +1,7 @@
 // Pinned sessions (src/md/features/pinned-sessions.md): the client's, per server, in pins.txt (app.stores.pins: read at the
 // start, written by its worker). A build reads the set in memory of the server connected (app.pins), made again only when the
 // server changes; a pin or an unpin is an input of the sidebar's sections (marks_changed).
-package ocn
+package tower
 
 import "core:fmt"
 import "core:strings"

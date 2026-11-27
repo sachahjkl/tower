@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The bytes of an image as the server gives it (its file, base64 text, a data URL), and one decoder for them (the
 // toolkit's gt:image): a PNG and a WebP (built in: IMAGE_WEBP, from this program's own Rust library).

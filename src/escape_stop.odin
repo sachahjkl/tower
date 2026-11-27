@@ -1,6 +1,6 @@
 // Escape stops a run in two presses (src/md/features/escape-stop.md): the first arms the stop and the composer says so,
 // the second within ESCAPE_STOP_MS stops it.
-package ocn
+package tower
 
 import "core:math"
 import "core:strings"

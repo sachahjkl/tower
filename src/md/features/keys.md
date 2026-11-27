@@ -1,9 +1,9 @@
 # Keys: the toolkit's keymap over COMMANDS
 
-opencode native reads its commands' keys through the toolkit's keymap (`ui.Keymap`; gui_toolkit's
+Tower reads its commands' keys through the toolkit's keymap (`ui.Keymap`; gui_toolkit's
 `src/md/features/keymap.md`). A person sets a key in the palette (Ctrl+Enter on a command) or an alias (Alt+Enter); the
 two standard settings `keys.custom` and `keys.aliases` keep them (`Standard_Set.Keys`, on the Keys page). This file says
-what opencode native decides on top of it.
+what Tower decides on top of it.
 
 ## Decisions
 
@@ -20,7 +20,7 @@ what opencode native decides on top of it.
 - **F1 is the toolkit's sheet of the keys** (`help_open`, `ui.shortcuts_sheet_open` over `Palette.table`). The keys
   that a widget reads itself are no command: Up and Down in the composer's history, Down on its last line, Ctrl+V a
   picture or files, the middle click, Escape twice to stop a run. They are the sheet's extra lines
-  (`Palette.sheet_lines`, group Composer). ocn's own help view went: it was a second list of the same keys. The sheet
+  (`Palette.sheet_lines`, group Composer). Tower's own help view went: it was a second list of the same keys. The sheet
   holds the table it was opened with, so when the table is made again (a new language) it is opened again over the
   new one.
 - **Keys read elsewhere** (`Command.keys_elsewhere`): Ctrl+T and Ctrl+W are the Preview's while its address bar has the

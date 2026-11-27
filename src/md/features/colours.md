@@ -1,6 +1,6 @@
 # Colours
 
-opencode native draws in the colours of the theme the person chose, by role and by hue, as the toolkit's own widgets
+Tower draws in the colours of the theme the person chose, by role and by hue, as the toolkit's own widgets
 do. Its own colours are one thing: the theme `OpenCode` (`THEME_OPENCODE` in `src/theme.odin`), a `ui.Theme_Def` like
 the toolkit's themes. No other file holds a raw colour, except the session lamps (below).
 
@@ -21,7 +21,7 @@ the toolkit's themes. No other file holds a raw colour, except the session lamps
 ## The entries the program adds
 
 The toolkit's palette has the five texts of every theme: `faint text`, `weak text`, `soft text` (weak 70 % of the way
-to text, `ui.SOFT_STEP`: tool output, quiet labels), `text`, `bright text`. ocn registers in the toolkit's theme, from
+to text, `ui.SOFT_STEP`: tool output, quiet labels), `text`, `bright text`. Tower registers in the toolkit's theme, from
 the version shown (`theme_entries` in `src/style.odin`), only what the palette lacks:
 
 - `link` (blue), `selection` (the accent, translucent), `selection text` (bright); a theme's own text selection
@@ -31,20 +31,20 @@ the version shown (`theme_entries` in `src/style.odin`), only what the palette l
 They are added ahead of the palette's (ties go to the first). When the toolkit's palette gets them, the program's
 entries go.
 
-## The rows ocn selects itself
+## The rows Tower selects itself
 
-A row ocn draws itself and shows as selected (the session shown in the sidebar and on its rail: `.Nav`; the row the
+A row Tower draws itself and shows as selected (the session shown in the sidebar and on its rail: `.Nav`; the row the
 keys are on in the activity tray, the `@` and `/` lists, What you missed's list: `.List`) is built by `chosen_box`:
 `.Chosen` under its role's tags, as the toolkit's rows are. The theme's selection then reaches it:
 
-- its fill (`chosen_fill`): the theme's when it gives one, else ocn's own ground (`chosen_ground`, a well, or a card).
+- its fill (`chosen_fill`): the theme's when it gives one, else Tower's own ground (`chosen_ground`, a well, or a card).
   The box receives that ground as `bg` (without `.Draw_Background`, since `custom` paints it), so the toolkit computes
   the selection's inks (`Box.ink`, `Box.ink_weak`) against the face actually drawn;
-- its words: ocn's give their own colour (`mod.fg`), which `build_box` keeps over the row's ink, so each asks
+- its words: Tower's give their own colour (`mod.fg`), which `build_box` keeps over the row's ink, so each asks
   `inked(row, colour)` (`ui.ink_for`): titles take `row.ink`, quiet text (`weak`, `faint`, `soft`) takes `row.ink_weak`,
   and semantic hues keep their hue at 4.5:1 contrast against the row's ground.
 
-Every theme therefore reads at 4.5:1 on ocn's selected rows, while themes that give no fill (OpenCode) keep ocn's own
+Every theme therefore reads at 4.5:1 on Tower's selected rows, while themes that give no fill (OpenCode) keep Tower's own
 ground. The servers' tabs are not rows: a tab keeps its own plate, as the toolkit's tabs do.
 
 ## Decisions
@@ -57,15 +57,15 @@ ground. The servers' tabs are not rows: a tab keeps its own plate, as the toolki
   the accent `ui.theme_on_accent`, its blue, purple, cyan and rose the theme's (before, they were 0: the toolkit fell
   back to the accent, and `ui.hue(.Blue)`, an Info intent, was peach).
 - **The toolkit's surfaces.** What floats (menus, dialogs) and the ground of inline code take the toolkit's colours
-  (bg3, the line): ocn's were a grey or two off.
+  (bg3, the line): Tower's were a grey or two off.
 - **The reading text is the theme's text.** The answers were `0xdcdcdc`, a step under the text; code `0xd4d4d4`. They
   take `text` and `soft text`: a shade of their own in every view is what made the second theme.
-- **The texts are the toolkit's.** ocn registered faint, soft and bright text itself; the toolkit's palette now has them
+- **The texts are the toolkit's.** Tower registered faint, soft and bright text itself; the toolkit's palette now has them
   in every theme, the same values (soft: the same step from the same weak and text), so OpenCode looks the same.
-  `ui.theme_color` replaces ocn's own reader of an entry (`themed`).
+  `ui.theme_color` replaces Tower's own reader of an entry (`themed`).
 - **Raised cards are `ui.card` with their look.** A permission, a form, the person's prompt and a sub-agent's card give
   `ui.Card_Options` (a face from a top colour to a bottom one, an edge, a rim, a shadow: `warm_card`, `calm_card`).
-  ocn's own `plate` drew the same in a custom draw; the toolkit's card also says the group to a screen reader and puts
+  Tower's own `plate` drew the same in a custom draw; the toolkit's card also says the group to a screen reader and puts
   `CARD_PAD` on its four sides.
 - **Session lamps stay raw.** `LAMP_*` are signals (works, at rest, waits), the same in every theme, drawn with
   `draw.hex`.

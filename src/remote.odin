@@ -1,7 +1,7 @@
 // What the rest leans on. How a dialog says where a reading (gt:remote's Remote: settled in net.odin answer, nobody else) stands, and its
 // Try again: read_shown. The stream's clock and what left a list lately. What the program puts off (gt:ui's Deferred: a real deadline
 // that wakes the window).
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

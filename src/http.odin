@@ -1,7 +1,7 @@
 // A server's requests, its event stream and its sockets, over the toolkit's gt:http (WinHTTP, libcurl). Every call
 // blocks: workers and the stream's and sockets' threads make them, never the interface's. src/md/infrastructure/transport.md
 // says why the limits are these.
-package ocn
+package tower
 
 import "core:encoding/base64"
 import "core:fmt"
@@ -25,7 +25,7 @@ DOWNLOAD_SILENCE :: 30 * time.Second
 // down after this, not after the whole REQUEST_TIMEOUT.
 CONNECT_TIMEOUT :: 5 * time.Second
 
-USER_AGENT :: "opencode-native/" + APP_VERSION
+USER_AGENT :: "tower/" + APP_VERSION
 
 // A server: its address and its credentials. (Owned by the Conn; read by its threads, never changed.)
 Http :: struct {

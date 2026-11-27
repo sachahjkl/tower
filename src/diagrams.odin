@@ -1,9 +1,9 @@
 // Mermaid diagrams in the conversation: a ```mermaid block is drawn as its diagram (the toolkit's mermaid and svg packages: laid
-// out by mermaid-svg in native/ocn_native, drawn with the interface's paths and fonts), with a button to see its text. While the
+// out by mermaid-svg in native/tower_native, drawn with the interface's paths and fonts), with a button to see its text. While the
 // block is still being written, or when its text is no diagram, the text shows, with why. A click opens it in the viewer
 // (diagram_viewer: a dialog of any shape, zoomed and moved there, drawn as paths at any zoom, laid out in another direction);
 // its menu copies its text, or its picture (svg.raster).
-package ocn
+package tower
 
 import "core:fmt"
 import "core:hash"

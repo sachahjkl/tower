@@ -13,7 +13,7 @@ or on an MCP event. 2.4.2 has no schedule routes left, so the session's dialog m
   "Exit code: N" and its output; for a script, its logs; for a prompt, where it went. No list of the runs: the last one is
   all the server keeps.
 - They are on unless the configuration says `"automations": false`; then the routes answer 403, which the dialog says as
-  any refusal. They are no experimental option: ocn's `experimental_check` no longer reads a key for them.
+  any refusal. They are no experimental option: Tower's `experimental_check` no longer reads a key for them.
 
 ## The decision
 

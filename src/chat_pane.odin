@@ -1,7 +1,7 @@
 // A pane: what one shown conversation needs (src/md/features/chat-panes.md). The main view is pane 0; every piece of the program that
 // read the one conversation reads the pane it is given, or, for what acts on the main view (the sidebar, the commands, the palette, the
 // home page), main_pane.
-package ocn
+package tower
 
 import "core:strings"
 import "core:sync"

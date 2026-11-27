@@ -14,7 +14,7 @@
 // Ctrl+Shift+C and V copy and paste. A shell outlives the program and a lost socket: it is found again when the panel opens, its output replayed by the
 // server, and a socket that drops is opened again where it stopped. A shell lives on one server: Term.server is the connection everything
 // about it goes by, and leaving that server leaves its shells running there (terminals_forget).
-package ocn
+package tower
 
 import host "gt:host"
 import tk_json "gt:json"

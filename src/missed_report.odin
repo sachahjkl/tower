@@ -6,7 +6,7 @@
 // A report is read when its entry is put (a new end: read again), when the view opens (the open entries that lack one), and
 // when the card shown or a row unfolded lacks one. One request at a time per session (flying); a report being read, read or
 // failed is not asked again by the view: Try again asks a failed one.
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:encoding/json"

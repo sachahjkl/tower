@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"
@@ -41,7 +41,7 @@ palette_up :: proc(s: ^session.Session, app: ^App) {
 	session.wait_until(s, proc(s: ^session.Session) -> bool { return palette_shown((^App)(s.user)) && palette_settled(s) }, "the palette open")
 }
 
-// The prefixes of the shared table that opencode native fills, each with its name: the server's commands are under `>`
+// The prefixes of the shared table that Tower fills, each with its name: the server's commands are under `>`
 // with the commands, the agents alone under `#` (the models are Set the model's list), `/` is not filled yet (the
 // session's files: later).
 @(test)
@@ -56,7 +56,7 @@ the_palette_has_its_prefixes :: proc(t: ^testing.T) {
 	for w, i in want { if i < len(got) { testing.expect_value(t, got[i], w) } }
 }
 
-// A command is found by its tags ("exit" for Quit) and with a slip ("Qestart pencode native" for the restart).
+// A command is found by its tags ("exit" for Quit) and with a slip ("Qestart Tiwer" for the restart).
 @(test)
 the_palette_finds_a_command_by_its_tags_or_a_slip :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
@@ -64,7 +64,7 @@ the_palette_finds_a_command_by_its_tags_or_a_slip :: proc(t: ^testing.T) {
 		app, s := bench_app(t)
 		palette_up(s, app)
 		src := &app.palette.pal.commands.source
-		for c in ([][2]string{{"exit", "app.quit"}, {"Qestart pencode native", "app.restart"}, {"restart opencode", "app.restart"}}) {
+		for c in ([][2]string{{"exit", "app.quit"}, {"Qestart Tiwer", "app.restart"}, {"restart tower", "app.restart"}}) {
 			palette_type(s, app, c[0])
 			testing.expectf(t, palette_row_of(app, src, c[1]) == 0, "%q: %s first", c[0], c[1])
 		}

@@ -1,7 +1,7 @@
 # Sub-agents that run in the background
 
 Since opencode 2.3.0 a sub-agent always runs in the background. The `subagent` tool returns at once; the child works on;
-the parent gets a report each time the child goes idle. Several children can run while the parent works. Before, ocn
+the parent gets a report each time the child goes idle. Several children can run while the parent works. Before, Tower
 read the end of the call as the end of the child: a launch showed as "done" a second after it began.
 
 ## What the server sends
@@ -38,7 +38,7 @@ read the end of the call as the end of the child: a launch showed as "done" a se
   last report and of its last launching call (`calls`).
 - **A report that says its work still runs keeps the child running** (`Message.sub_running`, read from the tag).
   Its card says so; the final report ends it.
-- **The report shows as it comes.** At `session.inbox.enqueued` with a synthetic item, ocn adds the message at the end
+- **The report shows as it comes.** At `session.inbox.enqueued` with a synthetic item, Tower adds the message at the end
   of the conversation, built from the payload as a page would build it. The page read later puts the stored one in
   its place; `session.inbox.cancelled` drops it (`queue_shown_as_sent`, `chat_drop`).
 - **Each report is its own row**, as on the desktop: the call's card shows the last one, the conversation shows them

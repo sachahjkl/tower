@@ -3,7 +3,7 @@
 // kind also subagent, codemode, image, video), or the older `<shell ...>output</shell>`, `<subagent sessionID=".."
 // state=".." description="..">report</subagent>`, one or several in a row. Read once when the message is read (chat_load), shown as one folded card each.
 // A text that is not only such tags is no report: the message keeps its plain line.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

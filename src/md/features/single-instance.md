@@ -1,6 +1,6 @@
 # One window per person, and --quit
 
-opencode native keeps its state in one folder per person (`config_dir`): the preferences, the stores, the drafts, the
+Tower keeps its state in one folder per person (`config_dir`): the preferences, the stores, the drafts, the
 views. Two windows on that folder write over each other. A second start (the desktop file, a shortcut, a script with
 `--session`) therefore does not open a second window: it hands what it asks to the window that runs, which shows it and
 comes to the front, and the second start ends. An installer's `--quit` asks that window to end as Quit does. Both are the
@@ -8,8 +8,8 @@ toolkit's (`gt:instance`, `setup.Setup_Options.running` and `quit`; gui_toolkit'
 
 ## Decisions
 
-- **The name is the person's folder.** `instance.key("opencodenative", config_dir())`; a debug build has its own channel
-  (`opencodenative.dev`), so a development window never takes a release start.
+- **The name is the person's folder.** `instance.key("tower", config_dir())`; a debug build has its own channel
+  (`tower.dev`), so a development window never takes a release start.
 - **Any copy of the person's hands over (identity "").** An update in place keeps the file's path, but a Nix store copy
   changes it at each version: with the path as identity, the new version's start opens a second window on the same
   folder. Refused for that reason.

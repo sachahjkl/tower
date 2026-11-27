@@ -1,5 +1,5 @@
 {
-  description = "opencode native: a native desktop client for opencode";
+  description = "Tower: run and follow your opencode sessions, on this computer or on a server";
 
   inputs = {
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
@@ -55,7 +55,7 @@
       '';
     };
 
-    # Ghostty's terminal emulation (libghostty-vt), as tools/ocntools/build.odin builds it: the commit of its tag vt-1.0.0.
+    # Ghostty's terminal emulation (libghostty-vt), as tools/towertool/build.odin builds it: the commit of its tag vt-1.0.0.
     ghosttyCommit = "0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec";
     ghosttySrc = pkgs.fetchFromGitHub {
       owner = "ghostty-org";
@@ -122,9 +122,9 @@
     in
       builtins.head (builtins.match ''APP_VERSION :: "([^"]+)".*'' line);
 
-    # The client, built from this tree as the release is: ocntools build release.
-    opencode-native = pkgs.stdenv.mkDerivation {
-      pname = "opencode-native";
+    # The client, built from this tree as the release is: towertool build release.
+    tower = pkgs.stdenv.mkDerivation {
+      pname = "tower";
       inherit version;
       src = lib.fileset.toSource {
         root = ./.;
@@ -177,7 +177,7 @@
         directory = "$cargoDeps"
         EOF
         export CARGO_NET_OFFLINE=true
-        # libghostty-vt, built above: the stamp ocntools writes when it builds it, so it does not fetch Zig and Ghostty
+        # libghostty-vt, built above: the stamp towertool writes when it builds it, so it does not fetch Zig and Ghostty
         mkdir -p build/vt
         cp ${libghosttyVt}/lib/libghostty-vt.a build/vt/libghostty-vt.a
         echo "${ghosttyCommit} 0.17.0 linux" > build/vt/STAMP
@@ -186,39 +186,39 @@
 
       buildPhase = ''
         runHook preBuild
-        odin run tools/ocntools -collection:gt=ext/gui_toolkit/src -out:build/ocntools -- build release
+        odin run tools/towertool -collection:gt=ext/gui_toolkit/src -out:build/towertool -- build release
         runHook postBuild
       '';
 
       desktopItems = [
         (pkgs.makeDesktopItem {
-          name = "opencode-native";
-          desktopName = "opencode native";
+          name = "tower";
+          desktopName = "Tower";
           genericName = "opencode client";
-          comment = "A native desktop client for opencode. Not affiliated with the OpenCode team.";
-          exec = "opencode-native %U";
-          icon = "opencode-native";
+          comment = "Run and follow your opencode sessions, on this computer or on a server. Not affiliated with the OpenCode team.";
+          exec = "tower %U";
+          icon = "tower";
           categories = ["Development"];
-          startupWMClass = "opencode-native";
+          startupWMClass = "tower";
         })
       ];
 
       installPhase = ''
         runHook preInstall
-        install -Dm755 build/opencode-native $out/bin/opencode-native
+        install -Dm755 build/tower $out/bin/tower
         for size in 16 32 64 256; do
-          install -Dm644 assets/logo_$size.png "$out/share/icons/hicolor/''${size}x''${size}/apps/opencode-native.png"
+          install -Dm644 assets/logo_$size.png "$out/share/icons/hicolor/''${size}x''${size}/apps/tower.png"
         done
-        install -Dm644 -t $out/share/doc/opencode-native LICENSE assets/GHOSTTY-LICENSE.txt
+        install -Dm644 -t $out/share/doc/tower LICENSE assets/GHOSTTY-LICENSE.txt
         runHook postInstall
       '';
 
       meta = {
-        description = "A native desktop client for opencode";
-        homepage = "https://github.com/sachahjkl/opencode_native";
+        description = "Run and follow your opencode sessions, on this computer or on a server";
+        homepage = "https://tower.froment.software/";
         license = lib.licenses.mit;
         platforms = [system];
-        mainProgram = "opencode-native";
+        mainProgram = "tower";
       };
     };
 
@@ -233,18 +233,18 @@
     };
   in {
     packages.${system} = {
-      inherit odin opencode-native libghosttyVt;
-      default = opencode-native;
+      inherit odin tower libghosttyVt;
+      default = tower;
     };
 
     apps.${system}.default = {
       type = "app";
-      program = lib.getExe opencode-native;
-      meta.description = "opencode native, built from this tree";
+      program = lib.getExe tower;
+      meta.description = "Tower, built from this tree";
     };
 
     checks.${system} = {
-      inherit opencode-native;
+      inherit tower;
       pre-commit = preCommit;
     };
 
@@ -252,10 +252,10 @@
 
     # nix develop: the compilers of ./build.sh and the libraries the client opens at run time.
     devShells.${system}.default = pkgs.mkShell {
-      # (sway: ocntools live and shots start the program on a headless desktop of its own, never on the person's)
+      # (sway: towertool live and shots start the program on a headless desktop of its own, never on the person's)
       packages = [odin zig] ++ (with pkgs; [clang lld cargo rustc rsync socat git curl libwebp sway]) ++ preCommit.enabledPackages;
       buildInputs = [pkgs.fontconfig];
-      # the system's Vulkan drivers where it has them; under WSL, ocntools wsl_client says which
+      # the system's Vulkan drivers where it has them; under WSL, towertool wsl_client says which
       MESA_ICD_DIR = "${pkgs.mesa}/share/vulkan/icd.d";
       # (nix develop clears LD_LIBRARY_PATH if set as an attribute)
       shellHook =

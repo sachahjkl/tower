@@ -1,14 +1,14 @@
-<p align="center"><img src="assets/logo_256.png" width="128" alt="opencode native logo"></p>
+<p align="center"><img src="assets/logo_256.png" width="128" alt="Tower logo"></p>
 
-<h1 align="center">opencode native</h1>
+<h1 align="center">Tower</h1>
 
-<p align="center"><b>A native desktop client for <a href="https://opencode.ai">opencode</a>.</b></p>
+<p align="center"><b>Run and follow your <a href="https://opencode.ai">opencode</a> sessions, on this computer or on a server.</b></p>
 
 <p align="center"><i>An independent project: it is not built by the OpenCode team, and it is not affiliated with them in any way.</i></p>
 
 <p align="center">
 <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.88.1-fab283" alt="version 0.88.1"></a>
-<a href="https://ocn.froment.software/"><img src="https://img.shields.io/badge/site-ocn.froment.software-56b6c2" alt="site"></a>
+<a href="https://tower.froment.software/"><img src="https://img.shields.io/badge/site-tower.froment.software-56b6c2" alt="site"></a>
 </p>
 
 ![A conversation: the tool calls on their timeline, sub-agents at work, the agent's reasoning](docs/screenshots/subagents.webp)
@@ -18,14 +18,14 @@ with a small Rust library for diagrams, WebP and the Preview on Windows. It draw
 server running on this computer (or any other), in opencode's dark palette with machined surfaces: bevelled and ridged buttons, sunken
 wells, carved grooves, and lamps only where something is live.
 
-    build.bat          ->  build\opencode-native.exe     (Windows)
-    ./build.sh         ->  build/opencode-native         (Linux)
+    build.bat          ->  build\tower.exe     (Windows)
+    ./build.sh         ->  build/tower         (Linux)
 
-Prebuilt programs for Windows x64 and Linux x64 are attached to the [GitHub releases](https://github.com/sachahjkl/opencode_native/releases);
-the [site](https://ocn.froment.software/) shows them. On NixOS, install the Nix package instead (`flake.nix` builds it
-from the sources, with its menu entry and its icon); `nix profile upgrade opencode_native` updates it:
+Prebuilt programs for Windows x64 and Linux x64 are attached to the [GitHub releases](https://github.com/sachahjkl/tower/releases);
+the [site](https://tower.froment.software/) shows them. On NixOS, install the Nix package instead (`flake.nix` builds it
+from the sources, with its menu entry and its icon); `nix profile upgrade tower` updates it:
 
-    nix profile add git+https://github.com/sachahjkl/opencode_native
+    nix profile add git+https://github.com/sachahjkl/tower
 
 The address is `git+https://`, not `github:`: the build needs the gui_toolkit submodule, and GitHub's archives, which
 `github:` fetches, never hold submodules.
@@ -86,7 +86,7 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
 - **Several servers**: this computer's (found by itself), others added with "+" (a name, an address, a password), `--url`.
   Each server is a tab at the top of the sidebar: a click on a tab connects to its server, and the tab of the server in use opens
   its menu (switch, add, edit). Another computer's server is named in the title bar. The bottom left of the status bar shows the
-  state of the link, the versions of OpenCode and of opencode native.
+  state of the link, the versions of OpenCode and of Tower.
 - **Find in the conversation** (Ctrl+F, or the magnifier above the prompt marks): every match counted, folded tool
   outputs and messages far up included, lit, and marked on the scroll bar; the current one opened and scrolled into view.
   Enter or F3 for the next, Shift+Enter or Shift+F3 for the previous, Escape to close. The scope "Prompts" searches your
@@ -136,8 +136,8 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
   or change: its shell, its MCP servers (connect, disconnect), the usage limits and budgets of an OpenCode workspace, the
   saved permissions (revoke), providers, models, agents, skills, commands, the configuration files.
 - **Desktop integration** without administrator rights: Setup installs the running copy for the user, and opens by itself to offer an upgrade when a newer copy starts over an older install. On Windows: a
-  Start menu shortcut with its AppUserModelID, a Settings > Apps entry, an uninstaller. On Linux: `~/.local/opt/FromentSoftware/OpencodeNative`, an
-  entry in the applications menu and its icon. In the install folder a manifest (`opencode-native-install.txt`) lists the
+  Start menu shortcut with its AppUserModelID, a Settings > Apps entry, an uninstaller. On Linux: `~/.local/opt/FromentSoftware/Tower`, an
+  entry in the applications menu and its icon. In the install folder a manifest (`tower_install.txt`) lists the
   version and the files placed: the uninstall removes exactly these. On NixOS, Setup advises the Nix package, and still makes a
   classic install on request: nix-build makes a profile of the libraries it needs, and the installed copy runs with it.
   A copy that runs from the Nix store is never offered an install or an update. The `setup` and `desktop` packages of
@@ -150,7 +150,7 @@ Without arguments the client uses this computer's opencode server: where the bac
 asks for; with its password (Basic authentication as `opencode`). Until it answers, the client looks again every few seconds. Others: the servers' tabs at the top of the sidebar (saved in
 `servers.txt` beside the preferences), or
 
-    opencode-native --url=https://host[:port] --password=...
+    tower --url=https://host[:port] --password=...
 
 HTTP, its TLS and its proxy are the system's: WinHTTP on Windows, libcurl on Linux (the toolkit's `gt:http`).
 
@@ -162,7 +162,7 @@ HTTP, its TLS and its proxy are the system's: WinHTTP on Windows, libcurl on Lin
 | `--server=<name>` | a saved server at start |
 | `--session=<id>` | open that session at start |
 | `--search=<text>` | the sidebar's search, filled at start |
-| `--install` | install this copy for the user, or repair the install, without a window (Windows: `%LOCALAPPDATA%\Programs\FromentSoftware\OpencodeNative`, Start menu, Settings > Apps; Linux: `~/.local/opt/FromentSoftware/OpencodeNative`, the applications menu, the icon) |
+| `--install` | install this copy for the user, or repair the install, without a window (Windows: `%LOCALAPPDATA%\Programs\FromentSoftware\Tower`, Start menu, Settings > Apps; Linux: `~/.local/opt/FromentSoftware/Tower`, the applications menu, the icon) |
 | `--uninstall` | remove it, without a window; the files of a copy that runs go when it ends |
 | `--status` | prints what is installed (where, its version, the menu entry, the start with the session, the PATH); exit code 0 installed (a Nix package too), 2 needs repair, 1 not installed |
 | `--setup` | open the install's dialog at start (Settings > Apps' Uninstall runs it); the settings' Installation page shows the same |
@@ -171,22 +171,22 @@ HTTP, its TLS and its proxy are the system's: WinHTTP on Windows, libcurl on Lin
 | `--scale=<factor>` | the interface's scale whatever the screen's (`1`: 100 %; screenshots) |
 | `--size=<w>x<h>` | the window's size in pixels (screenshots) |
 | `--image=<file>` | open the image viewer on a file |
-| `--font-dir=<folder>` | try faces from files, nothing installed (`ocntools font_proposals`) |
+| `--font-dir=<folder>` | try faces from files, nothing installed (`towertool font_proposals`) |
 | `--pref name=value` | set a preference for the run (names in Settings, e.g. `appearance.theme=Nord`) |
 | `--settings[=page]` | open the settings at start (on that page: general, connections...) |
 | `--frames=N` | N frames of a hidden window, then exit (a check that it runs; it says how long the first frame took) |
 
-Preferences live in `%APPDATA%\FromentSoftware\OpencodeNative\prefs.txt` on Windows, `~/.config/FromentSoftware/OpencodeNative/prefs.txt` on Linux (only
+Preferences live in `%APPDATA%\FromentSoftware\Tower\prefs.txt` on Windows, `~/.config/FromentSoftware/Tower/prefs.txt` on Linux (only
 what differs from the defaults), the servers in `servers.txt` beside them, what you missed in `notices.txt`, where the dialogs
 and panels are in `views.txt`;
-`OPENCODE_NATIVE_NO_SETUP=1` never offers Setup. `TOOLKIT_DEVTOOLS=<port>` lets a script drive the window over the Chrome
+`TOWER_NO_SETUP=1` never offers Setup. `TOOLKIT_DEVTOOLS=<port>` lets a script drive the window over the Chrome
 DevTools Protocol on 127.0.0.1, and Chrome's own DevTools inspect it (gui_toolkit's docs/devtools.md): for development only,
 since a program on this computer can then type into a session.
 
 ## Building
 
-    git clone --recursive https://github.com/sachahjkl/opencode_native
-    cd opencode_native
+    git clone --recursive https://github.com/sachahjkl/tower
+    cd tower
 
 **Windows**: the Odin compiler named in `odin.version` (`dev-2026-11a`), MSVC (Visual Studio or its Build Tools:
 `link.exe`, `rc.exe`) and Rust (stable, `x86_64-pc-windows-msvc`), then `build.bat`.
@@ -197,8 +197,8 @@ since a program on this computer can then type into a session.
 clang, fontconfig's headers and Rust (stable), then `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig, libcurl, and
 Wayland or X11; libxcb-cursor for the theme's cursors on X11, an emoji font for color emoji.
 
-Both are shortcuts of `odin run tools/ocntools -collection:gt=ext/gui_toolkit/src -out:build/ocntools -keep-executable -- build`:
-every step is a command of `tools/ocntools` (`help` lists them; `AGENTS.md`). The build makes the Rust library first (nothing when it is up to date; crates pinned by
+Both are shortcuts of `odin run tools/towertool -collection:gt=ext/gui_toolkit/src -out:build/towertool -keep-executable -- build`:
+every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). The build makes the Rust library first (nothing when it is up to date; crates pinned by
 `native/Cargo.lock`; on Linux it carries the toolkit's text backend), then the program. The toolkit is the submodule
 `ext/gui_toolkit`; `GT=<folder>` builds against another copy, `OUT=<file>` writes the program elsewhere.
 
@@ -216,7 +216,7 @@ every step is a command of `tools/ocntools` (`help` lists them; `AGENTS.md`). Th
 | `src/chrome.odin`, `src/sidebar_rows.odin`, `src/sidebar_rail.odin` | the title bar, the conversation's header, the status bar; the sidebar's rows and menus; its rail, minimised |
 | `src/conversation.odin`, `src/message_parts.odin`, `src/text_wells.odin` | the conversation, its messages, the tool timeline and reasoning, text in wells |
 | `src/composer.odin` | the dock and the composer |
-| `src/markdown.odin` | Markdown, shown by the toolkit's `markdown` package: ocn's faces, colours, links and code blocks |
+| `src/markdown.odin` | Markdown, shown by the toolkit's `markdown` package: Tower's faces, colours, links and code blocks |
 | `src/subagents.odin` | sub-agent cards, results, navigation, the running strip, the sidebar tree |
 | `src/images.odin` | an image's bytes (base64, data URLs) for the toolkit's picture cache (`gt:pictures`), thumbnails, the viewer, logos |
 | `src/media.odin`, `src/media_view.odin` | the session's media: its list, made again by message; its panel |
@@ -226,11 +226,11 @@ every step is a command of `tools/ocntools` (`help` lists them; `AGENTS.md`). Th
 | `src/style.odin` | the palette, the icons, the machined surfaces |
 | `src/setup.odin`, `src/desktop*.odin`, `src/os_*.odin` | version, Setup (gui_toolkit's `setup`: its Config, the user's answer); what each system is asked |
 | `src/http.odin`, `src/ws_pump.odin` | the server's requests, event stream and sockets, over the toolkit's `gt:http` |
-| `native/ocn_native` | the Rust library: the toolkit's Mermaid and WebP crates, the text backend on Linux, the Preview's WebView2 on Windows (`src/native.odin` links it) |
-| `src/bench_test.odin` | the heavy cases in the test's process (a long conversation, hundreds of sessions); timed with `-define:OCN_BENCH=true` ([docs/performance.md](docs/performance.md)) |
+| `native/tower_native` | the Rust library: the toolkit's Mermaid and WebP crates, the text backend on Linux, the Preview's WebView2 on Windows (`src/native.odin` links it) |
+| `src/bench_test.odin` | the heavy cases in the test's process (a long conversation, hundreds of sessions); timed with `-define:TOWER_BENCH=true` ([docs/performance.md](docs/performance.md)) |
 | `site/` | the GitHub Pages site |
-| `tools/` | `ocntools`, the project's machinery (`ocntools help`): the build, the packages, the signed manifests, the pictures of the README and the site (`ocntools shots`, over the DevTools protocol; `--linux-build` builds the Linux one in WSL with `flake.nix`), and what makes the site's pages (`ocntools site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `ocntools site check` in a real browser), the logo and the icon of `assets/` (`ocntools logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `tk doc_check --root . --extra ext/gui_toolkit` |
-| `assets/` | the logo and the exe's icon (the toolkit's build makes the exe's resource from `OCN_PROJECT`), Lucide (`assets/fonts`, ISC) |
+| `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol; `--linux-build` builds the Linux one in WSL with `flake.nix`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `tk doc_check --root . --extra ext/gui_toolkit` |
+| `assets/` | the logo and the exe's icon (the toolkit's build makes the exe's resource from `TOWER_PROJECT`), Lucide (`assets/fonts`, ISC) |
 
 ## License
 

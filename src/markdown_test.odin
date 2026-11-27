@@ -1,6 +1,6 @@
-package ocn
+package tower
 
-// The Markdown of the answers, what ocn adds to the toolkit's markdown package: its diagrams. (The blocks, their cache,
+// The Markdown of the answers, what Tower adds to the toolkit's markdown package: its diagrams. (The blocks, their cache,
 // the tables and the lists are tested in the toolkit: tests/markdown.)
 
 import "base:runtime"

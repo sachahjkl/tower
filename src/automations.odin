@@ -3,7 +3,7 @@
 // and the plugins. Artifacts are experimental on the server, off unless its configuration turns them on; automations are on unless it
 // says "automations": false. The dialogs say what it answers then. A plugin's GUI bundle is CommonJS for the Electron
 // app: there is nothing here to run it.
-package ocn
+package tower
 
 import fsx "gt:fsx"
 import tk_json "gt:json"

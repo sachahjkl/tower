@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The downloads of the server's files (download.odin): a connection whose transport streams a file in chunks as
 // gt:http.receive gives them (a refusal gives no chunk), the downloads' real workers, and the hook that sees each file
@@ -130,7 +130,7 @@ dl_fake_conn :: proc(app: ^App, bytes: string) -> (c: ^Conn, f: ^Fake_File) {
 // An empty folder of the test's own.
 @(private = "file")
 dl_dir :: proc(t: ^testing.T, name: string) -> string {
-	dir := fmt.aprintf("%s/ocn_download_%s_%d", fsx.temp_dir(context.temp_allocator), name, sync.current_thread_id())
+	dir := fmt.aprintf("%s/tower_download_%s_%d", fsx.temp_dir(context.temp_allocator), name, sync.current_thread_id())
 	_ = fsx.remove_tree(dir)
 	testing.expect(t, fsx.make_dirs(dir), dir)
 	return dir

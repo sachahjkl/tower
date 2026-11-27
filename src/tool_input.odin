@@ -1,6 +1,6 @@
 // A tool call's input as it streams: the JSON fragments of `session.tool.input.delta`, read once each into the text of the
 // input's one string field, if it has only that (src/md/features/freeform-tools.md).
-package ocn
+package tower
 
 import "core:mem"
 import "core:strconv"

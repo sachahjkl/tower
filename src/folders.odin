@@ -1,7 +1,7 @@
 // A folder of the server, chosen: where a new session starts, where a session moves. The folder is the server's, on whatever
 // machine it runs: the toolkit's file browser shows it, reading this computer's files when the server is here, and the server's
 // own through the source below when it is elsewhere (GET /api/fs/list with an absolute path, GET /api/fs/read for the preview).
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:encoding/json"

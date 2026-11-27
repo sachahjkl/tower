@@ -1,6 +1,6 @@
 # Work that holds the turn, pushed to the background
 
-A tool call that holds its session's turn can go on in the background while the session goes on. ocn offers it in four
+A tool call that holds its session's turn can go on in the background while the session goes on. Tower offers it in four
 places: a "push to background" hint under the call in the conversation, the same hint on the line over the composer, the
 activity tray's row with its Background button, and the palette command `session.background`. All four send
 `POST /api/session/:id/background`. Once moved, the call says "in background" with the orange lamp while its work runs,
@@ -12,7 +12,7 @@ Two kinds of call hold a turn this way.
 
 The `shell` (or `bash`) tool. Its result, once moved, names the server's command: "... (shell ID: sh_...)". The command
 is in `GET /api/shell` and, when it is a background job, in `GET /api/experimental/job` with `kind: "shell"` and its
-`shellID`. ocn offers the hint for every running shell call.
+`shellID`. Tower offers the hint for every running shell call.
 
 ## A Code Mode script
 
@@ -31,7 +31,7 @@ What the server does (v2.4.1, `packages/core/src/codemode/job.ts`):
   call without `full_codemode` runs inline and has no such flag.
 - A shell inside the script does not block the session on its own (`Job.BlockingParent`): the script is what moves.
 
-So ocn treats a running `execute` call whose metadata says `background: true` as it treats a running shell call: the same
+So Tower treats a running `execute` call whose metadata says `background: true` as it treats a running shell call: the same
 four places offer the move. A moved script is read from its result's "Script cm_..." and from the session's job list,
 asked without a kind (`status=running`): a `codemode` item with that id means it still runs. An id the list does not have
 is over: the server drops a background job from the list once its report is delivered.

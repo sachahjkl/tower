@@ -1,6 +1,6 @@
-// The Markdown of the replies, shown by the toolkit's markdown package: here are ocn's faces, sizes and colours, and what it
+// The Markdown of the replies, shown by the toolkit's markdown package: here are Tower's faces, sizes and colours, and what it
 // does with a link (link_open), a code block (code_block, a mermaid diagram), a table's frame and its copy button.
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"
@@ -49,7 +49,7 @@ md_config :: proc(app: ^App, color: Color, pane: ^Chat_Pane = nil) -> markdown.V
 	}
 }
 
-// A fenced block: a mermaid one is a diagram, the others code in ocn's well (highlighted by the package).
+// A fenced block: a mermaid one is a diagram, the others code in Tower's well (highlighted by the package).
 @(private = "file")
 md_code :: proc(user: rawptr, id: string, c: markdown.Code) {
 	u := (^Md_User)(user)

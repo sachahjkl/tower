@@ -1,6 +1,6 @@
 // The panel of the session's media (MEDIA_VIEW): its images in a grid, its videos, audio, files and links in rows, a kind
 // at a time; a click opens the item, a right click goes to its message or copies it (src/md/features/session-media.md).
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

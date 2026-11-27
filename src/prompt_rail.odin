@@ -3,7 +3,7 @@
 // card (its number, when it was sent, its first lines), a click goes there at once and gives that prompt the keyboard.
 // The magnifier above them opens the conversation's find (the toolkit's), whose scope "Prompts" searches the prompts alone
 // (find.odin). The setting conversation.prompt_rail shows them or not.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

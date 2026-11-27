@@ -1,7 +1,7 @@
 // A session's approval mode: its own permission rules on the server (Session.Info.permissions). They come after the
 // configuration's and the last rule that matches wins, so a preset here says what the session asks for; a policy's deny stays.
 // The server decides and every client sees the same (session.permissions): nothing is answered here in its place.
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:encoding/json"

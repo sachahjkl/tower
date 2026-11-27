@@ -1,7 +1,7 @@
 # The server's pictures in the file browser's cards
 
 The toolkit's file browser shows cards with a thumbnail of each file when its source answers
-`File_Source.thumbnail` (gui_toolkit `src/md/features/thumbnails.md`). With a server on another computer, ocn's source
+`File_Source.thumbnail` (gui_toolkit `src/md/features/thumbnails.md`). With a server on another computer, Tower's source
 (`folders.odin`, `Server_Files`) is the browser's source; `server_thumbs.odin` gives it thumbnails.
 
 ## Decisions
@@ -45,7 +45,7 @@ The toolkit's file browser shows cards with a thumbnail of each file when its so
   freed. A switch back and forth fetches the folder's pictures once more.
 - **What the cache cannot see.** The listing gives no size and no date: a picture changed on the server keeps its old
   thumbnail until the toolkit drops it, a reconnection, or a server switch. F5 in the browser lists the folder again
-  but keeps the thumbnails: it is the toolkit's act, ocn is not told of it, and the generation is read only when a
+  but keeps the thumbnails: it is the toolkit's act, Tower is not told of it, and the generation is read only when a
   dialog opens.
 
 ## The state machine of an ask

@@ -1,6 +1,6 @@
 // The numbers of the interface's newer parts, in one place, by what they tune. (_EM: in font sizes, _PX: in logical pixels,
 // _MS: in milliseconds.) Their colours are the theme's (theme.odin).
-package ocn
+package tower
 
 import i18n "gt:i18n"
 

@@ -1,7 +1,7 @@
 // A project's icon of the user's own: an image chosen here goes to the server as the project's icon override (a data URL,
 // Project.icon.override), shown before the one the server found in the project; removed, the found one comes back. Every
 // client shows the same (project.updated).
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "base:runtime"

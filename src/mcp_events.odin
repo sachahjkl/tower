@@ -1,7 +1,7 @@
 // MCP events (opencode 2.3.0, experimental): what the stream's `experimental.mcp.event` says goes on the MCP servers page under its
 // server; the synthetic message that wakes a session watching one shows in its conversation as a note with the event's data
 // (src/md/features/mcp-events.md).
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:encoding/json"

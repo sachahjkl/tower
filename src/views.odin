@@ -2,7 +2,7 @@
 // around the conversation (window_views.odin): the sessions' sidebar at the left, the Preview and the Statistics at the
 // right, the shells along the bottom, wherever the user moved them; the dialogs over it all. Each part is in its own file:
 // chrome.odin (the bars), sidebar_rows.odin, conversation.odin, composer.odin.
-package ocn
+package tower
 
 import crash_bar "gt:crash_bar"
 import prefs_page "gt:prefs_page"
@@ -27,7 +27,7 @@ build_ui :: proc(app: ^App) {
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
 	if ui.column(id = "###root") {
 		title_bar(app, em)
-		crash_bar.bar(&app.crash_bar, {name = APP_TITLE, version = APP_VERSION, repository = "sachahjkl/opencode_native"})
+		crash_bar.bar(&app.crash_bar, {name = APP_TITLE, version = APP_VERSION, repository = "sachahjkl/tower"})
 		ui.next({width = ui.fill(), height = ui.fill()})
 		// (the views docked and floating are built first: one that has the keyboard reads its keys first)
 		if ui.views_frame(&app.program_views) {
@@ -71,7 +71,7 @@ app_menu :: proc(app: ^App, key: string, em: f32) {
 		if ui.menu_item(i18n.tr("Sub-agent sessions in the list"), "", app.prefs.subagents == "flat", icon = lucide.BOT).clicked { pref_set(app, "sidebar.subagents", app.prefs.subagents == "flat" ? "nested" : "flat") }
 		ui.menu_separator()
 		// (the settings' Installation page says the version, where the install is, and acts on it)
-		if ui.menu_item(i18n.tr("About Opencode Native"), icon = lucide.INFO).clicked { settings_open_on(app, prefs_page.INSTALL_PAGE) }
+		if ui.menu_item(i18n.tr("About Tower"), icon = lucide.INFO).clicked { settings_open_on(app, prefs_page.INSTALL_PAGE) }
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Quit"), command_shortcut(app, "app.quit"), icon = lucide.LOG_OUT).clicked { app.quit = true }
 	}

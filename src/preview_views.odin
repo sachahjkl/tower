@@ -3,7 +3,7 @@
 // `app.previews.by_session`, parked. Only the front tab of the session shown is visible; every other page is alive and hidden. A web view is
 // made when a tab first needs one, so a session that never opens the browser costs nothing. Whatever a view says reaches its own tab: a
 // parked page goes on loading, and an agent can go on driving it.
-package ocn
+package tower
 
 import host "gt:host"
 import "core:fmt"

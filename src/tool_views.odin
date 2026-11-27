@@ -2,7 +2,7 @@
 // one made here with gt:diff from the call's input), the lines of a file with their numbers, matches under their file,
 // a command and what it printed, a checklist. The rest shows its input as keys and values, never as raw JSON; an input of one
 // long text (a freeform tool's) shows that text as it is, streamed before the call.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

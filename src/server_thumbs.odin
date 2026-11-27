@@ -1,7 +1,7 @@
 // The thumbnails of the server's pictures, for the file browser's cards: the file's bytes by the download's transport on
 // workers of their own, decoded and reduced there, answered on the interface's thread. src/md/features/server-thumbnails.md
 // says why it is made this way.
-package ocn
+package tower
 
 import "base:runtime"
 import "core:strings"

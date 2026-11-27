@@ -4,7 +4,7 @@
 // the toolkit draws in its place: it steps aside while a dialog or a menu is open over it, and follows the view to another window
 // (preview_moved). Each session has its own browser, of one tab or several, inside this one panel (preview_views.odin): what is
 // here is the session shown's, and what it does to the page it does to its front tab, unless it is given another.
-package ocn
+package tower
 
 import host "gt:host"
 import "core:fmt"

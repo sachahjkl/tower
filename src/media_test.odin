@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The session's media (src/md/features/session-media.md): the list from a session's messages, kept and made again by
 // message; the panel; the viewer's walk through the images and videos.

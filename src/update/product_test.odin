@@ -1,4 +1,4 @@
-package ocn_update
+package tower_update
 
 import "core:testing"
 import signing "gt:signing"

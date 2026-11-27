@@ -1,5 +1,5 @@
 // The window's bars: the title bar, the conversation's header, the status bar.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"
@@ -69,7 +69,7 @@ caption_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 
 // The rule of the left dock zone's handle (the sidebar's edge, where it is docked) goes on through the title bar and the
 // status bar: after what a bar puts over the zone (`last`, its last box), at least `gap` then the line; a bar with more
-// than the zone's width pushes it on. Its place is the handle's own (ui.view_dock_line), never a width of ocn's: the
+// than the zone's width pushes it on. Its place is the handle's own (ui.view_dock_line), never a width of Tower's: the
 // spacer reads the last layout, the drawing this frame's, so the two are on one pixel column during a drag too.
 // The zone's rail keeps its handle, so the line goes on from the rail too. No handle (nothing docked at the left, a
 // stack maximised): the bar's own groove after the gap.
@@ -359,7 +359,7 @@ status_bar :: proc(app: ^App, em: f32) {
 			morph_text("v", fmt.tprintf("OpenCode %s", said.version), ui.theme_color("faint text"), small)
 			ui.space(ui.SPACE_3)
 		}
-		text("ocn_v", APP_TITLE + " " + APP_VERSION, ui.theme_color("faint text"), small)
+		text("tower_v", APP_TITLE + " " + APP_VERSION, ui.theme_color("faint text"), small)
 		ui.spacer(ui.fill())
 		update_pill(app, em)
 		downloads_pill(app, em)

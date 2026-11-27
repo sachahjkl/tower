@@ -1,6 +1,6 @@
 // The conversation: its column and the handles that size it, the keys that scroll it, its messages in the lazy column, a
 // message by kind (the reader's, the agent's steps, the lines between turns).
-package ocn
+package tower
 
 import host "gt:host"
 import "base:runtime"

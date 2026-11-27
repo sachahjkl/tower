@@ -9,7 +9,7 @@ on hover. A person keeps their sessions in reach and gives the conversation the 
   `View_Options.rail_em = SIDEBAR_RAIL_EM` (3.5: an avatar, its lamp and the toolkit's insets). Its zone's Minimise, and
   the toolkit's fold when the window leaves the conversation less than `DOCK_MIN_EM`, keep that column and build the
   view in it with `View.rail`: `sidebar_pane` then builds `sidebar_rail` (`src/sidebar_rail.odin`) in place of the list.
-  No preference and no command of ocn's own fold it: one gesture for every side panel of every program. The toolkit's
+  No preference and no command of Tower's own fold it: one gesture for every side panel of every program. The toolkit's
   rule (`ext/gui_toolkit/src/md/features/side-panels.md`): the zone first narrows to its least (`SIDEBAR_MIN_EM`), and
   folds when even that leaves the conversation less than `DOCK_MIN_EM`; it opens again 1 em past it. A panel at the
   right gives way first: it narrows and folds before the sidebar does. A Minimise, a Restore or a pull by hand holds only until the width next
@@ -61,7 +61,7 @@ on hover. A person keeps their sessions in reach and gives the conversation the 
   them (`Side_Rail.want`) takes the keyboard at the next build.
 - **One card at a time.** The toolkit has one tooltip per window. The pointer's card wins: the keyboard's shows only
   while the pointer is off the rail, which also keeps a button's own tooltip (New session, Search) alone.
-- **No fold of ocn's own.** A width threshold or a button in ocn would differ from every other panel's.
+- **No fold of Tower's own.** A width threshold or a button in Tower would differ from every other panel's.
 - **The fold button in the servers' row (the user's choice, of mockups).** A row of its own for it (the toolkit's
   head row) was an empty band across the sidebar, seen as a strange black line. Refused: the button at the row's end
   (it jumps when the zone folds: the rail is narrower than the list); the button over the list's top corner (it lies

@@ -1,6 +1,6 @@
-# opencode native: intent
+# Tower: intent
 
-The design of opencode native's parts, beside the code (https://srcmd.org). The code says how; these files say why: the
+The design of Tower's parts, beside the code (https://srcmd.org). The code says how; these files say why: the
 purpose, the decisions, what was refused.
 
 - The interface is gui_toolkit's. What the toolkit decides is in its own `src/md`; these files record only what this
@@ -35,7 +35,7 @@ purpose, the decisions, what was refused.
 - [features/chat-panes.md](features/chat-panes.md): conversation panes, the main view one of them; /btw forks the
   session into a panel on the right with the same composer; its menus in its window of its own; one draft for a
   session in both panes.
-- [features/find.md](features/find.md): find in the conversation is the toolkit's, one per view; ocn gives the
+- [features/find.md](features/find.md): find in the conversation is the toolkit's, one per view; Tower gives the
   messages' whole text (folded parts included), their stamp, the reveal of a fold, the scopes All and Prompts (which
   replaced Jump to message).
 - [features/queue-first.md](features/queue-first.md): Alt+Enter queues a prompt first while a run works; the inbox
@@ -48,7 +48,7 @@ purpose, the decisions, what was refused.
 - [features/take-back.md](features/take-back.md): a stop before the model wrote or called anything takes the prompt
   back into the empty composer, images included (opencode 2.4.2): interrupt, wait, revert without files, commit.
 - [features/sidebar-rail.md](features/sidebar-rail.md): the sidebar minimised to a rail of the sessions' marks, their
-  details in a rich tooltip; the toolkit's minimise of a side zone, no fold of ocn's own.
+  details in a rich tooltip; the toolkit's minimise of a side zone, no fold of Tower's own.
 - [features/pinned-sessions.md](features/pinned-sessions.md): pinned sessions lead the sidebar in a section of their
   own: kept by the client in `pins.txt`, per server; what wins over a pin; where a pin is made.
 - [features/single-instance.md](features/single-instance.md): one window per person: a second start hands its
@@ -56,7 +56,9 @@ purpose, the decisions, what was refused.
 - [features/images.md](features/images.md): the images and logos over the toolkit's picture cache; which bytes an
   image is; base64 decoded at a miss only.
 - [features/logo.md](features/logo.md): the logo drawn by the tool in the suite's machined family; Tower's three
-  proposals (A chosen; B and C kept in the tool for the record) and why.
+  designs (A shipped; B and C kept in the tool for the record) and why.
+- [features/rename-to-tower.md](features/rename-to-tower.md): Opencode Native becomes Tower: what moved, the update
+  name kept for one release and why, the old identity's facts, the install's takeover that waits for the toolkit.
 - [features/session-media.md](features/session-media.md): the session's images, videos, audio, files and links in one
   panel, the list made again by message when the messages change; the image viewer walks the images and videos.
 - [features/draw-on-images.md](features/draw-on-images.md): draw on a picture before asking (the toolkit's mark
@@ -64,18 +66,18 @@ purpose, the decisions, what was refused.
   interface's thread.
 - [features/diagrams.md](features/diagrams.md): Mermaid diagrams: the layouts on the interface's thread and off it;
   the viewer's four directions, remembered per diagram for the program's run; why not a preference.
-- [features/palette.md](features/palette.md): the toolkit's palette with ocn's sources; the shared prefixes; what was
+- [features/palette.md](features/palette.md): the toolkit's palette with Tower's sources; the shared prefixes; what was
   lost and why.
 - [features/server-passwords.md](features/server-passwords.md): the servers' passwords sealed with `gt:secrets`; the
   field kept per server, the one forget after the seals, a password in clear where no store answers.
 - [features/spacing.md](features/spacing.md): the toolkit's spacing scale in the cards, lists and wells; what keeps
   its own size and why.
-- [features/setup.md](features/setup.md): gt:setup's screen with ocn's content (identity, logo, vendor); no note,
+- [features/setup.md](features/setup.md): gt:setup's screen with Tower's content (identity, logo, vendor); no note,
   no screen of its own.
 - [features/keys.md](features/keys.md): the commands' keys through the toolkit's keymap: a person's key replaces a
   command's own; the keys read elsewhere, shown here.
 - [features/folders.md](features/folders.md): the program's folders and its install in its vendor's
-  (FromentSoftware/OpencodeNative), the earlier folders moved once; the title a person reads.
+  (FromentSoftware/Tower), the earlier identity's folders moved once; the title a person reads.
 - [features/colours.md](features/colours.md): the views draw with the theme chosen, by role and hue; OpenCode is one
   theme definition; the entries the toolkit's palette lacks.
 - [features/mcp-events.md](features/mcp-events.md): MCP events (opencode 2.3.0, experimental): the stream's on the

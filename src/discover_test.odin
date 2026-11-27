@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 import "core:fmt"
 import "core:os"
@@ -10,7 +10,7 @@ import "core:testing"
 @(test)
 the_local_server_follows_xdg_state_home :: proc(t: ^testing.T) {
 	tmp, _ := os.temp_dir(context.temp_allocator)
-	root := pjoin({tmp, fmt.tprintf("ocn-discover-%d", os.get_pid())})
+	root := pjoin({tmp, fmt.tprintf("tower-discover-%d", os.get_pid())})
 	defer os.remove_all(root)
 	state := pjoin({root, "opencode"})
 	testing.expect(t, os.make_directory_all(state) == nil, state)

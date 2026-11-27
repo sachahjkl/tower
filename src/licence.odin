@@ -1,14 +1,14 @@
 // The licence that supports the program (gt:licence): a signed key, checked here with no network. The program works the
 // same without one. The settings show it on the toolkit's Licence page (prefs_page.Licence): its state, Buy a licence, a
 // key to paste, a file to choose, Remove. Every read and write of its file is one of the page's tasks.
-package ocn
+package tower
 
 import "core:fmt"
 import prefs_page "gt:prefs_page"
 import product "product"
 
 // Where a licence is bought (the site's shop: "Coming soon" until it opens).
-LICENCE_PRICING_URL :: "https://ocn.froment.software/pricing/"
+LICENCE_PRICING_URL :: "https://tower.froment.software/pricing/"
 
 // The store, beside the preferences, and its first read (a task). Not in a test: it has no preferences' file (the
 // settings then show no Licence page).

@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"
@@ -52,7 +52,7 @@ a_second_start_reaches_the_first :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
 		app, s := bench_app(t)
-		name := fmt.tprintf("ocn.test.instance.%d", time.to_unix_nanoseconds(time.now()))
+		name := fmt.tprintf("tower.test.instance.%d", time.to_unix_nanoseconds(time.now()))
 		outcome, owner := instance.acquire({name = name, wait_ms = 1000}, nil)
 		testing.expect_value(t, outcome, instance.Outcome.First)
 		server := instance.serve_start(owner, instance_message, app)

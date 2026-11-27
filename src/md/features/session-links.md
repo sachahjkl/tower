@@ -1,7 +1,7 @@
 # A session's id is a link
 
 An agent writes the id of a session it made or read ("the child was ses_01HZ…"), and opencode 2.3.0 opens that
-session from it. opencode native makes `ses_…` a link wherever a text has links: plain text (`ui.rich_links`) and
+session from it. Tower makes `ses_…` a link wherever a text has links: plain text (`ui.rich_links`) and
 Markdown, inline code alone too.
 
 ## The decision

@@ -1,7 +1,7 @@
 // The session's media: every image, video, audio file, file and web link its messages hold, in the conversation's order,
 // kept with the conversation and made again by message when the messages change (src/md/features/session-media.md). The
 // panel (media_view.odin) and the image viewer's steps (images.odin) read it.
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"
@@ -366,7 +366,7 @@ media_write_open :: proc(app: ^App, f: File_Ref) {
 			bytes = transmute([]u8)rest
 		}
 		name := media_safe_name(j.file.name != "" ? j.file.name : "file")
-		dir := fmt.tprintf("%s/opencode-native-media", fsx.temp_dir(context.temp_allocator))
+		dir := fmt.tprintf("%s/tower-media", fsx.temp_dir(context.temp_allocator))
 		_ = os.make_directory_all(dir)
 		key := image_ref(j.file.data, .Bytes, "", "").key
 		j.path = fmt.aprintf("%s/%x-%s", dir, key, name, allocator = h)

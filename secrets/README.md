@@ -13,12 +13,12 @@ Keys of both files (the Worker's secrets, `licence-worker/src/env.ts`):
 
 | Key | What it is |
 |---|---|
-| `LICENSE_PRIVATE_KEY` | the 32-byte Ed25519 seed, base64url: the line of `private.key` that is not a `#` comment (`ocntools licence keygen`) |
+| `LICENSE_PRIVATE_KEY` | the 32-byte Ed25519 seed, base64url: the line of `private.key` that is not a `#` comment (`towertool licence keygen`) |
 | `PADDLE_WEBHOOK_SECRET` | Paddle > Developer tools > Notifications > the destination > Secret key (`pdl_ntfset_...`) |
 | `PADDLE_API_KEY` | Paddle > Developer tools > Authentication > API keys (server side, `customer.read`) |
 | `ADMIN_TOKEN` | optional: the bearer token of the Worker's `/admin/*` |
 
-A key that sets the catalogue up (`ocntools paddle -apply`: product and price rights) does not go to the Worker. Keep it here
+A key that sets the catalogue up (`towertool paddle -apply`: product and price rights) does not go to the Worker. Keep it here
 only while the set-up lasts (`PADDLE_SETUP_KEY`), revoke it in Paddle, then `sops unset` it.
 
 ## Key
@@ -34,8 +34,8 @@ sops set secrets/production.yaml '["LICENSE_PRIVATE_KEY"]' '"…"'   # one value
 ## The Worker's secrets
 
 ```sh
-ocntools licence secrets secrets/production.yaml <toolkit>/licence-worker/secrets.env
-ocntools licence secrets secrets/development.yaml <toolkit>/licence-worker/secrets.sandbox.env
+towertool licence secrets secrets/production.yaml <toolkit>/licence-worker/secrets.env
+towertool licence secrets secrets/development.yaml <toolkit>/licence-worker/secrets.sandbox.env
 ```
 
 The tool decrypts with `sops --decrypt --output-type dotenv`, keeps only the Worker's secrets, writes a file readable by

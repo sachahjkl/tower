@@ -1,6 +1,6 @@
 // The free-limit panel (src/md/features/free-limit.md): opencode's free usage used up, with no paid provider, a panel
 // takes the composer's place until it resets.
-package ocn
+package tower
 
 import "core:encoding/json"
 import "core:fmt"

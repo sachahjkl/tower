@@ -1,6 +1,6 @@
 // A stop before the model answered takes the prompt back into the composer (src/md/features/take-back.md): interrupt, wait
 // for the run to settle, revert the prompt without its files, commit, and the composer has it again.
-package ocn
+package tower
 
 import "core:encoding/base64"
 import "core:encoding/json"

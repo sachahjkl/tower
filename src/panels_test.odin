@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The bench of the panels and of what is around them (answers_test.odin has the bench itself): shells as tabs of the dock, the page and its
 // agents. What needs a window, a socket or a web view is not here: their logic is, in what those call. (The updates are the
@@ -1076,7 +1076,7 @@ a_save_keeps_the_item_it_just_wrote :: proc(t: ^testing.T) {
 an_empty_file_ends_the_wait :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	path := filepath.join({os.get_env("TEMP", context.temp_allocator), "ocn_empty_image_test.png"}, context.temp_allocator) or_else ""
+	path := filepath.join({os.get_env("TEMP", context.temp_allocator), "tower_empty_image_test.png"}, context.temp_allocator) or_else ""
 	testing.expect(t, os.write_entire_file(path, []u8{}) == nil, "the file")
 	defer os.remove(path)
 	image_view_start(app, path)
@@ -1138,7 +1138,7 @@ closing_stops_every_connection_and_shell :: proc(t: ^testing.T) {
 each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	tmp, _ := os.temp_dir(context.temp_allocator)
-	file, _ := filepath.join({tmp, fmt.tprintf("ocn_term_zoom_%d.txt", os.get_pid())}, context.temp_allocator)
+	file, _ := filepath.join({tmp, fmt.tprintf("tower_term_zoom_%d.txt", os.get_pid())}, context.temp_allocator)
 	os.remove(file)
 	defer os.remove(file)
 	app := bench_new()

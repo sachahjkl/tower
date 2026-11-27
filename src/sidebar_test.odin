@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The sidebar's modes, what is not seen, what holds the rows under the pointer, and where a fork stops.
 
@@ -420,7 +420,7 @@ a_pinned_session_leads_the_list_and_an_unpin_puts_it_back :: proc(t: ^testing.T)
 @(test)
 a_pin_is_written_off_the_interface_and_read_again_at_the_next_start :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := fmt.tprintf("%s/ocn_pins_%d", fsx.temp_dir(context.temp_allocator), os.get_pid())
+	dir := fmt.tprintf("%s/tower_pins_%d", fsx.temp_dir(context.temp_allocator), os.get_pid())
 	testing.expect(t, os.make_directory_all(dir) == nil, dir)
 	defer os.remove_all(dir)
 	path := fmt.tprintf("%s/%s", dir, PINS_FILE)

@@ -1,5 +1,5 @@
 // Find in the conversation (src/md/features/find.md): the toolkit's find over the conversation's view, the messages its rows.
-package ocn
+package tower
 
 import "base:runtime"
 import "core:fmt"
@@ -160,7 +160,7 @@ the_magnifier_opens_the_find :: proc(t: ^testing.T) {
 }
 
 // A long conversation is counted in slices: the first frame after a needle does not read all of it (the frame would stall
-// on it), and the count comes a few frames later. (The times are the bench's, OCN_BENCH.)
+// on it), and the count comes a few frames later. (The times are the bench's, TOWER_BENCH.)
 @(test)
 a_long_conversation_is_counted_in_slices :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {

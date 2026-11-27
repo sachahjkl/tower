@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // /btw and its panel (src/md/features/chat-panes.md, Layers 2 and 3): a second pane beside the main view, its requests, its
 // events, its composer and its keys; the command that forks the session into it.

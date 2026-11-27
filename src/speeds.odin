@@ -1,7 +1,7 @@
 // A model's speeds (opencode 2.4.1, experimental.model_speeds): a service tier of a model ("gpt-5.5-fast") is a model of its
 // own on the server, linked to its base model by experimental.speed. The pickers list the base model once; the composer
 // offers its speeds beside the variant (src/md/features/model-speeds.md).
-package ocn
+package tower
 
 import "core:encoding/json"
 import "core:fmt"

@@ -1,6 +1,6 @@
 // The dock under the conversation (permission requests, then the composer) and the composer: its text, its toolbar, the agent,
 // the model and how hard it thinks, sending.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"

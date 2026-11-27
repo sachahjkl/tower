@@ -1,7 +1,7 @@
 // /btw: an aside without leaving the conversation (src/md/features/chat-panes.md). The session shown is forked, the fork titled
 // and sent a preamble then the person's text, and shown in a pane of its own, presented as a panel at the right of the
 // conversation (BTW_VIEW). The pane is a conversation like the main one: the same build, the same composer.
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:fmt"
@@ -13,7 +13,8 @@ import i18n "gt:i18n"
 
 BTW_VIEW :: "btw"
 
-// The metadata.source of the preamble's synthetic message: what the display hides (model.odin synthetic_set).
+// The metadata.source of the preamble's synthetic message: what the display hides (model.odin synthetic_set). It kept
+// its value at the rename to Tower: every fork made so far carries it on its server.
 BTW_SOURCE :: "ocn.btw"
 
 // What the fork reads before the person's text. English: the model's language, not the interface's.

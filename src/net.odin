@@ -1,7 +1,7 @@
 // The link to the opencode server: where it is (service.json), requests on worker threads, the event stream on a
 // thread of its own. Every answer reaches the interface through ui.post: it runs on the interface's thread, in
 // begin_build, and wakes the window.
-package ocn
+package tower
 
 import tk_json "gt:json"
 import "core:encoding/json"

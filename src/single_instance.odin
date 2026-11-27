@@ -1,7 +1,7 @@
 // One window per person (src/md/features/single-instance.md): a second start hands what it asks to the window that runs
 // (gt:instance) and ends; --status pings that window and --quit asks it to end as Quit does (setup.Setup_Options.running
 // and quit).
-package ocn
+package tower
 
 import host "gt:host"
 import "base:runtime"
@@ -22,10 +22,10 @@ import "gt:ui"
 // start waits the toolkit's default for the first while it is starting or closing.
 @(private = "file")
 instance_options :: proc() -> instance.Instance_Options {
-	return {name = instance.key(ODIN_DEBUG ? "opencodenative.dev" : "opencodenative", config_dir())}
+	return {name = instance.key(ODIN_DEBUG ? "tower.dev" : "tower", config_dir())}
 }
 
-// Whether an opencode native runs and answers (--status: setup.Setup_Options.running).
+// Whether a Tower runs and answers (--status: setup.Setup_Options.running).
 instance_running :: proc() -> bool { return instance.running(instance_options()) }
 
 // Asks the window that runs to end as its Quit does (--quit: setup.Setup_Options.quit); true when it took the request.
@@ -50,7 +50,7 @@ instance_acquire :: proc(o: Cli_Options) -> (forwarded: bool, owner: instance.Ow
 	case .Forwarded:      return true, {}, false
 	case .First:          return false, got, true
 	case .Other_Instance: // (identity "": not given)
-	case .Unresponsive:   say("opencode-native: the window that runs does not answer: this start opens its own\n")
+	case .Unresponsive:   say("tower: the window that runs does not answer: this start opens its own\n")
 	}
 	return false, {}, false
 }

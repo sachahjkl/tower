@@ -1,7 +1,7 @@
 // The menus of a right click: on a message, a tool call, a link's message, the composer, a session. A right press is taken
 // where each thing is built, by the toolkit's rule (ui.context_take: the innermost first, one a build); the menu is built
 // once, at the end of the build, for what was noted.
-package ocn
+package tower
 
 import host "gt:host"
 import tk_json "gt:json"

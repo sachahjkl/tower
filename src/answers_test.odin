@@ -1,4 +1,4 @@
-package ocn
+package tower
 
 // The bench of the answers: a connection whose transport keeps the requests instead of sending them (BENCH_TRANSPORT), and each is
 // answered by the test, with the status and the body it wants, in the order it wants, through what the program runs for a real one
@@ -1136,7 +1136,7 @@ a_new_session_starts_with_the_default_approvals :: proc(t: ^testing.T) {
 a_projects_icon_is_set_on_the_server :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	dir := fmt.tprintf("%s/ocn_project_icon", fsx.temp_dir(context.temp_allocator))
+	dir := fmt.tprintf("%s/tower_project_icon", fsx.temp_dir(context.temp_allocator))
 	fsx.make_dirs(dir)
 	defer fsx.remove_tree(dir)
 	// a real image, larger than the icon's side: what goes is a PNG of PROJECT_ICON_SIDE at most, its proportions kept

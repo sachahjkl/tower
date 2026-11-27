@@ -1,7 +1,7 @@
 // Where the conversation is read, as one state: what the view does with its scroll box in each build. Everything that moves it
 // (a hand, a page read, Back, a part opened, the end reached) is an event of chat_scroll_event, the one place the state changes;
 // chat_scroll_place and chat_scroll_settle put it on the box around each build, and main_builds runs the builds it asks for.
-package ocn
+package tower
 
 import "core:strings"
 import "gt:ui"

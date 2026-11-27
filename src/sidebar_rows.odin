@@ -1,6 +1,6 @@
 // The sidebar's rows: its top (new session, search, modes), the sections and their sessions, the menus of a session and of a
 // project, the dialog that deletes a session. What it lists, and in what order, is in sidebar.odin.
-package ocn
+package tower
 
 import "core:fmt"
 import "core:math"
@@ -17,7 +17,7 @@ import i18n "gt:i18n"
 
 Item_Draw :: struct { selected: bool }
 
-// The ground of the session shown: the theme's own navigation fill when it gives one, else ocn's (chosen_ground).
+// The ground of the session shown: the theme's own navigation fill when it gives one, else Tower's (chosen_ground).
 session_ground :: proc() -> Color {
 	if fill, ok := chosen_fill(.Nav); ok { return fill }
 	return chosen_ground()

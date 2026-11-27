@@ -54,7 +54,7 @@ system on its chores).
   progress of the running ones ("45 %", or the count when no total is known); its menu: Cancel (running), Open and Show
   in the folder (done), the reason (failed), then "Clear the finished ones". Why always: a system that mutes the
   program's notifications (Windows' Focus, notifications off for the app) accepts the toast and shows nothing, and its
-  answer cannot be told from a toast shown. The window is the one place ocn is sure the person sees.
+  answer cannot be told from a toast shown. The window is the one place Tower is sure the person sees.
 - **A notification of the system with a progress bar** (`Notification.progress`) as well, when the person's messages go
   to the system (`Announcer.mode == .System`) and the system takes one. Its title is the file's name; the bar's words
   are "45 % (12 MB of 27 MB)" ("12 MB" without a size); its button is Cancel. It is sent again with `replace` at each
@@ -108,7 +108,7 @@ when it opens the writer and marks it gone when it commits or aborts, under the 
 - **The server's message of a refusal** by a second request: a second GET of a file that now exists would stream a
   whole file to read an error.
 - **A running download in its notification only.** The same progress and the same Cancel twice was the cost of the
-  pill beside it; a muted toast showed the progress nowhere, and nothing tells ocn that a toast is muted.
+  pill beside it; a muted toast showed the progress nowhere, and nothing tells Tower that a toast is muted.
 - **A wake per step from the worker.** It cannot come back for the bytes of a step's end while the server is silent;
   a thread of timers for it is one more thread for what the interface's own timer does.
 - **A Save dialog from the browser's row action.** One toolkit file dialog shows at a time: the Save dialog would close

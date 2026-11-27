@@ -5,7 +5,7 @@
 // installed copy only), update.channel (a choice of UPDATE_CHANNELS) and update.base_url, the state under them and their
 // buttons; the installed copy's manifest takes the new version on a chore. A Nix package is never updated here: Nix
 // updates it. What stays here: the words said once, and Restart.
-package ocn
+package tower
 
 import "core:log"
 import "core:math"
@@ -15,13 +15,13 @@ import prefs_page "gt:prefs_page"
 import setup "gt:setup"
 import "gt:ui"
 import update "gt:update"
-import ocn_update "update"
+import tower_update "update"
 
-// The channels of the releases, and the folder of each one's files (ocntools release publish: the latest release, and the
+// The channels of the releases, and the folder of each one's files (towertool release publish: the latest release, and the
 // rolling pre-release channel-beta, which every release and every beta goes to).
 UPDATE_CHANNELS := [?]update.Channel{
-	{"stable", "https://github.com/sachahjkl/opencode_native/releases/latest/download/"},
-	{"beta", "https://github.com/sachahjkl/opencode_native/releases/download/channel-beta/"},
+	{"stable", "https://github.com/sachahjkl/tower/releases/latest/download/"},
+	{"beta", "https://github.com/sachahjkl/tower/releases/download/channel-beta/"},
 }
 
 // Their names and words, for the standard Updates set (settings.odin prefs_register).
@@ -32,7 +32,7 @@ UPDATE_CHANNEL_LABELS := [?]string{i18n.later("Stable"), i18n.later("Beta")}
 updates_start :: proc(app: ^App) {
 	if app.updates.updater != nil || app.prefs_file == "" { return }
 	prefs_page.updates_start(&app.updates, {
-		product = ocn_update.PRODUCT, repository = "sachahjkl/opencode_native", version = APP_VERSION,
+		product = tower_update.PRODUCT, repository = "sachahjkl/tower", version = APP_VERSION,
 		channels = UPDATE_CHANNELS[:], prefs = &app.cfg_prefs, install = &app.install, state = &app.state, window = app.win,
 	})
 }

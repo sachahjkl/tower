@@ -1,5 +1,5 @@
 // What the client asks of Windows itself: the server's folders, the taskbar button flashing.
-package ocn
+package tower
 
 import "core:os"
 import win "core:sys/windows"
