@@ -93,7 +93,7 @@ the_launch_makes_the_session_and_opens_the_swarm_on_it :: proc(t: ^testing.T) {
 	testing.expect_value(t, bench_count(.Prompt), 0)
 	bench_answer(app, created, 200, `{"data":{"id":"s1"}}`)
 	testing.expect_value(t, main.chat.id, "s1")
-	testing.expect(t, app.swarm.main, "the swarm in the main view")
+	testing.expect(t, swarm_in_main(app), "the swarm in the main view")
 
 	agent := bench_take(t, .Session_Agent)
 	testing.expect_value(t, agent.path, "/api/session/s1/agent")
