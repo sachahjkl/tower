@@ -4,6 +4,18 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.89.0] - 2026-11-27 11:45
+
+### Added
+- **The swarm**: the session shown and everything under it (its sub-agents, theirs, the background jobs and what waits for you) as a live graph, in place of the conversation (Ctrl+Shift+W, or the header's button) or in a panel beside it. Select a node to work with it under the graph: a sub-agent's live conversation, its permissions and questions to answer, a composer to prompt or steer it; a job's output. Hover a node for its task, what it does now and its counts; the arrows move along the tree; double-click opens it, right-click stops it or opens it in a pane.
+
+### Changed
+- **Tighter drop-down lists and menus**: a drop-down spends no width on empty space, its list is never narrower than its rows and stays inside the window near its right edge, and it follows its button when a panel scrolls or moves.
+- **Opencode Native is now Tower**: a new name and a new logo, a control tower. The update installs it as any other, and at its first start Tower takes over: your settings, servers, pinned sessions and drafts come along, and the Start menu, the Settings > Apps entry and the applications menu say Tower. On Windows, pin Tower to the taskbar again. On Linux, type each server's password once more. The site is now at tower.froment.software.
+
+### Fixed
+- **A shortened text's tooltip is one line**: the bubble that shows a cut text whole no longer breaks a short word in two, and it fits the text.
+
 ## [0.88.1] - 2026-11-27 10:25
 
 ### Fixed
@@ -2084,6 +2096,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.89.0]: https://github.com/sachahjkl/tower/releases/tag/v0.89.0
 [0.88.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.1
 [0.88.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.0
 [0.87.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.87.0
