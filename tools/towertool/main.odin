@@ -57,7 +57,7 @@ COMMANDS :: [?]toolbox.Command{
 	{name = "build", usage = "[dev|release|debug] [--force]: the Rust library, Ghostty's emulation, then the program: dev (-o:minimal, also with no word), release (what ships), debug (GT=<folder>, OUT=<file>; --force: the Rust library and the emulation again)", run = run_build},
 	{name = "package", usage = "[version]: the release files of a finished build, in build/dist", run = run_package},
 	{name = "update", usage = "keygen | pubkey | manifest | verify: the signed manifests of a release", run = run_update},
-	{name = "shots", usage = "[--only name,name] [--out folder] [--build] ...: the pictures of the documentation and the site, the program's own frames", run = run_shots},
+	{name = "shots", usage = "[--only name,name] [--out folder] [--exe file] ...: the pictures of the documentation and the site, from the demo's build (its server is fixtures)", run = run_shots},
 	{name = "logo", usage = "[--out folder] [--design A|B|C]: the logo (assets/logo*.png) and the icon (tower.ico), drawn by the toolkit's paint package; --design: one of the three designs alone, in build/logo", run = run_logo},
 	{name = "vt", usage = "[--check] [--headers folder]: src/vt_gen.odin, the numbers and calls of libghostty-vt, from its headers", run = run_vt},
 	{name = "launcher", usage = "(Windows) the built program starts: its icon, and its console launcher answers its version", run = run_launcher},
@@ -70,9 +70,6 @@ COMMANDS :: [?]toolbox.Command{
 	{name = "release", usage = "dist <tag> | publish <tag> <folder>: what the release workflow does: this system's files and signed manifests; the GitHub release and the beta channel", run = run_release},
 	{name = "fonts_check", usage = "<program>: every font of assets/fonts is in the program, byte for byte", run = run_fonts_check},
 	{name = "font_proposals", usage = "[--only id,id] [--toolkit folder] [--exe file]: typefaces tried in the real client, their pictures (shots --font-dir)", run = run_font_proposals},
-	{name = "wsl_build", usage = "[folder]: (Linux) this tree copied to a Linux folder and built there, for shots --linux-build", run = run_wsl_build},
-	{name = "wsl_client", usage = "<relay> <program> [arguments]: (Linux) the program on Windows' opencode server, for shots --linux", run = run_wsl_client},
-	{name = "relay", usage = "<host> <port>: a TCP connection on stdin and stdout (Windows' 127.0.0.1 for a program in WSL)", run = run_relay},
 	{name = "site", usage = "build|changelog|meta <site> <out> | card | check [--site folder] [--shot file.png] [--browser program]: the site's pages from site/ and CHANGELOG.md, what is published; the sharing card; the pages in a real browser, served on this machine", run = run_site},
 }
 
@@ -86,6 +83,6 @@ main :: proc() {
 	// (the toolkit's test and check; its build is run_build's, which adds --force)
 	b := toolbox.build_commands(build_options())
 	append(&commands, b[1], b[2], tk_changelog.command(TOWER_PROJECT), lic[0], lic[1], toolbox.i18n_command(TOWER_I18N), toolbox.notices_command(TOWER_PROJECT))
-	// (a copy of the tree with no .git, which wsl_build builds from, has the mark too: the root is found by it)
+	// (a copy of the tree with no .git has the mark too: the root is found by it)
 	toolbox.tool_main("towertool", commands[:], toolbox.ROOT_MARK_DEFAULT)
 }

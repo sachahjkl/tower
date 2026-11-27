@@ -71,7 +71,9 @@ board_light :: proc(i: int, now: f64) -> f32 {
 
 // `width`, `height`: frame pixels. `id` tells two of them apart.
 throbber :: proc(app: ^App, pane: ^Chat_Pane, id: string, color: Color, width, height: f32, em: f32) {
-	animate(app)
+	// (motion off, by the person or the system: the board's word stands settled and lit, and asks for no frame)
+	moving := ui.animations_on()
+	if moving || app.prefs.throbber == "scanner" || app.prefs.throbber == "spinner" { animate(app) }
 	switch app.prefs.throbber {
 	case "scanner":
 		scanner(id, color, width, height)
@@ -87,7 +89,8 @@ throbber :: proc(app: ^App, pane: ^Chat_Pane, id: string, color: Color, width, h
 		ui.next({width = ui.children_sum(), height = ui.px(math.round(em * 1.4)), axis = .X, cross = .Center})
 		if ui.row(.Center, id = id) {
 			for i in 0 ..< len(word) {
-				text(fmt.tprintf("c%d", i), board_letter(word, i, t.since_ms, now), ui.with_alpha(color, board_light(i, now)), st)
+				letter := moving ? board_letter(word, i, t.since_ms, now) : word[i:i + 1]
+				text(fmt.tprintf("c%d", i), letter, ui.with_alpha(color, moving ? board_light(i, now) : 1), st)
 			}
 		}
 	}

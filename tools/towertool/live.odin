@@ -34,6 +34,7 @@ TOOLS_LISTED    :: "browser: tools listed for "
 
 Live :: struct {
 	exe, session, dir: string,
+	settings:          string,   // where each start's settings folder is made ("": LIVE_DIR, its own state the person's)
 	server:            net.Endpoint,
 	url, password:     string,
 	auth:              string,
@@ -45,6 +46,7 @@ App :: struct {
 	dt:       cdp.Client,
 	log:      string,
 	settings: string,
+	own_state: bool,   // its state and cache in `settings` too (crash reports, caches): a picture's program writes nothing of the person's
 	started:  time.Time,
 	session:  toolbox.Program_Session,   // (Linux: the program on a desktop of its own, app_linux.odin)
 }
@@ -166,7 +168,9 @@ live_setup :: proc(l: ^Live, args: []string) -> bool {
 // itself is the system's (app_start: app_linux.odin, app_windows.odin).
 launch :: proc(l: ^Live, name: string, args: ..string) -> (app: App, ok: bool) {
 	here, _ := os.get_working_directory(context.temp_allocator)
-	app.settings = fmt.tprintf("%s/%s/settings_%s", here, LIVE_DIR, name)
+	// (one folder per start: a program that still closes holds its folder's single instance)
+	app.settings = l.settings != "" ? fmt.tprintf("%s/%s", l.settings, name) : fmt.tprintf("%s/%s/settings_%s", here, LIVE_DIR, name)
+	app.own_state = l.settings != ""
 	app.log = fmt.tprintf("%s/%s.log", LIVE_DIR, name)
 	cmd := make([dynamic]string, context.temp_allocator)
 	append(&cmd, l.exe, "--size=1460x920", "--pref", "browser.tools=false", "--pref", "notify.finished=off")
