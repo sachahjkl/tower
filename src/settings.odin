@@ -67,6 +67,9 @@ PREF_DEFS := [?]config.Def{
 	{name = "composer.send", title = i18n.later("Send"), description = i18n.later("The key that sends: Enter (Shift+Enter breaks the line) or Ctrl+Enter (Enter breaks the line)."), kind = .String, default = {s = "enter"}, choices = {"enter", "ctrl+enter"}, choice_labels = {i18n.later("Enter"), i18n.later("Ctrl+enter")}},
 	{name = "composer.model_picker", title = i18n.later("Model picker"), description = i18n.later("What the composer's model button opens: the palette's Set the model form, or a list of the models with their context sizes."), kind = .String, default = {s = "form"}, choices = {"form", "list"}, choice_labels = {i18n.later("Form"), i18n.later("List")}},
 	{name = "sidebar.subagents", title = i18n.later("Subagents"), description = i18n.later("Sub-agent sessions: under their parent, in the list with the others, or not shown."), kind = .String, default = {s = "nested"}, choices = {"nested", "flat", "hidden"}, choice_labels = {i18n.later("Nested"), i18n.later("Flat"), i18n.later("Not shown")}},   // ("Not shown", not the reasoning's "Hidden": in French these words agree with the sub-agents' sessions, a feminine plural)
+	{name = "swarm.layout", title = i18n.later("Swarm layout"), description = i18n.later("How the swarm lays its tree out: Auto picks the layout that shows the most of it at a zoom that reads, in the place it has; or always to the right, downward, upward, around the root, or in a grid."), kind = .String, default = {s = "auto"}, choices = {"auto", "right", "down", "up", "radial", "grid"}, choice_labels = {i18n.later("Auto"), i18n.later("Right"), i18n.later("Down"), i18n.later("Up"), i18n.later("Radial"), i18n.later("Grid")}},
+	{name = "swarm.hide_finished", title = i18n.later("Hide finished"), description = i18n.later("The swarm hides the agents and jobs that ended a while ago and whose result you read, unless something under them still runs or waits."), kind = .Bool, default = {b = true}},
+	{name = "swarm.hide_after", title = i18n.later("Hide after"), description = i18n.later("Minutes after its end before a finished agent or job whose result you read is hidden."), kind = .Int, default = {i = 5}, bounded = true, min = 0, max = 240},
 	{name = "sidebar.mode", title = i18n.later("Mode"), description = i18n.later("What the sidebar shows: what needs you first across projects (what waits for you, what finished and you have not seen, what runs, the rest), or sessions by project."), kind = .String, default = {s = "inbox"}, choices = {"inbox", "projects"}, choice_labels = {i18n.later("Inbox"), i18n.later("Projects")}},
 	{name = "notify.finished", title = i18n.later("Finished"), description = i18n.later("When a session that is not in front of you ends its run: nothing, a toast, a toast and the taskbar button flashing, or a notification of the system (a click on it opens the session)."), kind = .String, default = {s = "system"}, choices = {"off", "toast", "flash", "system"}, choice_labels = {i18n.later("Off"), i18n.later("Toast"), i18n.later("Flash"), i18n.later("System")}},
 	{name = "permission.new_sessions", title = i18n.later("New sessions"), description = i18n.later("The approvals a session made here starts with, set on the server (the composer's shield changes them for one session): the server's configured rules, file edits allowed, everything allowed (a policy's deny stays), or every action asked."), kind = .String, default = {s = "configured"}, choices = {"configured", "allow_edits", "allow_all", "ask_all"}, choice_labels = {i18n.later("Configured"), i18n.later("Allow edits"), i18n.later("Allow all"), i18n.later("Ask all")}},
@@ -106,6 +109,9 @@ Prefs :: struct {
 	model_list:   bool,   // composer.model_picker: the model button opens the models' chooser (else Set the model's form)
 	steer_first:  bool,   // while a turn runs, Enter sends into it (conversation.while_running)
 	subagents:    string,
+	swarm_layout: Swarm_Layout,   // swarm.layout
+	swarm_hide:   bool,           // swarm.hide_finished
+	swarm_hide_min: int,          // swarm.hide_after
 	sidebar_mode: Sidebar_Mode,
 	diff_layout:  diff.Layout,
 	notify:       string,
@@ -206,6 +212,9 @@ prefs_refresh :: proc(app: ^App) {
 	s.model_list = config.string_of(p, "composer.model_picker") == "list"
 	s.steer_first = config.string_of(p, "conversation.while_running") == "steer"
 	s.subagents = config.string_of(p, "sidebar.subagents")
+	s.swarm_layout = swarm_layout_of(config.string_of(p, "swarm.layout"))
+	s.swarm_hide = config.bool_of(p, "swarm.hide_finished")
+	s.swarm_hide_min = int(config.int_of(p, "swarm.hide_after"))
 	s.sidebar_mode = sidebar_mode_of(config.string_of(p, "sidebar.mode"))
 	s.diff_layout = diff_layout_of(config.string_of(p, "conversation.diff_layout"))
 	s.notify = config.string_of(p, "notify.finished")
@@ -681,7 +690,7 @@ SETTINGS_PAGES := [?]prefs_page.Page_Info{
 	{category = "appearance", title = i18n.later("Appearance"), icon = lucide.PALETTE},
 	{category = "window", title = i18n.later("Window"), icon = lucide.APP_WINDOW},
 	{category = "conversation", title = i18n.later("Conversation"), icon = lucide.MESSAGE_SQUARE},
-	{category = "behaviour", title = i18n.later("Behaviour"), icon = lucide.BELL, names = {"composer.send", "composer.model_picker", "sidebar.mode", "sidebar.subagents", "notify.finished", "permission.new_sessions", "notify.permission", "notices.view", "notices.badge", "notices.keep"}},
+	{category = "behaviour", title = i18n.later("Behaviour"), icon = lucide.BELL, names = {"composer.send", "composer.model_picker", "sidebar.mode", "sidebar.subagents", "swarm.layout", "swarm.hide_finished", "swarm.hide_after", "notify.finished", "permission.new_sessions", "notify.permission", "notices.view", "notices.badge", "notices.keep"}},
 	{category = "scrolling", title = i18n.later("Scrolling"), icon = lucide.SCROLL},
 	{category = "input", title = i18n.later("Input"), icon = lucide.KEYBOARD},
 	{category = "keys", title = i18n.later("Keys"), icon = lucide.KEYBOARD},

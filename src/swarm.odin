@@ -30,6 +30,7 @@ Swarm_Node :: struct {
 	tools:     int,               // tool calls seen
 	waits:     int,               // the waits under it
 	shown:     bool,              // the session the main view shows
+	read:      bool,              // its result was seen: a session's end viewed, a job's report or output shown (hide finished)
 }
 
 Swarm_Edge :: struct {
@@ -180,6 +181,7 @@ swarm_session :: proc(b: ^Swarm_Build, id: string, parent, depth: int) {
 		n.tools = l.tools
 		if l.cost > 0 { n.cost, n.tokens_in, n.tokens_out = l.cost, l.tokens_in, l.tokens_out }
 	}
+	n.read = swarm_session_read(app, c, id, n.parent >= 0 ? b.sw.nodes[n.parent].id : "", n.ended)
 	me := swarm_add(b.sw, n)
 	// what waits on it: it waits
 	for f in app.cx.forms {
@@ -197,6 +199,19 @@ swarm_session :: proc(b: ^Swarm_Build, id: string, parent, depth: int) {
 		if list, ok := b.kids[id]; ok { for k in list { swarm_session(b, k.id, me, depth + 1) } }
 	}
 	swarm_jobs(b, id, me, depth + 1)
+}
+
+// Whether a session's result was read (swarm.md, "Hide finished"): its end viewed (in the main view, the swarm's pane, another
+// client), or its parent viewed after it ended (its report is in the parent's conversation). Nothing known of it: read, as
+// nothing would ever say it.
+@(private = "file")
+swarm_session_read :: proc(app: ^App, c: ^Chat, id, parent: string, ended: f64) -> bool {
+	seen :: proc(s: ^Session_Info) -> bool { return s.idle <= 0 || s.viewed >= s.idle }
+	s, k := find_session(app, id), find_child(c, id)
+	if s == nil && k == nil { return true }
+	if (s != nil && seen(s)) || (k != nil && seen(k)) { return true }
+	if p := find_session(app, parent); p != nil && ended > 0 && p.viewed >= ended { return true }
+	return false
 }
 
 // A state that goes on.
@@ -224,7 +239,7 @@ swarm_jobs :: proc(b: ^Swarm_Build, id: string, me, depth: int) {
 		}
 		job(b, {id = strings.clone(j.id, a), parent = me, edge = .Job, depth = depth, kind = .Shell, state = st,
 			title = strings.clone(first_line(j.command), a), label = j.cwd != "" ? strings.clone(strings.concatenate({"shell · ", base_name(j.cwd)}, context.temp_allocator), a) : "shell",
-			task = strings.clone(j.command, a), report = strings.clone(plain_output(string(j.tail[:])), a), started = j.started, ended = j.ended})
+			task = strings.clone(j.command, a), report = strings.clone(plain_output(string(j.tail[:])), a), started = j.started, ended = j.ended, read = j.id in app.swarm.read})
 	}
 	gen :: proc(b: ^Swarm_Build, s: Moved_Script, id, owner_default: string, me, depth: int, a: mem.Allocator) {
 		owner := s.session != "" ? s.session : owner_default
@@ -250,7 +265,7 @@ swarm_jobs :: proc(b: ^Swarm_Build, id: string, me, depth: int) {
 			title := r.command != "" ? first_line(r.command) : r.description
 			if title == "" { title = swarm_kind_word(kind) }
 			job(b, {id = strings.clone(r.id, a), parent = me, edge = .Job, depth = depth, kind = kind, state = swarm_state_of(r.state),
-				title = strings.clone(title, a), label = swarm_kind_word(kind), task = strings.clone(r.command, a), report = strings.clone(r.body, a), ended = m.created})
+				title = strings.clone(title, a), label = swarm_kind_word(kind), task = strings.clone(r.command, a), report = strings.clone(r.body, a), ended = m.created, read = r.id in app.swarm.read})
 		}
 	}
 }

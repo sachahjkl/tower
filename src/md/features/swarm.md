@@ -50,36 +50,80 @@ live graph (`src/swarm.odin`, `src/swarm_view.odin`): what runs, what waits, wha
   widget builds only for the nodes in view. The hover's hit test and the card's place are found again only when the
   pointer or the view moved, not at each frame.
 
-## The layout
+## The layouts
 
-- **Left to right, by depth**: a column per level, the children of a node stacked down from it. The toolkit's ports
-  are on a node's sides (`flowgraph.Side` is In or Out) and its links leave to the right; a tree set top-down would
-  draw every link looping back. A top-down tree waits for ports on the top and the bottom (toolkit request).
-- **Tidy at first**: a depth-first pass gives each leaf the next row; a node stands at its first child's row.
-- **Stable after**: a node keeps its place for the life of the view's root (`Swarm_Kept.pos`). A new node goes in its
-  column under the lowest node already there, and never above its parent: nothing moves. A node the person dragged
-  stays where they put it.
-- **The heights the layout counts are the nodes' own**: a node's body has a fixed height (two lines of title, the
-  state line, the activity line), whatever its title's length, so the estimate (`swarm_node_h`) is never short.
+The person had to scroll a lot: one layout, left to right, set once, kept its places, and a wide tree ran out of any
+panel. A layout now is a function of the tree shown, the place's size and the person's choice, made on a change.
+
+- **Right**: a column per depth, children stacked down from their parent; a leaf a row, a node at its first child's
+  row (the tidy tree of rounds 1 to 3). Many siblings make it tall: it suits a tall panel.
+- **Down**: a row per depth, children side by side under their parent, the parent centred over them. Many siblings
+  make it wide: it suits a wide panel, the bottom one. A deep chain makes it tall.
+- **Up**: Down upside down, the root at the bottom: for a panel at the top, or a person who reads from the composer
+  up. Auto never picks it: its size is Down's.
+- **Radial**: the root at the centre, each depth on a ring; each leaf has an equal angle, a node the angles of its
+  leaves. The rings are ellipses in a box's proportion, in units of a box and its gap (`unit`): in that space, two
+  places √2 units apart differ by a whole box across or down, so they do not overlap. The first ring is at the larger
+  of √2 and `1 / (√2 sin(π / leaves))` units (neighbouring leaves apart), each next ring √2 further. Round 4's circles
+  used the box's diagonal both ways: as wide as tall, a ring took twice the height it needs.
+- **Grid**: the nodes in depth-first order, wrapping at the place's width: the most nodes at zoom 1 when the shape does
+  not matter (a long flat list of sub-agents); its links cross.
+- **Auto** (the default): of Right, Down and Radial, the one that shows the whole tree at the largest zoom, if one
+  reads (`SWARM_ZOOM_LEAST`, 0.85). When none does, Grid joins them, and the one that shows the most nodes at that
+  zoom wins (the share of its width and of its height that fits, times the nodes; a whole tree first); the grid only
+  when it shows a quarter more nodes than the best tree (`SWARM_GRID_MARGIN`). Ties go in that order. The grid is a
+  fallback: its links cross, and a tree read as a tree is worth a few nodes off the place. Computed when the tree, the
+  place's size (by 8 px) or the choice changes, never per frame.
+- **Ports**: on a node's sides (`flowgraph.Side` is In or Out): in Down and Up a child left of its parent's right edge
+  has a link that loops round. The toolkit's node-graph branch adds ports at the top and the bottom; at its release,
+  Down and Up take them (follow-up, ROADMAP).
+- **One size per node** (one row of ports, a body of fixed height): the layouts place equal boxes, and a layout's
+  estimate of a node is its size.
+- **The choice** is a preference (`swarm.layout`, Behaviour page) and the menu in the view's bar; the bar says the
+  layout Auto chose ("Auto · Down"), once.
+- **A change of layout keeps the selection** and moves the nodes to their new places in `SWARM_ANIM_MS` (260 ms,
+  eased out from the time of the change; each node between its old place and its new one; none when the animations are
+  off). Not `ui.tween`: it keeps a state per key, and each move would need keys of its own. Only while it moves is
+  each node's place set per frame.
+- **Refused: stable places** (rounds 1 to 3: a node kept its place, a new one went under the lowest of its column). A
+  layout that fills the place must move nodes when the tree grows; the move is animated instead. A node the person
+  drags stays where they put it until the next layout.
 
 ## The fit
 
-- **On open, and when the root changes**, not at each new node: a person looking at a branch keeps it.
-- **The whole tree when it reads**: across the box's width at zoom 1 at most, `SWARM_ZOOM_LEAST` (0.85) at least,
-  centred.
-- **Else whole columns, none cut.** The columns that tile the box: `c` columns at the zoom that makes them its width,
-  a half gutter at each side, so the next column starts past the box's edge. When `c` columns fit at zoom 1 with room
-  over, one more column if it reads at `SWARM_ZOOM_TIGHT` (0.8); else zoom 1, the room over at the left, the last
-  column half a gutter from the right edge. From the root's column; from the first column that runs when none of the
-  root's columns has a node that runs or waits. Refused: a fit of the whole at any zoom (round 1: 0.5, the words did
-  not read), and zoom 1 from the root's corner (a column cut at the panel's edge).
+- **On open, on a change of root, of layout or of the place's size, and when the tree is laid out again**, as long as
+  the person did not move the view since the last fit (`Swarm_View.fit`): their pan and zoom are theirs.
+- **The whole tree, always**: centred, zoom 1 at most, as small as it must (the toolkit's least, 0.2). No node is
+  cut by the box's edges on open. The readable zoom (`SWARM_ZOOM_LEAST`) is Auto's rule for choosing: Auto picks a
+  layout that reads; a layout the person chose that does not read whole shows whole, smaller.
+- **Refused: at the least zoom that reads, from the root** (round 4): Radial in a short main view had its outer ring
+  cut at the top and the bottom, and the test checked a room large enough to hide it. The window's test now checks every
+  node on the frame shown, the move over, with the widget's own rectangles. Refused before it (round 2): Right's columns
+  that tile the box, which cut a tall column at the bottom.
 - **The graph and the pane share the height by the toolkit's split** (`ui.pane_split`): the pane opens at 45 % of
-  the room, the person moves the handle. Refused: the graph filling the place (round 1: a strip of nodes in a tall
-  empty canvas); a height computed from the fit (round 2: the pane under it changes with the selection, the split is
-  the person's).
-- **The minimap only while some of the tree is out of the box** (two corners compared, by the last layout). For six
-  nodes that fit, it was a third of the canvas. "Back to content" is the toolkit's.
+  the room, the person moves the handle.
+- **The minimap only while some of the tree is out of the box** (two corners compared, by the last layout).
 - The width is read when the box's width is the same two builds in a row: the panel glides open.
+
+## Hide finished
+
+Agents that ended long ago clutter the tree. The bar's "Hide finished" checkbox (`swarm.hide_finished`, on by
+default) hides a finished, failed or stopped node **when it ended more than `swarm.hide_after` minutes ago (5 by
+default) and its result was read**. It stays when:
+
+- it is the root;
+- it runs or waits, or one of its descendants does (the path to live work), or any node under it stays;
+- it is selected;
+- its result is unread: news stays. A session's is read when the person saw its end (`viewed` ≥ `idle`: it was
+  opened in the main view or the swarm's pane, by Tower or another client). A job's when its report or its output was
+  shown: selected in the swarm, or opened in the activity tray (`Swarm_View.read`, for the program's run);
+- it ended less than `swarm.hide_after` ago: a node that just finished does not vanish under the person's eyes. Five
+  minutes, not two: long enough to come back to it after reading something else; a preference for those who want less.
+
+A finished node whose end time is not known counts as old. When the next kept node passes its time, the tree is made
+again then (`Swarm_Kept.next_hide`: one comparison per frame, the window woken at that time), not per frame.
+The bar says "12 hidden" once; a click shows them (it unchecks the box). The hidden nodes are left out of the model the
+graph and the keys read: the arrows walk what shows.
 
 ## A node
 

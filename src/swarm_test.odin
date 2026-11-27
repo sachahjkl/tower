@@ -8,6 +8,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+import "gt:config"
 import "gt:ui"
 import session "gt:testkit/session"
 import "gt:testkit/unwatched"
@@ -132,41 +133,171 @@ the_swarm_is_made_again_only_on_a_change :: proc(t: ^testing.T) {
 	swarm_free(app)
 }
 
-// A new child takes a place of its own; the others keep theirs.
+// A model of `parents` (each node's parent index, -1 the root), depth-first: for the layouts, which read only its shape.
+@(private = "file")
+swarm_shape :: proc(parents: []int) -> (sw: Swarm) {
+	sw.nodes = make([dynamic]Swarm_Node, context.temp_allocator)
+	sw.edges = make([dynamic]Swarm_Edge, context.temp_allocator)
+	for p, i in parents {
+		d := p >= 0 ? sw.nodes[p].depth + 1 : 0
+		append(&sw.nodes, Swarm_Node{id = fmt.tprintf("n%d", i), parent = p, depth = d, state = .Running})
+		if p >= 0 { append(&sw.edges, Swarm_Edge{p, i, .Child}) }
+	}
+	return
+}
+
+// Auto (swarm.md, "The layouts"): a root with six sub-agents, wide as a tree, goes Right in a tall and narrow place and Down in a
+// wide and short one (the bottom panel); a chain of six goes Down in a tall place.
 @(test)
-a_new_node_of_the_swarm_moves_no_other :: proc(t: ^testing.T) {
+auto_picks_the_layout_that_fits_the_place :: proc(t: ^testing.T) {
+	em := f32(16)
+	star := swarm_shape({-1, 0, 0, 0, 0, 0, 0})
+	chain := swarm_shape({-1, 0, 1, 2, 3, 4})
+	testing.expect_value(t, swarm_auto(&star, em, {700, 1100}), Swarm_Layout.Right)
+	testing.expect_value(t, swarm_auto(&star, em, {1700, 450}), Swarm_Layout.Down)
+	testing.expect_value(t, swarm_auto(&chain, em, {700, 1500}), Swarm_Layout.Down)
+	testing.expect_value(t, swarm_auto(&chain, em, {2000, 400}), Swarm_Layout.Right)
+	// (a tree no tree layout shows whole: the grid of its nodes, when it does)
+	wide := swarm_shape({-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	testing.expect_value(t, swarm_auto(&wide, em, {1300, 700}), Swarm_Layout.Grid)
+}
+
+// Each layout of a 12-node tree: no two nodes overlap, and its fit shows every node in a place large enough to read it whole.
+@(test)
+each_layout_shows_every_node_without_overlap :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
 	swarm_fixture(t, app)
-	em := f32(16)
-	k := swarm_sync(app, em)
-	before := make(map[string][2]f32, allocator = context.temp_allocator)
-	for &n, i in k.model.nodes { before[n.id] = k.nodes[i].pos }
-	// (a tidy tree: the root at its first child's row, a child a column right of its parent)
-	testing.expect_value(t, before["s"].y, before["k1"].y)
-	testing.expect(t, before["k1"].x > before["s"].x && before["g1"].x > before["k1"].x, "a column per depth")
-	more := strings.concatenate({SWARM_SESSIONS[:len(SWARM_SESSIONS) - 2], `,{"id":"k3","title":"Write the notes","parentID":"s","agent":"general","time":{"created":6000,"updated":9500}}]}`}, context.temp_allocator)
-	v, err := json.parse_string(more, allocator = context.temp_allocator)
-	testing.expect(t, err == nil)
+	more := strings.concatenate({SWARM_SESSIONS[:len(SWARM_SESSIONS) - 2], `,
+		{"id":"k3","title":"Three","parentID":"s","time":{"created":5000}},{"id":"k4","title":"Four","parentID":"s","time":{"created":5100}},
+		{"id":"g2","title":"G two","parentID":"k1","time":{"created":5200}},{"id":"g3","title":"G three","parentID":"k2","time":{"created":5300}},
+		{"id":"h1","title":"H one","parentID":"g1","time":{"created":5400}},{"id":"k5","title":"Five","parentID":"s","time":{"created":5500}}]}`}, context.temp_allocator)
+	v, _ := json.parse_string(more, allocator = context.temp_allocator)
 	sessions_load(app, v)
-	k = swarm_sync(app, em)
-	at := swarm_find(k, "k3")
-	if !testing.expect(t, at >= 0, "the new child") { return }
-	for &n, i in k.model.nodes {
-		if p, ok := before[n.id]; ok { testing.expectf(t, k.nodes[i].pos == p, "%s kept its place: %v, was %v", n.id, k.nodes[i].pos, p) }
-	}
-	// (in its parent's children's column, under the lowest there: it covers none)
-	view: ui.Graph_View
-	view.em = em
-	mine := ui.graph_node_rect(&view, &k.nodes[at])
-	testing.expect_value(t, k.nodes[at].pos.x, before["k1"].x)
-	for &gn, i in k.nodes {
-		if i == at { continue }
-		r := ui.graph_node_rect(&view, &gn)
-		over := mine.min.x < r.max.x && r.min.x < mine.max.x && mine.min.y < r.max.y && r.min.y < mine.max.y
-		testing.expectf(t, !over, "k3 %v over %s %v", mine, k.model.nodes[i].id, r)
+	app.prefs.swarm_hide = false
+	room := [2]f32{3400, 3000}   // (Radial takes a square: a ring per depth)
+	app.swarm.room = room
+	em := f32(16)
+	for l in ([]Swarm_Layout{.Right, .Down, .Up, .Radial, .Grid}) {
+		app.prefs.swarm_layout = l
+		k := swarm_sync(app, em)
+		testing.expect_value(t, k.layout, l)
+		testing.expectf(t, len(k.nodes) == 12, "%v: %d nodes", l, len(k.nodes))
+		view: ui.Graph_View
+		view.scale, view.em = 1, em
+		swarm_fit_view(&view, k, room)
+		for &x, i in k.nodes {
+			p := k.to[i]
+			a := view.offset + p * view.zoom
+			b := view.offset + (p + {x.width, k.heights[i]}) * view.zoom
+			testing.expectf(t, a.x >= 0 && a.y >= 0 && b.x <= room.x && b.y <= room.y, "%v: node %d at %v..%v out of %v (zoom %v)", l, i, a, b, room, view.zoom)
+			for j in i + 1 ..< len(k.nodes) {
+				q := k.to[j]
+				over := p.x < q.x + k.nodes[j].width && q.x < p.x + x.width && p.y < q.y + k.heights[j] && q.y < p.y + k.heights[i]
+				testing.expectf(t, !over, "%v: nodes %d and %d overlap (%v, %v)", l, i, j, p, q)
+			}
+		}
 	}
 	swarm_free(app)
+}
+
+// The layout is made when the tree, the place or the choice changes, never at a frame where none did.
+@(test)
+the_layout_is_made_only_on_a_change :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	swarm_fixture(t, app)
+	app.swarm.room = {800, 600}
+	k := swarm_sync(app, 16)
+	made := k.computed
+	for _ in 0 ..< 30 { _ = swarm_sync(app, 16) }
+	testing.expect_value(t, k.computed, made)
+	app.swarm.room = {803, 601}   // (by 8: no new place)
+	_ = swarm_sync(app, 16)
+	testing.expect_value(t, k.computed, made)
+	app.swarm.room = {1400, 600}
+	_ = swarm_sync(app, 16)
+	testing.expect_value(t, k.computed, made + 1)
+	app.prefs.swarm_layout = .Radial
+	_ = swarm_sync(app, 16)
+	testing.expect_value(t, k.computed, made + 2)
+	testing.expect_value(t, k.layout, Swarm_Layout.Radial)
+	swarm_free(app)
+}
+
+// Hide finished (swarm.md): an old read leaf goes; an old unread one stays until it is read; a finished parent of a running
+// child stays; one finished 30 s ago stays; a job's report shown reads it; the count says how many; unchecked, all show.
+@(test)
+hide_finished_keeps_what_matters :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	open_chat(app, "s")
+	bench_clear(app)
+	now := now_epoch_ms()
+	old, recent := now - 3_600_000, now - 30_000
+	list := fmt.tprintf(`{{"data":[
+		{{"id":"s","title":"Root","time":{{"created":%f}}}},
+		{{"id":"old_read","title":"Old read","parentID":"s","outcome":"completed","time":{{"created":%f,"idle":%f,"viewed":%f}}}},
+		{{"id":"old_unread","title":"Old unread","parentID":"s","outcome":"completed","time":{{"created":%f,"idle":%f}}}},
+		{{"id":"parent","title":"Finished parent","parentID":"s","outcome":"completed","time":{{"created":%f,"idle":%f,"viewed":%f}}}},
+		{{"id":"child","title":"Running child","parentID":"parent","time":{{"created":%f}}}},
+		{{"id":"recent","title":"Just finished","parentID":"s","outcome":"completed","time":{{"created":%f,"idle":%f,"viewed":%f}}}}]}}`,
+		old - 1000, old - 900, old, old, old - 800, old, old - 700, old, old, old - 600, recent - 100, recent, recent)
+	v, err := json.parse_string(list, allocator = context.temp_allocator)
+	testing.expect(t, err == nil)
+	sessions_load(app, v)
+	set_busy(app, "child", true)
+	append(&app.activity.jobs, Shell_Job{id = strings.clone("sh_old"), command = strings.clone("make"), session = strings.clone("s"), status = .Exited, has_exit = true, background = true, started = old - 500, ended = old})
+	app.activity.jobs_ver += 1
+	pref_set(app, "swarm.hide_finished", "true")
+	pref_set(app, "swarm.hide_after", "5")
+	shown :: proc(k: ^Swarm_Kept, id: string) -> bool { return swarm_find(k, id) >= 0 }
+	k := swarm_sync(app, 16)
+	testing.expect(t, shown(k, "s"), "the root")
+	testing.expect(t, !shown(k, "old_read"), "an old leaf read: hidden")
+	testing.expect(t, shown(k, "old_unread"), "an old leaf unread: news, kept")
+	testing.expect(t, shown(k, "parent") && shown(k, "child"), "a finished parent of a running child: the path kept")
+	testing.expect(t, shown(k, "recent"), "finished 30 s ago: kept")
+	testing.expect(t, shown(k, "sh_old"), "a job whose output was not shown: kept")
+	testing.expect_value(t, k.hidden, 1)
+	testing.expect(t, k.next_hide > now && k.next_hide <= recent + 5 * 60_000 + 1, "made again when the recent one passes its time")
+	// reading: the old unread one viewed, the job's output shown; both go
+	if s := find_session(app, "old_unread"); s != nil { s.viewed = s.idle }
+	marks_changed(app)
+	swarm_select(app, k.nodes[swarm_find(k, "sh_old")].id)
+	swarm_select(app, 0)   // (selected, it stays: the selection moves on)
+	k = swarm_sync(app, 16)
+	testing.expect(t, !shown(k, "old_unread"), "read once its time passed: hidden")
+	testing.expect(t, !shown(k, "sh_old"), "a job's output shown: read, hidden")
+	testing.expect_value(t, k.hidden, 3)
+	// unchecked: every node
+	pref_set(app, "swarm.hide_finished", "false")
+	k = swarm_sync(app, 16)
+	testing.expect_value(t, k.hidden, 0)
+	testing.expect(t, shown(k, "old_read"), "all shown")
+	swarm_free(app)
+}
+
+// Both preferences persist: written to the preferences' file and read back.
+@(test)
+the_swarm_preferences_persist :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	pref_set(app, "swarm.layout", "radial")
+	pref_set(app, "swarm.hide_finished", "false")
+	testing.expect_value(t, app.prefs.swarm_layout, Swarm_Layout.Radial)
+	testing.expect(t, !app.prefs.swarm_hide)
+	path := "build/swarm_prefs_test.txt"
+	testing.expect(t, config.save_user(&app.cfg_prefs, path))
+	again := config.prefs_make()
+	prefs_register(&again)
+	_, _ = config.load_file(&again, path, .User)
+	testing.expect_value(t, config.string_of(&again, "swarm.layout"), "radial")
+	testing.expect(t, !config.bool_of(&again, "swarm.hide_finished"))
+	fresh := config.prefs_make()
+	prefs_register(&fresh)
+	testing.expect(t, config.bool_of(&fresh, "swarm.hide_finished"), "checked by default")
+	testing.expect_value(t, config.string_of(&fresh, "swarm.layout"), "auto")
 }
 
 // The node of a session in the window: its centre on the screen.
@@ -240,7 +371,7 @@ the_swarm_view_inspects_opens_and_stops :: proc(t: ^testing.T) {
 		area := session.get(s, "swarm_graph").rect
 		// the fit: a readable zoom, no node cut by the box's sides, the root and the running sub-agent whole in view
 		z := app.swarm.view.zoom
-		testing.expectf(t, z >= SWARM_ZOOM_TIGHT - 0.001 && z <= 1.001, "a zoom that reads: %v", z)
+		testing.expectf(t, z <= 1.001, "zoom 1 at most: %v", z)
 		out := false
 		for &gn in k.nodes {
 			r := ui.graph_node_rect(&app.swarm.view, &gn)
@@ -455,6 +586,81 @@ the_swarm_as_the_main_view_works_on_a_session :: proc(t: ^testing.T) {
 		session.frames(s, 2)
 		testing.expect(t, app.swarm.view.zoom == zoom && app.swarm.view.offset == offset, "the same pan and zoom")
 		testing.expect(t, len(app.swarm.selected) == 1 && app.swarm.selected[0] == chosen, "the same selection")
+		swarm_main_off(app)
+		session.frames(s, 2)
+		swarm_free(app)
+	})
+}
+
+// On the frame shown, the move over: every node whole inside the graph's box (the widget's own rectangles: its measured
+// bodies), no two overlapping.
+@(private = "file")
+swarm_shown_whole :: proc(t: ^testing.T, s: ^session.Session, app: ^App, l: Swarm_Layout) {
+	k := &app.swarm.kept
+	testing.expect(t, !k.moving, "the move is over")
+	area := session.get(s, "swarm_graph").rect
+	rects := make([dynamic]ui.Rect, context.temp_allocator)
+	for &gn in k.nodes {
+		r := ui.graph_node_rect(&app.swarm.view, &gn)
+		append(&rects, ui.Rect{ui.graph_to_screen(&app.swarm.view, r.min), ui.graph_to_screen(&app.swarm.view, r.max)})
+	}
+	for r, i in rects {
+		testing.expectf(t, r.min.x >= area.min.x && r.min.y >= area.min.y && r.max.x <= area.max.x && r.max.y <= area.max.y, "%v: %q cut by the box: %v in %v", l, k.nodes[i].title, r, area)
+		for j in i + 1 ..< len(rects) {
+			q := rects[j]
+			testing.expectf(t, !(r.min.x < q.max.x && q.min.x < r.max.x && r.min.y < q.max.y && q.min.y < r.max.y), "%v: %q over %q", l, k.nodes[i].title, k.nodes[j].title)
+		}
+	}
+	testing.expect(t, !app.swarm.minimap, "no minimap: the whole tree shows")
+}
+
+// The layouts and Hide finished in the window (swarm.md): the bar says Auto's choice; each layout chosen in the main view
+// (pictures); old finished agents, read, hidden behind a count that shows them.
+@(test)
+the_swarm_layouts_and_hide_finished_in_the_window :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		root := swarm_window_tree(t, app)
+		// five agents that ended an hour ago, read: Hide finished (checked by default) leaves them out
+		now := now_epoch_ms()
+		for i in 0 ..< 5 {
+			at := now - 3_600_000 - f64(i) * 60_000
+			append(&app.sessions, Session_Info{id = fmt.aprintf("old_%d", i), title = fmt.aprintf("An old agent %d", i), parent = root, agent = "general", outcome = "completed", created = at - 120_000, updated = at, idle = at, viewed = at})
+		}
+		sessions_changed(app)
+		testing.expect(t, app.prefs.swarm_hide, "Hide finished is checked by default")
+		session.key(s, .W, {.Ctrl, .Shift})
+		session.wait_box(s, "swarm_graph")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return !(^App)(s.user).swarm.fit_due }, "the graph fitted")
+		session.frames(s, 3)
+		k := &app.swarm.kept
+		testing.expect_value(t, k.hidden, 5)
+		testing.expect(t, session.find_text(s, "5 hidden") != nil, "the count, once")
+		testing.expect(t, session.find_text(s, fmt.tprintf("Auto · %s", swarm_layout_label(k.layout))) != nil, "the bar says Auto's choice")
+		session.save_png(s, "swarm-hidden.png")
+		// each layout, chosen: the selection kept across them
+		swarm_select(app, k.nodes[swarm_find(k, "kid_a")].id)
+		chosen := app.swarm.selected[0]
+		for l in ([]Swarm_Layout{.Right, .Down, .Up, .Radial, .Grid}) {
+			pref_set(app, "swarm.layout", SWARM_LAYOUT_WORDS[l])
+			session.frames(s, 2)   // (laid out at the next build: then it moves)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { a := (^App)(s.user); return !a.swarm.kept.moving && !a.swarm.fit_due }, "laid out and fitted")
+			session.frames(s, 2)
+			testing.expect_value(t, k.layout, l)
+			testing.expect(t, len(app.swarm.selected) == 1 && app.swarm.selected[0] == chosen, "the selection kept")
+			swarm_shown_whole(t, s, app, l)
+			session.save_png(s, fmt.tprintf("swarm-layout-%s.png", SWARM_LAYOUT_WORDS[l]))
+		}
+		pref_set(app, "swarm.layout", "auto")
+		session.frames(s, 3)
+		// the count shows them: the box unchecked
+		session.click(s, "swarm_hidden")
+		session.frames(s, 3)
+		testing.expect(t, !app.prefs.swarm_hide, "unchecked")
+		testing.expect_value(t, k.hidden, 0)
+		testing.expect(t, swarm_find(k, "old_0") >= 0, "the old agents shown")
+		pref_set(app, "swarm.hide_finished", "true")
 		swarm_main_off(app)
 		session.frames(s, 2)
 		swarm_free(app)

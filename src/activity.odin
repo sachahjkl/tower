@@ -812,6 +812,7 @@ row_act :: proc(app: ^App, r: Act_Row) {
 		delete(a.opened)
 		a.opened = same ? "" : strings.clone(r.id)
 		a.reveal = true
+		if r.state != .Running { swarm_mark_read(app, r.id) }   // (its output seen: the swarm's hide finished reads it)
 	case .Tool:
 	}
 }
