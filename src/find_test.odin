@@ -108,6 +108,27 @@ the_prompts_scope_counts_only_prompts :: proc(t: ^testing.T) {
 	})
 }
 
+// The find stays open while one writes in the composer: Shift+Enter there still breaks the line. (The bar, built before the
+// composer, took Shift+Enter, its "previous match", before it asked whether its field had the keyboard: the composer lost
+// its new line until the find closed.)
+@(test)
+shift_enter_breaks_the_line_with_the_find_open :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		session.key(s, .F, {.Ctrl})
+		session.wait_until(s, find_opened, "the find open")
+		session.click(s, "composer")
+		testing.expect_value(t, session.focused_name(s), "composer")
+		session.type_text(s, "a")
+		session.key(s, .Return, {.Shift})
+		session.type_text(s, "b")
+		session.frame(s)
+		testing.expect(t, find_opened(s), "the find still open")
+		testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "a\nb")
+	})
+}
+
 // The magnifier above the prompts' marks opens the find over the conversation, a second press closes it; the bar stands
 // alone in its corner (the marks had a filter field there, which could be open with it).
 @(test)
