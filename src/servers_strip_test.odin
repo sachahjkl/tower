@@ -7,6 +7,23 @@ import session "gt:testkit/session"
 import "gt:ui"
 import "gt:testkit/unwatched"
 
+// Two servers, an agent among them: their tabs fit the sidebar (the names cut if they must), no arrow.
+@(test)
+two_server_tabs_fit_the_sidebar :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		append(&app.servers, Server{name = "Antigravity", command = "agy acp"})
+		session.frames(s, 4)
+		tabs := session.find(s, "srv_tabs")
+		if !testing.expect(t, tabs != nil && session.find(s, "srv_tab_1") != nil, "two tabs") { return }
+		testing.expect(t, session.find(s, "strip_right", within = tabs) == nil && session.find(s, "strip_left", within = tabs) == nil, "no arrow: they fit")
+		last := session.get(s, "srv_tab_1")
+		testing.expectf(t, last.rect.max.x <= session.get(s, "srv_menu").rect.min.x, "the last tab before the menu: %v", last.rect)
+		session.save_png(s, "server_tabs_two.png")
+	})
+}
+
 // More servers than the sidebar's width: their tabs are the toolkit's strip, an arrow on the side that hides tabs (no
 // scroll bar); a click on it brings the next tabs into view, and the other arrow comes.
 @(test)

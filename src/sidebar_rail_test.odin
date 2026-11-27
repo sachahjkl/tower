@@ -60,7 +60,7 @@ the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 		first: ^ui.Box
 		for c := tabs.first; c != nil; c = c.next { if c.name != "fold_lead" && c.name != "" { first = c; break } }
 		testing.expectf(t, first == fold, "the fold button first in the servers' row: %q", first != nil ? first.name : "")
-		testing.expectf(t, fold.rect.max.x <= session.get(s, "srv_tab0").rect.min.x, "left of the server's tab: %v", fold.rect)
+		testing.expectf(t, fold.rect.max.x <= session.get(s, "srv_tab_0").rect.min.x, "left of the server's tab: %v", fold.rect)
 		zone := session.get(s, "view_zone_Left")
 		side := session.get(s, "sidebar")
 		testing.expectf(t, abs(side.rect.min.y - zone.rect.min.y) <= 0.5, "no row above the sidebar: %v in %v", side.rect, zone.rect)

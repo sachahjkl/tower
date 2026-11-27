@@ -13,7 +13,6 @@ import "core:thread"
 import "core:time"
 import store "gt:store"
 import secrets "gt:secrets"
-import "gt:draw"
 import "gt:ui"
 import lucide "gt:lucide"
 import remote "gt:remote"
@@ -508,79 +507,60 @@ link_word :: proc(app: ^App) -> string {
 
 SERVER_MENU_KEY :: "server_menu"
 
-// A tab per server, at the top of the sidebar. The one connected stands raised with the state of its link; a click on another
-// connects to it. A click on the one connected, or a right click on any, opens the menu of the servers; "+" adds one. Even a single
-// server has its tab: the choice is always in the same place. Too many for the width: the toolkit's strip, with an arrow
-// on each side that hides tabs and the content faded beyond it, no scroll bar. The row starts with the sidebar's fold
-// button (`v`: the sidebar's view), where the rail has it too (sidebar-rail.md).
+// A tab per server, at the top of the sidebar: the toolkit's tabs (ui.tabs), as every strip of tabs looks; a click on
+// another connects to it. Even a single server has its tab: the choice is always in the same place. After the tabs, the
+// state of the link (a pip when it is up, a lamp that breathes while it is not) and the menu of the servers, which adds
+// a server or an agent (no "+" of its own: two servers' names had no room beside it).
+// The names are cut so that every tab fits the sidebar's width (server_tab_chars); past that, the toolkit's strip, with
+// an arrow on each side that hides tabs and the content faded beyond it. The row starts with the sidebar's fold button
+// (`v`: the sidebar's view), where the rail has it too (sidebar-rail.md).
 server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 	h := math.round(em * SERVER_TABS_H_EM)
 	ui.next({width = ui.fill(), height = ui.px(h), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###srv_tabs") {
 		if sidebar_fold(v, em) { ui.space(ui.SPACE_1) } else { ui.space(ui.SPACE_3) }
-		// (as wide as its tabs; it gives way first, and scrolls, when the row has less room: "+" stays in view after it)
-		if ui.strip("###srv_strip", {fade = SERVER_TABS_FADE_EM}) {
-			ui.a11y_default(ui.parent_box(), {role = .Tab_List, orientation = .X, name = i18n.tr("Servers")})
-			for s, i in app.servers {
-				if i > 0 { ui.space(ui.SPACE_1) }
-				// (the connected one in view when it changes, and in the strip's first frame)
-				if b := server_tab(app, s, i, h, em); i == app.server { ui.strip_reveal(b) }
+		fs := math.round(em * FS_SMALL)
+		// (the tabs' room: what the row leaves after the rest, as the last layout gave it; the names are cut to fit it)
+		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
+		if ui.row(.Start, id = "###srv_tab_room") {
+			room := ui.parent_box()
+			names := make([]string, len(app.servers), context.temp_allocator)
+			for s, i in app.servers { names[i] = i18n.tr(s.name) }   // ("This computer" is the program's word)
+			server_tab_names(app, names, room.rect.max.x - room.rect.min.x, fs)
+			chosen := app.server
+			if ui.style({font_size = fs}) {
+				if ui.tabs("###srv_tab", names, nil, &chosen) && chosen != app.server { server_connect(app, chosen) }
 			}
 		}
 		ui.space(ui.SPACE_1)
-		add := ui.button("srv_add", icon = lucide.PLUS, o = {tip = i18n.tr("Add a server…"), height = h - 2 * math.round(em * 0.15)})
-		ui.act_name(add.box, "command:app.add_server")
-		if add.clicked { server_edit_open(app, -1) }
+		link_lamp(app, "###srv_lamp", em * 0.8)
+		menu := ui.button("srv_menu", icon = lucide.CHEVRON_DOWN, o = {tip = i18n.tr("Servers"), height = h - 2 * math.round(em * 0.15), face = .Ghost})
+		if menu.clicked { ui.menu_open(SERVER_MENU_KEY, menu.box.rect, menu.box.key) }
 		ui.space(ui.SPACE_3)
 	}
 	server_menu(app, SERVER_MENU_KEY, em)
 }
 
-@(private = "file")
-Server_Tab_Draw :: struct { current: bool }
-
-// The one connected raised, as the plate of a choice; the others flat until the pointer is over them.
-@(private = "file")
-server_tab_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-	d := (^Server_Tab_Draw)(user)
-	if d.current {
-		draw_bevel(dc, b.rect, 5 * ui.scale(), ui.theme_color("button background"), b.hot_t, b.active_t * b.hot_t)
-	} else if b.hot_t > FADE_VISIBLE || b.active_t > FADE_VISIBLE {
-		draw_bevel(dc, b.rect, 5 * ui.scale(), ui.theme_color("button background"), b.hot_t, b.active_t * b.hot_t)
+// The servers' names cut so that their tabs fit `room` (a tab is its name, an em of the tabs' size on each side and the
+// text's own padding, SERVER_TAB_PAD_EM in all; the strip's lead before the first): a name shorter than its share keeps all its letters and leaves the rest to the longer ones, which
+// share it; a share never goes under SERVER_TAB_MIN_EM, past which the strip scrolls. No room known yet (the first
+// frame): the names as they are. (Temp.)
+server_tab_names :: proc(app: ^App, names: []string, room: f32, fs: f32) {
+	if room <= 0 || len(names) == 0 { return }
+	words := room - ui.dock_content_inset() - f32(len(names)) * SERVER_TAB_PAD_EM * fs
+	widths := make([]f32, len(names), context.temp_allocator)
+	for n, i in names { widths[i] = ui.text_width(app.font, fs, n) }
+	// (the share of the names that do not fit, the short ones' room given back, until no other name fits in it)
+	long := len(names)
+	share := words / f32(long)
+	for {
+		left, n := words, 0
+		for w in widths { if w <= share { left -= w } else { n += 1 } }
+		if n == 0 || n == long { break }
+		long, share = n, left / f32(n)
 	}
-}
-
-// A server's tab: the state of its link when it is the one connected (another's is not known: a faint pip), its name.
-@(private = "file")
-server_tab :: proc(app: ^App, s: Server, i: int, h, em: f32) -> ^ui.Box {
-	current := i == app.server
-	name := i18n.tr(s.name)   // ("This computer" and "Command line" are the program's words)
-	ui.next({width = ui.children_sum(), height = ui.px(h - 2 * math.round(em * 0.15)), axis = .X, cross = .Center, cursor = .Hand})
-	b := ui.build_box({.Clickable, .Focusable}, fmt.tprintf("###srv_tab%d", i))
-	d := ui.frame_new(Server_Tab_Draw)
-	d.current = current
-	b.custom, b.custom_user = server_tab_draw, d
-	sig := ui.signal(b)
-	ui.a11y_default(b, {role = .Tab, name = name, selected = current, position = i + 1, set_size = len(app.servers), description = s.url})
-	if ui.parent(b) {
-		ui.space(ui.SPACE_2)
-		if current { link_lamp(app, "###srv_lamp", em * 0.8) } else { pip("###srv_lamp", ui.theme_color("faint text"), em * 0.8) }
-		ui.space(ui.ICON_GAP)
-		col := current ? ui.theme_color("bright text") : sig.hovering ? ui.theme_color("text") : ui.theme_color("weak text")
-		text("n", ellipsize(name, SERVER_TAB_CHARS), col, ui.Style_Mod{font_size = math.round(em * FS_SMALL)})
-		if current {
-			ui.space(ui.SPACE_1)
-			glyph(lucide.CHEVRON_DOWN, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 0.9)
-		}
-		ui.space(ui.SPACE_2)
-	}
-	switch {
-	case sig.right_clicked:      ui.menu_open(SERVER_MENU_KEY, ui.mouse_pos(), b.key)
-	case sig.clicked && current: ui.menu_open(SERVER_MENU_KEY, b.rect, b.key)
-	case sig.clicked:            server_connect(app, i)
-	}
-	if at := s.command != "" ? s.command : s.url; at != "" && ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(at) } }
-	return b
+	share = max(share, fs * SERVER_TAB_MIN_EM)
+	for &n, i in names { if widths[i] > share { n = ui.elide(app.font, fs, n, share) } }
 }
 
 Server_Edit :: struct {

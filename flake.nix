@@ -5,7 +5,7 @@
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
     # (gui_toolkit docs/toolbox.md, "The flake's toolkit").
     gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/5d0382b48a02b3d16a3604629aae0080729d65cb";
+      url = "github:sachahjkl/gui_toolkit/5055f3cd760fc2452ce710c909897cb191ed3aeb";
       flake = false;
     };
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
@@ -255,12 +255,13 @@
       # (sway: towertool live and shots start the program on a headless desktop of its own, never on the person's)
       packages = [odin zig] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
       buildInputs = [pkgs.fontconfig];
-      # the system's Vulkan drivers where it has them; under WSL, towertool wsl_client says which
-      MESA_ICD_DIR = "${pkgs.mesa}/share/vulkan/icd.d";
       # (nix develop clears LD_LIBRARY_PATH if set as an attribute)
       shellHook =
         ''
           export LD_LIBRARY_PATH=${lib.makeLibraryPath (runtime ++ [pkgs.mesa])}
+          # Mesa's lavapipe, where towertool's live tests and pictures draw (toolbox.program_session_start finds it by
+          # XDG_DATA_DIRS's vulkan/icd.d): on the CPU, never on the machine's graphics card, NixOS or not
+          export XDG_DATA_DIRS=${pkgs.mesa}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}
           export FONTCONFIG_FILE=${pkgs.makeFontsConf {fontDirectories = [pkgs.noto-fonts-color-emoji];}}
         ''
         + preCommit.shellHook;

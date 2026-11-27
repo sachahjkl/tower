@@ -19,7 +19,7 @@ on hover. A person keeps their sessions in reach and gives the conversation the 
   toolkit's handle, which the rail keeps; the title bar's line goes on from it in both forms, `view_dock_line`).
 - **The fold button: first in the servers' row, at the rail's top.** The toolkit draws no head row and no Restore for
   a view with `rail_em`: the sidebar places the zone's fold button (`ui.view_fold_button`, `sidebar_fold`) itself. In
-  the list it is the first box of the servers' row, before the server's tab: [fold] [This computer ▾] [+]. In the rail
+  the list it is the first box of the servers' row, before the servers' tabs: [fold] [This computer] [● ▾]. In the rail
   it is alone in a top row built as that row (same height, same space above). Its space before it puts its centre on
   the rail's centre, so it is the same pixel in both forms (24, 60 at 1600×1000): it stays under the pointer that folds
   and unfolds.
@@ -67,6 +67,12 @@ on hover. A person keeps their sessions in reach and gives the conversation the 
   (it jumps when the zone folds: the rail is narrower than the list); the button over the list's top corner (it lies
   over the list's controls). The space before it is read from the toolkit's button once built, not copied from its
   size: one size, the toolkit's.
+- **The servers' tabs are the toolkit's (`ui.tabs`), cut to fit (toolkit 0.367).** A hand-built tab with its own
+  plate differed from every other strip once the toolkit's tabs rose out of a line. The link's lamp and the servers'
+  menu sit after the tabs, and the menu adds a server or an agent: the "+" is gone, and with it the room two names
+  lacked (`This computer` cut behind an arrow beside an agent's tab). The names are cut with `ui.elide` to the room
+  the last layout gave the tabs, a short name keeping all its letters (`server_tab_names`); past four ems a name, the
+  strip scrolls. Lost: a right click on a tab opened the menu; `ui.tabs` says only which tab was chosen.
 - **The card beside the mark, not the pointer.** Beside the pointer it covered the rail's own marks.
 - **No delay on the marks.** With `Feel.tooltip_delay_ms` (500 ms) the card came only once the pointer rested, and
   each move to the next mark started the wait again: a person who scans the rail saw no card at all. A mark has no

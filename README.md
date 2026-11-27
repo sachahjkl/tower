@@ -85,9 +85,9 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
 - **The composer**: Enter or Ctrl+Enter to send (a setting), the agent and the model of the session in choosers searched
   as one types (the palette's matching, the matched letters lit, the keyboard or the wheel), Stop while it runs. Files
   go with a prompt by the paperclip, a paste or a drop on the window: images, PDF and text files are attached.
-- **Several servers**: this computer's (found by itself), others added with "+" (a name, an address, a password), `--url`.
-  Each server is a tab at the top of the sidebar: a click on a tab connects to its server, and the tab of the server in use opens
-  its menu (switch, add, edit). Another computer's server is named in the title bar. The bottom left of the status bar shows the
+- **Several servers**: this computer's (found by itself), others added from the servers' menu (a name, an address, a
+  password), `--url`. Each server is a tab at the top of the sidebar: a click on a tab connects to its server; the menu after
+  the tabs, beside the state of the link, switches, adds a server or an agent, and edits. Another computer's server is named in the title bar. The bottom left of the status bar shows the
   state of the link, the versions of OpenCode and of Tower.
 - **Find in the conversation** (Ctrl+F, or the magnifier above the prompt marks): every match counted, folded tool
   outputs and messages far up included, lit, and marked on the scroll bar; the current one opened and scrolled into view.
