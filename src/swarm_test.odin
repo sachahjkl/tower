@@ -747,3 +747,40 @@ the_swarm_level_shows_agents_and_counts_their_jobs :: proc(t: ^testing.T) {
 	testing.expect_value(t, config.string_of(&again, "swarm.level"), "agents")
 	swarm_free(app)
 }
+
+// Clicking nodes while an assistive technology reads the window (the accessibility tree made at each build's end): the
+// swarm's model, made again at a click (the selection moved), must not free the strings the node boxes of this build named
+// for it. Before the fix, the header's swarm_sync, built after the swarm in the main zone, made it again and freed them in
+// the same frame: the accessibility pass read freed memory (SIGSEGV).
+@(test)
+clicking_nodes_keeps_their_names_for_the_accessibility_tree :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		_ = swarm_window_tree(t, app)
+		ui.a11y_capture(&app.state, true)
+		// (the panel: the conversation's header, built after the views, asks the swarm again in the same frame)
+		swarm_open(app)
+		session.wait_box(s, "swarm_graph")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return !(^App)(s.user).swarm.fit_due }, "the graph fitted")
+		session.frames(s, 2)
+		ids := []string{"kid_a", "kid_b", "kid_d", "kid_c", "per_7"}
+		for round in 0 ..< 6 {
+			for id in ids {
+				at := swarm_node_at(app, id)
+				if at == {} { continue }
+				session.click_at(s, at)
+				session.frames(s, 1)
+			}
+			_ = round
+		}
+		testing.expect(t, ui.a11y_active(&app.state), "the accessibility tree was made")
+		testing.expectf(t, app.swarm.kept.computed > 10, "the model made again at the clicks: %d", app.swarm.kept.computed)
+		// (never in the build that drew the graph from the last make: its boxes name that make's strings until the build's end)
+		testing.expect_value(t, app.swarm.kept.renewed_drawn, 0)
+		testing.expect(t, app.swarm.kept.deferred > 0, "the clicks' makes waited for the next build")
+		swarm_close(app)
+		session.frames(s, 2)
+		swarm_free(app)
+	})
+}

@@ -465,7 +465,7 @@ form_field :: proc(app: ^App, fd: ^Form_Field, em: f32, done: ^bool) {
 	case "boolean":
 		ui.toggle("###on", "", &fd.on)
 	case "external":
-		if fd.url != "" && ui.button("open", i18n.tr("Open"), lucide.GLOBE).clicked { ui.open(fd.url, .Url) }
+		if fd.url != "" && ui.button("open", i18n.tr("Open"), lucide.GLOBE).clicked { system_open(fd.url, .Url) }
 	case "multiselect":
 		for o, k in fd.options {
 			ui.next({width = ui.fill()})

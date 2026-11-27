@@ -573,7 +573,7 @@ downloads_notification_event :: proc(app: ^App, e: platform.Event) -> bool {
 	case .Notification_Action:
 		switch e.notification.action {
 		case DOWNLOAD_ACT_CANCEL: download_cancel(d)
-		case DOWNLOAD_ACT_OPEN:   if d.state == .Done { ui.open(d.target, .Path) }
+		case DOWNLOAD_ACT_OPEN:   if d.state == .Done { system_open(d.target, .Path) }
 		case DOWNLOAD_ACT_SHOW:   if d.state == .Done { reveal_path(d.target) }
 		}
 	case .Notification_Click:
@@ -640,7 +640,7 @@ downloads_menu :: proc(app: ^App) {
 			if ui.menu_item(fmt.tprintf(i18n.tr("Cancel %s, %s"), d.name, download_progress_words(d)), icon = lucide.X, keep_open = true).clicked { download_cancel(d) }
 		case .Done:
 			finished += 1
-			if ui.menu_item(fmt.tprintf(i18n.tr("Open %s"), d.name), icon = lucide.FILE).clicked { ui.open(d.target, .Path) }
+			if ui.menu_item(fmt.tprintf(i18n.tr("Open %s"), d.name), icon = lucide.FILE).clicked { system_open(d.target, .Path) }
 			if ui.menu_item(fmt.tprintf(i18n.tr("Show %s in its folder"), d.name), icon = lucide.FOLDER).clicked { reveal_path(d.target) }
 		case .Failed:
 			finished += 1

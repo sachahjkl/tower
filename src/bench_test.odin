@@ -156,6 +156,7 @@ bench_app :: proc(t: ^testing.T) -> (app: ^App, s: ^session.Session) {
 	app = new(App)
 	pane := main_pane(app)
 	the_app = app
+	bench_system_doors()   // (no test starts a program on the person's desktop: system_open.odin)
 	append(&app.servers, Server{name = "This computer", local = true})
 	pane.view.chat_scroll = Scroll_Following{}
 	app.link = .Online

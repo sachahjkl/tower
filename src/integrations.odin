@@ -307,7 +307,7 @@ connect_begun :: proc(app: ^App, v: json.Value) {
 	if attempt == "" { connect_failed(app, i18n.tr("The server did not say how to go on")); return }
 	w := Connect_Waiting{attempt = strings.clone(attempt), url = strings.clone(tk_json.text(v, "data", "url")), instructions = strings.clone(tk_json.text(v, "data", "instructions")), kind = s.kind, by_code = tk_json.text(v, "data", "mode") == "code"}
 	n.step = w
-	if w.url != "" { ui.open(w.url, .Url) }
+	if w.url != "" { system_open(w.url, .Url) }
 	if !w.by_code { connect_poll(app) }
 }
 
@@ -544,7 +544,7 @@ connection_row :: proc(app: ^App, c: ^Connection, i: int, em: f32) {
 	}
 	if c.needs_auth {
 		info_line(app, fmt.tprintf("###intm%d", i), c.message != "" ? c.message : i18n.tr("It must sign in again."), em, ui.hue(.Yellow))
-		if c.url != "" && ui.button(fmt.tprintf("into%d", i), i18n.tr("Open"), lucide.GLOBE, {height = small}).clicked { ui.open(c.url, .Url) }
+		if c.url != "" && ui.button(fmt.tprintf("into%d", i), i18n.tr("Open"), lucide.GLOBE, {height = small}).clicked { system_open(c.url, .Url) }
 	}
 	ui.space(ui.SPACE_1)
 }
@@ -619,7 +619,7 @@ connect_wait :: proc(app: ^App, em: f32) {
 	}
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###int_wfoot") {
-		if w.url != "" && ui.button("int_open", i18n.tr("Open again"), lucide.GLOBE).clicked { ui.open(w.url, .Url) }
+		if w.url != "" && ui.button("int_open", i18n.tr("Open again"), lucide.GLOBE).clicked { system_open(w.url, .Url) }
 		if w.instructions != "" {
 			ui.space(ui.SPACE_2)
 			if ui.button("int_copy", i18n.tr("Copy"), lucide.COPY).clicked { clip_set(w.instructions) }

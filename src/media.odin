@@ -313,14 +313,11 @@ media_where :: proc(app: ^App, it: ^Media_Item) -> string {
 ////////////////////////////////
 // Opening an item with the system's program
 
-// A test sees here what would be opened, instead of the system: a target and its kind. nil: the system opens it.
-media_open_hook: proc(target: string, kind: ui.Open_Kind)
 // A test sees here each file a media item is written to, on the thread that writes it: never the interface's. nil: none.
 media_io_hook: proc(path: string)
 
 media_open_target :: proc(target: string, kind: ui.Open_Kind) {
-	if media_open_hook != nil { media_open_hook(target, kind); return }
-	ui.open(target, kind)
+	system_open(target, system_open_kind_of(kind))
 }
 
 // A link of the media: in the Preview, or (`system`: a middle click, Ctrl, the menu's line; no Preview on this system) in

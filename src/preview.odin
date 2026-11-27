@@ -10,7 +10,6 @@ import host "gt:host"
 import "core:fmt"
 import "core:math"
 import "core:strings"
-import desktop "gt:desktop"
 import "gt:draw"
 import "gt:platform"
 import "gt:ui"
@@ -124,7 +123,7 @@ BROWSE_URL :: "https://opencode.ai/extensions/browse"
 
 preview_missing :: proc() {
 	when ODIN_OS == .Linux {
-		ui.announce(&the_app.announcer, .Info, i18n.tr("No Preview panel on Linux: let agents use your own browser with OpenCode Browse. Click to see it"), action = proc(_: rawptr) { ui.open(BROWSE_URL, .Url) }, user = nil)
+		ui.announce(&the_app.announcer, .Info, i18n.tr("No Preview panel on Linux: let agents use your own browser with OpenCode Browse. Click to see it"), action = proc(_: rawptr) { system_open(BROWSE_URL, .Url) }, user = nil)
 	} else {
 		ui.announce(&the_app.announcer, .Warn, i18n.tr("The Preview panel needs the WebView2 runtime"))
 	}
@@ -154,7 +153,7 @@ preview_show_in :: proc(app: ^App, p: ^Preview, by: Asked_By) {
 
 // A link: in the panel where there is one, else in the system's browser.
 preview_open :: proc(app: ^App, url: string, by := Asked_By.User) {
-	if !preview_available(app) { ui.open(url, .Url); return }
+	if !preview_available(app) { system_open(url, .Url); return }
 	p := &app.preview
 	if !p.open { preview_show(app, by) }
 	preview_go(app, preview_front_made(app, p), url)
@@ -265,12 +264,11 @@ preview_nav_ended :: proc(app: ^App, t: ^Preview_Tab, nav: u64, ok: bool) {
 	browser_page_loaded(app, t, nav, ok)
 }
 
-reveal_path :: proc(path: string) { ui.open(path, .Reveal) }
+reveal_path :: proc(path: string) { system_open(path, .Reveal) }
 
-// The system's terminal, in a session's folder (desktop.open_terminal: $TERMINAL or a common one; Windows Terminal).
-terminal_open :: proc(dir: string) {
-	if dir == "" || !desktop.open_terminal(dir) { ui.announce(&the_app.announcer, .Warn, i18n.tr("No terminal could be started in that folder")) }
-}
+// The system's terminal, in a session's folder (desktop.open_terminal: $TERMINAL or a common one; Windows Terminal), through
+// the door that starts it off the interface's thread and that a test replaces (system_open.odin).
+terminal_open :: proc(dir: string) { system_open(dir, .Terminal) }
 
 // What the address bar was given: an address, a host, or a file.
 preview_address :: proc(s: string) -> string {
@@ -395,7 +393,7 @@ preview_bar :: proc(app: ^App, t: ^Preview_Tab, em: f32) {
 		ui.next({width = ui.px(size), height = ui.px(size)})
 		if ui.button("pv_new", icon = lucide.PLUS).clicked { p.due_new = true }
 		ui.next({width = ui.px(size), height = ui.px(size)})
-		if ui.button("pv_out", icon = lucide.GLOBE).clicked && t.url != "" { ui.open(t.url, .Url) }
+		if ui.button("pv_out", icon = lucide.GLOBE).clicked && t.url != "" { system_open(t.url, .Url) }
 		ui.space(ui.CONTROL_GAP)
 	}
 	edge_line("###pv_edge")

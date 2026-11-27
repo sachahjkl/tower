@@ -777,7 +777,7 @@ settings_page_foot :: proc(user: rawptr, category: string, em: f32) {
 		ui.space(ui.SPACE_3)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###adv_b") {
-			if ui.button("adv_dir", i18n.tr("Open the settings folder"), lucide.FOLDER).clicked { ui.open(filepath.dir(prefs_path())) }
+			if ui.button("adv_dir", i18n.tr("Open the settings folder"), lucide.FOLDER).clicked { system_open(filepath.dir(prefs_path())) }
 			ui.space(ui.CONTROL_GAP)
 			if ui.button("adv_lic", ui.text_shown(app.settings.show_licence ? i18n.tr("Hide the terminal's licence") : i18n.tr("The terminal's licence")), o = {face = .Ghost}).clicked { app.settings.show_licence = !app.settings.show_licence }
 		}
@@ -880,9 +880,9 @@ page_server :: proc(app: ^App, em: f32) {
 			}
 			// (only this computer's server speaks of this computer's files)
 			if app.servers[app.server].local && config_file_shaped(c.path) && os.is_file(c.path) {
-				if ui.button("open", i18n.tr("Open"), lucide.FILE, {height = math.round(em * BUTTON_SMALL_H_EM)}).clicked { ui.open(c.path) }
+				if ui.button("open", i18n.tr("Open"), lucide.FILE, {height = math.round(em * BUTTON_SMALL_H_EM)}).clicked { system_open(c.path) }
 				ui.space(ui.SPACE_1)
-				if ui.button("dir", icon = lucide.FOLDER, o = {face = .Raised, height = math.round(em * BUTTON_SMALL_H_EM)}).clicked { ui.open(filepath.dir(c.path)) }
+				if ui.button("dir", icon = lucide.FOLDER, o = {face = .Raised, height = math.round(em * BUTTON_SMALL_H_EM)}).clicked { system_open(filepath.dir(c.path)) }
 			}
 		}
 		ui.space(ui.SPACE_2)

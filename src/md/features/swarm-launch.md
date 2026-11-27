@@ -24,8 +24,36 @@ swarm view then opens on that session (`swarm.md`). Code: `src/swarm_launch.odin
 
 ## The form
 
-A dialog of the toolkit's parts (`dialog_body`, `form_row`, `dropdown`, `line_edit`, `text_edit`, `dialog_buttons`),
-not the palette's run mode: that one asks one argument at a time on one line, and a swarm has a list of roles.
+A dialog of the toolkit's controls (`dropdown`, `text_edit`, `well`, `card`, `button`), not the palette's run mode: that
+one asks one argument at a time on one line, and a swarm has a list of roles.
+
+### One grid
+
+- **One label column, one control column.** The label column is as wide as the longest label; every control starts at
+  the control column's left edge and is left-aligned in it. The wide controls fill the column (Start from, Goal, the
+  coordinator's model); the short ones have a fixed width (At once, Approvals).
+- **A label is on its control's first line**: its box has a control's height and its top is the control's top, for
+  the multi-line controls too (the goal, the instruction).
+- **The roles are one table in a card**, in the control column: the columns' titles once (Agent, Model, At most), then
+  per role its agent, model, count and × on one line, its mission under them (it wraps: a one-line field showed only
+  its end), a line between two roles. "Add a role" is under the card, at the column's left edge.
+- **One gap between two rows** (`SPACE_4`); the body's left padding is the title's (`DIALOG_MARGIN_EM`); at the right,
+  that padding plus the scroll bar's gutter: no control under the bar.
+- **The footer is a bar of its own** under a line: the body scrolls above it, nothing passes under it. "Save as
+  template" at its left (a secondary act), Cancel and Launch at its right. The buttons are raised, not ghosts: a
+  ghost's glyph sits a padding inside its box, off the column's edge.
+- The test measures it on the frame shown, wide and narrow: one x for every row's control, each label's top at its
+  control's, the controls clear of the bar, the scroll area above the footer.
+
+### Refused: `ui.form_row` (toolkit bug, reported)
+
+`form_row` (`ext/gui_toolkit/src/ui/widgets_ext.odin`, `form_row`, the label's `next` at line 1759) gives the label
+`pct(0.34)`, which shrinks (`pct`'s strictness is 0), and its widget `fill()`, 100 % of the row. A widget of a fixed
+width leaves the label its 34 %; a `fill` widget overflows the row by the label's width, and the overflow is taken from
+both, so the label shrinks and the control moves left. The first form had its controls at three x. The row also
+centres its label on the widget (`set_next_axis(.X, .Center)`), so a tall widget had its label in its middle. The fix,
+in the toolkit: the label `pct(0.34, 1)` (it keeps its column; the widget gives way), the row's cross `.Start` and the
+label `control_height()` tall. Until it is released, Tower lays out its own grid (`grid_row`).
 
 - **Start from**: the presets, then this server's templates. A choice fills the coordinator, the roles and the
   rules; the goal stays.

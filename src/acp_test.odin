@@ -282,7 +282,9 @@ with_an_agent_nothing_asks_what_it_cannot_answer :: proc(t: ^testing.T) {
 		session.save_png(s, "acp-agent.png")
 		testing.expect(t, session.find_text(s, "Hello world") != nil, "the answer shows")
 		testing.expect_value(t, app.cx.refused, 0)
-		skip := []string{"app.quit", "app.restart", "app.update_install", "app.update_restart", "session.copy_id", "session.pin", "session.new", "nav.home"}
+		// (app.setup: the toolkit's install page starts its folders' watcher on the interface's thread: gui_toolkit
+		// setup/dialog.odin:227, a toolkit request; system_open_test.odin says it)
+		skip := []string{"app.quit", "app.restart", "app.update_install", "app.update_restart", "session.copy_id", "session.pin", "session.new", "nav.home", "app.setup"}
 		commands: for &c in COMMANDS {
 			for id in skip { if c.id == id { continue commands } }
 			if !command_enabled(app, &c) { continue }

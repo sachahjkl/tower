@@ -17,7 +17,6 @@ import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "gt:platform"
 import "gt:ui"
 import lucide "gt:lucide"
 import remote "gt:remote"
@@ -609,7 +608,7 @@ artifact_can_open :: proc(a: ^Artifacts, it: ^Artifact) -> bool {
 // What the server serves itself asks its password, which has no place in an address: the files go in a folder of ours, and that opens.
 @(private = "file")
 artifact_view :: proc(a: ^Artifacts, it: ^Artifact) {
-	if artifact_online(it) { ui.open(it.url, .Url); return }
+	if artifact_online(it) { system_open(it.url, .Url); return }
 	if !artifact_can_open(a, it) { return }
 	// (the files are written, then opened, by a task: the disk is not the interface's)
 	h := runtime.heap_allocator()
@@ -638,7 +637,7 @@ artifact_write_work :: proc(data: rawptr) {
 		if os.write_entire_file(path, transmute([]u8)f.content) != nil { job.failed = true; return }
 		if f.path == job.entry || entry == "" { entry = path }
 	}
-	if entry != "" { _ = platform.open_path(entry) }
+	if entry != "" { system_open(entry, .Path) }   // (off the interface's thread: the door)
 }
 
 @(private = "file")

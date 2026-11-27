@@ -99,7 +99,7 @@ swarm_role_agent :: proc(app: ^App, agent: string) -> string {
 Swarm_Launch_Role :: struct {
 	agent, model: string,   // (owned) model: "provider/id", "" the agent's
 	count:        int,
-	mission:      ui.Line_Edit,
+	mission:      ui.Text_Edit,
 }
 
 Swarm_Launch :: struct {
@@ -137,14 +137,14 @@ put :: proc(s: ^string, value: string) {
 
 @(private = "file")
 roles_clear :: proc(l: ^Swarm_Launch) {
-	for &r in l.roles { delete(r.agent); delete(r.model); ui.line_edit_destroy(&r.mission) }
+	for &r in l.roles { delete(r.agent); delete(r.model); ui.text_edit_destroy(&r.mission) }
 	clear(&l.roles)
 }
 
 @(private = "file")
 role_add :: proc(l: ^Swarm_Launch, r: Swarm_Role) {
 	append(&l.roles, Swarm_Launch_Role{agent = strings.clone(r.agent), model = strings.clone(r.model), count = clamp(r.count, 1, SWARM_MOST)})
-	ui.line_edit_set(&l.roles[len(l.roles) - 1].mission, r.mission)
+	ui.text_edit_set(&l.roles[len(l.roles) - 1].mission, r.mission)
 	l.stale = true
 }
 
@@ -165,7 +165,7 @@ swarm_launch_plan :: proc(app: ^App) -> Swarm_Plan {
 	l := &app.swarm_launch
 	roles := make([]Swarm_Role, len(l.roles), context.temp_allocator)
 	for &r, i in l.roles {
-		roles[i] = {swarm_role_agent(app, r.agent), r.model, strings.trim_space(ui.line_edit_string(&r.mission)), r.count}
+		roles[i] = {swarm_role_agent(app, r.agent), r.model, strings.trim_space(ui.text_edit_string(&r.mission)), r.count}
 	}
 	return {ui.text_edit_string(&l.goal), roles, l.parallel}
 }
@@ -263,7 +263,7 @@ swarm_template_save :: proc(app: ^App, typed: string) -> bool {
 		tk_json.quote(l.agent), tk_json.quote(l.model), tk_json.quote(l.provider), tk_json.quote(l.variant), l.parallel, int(l.approval))
 	for &r, i in l.roles {
 		if i > 0 { strings.write_byte(&b, ',') }
-		fmt.sbprintf(&b, `{{"agent":%s,"model":%s,"count":%d,"mission":%s}}`, tk_json.quote(r.agent), tk_json.quote(r.model), r.count, tk_json.quote(ui.line_edit_string(&r.mission)))
+		fmt.sbprintf(&b, `{{"agent":%s,"model":%s,"count":%d,"mission":%s}}`, tk_json.quote(r.agent), tk_json.quote(r.model), r.count, tk_json.quote(ui.text_edit_string(&r.mission)))
 	}
 	strings.write_string(&b, "]}")
 	if !store.set(&app.stores.swarm_templates, fmt.tprintf("%s %s", server, name), strings.to_string(b)) { return false }
@@ -396,124 +396,269 @@ split_model_ref :: proc(key: string) -> (provider, model: string) {
 	return "", key
 }
 
+// The form's grid: one label column as wide as its longest label, one control column; every control starts at its left edge,
+// every label on its control's first line. (Not ui.form_row: its label is a share of the row that shrinks when the widget is a
+// fill, so each row put its control at another x; the toolkit's fix is reported in swarm-launch.md.)
+@(private = "file")
+Grid :: struct {
+	label_w: f32,   // px
+	gap:     f32,   // px between the columns
+}
+
+@(private = "file")
+GRID_LABELS := [?]string{i18n.later("Start from"), i18n.later("Goal"), i18n.later("Coordinator"), i18n.later("Roles"), i18n.later("At once"), i18n.later("Approvals"), i18n.later("Instruction")}
+
+@(private = "file")
+grid_make :: proc(em: f32) -> Grid {
+	st := ui.top_style()
+	w: f32
+	for s in GRID_LABELS { w = max(w, ui.text_width(st.font, st.font_size, i18n.tr(s))) }
+	return {math.ceil(w), math.round(em * ui.SPACE_6)}
+}
+
+// `if grid_row(g, "goal", label) { control }`: the label, then a column at the control column's x, its children left-aligned.
+@(private = "file", require_results, deferred_none = grid_row_end)
+grid_row :: proc(g: Grid, id, label: string) -> bool {
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	ui.push_parent(ui.build_box({}, fmt.tprintf("###gr_%s", id)))
+	if ui.tags("weak") {
+		// (a control's height: its words on the control's first line)
+		ui.next({width = ui.px(g.label_w), height = ui.px(ui.control_height()), text_pad = 0})
+		ui.build_box({.Draw_Text}, fmt.tprintf("%s###lbl", label))
+	}
+	ui.spacer(ui.px(g.gap))
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+	ui.push_parent(ui.build_box({}, "###ctl"))
+	return true
+}
+
+@(private = "file")
+grid_row_end :: proc() {
+	ui.pop_parent()
+	ui.pop_parent()
+}
+
+// A one-line field at a control's height, in its well.
+@(private = "file")
+line_field :: proc(id: string, f: ^ui.Line_Edit, hint: string, em: f32, width := ui.Size{}) -> ui.Edit_Result {
+	res: ui.Edit_Result
+	ui.next({width = width.kind == .Pixels ? width : ui.fill(), height = ui.px(ui.control_height()), axis = .X, cross = .Center})
+	if ui.well(fmt.tprintf("%s_w", id), .X) {
+		if ui.tags("bare") {
+			ui.next({width = ui.fill(), height = ui.pct(1), text_pad = math.round(em * ui.SPACE_2)})
+			res = ui.line_edit(id, f, {placeholder = hint})
+		}
+	}
+	return res
+}
+
+// The widths of the roles' columns, px.
+@(private = "file")
+Role_Columns :: struct { agent, count, remove, gap: f32 }
+
+@(private = "file")
+role_columns :: proc(em: f32) -> Role_Columns {
+	return {math.round(em * 10), math.round(em * 4.5), ui.control_height(), math.round(em * ui.SPACE_2)}
+}
+
+// The roles as one table in a card: the columns' titles once, then per role its agent, model, count and ×, its mission under
+// them, a line between two roles.
+@(private = "file")
+roles_table :: proc(app: ^App, em: f32) {
+	l := &app.swarm_launch
+	c := role_columns(em)
+	remove := -1
+	if ui.card("", id = "###sl_roles_card") {
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+		if ui.row(.Center, id = "###sl_roles_head") {
+			head :: proc(id, s: string, w: ui.Size, em: f32) {
+				ui.next({width = w, height = ui.px(math.round(em * 1.4)), text_pad = 0, font_size = math.round(em * FS_NOTE)})
+				if ui.tags("weak") { ui.build_box({.Draw_Text}, fmt.tprintf("%s###%s", s, id)) }
+			}
+			head("h_agent", i18n.tr("Agent"), ui.px(c.agent), em)
+			ui.spacer(ui.px(c.gap))
+			head("h_model", i18n.tr("Model"), ui.fill(), em)
+			ui.spacer(ui.px(c.gap))
+			head("h_count", i18n.tr("At most"), ui.px(c.count), em)
+			ui.spacer(ui.px(c.gap + c.remove))
+		}
+		ui.space(ui.SPACE_1)
+		for &r, i in l.roles {
+			if i > 0 {
+				ui.space(ui.SPACE_3)
+				ui.hline(ui.fill())
+				ui.space(ui.SPACE_3)
+			}
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+			if ui.column(id = fmt.tprintf("###sl_role_%d", i)) {
+				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+				if ui.row(.Center, id = "###controls") {
+					list := len(l.role_agents) > 0 ? l.role_agents : []string{SWARM_ROLE_AGENT}
+					items, at := with_value(list, r.agent)
+					ui.next({width = ui.px(c.agent), height = ui.px(ui.control_height())})
+					if ui.dropdown("###agent", items, &at) { put(&r.agent, items[at]); l.stale = true }
+					ui.spacer(ui.px(c.gap))
+					ui.next({width = ui.fill(), height = ui.px(ui.control_height())})
+					if key, changed := model_dropdown("###model", l, r.model, i18n.tr("The agent's model")); changed { put(&r.model, key); l.stale = true }
+					ui.spacer(ui.px(c.gap))
+					count := r.count - 1
+					ui.next({width = ui.px(c.count), height = ui.px(ui.control_height())})
+					if ui.dropdown("###count", COUNTS[:], &count) { r.count = count + 1; l.stale = true }
+					ui.spacer(ui.px(c.gap))
+					if ui.button("###rm", "", lucide.X, {face = .Ghost, width = ui.px(c.remove), height = ui.control_height(), tip = i18n.tr("Remove this role"), disabled = len(l.roles) == 1}).clicked { remove = i }
+				}
+				ui.space(ui.SPACE_2)
+				// (the whole sentence in sight: it wraps, a one-line field showed its end only)
+				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+				if ui.row(id = "###mission_row") {
+					ui.next({width = ui.fill(), height = ui.children_sum()})
+					if ui.well("###mission_w") {
+						if ui.tags("bare") {
+							ui.next({width = ui.fill(), text_pad = math.round(em * ui.SPACE_2)})
+							if ui.text_edit("###mission", &r.mission, {placeholder = i18n.tr("Its mission, in one sentence"), wrap = true, auto_height = true, min_lines = 1, max_lines = 4, enter_commits = true}).changed { l.stale = true }
+						}
+					}
+					ui.spacer(ui.px(c.gap + c.remove))
+				}
+			}
+		}
+	}
+	if remove >= 0 {
+		r := &l.roles[remove]
+		delete(r.agent); delete(r.model); ui.text_edit_destroy(&r.mission)
+		ordered_remove(&l.roles, remove)
+		l.stale = true
+	}
+}
+
 swarm_launch_view :: proc(v: ^ui.View, app: ^App) {
 	l := &app.swarm_launch
 	em := ui.font_size()
 	lists_keep(app)
 	swarm_launch_refresh(app)
 	go := false
-	// (the roles and the instruction grow: the body scrolls between the title and the buttons, which stay in sight)
+	g := grid_make(em)
+	margin := math.round(em * ui.DIALOG_MARGIN_EM)
+	// (the scroll bar has a gutter of its own at the right: no control under it)
+	bar := math.round(f32(app.state.scrollbar_size == .Wide ? 17 : 9) * ui.scale())
+	// the body scrolls between the title and the footer, which stays whole under it
 	ui.next({width = ui.fill(), height = ui.fill()})
-	if ui.scroll_y("###sl_scroll") { if ui.dialog_body("swarm_launch_body") {
-		// Start from: the presets, then this server's templates
-		templates := swarm_templates(app)
-		starts := make([]string, len(SWARM_PRESETS) + len(templates), context.temp_allocator)
-		for p, i in SWARM_PRESETS { starts[i] = i18n.tr(p.name) }
-		for n, i in templates { starts[len(SWARM_PRESETS) + i] = n }
-		if ui.form_row(i18n.tr("Start from")) {
-			if ui.dropdown("###sl_from", starts, &l.from) {
-				if l.from < len(SWARM_PRESETS) { swarm_launch_preset(app, l.from) } else { swarm_template_load(app, templates[l.from - len(SWARM_PRESETS)]) }
+	if ui.scroll_y("###sl_scroll") {
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+		if ui.row(id = "###sl_lane") {
+			ui.spacer(ui.px(margin))
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+			if ui.column(id = "###sl_rows") {
+				ui.space(ui.DIALOG_GAP_EM)
+				form_rows(app, g, em)
+				ui.space(ui.DIALOG_GAP_EM)
 			}
+			ui.spacer(ui.px(margin + bar))
 		}
-		ui.space(ui.SPACE_2)
-		if ui.form_row(i18n.tr("Goal")) {
-			ui.next({width = ui.fill(), height = ui.children_sum()})
-			if ui.well("###sl_goal_w") {
-				if ui.tags("bare") {
-					ui.next({width = ui.fill(), text_pad = em * 0.5})
-					if ui.text_edit("###sl_goal", &l.goal, {placeholder = i18n.tr("What the swarm must reach"), wrap = true, auto_height = true, min_lines = 3, max_lines = 8}).changed { l.stale = true }
-				}
+	}
+	// the footer: a bar of its own; the secondary act at the left, Cancel and Launch at the right
+	ui.hline(ui.fill())
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+	if ui.column(id = "###sl_footer") {
+		ui.space(ui.SPACE_3)
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+		if ui.row(.Center, id = "###sl_foot_row") {
+			ui.spacer(ui.px(margin))
+			if l.naming {
+				res := line_field("###sl_name", &l.name, i18n.tr("Template name"), em, ui.px(math.round(em * 14)))
+				if res.committed && swarm_template_save(app, ui.line_edit_string(&l.name)) { l.naming = false; ui.line_edit_clear(&l.name) }
+				if res.cancelled { l.naming = false }
+			} else if pins_server(app) != "" {
+				if ui.button("sl_save", i18n.tr("Save as template"), lucide.SAVE).clicked { l.naming = true }
 			}
-		}
-		ui.space(ui.SPACE_2)
-		if ui.form_row(i18n.tr("Coordinator")) {
-			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-			if ui.row(.Center, id = "###sl_coord") {
-				items, at := with_value(l.coord_agents, l.agent)
-				ui.next({width = ui.px(math.round(em * 9)), height = ui.px(ui.control_height())})
-				if ui.dropdown("###sl_coord_agent", items, &at) { put(&l.agent, items[at]); l.stale = true }
-				ui.space(ui.SPACE_2)
-				ui.next({width = ui.fill(), height = ui.px(ui.control_height())})
-				if key, changed := model_dropdown("###sl_coord_model", l, model_ref(l.provider, l.model), i18n.tr("The server's default")); changed {
-					provider, model := split_model_ref(key)
-					put(&l.provider, provider); put(&l.model, model); put(&l.variant, "")
-				}
-			}
+			ui.spacer(ui.fill())
+			if ui.button("sl_cancel", i18n.tr("Cancel")).clicked { ui.view_end(v, ui.VIEW_CANCELLED) }
+			ui.spacer(ui.px(math.round(em * ui.DIALOG_BUTTON_GAP_EM)))
+			if ui.button("sl_go", i18n.tr("Launch"), lucide.NETWORK, {intent = .Primary, disabled = !online(app)}).clicked { go = true }
+			ui.spacer(ui.px(margin))
 		}
 		ui.space(ui.SPACE_3)
-		section_label("sl_roles", i18n.tr("ROLES"), em)
-		remove := -1
-		for &r, i in l.roles {
-			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-			if ui.row(.Center, id = fmt.tprintf("###sl_role_%d", i)) {
-				list := len(l.role_agents) > 0 ? l.role_agents : []string{SWARM_ROLE_AGENT}
-				items, at := with_value(list, r.agent)
-				ui.next({width = ui.px(math.round(em * 9)), height = ui.px(ui.control_height())})
-				if ui.dropdown("###agent", items, &at) { put(&r.agent, items[at]); l.stale = true }
-				ui.space(ui.SPACE_2)
-				ui.next({width = ui.fill(), height = ui.px(ui.control_height())})
-				if key, changed := model_dropdown("###model", l, r.model, i18n.tr("The agent's model")); changed { put(&r.model, key); l.stale = true }
-				ui.space(ui.SPACE_2)
-				count := r.count - 1
-				ui.next({height = ui.px(ui.control_height())})
-				if ui.dropdown("###count", COUNTS[:], &count) { r.count = count + 1; l.stale = true }
-				ui.space(ui.SPACE_1)
-				if ui.button("###rm", "", lucide.X, {face = .Ghost, tip = i18n.tr("Remove this role"), disabled = len(l.roles) == 1}).clicked { remove = i }
+	}
+	if go { swarm_launch_go(app) }
+}
+
+// The rows of the grid, one gap between two.
+@(private = "file")
+form_rows :: proc(app: ^App, g: Grid, em: f32) {
+	l := &app.swarm_launch
+	gap :: ui.SPACE_4
+	// Start from: the presets, then this server's templates
+	templates := swarm_templates(app)
+	starts := make([]string, len(SWARM_PRESETS) + len(templates), context.temp_allocator)
+	for p, i in SWARM_PRESETS { starts[i] = i18n.tr(p.name) }
+	for n, i in templates { starts[len(SWARM_PRESETS) + i] = n }
+	if grid_row(g, "from", i18n.tr("Start from")) {
+		ui.next({width = ui.fill(), height = ui.px(ui.control_height())})
+		if ui.dropdown("###sl_from", starts, &l.from) {
+			if l.from < len(SWARM_PRESETS) { swarm_launch_preset(app, l.from) } else { swarm_template_load(app, templates[l.from - len(SWARM_PRESETS)]) }
+		}
+	}
+	ui.space(gap)
+	if grid_row(g, "goal", i18n.tr("Goal")) {
+		ui.next({width = ui.fill(), height = ui.children_sum()})
+		if ui.well("###sl_goal_w") {
+			if ui.tags("bare") {
+				ui.next({width = ui.fill(), text_pad = math.round(em * ui.SPACE_2)})
+				if ui.text_edit("###sl_goal", &l.goal, {placeholder = i18n.tr("What the swarm must reach"), wrap = true, auto_height = true, min_lines = 1, max_lines = 8}).changed { l.stale = true }
 			}
-			ui.space(ui.SPACE_1)
-			if field_line(fmt.tprintf("###sl_mission_%d", i), &r.mission, i18n.tr("Its mission, in one sentence"), em).changed { l.stale = true }
-			ui.space(ui.SPACE_2)
 		}
-		if remove >= 0 {
-			r := &l.roles[remove]
-			delete(r.agent); delete(r.model); ui.line_edit_destroy(&r.mission)
-			ordered_remove(&l.roles, remove)
-			l.stale = true
+	}
+	ui.space(gap)
+	if grid_row(g, "coord", i18n.tr("Coordinator")) {
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+		if ui.row(.Center, id = "###sl_coord") {
+			items, at := with_value(l.coord_agents, l.agent)
+			ui.next({width = ui.px(role_columns(em).agent), height = ui.px(ui.control_height())})
+			if ui.dropdown("###sl_coord_agent", items, &at) { put(&l.agent, items[at]); l.stale = true }
+			ui.spacer(ui.px(role_columns(em).gap))
+			ui.next({width = ui.fill(), height = ui.px(ui.control_height())})
+			if key, changed := model_dropdown("###sl_coord_model", l, model_ref(l.provider, l.model), i18n.tr("The server's default")); changed {
+				provider, model := split_model_ref(key)
+				put(&l.provider, provider); put(&l.model, model); put(&l.variant, "")
+			}
 		}
-		if ui.button("sl_add", i18n.tr("Add a role"), lucide.PLUS, {face = .Ghost}).clicked { role_add(l, {SWARM_ROLE_AGENT, "", "", 1}) }
-		ui.space(ui.SPACE_3)
-		if ui.form_row(i18n.tr("At once")) {
-			at := l.parallel - 1
-			ui.next({width = ui.px(math.round(em * 5)), height = ui.px(ui.control_height())})
-			if ui.dropdown("###sl_parallel", COUNTS[:], &at) { l.parallel = at + 1; l.stale = true }
-		}
+	}
+	ui.space(gap)
+	if grid_row(g, "roles", i18n.tr("Roles")) {
+		roles_table(app, em)
 		ui.space(ui.SPACE_2)
-		if ui.form_row(i18n.tr("Approvals")) {
-			words := [?]string{i18n.tr(APPROVAL_WORDS[.Configured]), i18n.tr(APPROVAL_WORDS[.Allow_Edits]), i18n.tr(APPROVAL_WORDS[.Allow_All]), i18n.tr(APPROVAL_WORDS[.Ask_All])}
-			at := int(l.approval)
-			if ui.dropdown("###sl_approval", words[:], &at) { l.approval = Approval(at) }
-		}
-		ui.space(ui.SPACE_3)
-		// the fold: the text that goes, editable
-		if ui.button("sl_fold", i18n.tr("Instruction"), l.shown ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, {face = .Ghost, left = true}).clicked { l.shown = !l.shown }
+		if ui.button("sl_add", i18n.tr("Add a role"), lucide.PLUS).clicked { role_add(l, {SWARM_ROLE_AGENT, "", "", 1}) }
+	}
+	ui.space(gap)
+	if grid_row(g, "parallel", i18n.tr("At once")) {
+		at := l.parallel - 1
+		ui.next({width = ui.px(role_columns(em).count), height = ui.px(ui.control_height())})
+		if ui.dropdown("###sl_parallel", COUNTS[:], &at) { l.parallel = at + 1; l.stale = true }
+	}
+	ui.space(gap)
+	if grid_row(g, "approval", i18n.tr("Approvals")) {
+		words := [?]string{i18n.tr(APPROVAL_WORDS[.Configured]), i18n.tr(APPROVAL_WORDS[.Allow_Edits]), i18n.tr(APPROVAL_WORDS[.Allow_All]), i18n.tr(APPROVAL_WORDS[.Ask_All])}
+		at := int(l.approval)
+		ui.next({width = ui.px(role_columns(em).agent * 1.6), height = ui.px(ui.control_height())})
+		if ui.dropdown("###sl_approval", words[:], &at) { l.approval = Approval(at) }
+	}
+	ui.space(gap)
+	// the fold: the text that goes, editable
+	if grid_row(g, "instr", i18n.tr("Instruction")) {
+		if ui.button("sl_fold", l.shown ? i18n.tr("Hide") : i18n.tr("Show"), l.shown ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, {height = ui.control_height()}).clicked { l.shown = !l.shown }
 		if l.shown {
-			ui.space(ui.SPACE_1)
+			ui.space(ui.SPACE_2)
 			ui.next({width = ui.fill(), height = ui.children_sum()})
 			if ui.well("###sl_instr_w") {
 				if ui.tags("bare") {
-					ui.next({width = ui.fill(), font = app.mono, text_pad = em * 0.5})
-					if ui.text_edit("###sl_instr", &l.instruction, {wrap = true, auto_height = true, min_lines = 6, max_lines = 12}).changed { l.edited = true }
+					ui.next({width = ui.fill(), font = the_app.mono, text_pad = math.round(em * ui.SPACE_2)})
+					if ui.text_edit("###sl_instr", &l.instruction, {wrap = true, auto_height = true, min_lines = 6, max_lines = 10}).changed { l.edited = true }
 				}
 			}
 			if l.edited {
-				ui.space(ui.SPACE_1)
-				if ui.button("sl_regen", i18n.tr("Generate again"), lucide.REFRESH_CW, {face = .Ghost}).clicked { l.edited, l.stale = false, true }
+				ui.space(ui.SPACE_2)
+				if ui.button("sl_regen", i18n.tr("Generate again"), lucide.REFRESH_CW).clicked { l.edited, l.stale = false, true }
 			}
 		}
-	} }
-	if ui.dialog_buttons("swarm_launch_buttons") {
-		if l.naming {
-			ui.next({width = ui.px(math.round(em * 14)), height = ui.children_sum()})
-			if ui.column(id = "###sl_name_box") {
-				res := field_line("###sl_name", &l.name, i18n.tr("Template name"), em)
-				if res.committed && swarm_template_save(app, ui.line_edit_string(&l.name)) { l.naming = false; ui.line_edit_clear(&l.name) }
-				if res.cancelled { l.naming = false }
-			}
-		} else if pins_server(app) != "" {
-			if ui.button("sl_save", i18n.tr("Save as template"), lucide.SAVE, {face = .Ghost}).clicked { l.naming = true }
-		}
-		if ui.button("sl_cancel", i18n.tr("Cancel")).clicked { ui.view_end(v, ui.VIEW_CANCELLED) }
-		if ui.button("sl_go", i18n.tr("Launch"), lucide.NETWORK, {intent = .Primary, disabled = !online(app)}).clicked { go = true }
 	}
-	if go { swarm_launch_go(app) }
 }

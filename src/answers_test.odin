@@ -69,6 +69,7 @@ bench_new :: proc() -> ^App {
 	context.allocator = runtime.heap_allocator()
 	app := new(App)
 	pane := main_pane(app)
+	bench_system_doors()   // (no test starts a program on the person's desktop: system_open.odin)
 	ui.use(&app.state)
 	ui.set_clock(&app.state, &bench_clock)
 	ui.post_configure(&app.state, on_drop = on_drop)

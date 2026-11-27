@@ -118,13 +118,13 @@ the_media_list_is_made_again_only_for_what_changed :: proc(t: ^testing.T) {
 }
 
 // What the hooks saw: what would have been opened, and the threads that wrote.
-@(private = "file") Media_Seen :: struct { lock: sync.Mutex, opened: [dynamic]string, kinds: [dynamic]ui.Open_Kind, writers: [dynamic]int }
+@(private = "file") Media_Seen :: struct { lock: sync.Mutex, opened: [dynamic]string, kinds: [dynamic]System_Open_Kind, writers: [dynamic]int }
 @(private = "file") media_seen: Media_Seen
 
 @(private = "file")
 media_hooks :: proc() {
 	media_seen = {}
-	media_open_hook = proc(target: string, kind: ui.Open_Kind) {
+	system_open_hook = proc(target: string, kind: System_Open_Kind) {
 		sync.lock(&media_seen.lock)
 		defer sync.unlock(&media_seen.lock)
 		append(&media_seen.opened, strings.clone(target, runtime.heap_allocator()))
@@ -139,7 +139,7 @@ media_hooks :: proc() {
 
 @(private = "file")
 media_hooks_end :: proc(_: rawptr) {
-	media_open_hook, media_io_hook = nil, nil
+	system_open_hook, media_io_hook = bench_system_open, nil   // (the harness's door again)
 }
 
 @(private = "file")

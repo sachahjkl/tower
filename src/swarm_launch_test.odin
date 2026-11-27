@@ -93,7 +93,9 @@ the_launch_makes_the_session_and_opens_the_swarm_on_it :: proc(t: ^testing.T) {
 	testing.expect_value(t, bench_count(.Prompt), 0)
 	bench_answer(app, created, 200, `{"data":{"id":"s1"}}`)
 	testing.expect_value(t, main.chat.id, "s1")
-	testing.expect(t, swarm_in_main(app), "the swarm in the main view")
+	// (asked for the main zone: no window builds here, so the view's machine is still opening; swarm_main_on alone asks for
+	// the graph's keyboard)
+	testing.expect(t, ui.view_is_open(&app.program_views, SWARM_VIEW) && app.swarm.focus_due, "the swarm asked in the main view")
 
 	agent := bench_take(t, .Session_Agent)
 	testing.expect_value(t, agent.path, "/api/session/s1/agent")
@@ -176,10 +178,11 @@ templates_are_kept_per_server_by_the_store :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.text_edit_string(&l.goal), "a goal that is not kept")
 }
 
-// The form in the window with the Review preset and its instruction open: every field shows, nothing is cut by the dialog's
-// edges. The picture: build/session/<this test>/swarm-launch.png.
+// The form in the window with the Review preset and its instruction open, wide then narrow, measured on the frame shown: every
+// row's control starts at one x and is left of the scroll bar's gutter; each label's top is its control's; the scroll area ends
+// above the footer. The pictures: build/session/bench_app/swarm-launch.png, swarm-launch-narrow.png.
 @(test)
-the_launch_form_shows_the_review_preset :: proc(t: ^testing.T) {
+the_launch_form_is_one_grid :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
 		app, s := bench_app(t)
@@ -187,16 +190,39 @@ the_launch_form_shows_the_review_preset :: proc(t: ^testing.T) {
 		swarm_launch_open(app, "Review the change to the session list: the new sort, its cache and its tests.")
 		app.swarm_launch.shown = true
 		session.frames(s, 8)
-		for words in ([]string{"Start from", "Goal", "Coordinator", "ROLES", "At once", "Approvals", "Instruction", "Launch"}) {
+		for words in ([]string{"Start from", "Goal", "Coordinator", "Roles", "At once", "Approvals", "Instruction", "Launch", "Save as template"}) {
 			testing.expectf(t, session.find_text(s, words) != nil, "the form says %q", words)
 		}
-		testing.expect(t, session.find(s, "###sl_mission_1") != nil || session.find(s, "sl_mission_1") != nil, "the judge's mission")
-		launch := session.find_text(s, "Launch")
-		if launch != nil {
-			testing.expectf(t, launch.rect.max.y <= f32(BENCH_SIZE.y) && launch.rect.min.y >= 0, "Launch in the window: %v", launch.rect)
-		}
+		form_measured(t, s)
 		session.save_png(s, "swarm-launch.png")
+		session.resize(s, {760, BENCH_SIZE.y})
+		session.frames(s, 8)
+		form_measured(t, s)
+		session.save_png(s, "swarm-launch-narrow.png")
 	})
+}
+
+@(private = "file")
+form_measured :: proc(t: ^testing.T, s: ^session.Session) {
+	scroll := session.get(s, "sl_scroll")
+	footer := session.get(s, "sl_footer")
+	if scroll == nil || footer == nil { return }
+	testing.expectf(t, scroll.rect.max.y <= footer.rect.min.y + 0.5, "the scroll area above the footer: %v, %v", scroll.rect, footer.rect)
+	gutter := f32(9) * ui.scale()   // (the thin bar: the bench's)
+	x: f32 = -1
+	for id in ([]string{"gr_from", "gr_goal", "gr_coord", "gr_roles", "gr_parallel", "gr_approval", "gr_instr"}) {
+		row := session.get(s, id)
+		if row == nil { continue }
+		label, ctl := session.get(s, "lbl", within = row), session.get(s, "ctl", within = row)
+		if label == nil || ctl == nil || ctl.first == nil { continue }
+		first := ctl.first
+		if x < 0 { x = first.rect.min.x }
+		testing.expectf(t, abs(first.rect.min.x - x) <= 1, "%s: its control at x %v, the grid's %v", id, first.rect.min.x, x)
+		testing.expectf(t, abs(label.rect.min.y - first.rect.min.y) <= 2, "%s: its label's top %v, its control's %v", id, label.rect.min.y, first.rect.min.y)
+		testing.expectf(t, ctl.rect.max.x <= scroll.rect.max.x - gutter - 4, "%s: its controls end at %v, the bar's gutter at %v", id, ctl.rect.max.x, scroll.rect.max.x - gutter)
+		testing.expectf(t, label.rect.max.x < first.rect.min.x, "%s: the label before its control", id)
+	}
+	testing.expect(t, x > 0, "the rows found")
 }
 
 // The server's agents, as GET /api/agent gives them (id, mode).

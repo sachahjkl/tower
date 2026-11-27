@@ -82,7 +82,7 @@ free_limit_panel :: proc(app: ^App, em: f32) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###fl_acts") {
 			ui.spacer(ui.fill())
-			if ui.button("fl_go", i18n.tr("Subscribe to Go · $10/mo"), o = {face = .Ghost}).clicked { ui.open(FREE_LIMIT_GO_URL, .Url) }
+			if ui.button("fl_go", i18n.tr("Subscribe to Go · $10/mo"), o = {face = .Ghost}).clicked { system_open(FREE_LIMIT_GO_URL, .Url) }
 			ui.space(ui.CONTROL_GAP)
 			connect := ui.button("fl_connect", i18n.tr("Connect provider"), lucide.PLUG, {intent = .Primary})
 			ui.act_name(connect.box, "command:app.connections")

@@ -75,6 +75,8 @@ Swarm_Kept :: struct {
 	em:       f32,                        // the em it was made at (the header asks with it: a view's window may differ)
 	look:     Swarm_Look,                 // the colours it was made with
 	computed: int,                        // times it was made (tests)
+	renewed_drawn: int,                   // made again in the build that drew the graph from the last make (tests: must stay 0)
+	deferred: int,                        // makes put off to the next build for that reason (tests)
 }
 
 // What the model and its layout are made from: when one of these moves, they are made again.
@@ -151,6 +153,8 @@ Swarm_View :: struct {
 	selected: [dynamic]u64,
 	sel_ver:  u64,                // moves with the selection (hide finished keeps the node selected)
 	level_parent: map[u64]u64,    // a job the level leaves out: its session (a selected job gives it its selection)
+	drawn_state: ^ui.State,       // the window state and its build where the graph was last given the model's nodes
+	drawn_build: u64,
 	read:     map[string]bool,    // the jobs whose report or output was shown (keys owned): their result is read
 	read_ver: u64,
 	room:     [2]f32,             // the graph's box at the last layout, logical px (0: not laid out yet)
@@ -248,6 +252,15 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	}
 	// (a node kept for its recent end passes its time: the one comparison a frame makes)
 	if k.made && k.at == at && (k.next_hide == 0 || now_epoch_ms() < k.next_hide) { return k }
+	// (the graph drew this build from the last make: its node boxes name that make's strings, which the accessibility pass
+	// reads at the build's end (gui_toolkit node_graph_draw.odin, the node's a11y_default with n.title and n.subtitle, not
+	// copied). The make waits for the next build, which makes it before it draws: a click's selection, the header's
+	// swarm_tool after the panel, never free them under it)
+	st := built_state(app)
+	if k.made && sv.drawn_state == st && sv.drawn_build == st.build_index {
+		k.deferred += 1
+		return k
+	}
 	if !k.made || root != k.root {
 		// (another tree: its places start over, and the view fits it)
 		delete(k.root)
@@ -259,6 +272,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 		clear(&sv.selected)
 		swarm_left(app)
 	}
+	if k.made && sv.drawn_state == st && sv.drawn_build == st.build_index { k.renewed_drawn += 1 }
 	a := arena_renew(&k.arena)
 	full: Swarm
 	swarm_from_tower(app, &full, root, a)
@@ -711,6 +725,8 @@ swarm_area :: proc(app: ^App, em: f32) {
 	room_h := (room.max.y - room.min.y) / sc
 	swarm_bar(app, k, em)
 	colors := [1]Color{ui.hue(.Accent)}
+	sv.drawn_state = built_state(app)
+	sv.drawn_build = sv.drawn_state.build_index
 	ui.next({width = ui.fill(), height = ui.fill()})
 	events := ui.node_graph("###swarm_graph", &sv.view, k.nodes[:], k.links[:], sv.selected[:], {
 		user = app, kind_colors = colors[:], icon_font = app.icons, body = swarm_body,
