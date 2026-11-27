@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.90.0] - 2026-11-27 12:53
+
+### Added
+- **Swarm layouts and Hide finished**: the swarm lays its tree out to the right, downward, upward, around the root or in a grid, and Auto (the default) picks the one that shows the most of it at a zoom that reads in the place it has. Hide finished (checked by default) leaves out the agents and jobs that ended more than 5 minutes ago and whose result you read, unless something under them still runs or waits; the count of what it hides shows them on a click.
+
 ## [0.89.0] - 2026-11-27 11:45
 
 ### Added
@@ -2096,6 +2101,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.90.0]: https://github.com/sachahjkl/tower/releases/tag/v0.90.0
 [0.89.0]: https://github.com/sachahjkl/tower/releases/tag/v0.89.0
 [0.88.1]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.1
 [0.88.0]: https://github.com/sachahjkl/opencode_native/releases/tag/v0.88.0
