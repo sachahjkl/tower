@@ -687,6 +687,7 @@ main :: proc() {
 	platform.set_dark_title(app.win, !app.cx.theme.light)
 	app.devtools = devtools.start_from_env(app.win, "opencode")
 	main_window_adopt(app)
+	debug_panels_start(app)   // (Ctrl+Alt+Shift+D: the toolkit's debug window, Tower's panels on it)
 	app.announcer = {mode = prefs_page.announce_mode(&app.cfg_prefs), window = app.win, state = &app.state}
 	// (the host was made after the preferences: the user's rendering.partial_redraw, if any, over its own default)
 	// (the client's own faces again: standard_apply sets the text faces it is given)
