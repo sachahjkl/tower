@@ -125,10 +125,11 @@ approval_of_pref :: proc(name: string) -> Approval {
 	return .Configured
 }
 
-// What makes a session in `directory` ("": the server's): its place, and the rules of the preset new sessions take.
-new_session_body :: proc(app: ^App, directory: string) -> string {
+// What makes a session in `directory` ("": the server's): its place, and the rules of the preset new sessions take (`preset`: a
+// launch's own, swarm_launch.odin).
+new_session_body :: proc(app: ^App, directory: string, preset: Maybe(Approval) = nil) -> string {
 	fields := make([dynamic]string, context.temp_allocator)
 	if directory != "" { append(&fields, fmt.tprintf(`"location":{{"directory":%s}}`, tk_json.quote(directory))) }
-	if mode := app.prefs.new_sessions; mode != .Configured { append(&fields, fmt.tprintf(`"permissions":%s`, APPROVAL_RULES[mode])) }
+	if mode := preset.? or_else app.prefs.new_sessions; mode != .Configured && mode != .Custom { append(&fields, fmt.tprintf(`"permissions":%s`, APPROVAL_RULES[mode])) }
 	return fmt.tprintf("{{%s}}", strings.join(fields[:], ",", context.temp_allocator))
 }

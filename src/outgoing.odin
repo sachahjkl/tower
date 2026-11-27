@@ -415,7 +415,7 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 	p := &app.cfg_prefs
 	// (a step the connection cannot take is skipped: a refused request would leave the prompt waiting, backend.odin)
 	if next == .Agent && caps_has(app, .Agents) {
-		if agent := config.string_of(p, "session.agent"); agent != "" {
+		if agent := o.launch.agent != "" ? o.launch.agent : config.string_of(p, "session.agent"); agent != "" {
 			o.stage = .Agent
 			request(app, .Session_Agent, "POST", fmt.tprintf("/api/session/%s/agent", o.session), fmt.tprintf(`{{"agent":%s}}`, tk_json.quote(agent)), o.session, out = o.id)
 			for &pane, i in app.panes {
@@ -426,8 +426,10 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 		}
 	}
 	if next <= .Model && caps_has(app, .Models) {
-		if model := config.string_of(p, "session.model"); model != "" {
-			provider, variant := config.string_of(p, "session.provider"), config.string_of(p, "session.variant")
+		launched := o.launch.model != ""
+		if model := launched ? o.launch.model : config.string_of(p, "session.model"); model != "" {
+			provider := launched ? o.launch.provider : config.string_of(p, "session.provider")
+			variant := launched ? o.launch.variant : config.string_of(p, "session.variant")
 			o.stage = .Model
 			request(app, .Session_Model, "POST", fmt.tprintf("/api/session/%s/model", o.session), model_body(model, provider, variant), o.session, out = o.id)
 			for &pane, i in app.panes {

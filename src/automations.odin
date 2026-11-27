@@ -234,7 +234,7 @@ due_text :: proc(due, now: f64) -> string {
 }
 
 // A field in its well. `label` and `unit` stay on either side of what is typed: a hint goes with the focus, and an empty box says nothing.
-@(private = "file")
+// (the swarm's form has its fields too: swarm_launch.odin)
 field_line :: proc(id: string, f: ^ui.Line_Edit, hint: string, em: f32, label := "", unit := "") -> ui.Edit_Result {
 	res: ui.Edit_Result
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * FIELD_H_EM)), axis = .X, cross = .Center})

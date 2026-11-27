@@ -108,6 +108,7 @@ palette_start :: proc(app: ^App) {
 	ui.palette_add(&p.pal, &p.server)
 	ui.palette_add(&p.pal, &p.sessions)
 	ui.palette_add(&p.pal, &p.agents)
+	swarm_templates_source_add(app)
 }
 
 // Before the window's state goes (the last palette writes the usage memory).

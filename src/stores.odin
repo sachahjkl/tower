@@ -7,6 +7,7 @@
 //   servers.txt         "name<TAB>url<TAB>protected password" lines, readable by the user only (servers.odin)
 //   drafts.json         what was typed in each session (drafts.odin)
 //   pins.txt            "<server> <session id><TAB>" lines: the sessions pinned, per server (pins.odin)
+//   swarm_templates.txt "<server> <name><TAB><JSON>" lines: the swarm's templates, per server (swarm_launch.odin)
 //   notices.txt         what the person missed, and what they acknowledged (gt:notices: missed.odin)
 // Each is read once, at the start, before the window: the first frame needs them (the server to connect, the session to
 // show) and no frame waits yet. Then they are kept in memory and written by gt:store's workers, once the changes rest,
@@ -30,6 +31,7 @@ Stores :: struct {
 	session_zooms: store.Store,
 	servers:     store.Store,
 	pins:        store.Store,
+	swarm_templates: store.Store,
 	drafts:      store.Writer,
 	drafts_read: string,   // drafts.json as it was at the start, until drafts_load takes it (owned)
 }
@@ -43,6 +45,7 @@ stores_open :: proc(app: ^App) {
 	store.open(&st.session_zooms, pjoin({dir, "session_zoom.txt"}), on_failed = store_failed, user = app)
 	store.open(&st.servers, servers_path(), private = true, on_failed = store_failed, user = app)
 	store.open(&st.pins, pjoin({dir, PINS_FILE}), on_failed = store_failed, user = app)
+	store.open(&st.swarm_templates, pjoin({dir, SWARM_TEMPLATES_FILE}), on_failed = store_failed, user = app)
 	path := pjoin({dir, "drafts.json"})
 	if data, ok := fsx.read_all(path, context.temp_allocator); ok { st.drafts_read = strings.clone(string(data)) }
 	// (drafts_save hands it the whole file a second after the typing stops: it writes at once, on its worker)
@@ -60,6 +63,7 @@ stores_close :: proc(app: ^App) {
 	store.close(&st.session_zooms)
 	store.close(&st.servers)
 	store.close(&st.pins)
+	store.close(&st.swarm_templates)
 	store.writer_close(&st.drafts)
 	missed_close(app)
 	delete(st.drafts_read)
