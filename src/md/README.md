@@ -55,6 +55,8 @@ purpose, the decisions, what was refused.
   command line to the window that runs; `--quit` ends it as Quit does; the starts that stay on their own.
 - [features/images.md](features/images.md): the images and logos over the toolkit's picture cache; which bytes an
   image is; base64 decoded at a miss only.
+- [features/logo.md](features/logo.md): the logo drawn by the tool in the suite's machined family; Tower's three
+  proposals (A chosen; B and C kept in the tool for the record) and why.
 - [features/session-media.md](features/session-media.md): the session's images, videos, audio, files and links in one
   panel, the list made again by message when the messages change; the image viewer walks the images and videos.
 - [features/draw-on-images.md](features/draw-on-images.md): draw on a picture before asking (the toolkit's mark

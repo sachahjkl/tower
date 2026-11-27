@@ -58,7 +58,7 @@ COMMANDS :: [?]toolbox.Command{
 	{name = "package", usage = "[version]: the release files of a finished build, in build/dist", run = run_package},
 	{name = "update", usage = "keygen | pubkey | manifest | verify: the signed manifests of a release", run = run_update},
 	{name = "shots", usage = "[--only name,name] [--out folder] [--build] ...: the pictures of the documentation and the site, the program's own frames", run = run_shots},
-	{name = "logo", usage = "[--out folder] [--hint 0|1|2]: the logo (assets/logo*.png) and the icon (opencode-native.ico), drawn by the toolkit's paint package", run = run_logo},
+	{name = "logo", usage = "[--out folder] [--hint 0|1|2] [--design A|B|C]: the logo (assets/logo*.png) and the icon (opencode-native.ico), drawn by the toolkit's paint package", run = run_logo},
 	{name = "vt", usage = "[--check] [--headers folder]: src/vt_gen.odin, the numbers and calls of libghostty-vt, from its headers", run = run_vt},
 	{name = "launcher", usage = "(Windows) the built program starts: its icon, and its console launcher answers its version", run = run_launcher},
 	{name = "live", usage = "[link|password|prompt|diff|browser|folders] [--exe file]: the real program on the real server, failures made to happen; what it made is removed", run = run_live},

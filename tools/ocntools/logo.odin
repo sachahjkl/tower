@@ -1,6 +1,7 @@
 // logo: the client's logo, a bolt of brushed silver on a machined dark tile, with hints of the peach accent: vertical gradients, a
 // lit rim, shadows. Small sizes drop the shadows (detail picked from the size). Drawn by the toolkit's paint package.
 //   ocntools logo [--out folder] [--hint 0|1|2]      (default assets; hint 0: silver alone; 1: a peach edge; 2: and a warm tip)
+//   ocntools logo --design A|B|C [--out folder]      a proposal for "tower" (logo_tower.odin): <out>/<design>-<size>.png
 // Writes logo.png (512), logo_256/64/32/16.png, opencode-native.ico (the toolbox's sizes, PNG entries) and the project's picture
 // (.project/image.png) with toolbox.write_logo.
 package ocntools
@@ -35,8 +36,14 @@ LOGO_COOL_TIP :: 0x9C9C9C
 run_logo :: proc(args: []string) -> cli.Exit {
 	out := LOGO_DEFAULT_OUT
 	hint := LOGO_HINT_DEFAULT
+	design: Maybe(Tower_Design)
 	for i := 0; i < len(args); i += 1 {
 		switch {
+		case args[i] == "--design" && i + 1 < len(args):
+			i += 1
+			d, ok := tower_design_parse(args[i])
+			if !ok { fmt.eprintfln("logo: --design A, B or C, not %s", args[i]); return .Usage }
+			design = d
 		case args[i] == "--out" && i + 1 < len(args):
 			i += 1
 			out = args[i]
@@ -50,6 +57,7 @@ run_logo :: proc(args: []string) -> cli.Exit {
 			return .Usage
 		}
 	}
+	if d, ok := design.?; ok { return run_tower_logo(d, out) }
 	// (the drawing is this program's; the files every program makes of its logo are the toolbox's)
 	why := toolbox.write_logo({
 		draw = proc(pixels, size: int, user: rawptr) -> paint.Canvas { return draw_logo(pixels, size, (^int)(user)^) },
@@ -70,22 +78,7 @@ draw_logo :: proc(pixels, size, hint: int) -> paint.Canvas {
 	big.transform = paint.translate(paint.IDENTITY, offset, offset)
 	detail := size >= 48 ? 2 : size >= 24 ? 1 : 0
 	u := S / LOGO_GRID
-
-	// the tile
-	m := detail == 0 ? 1 * u : 3 * u
-	r := 13 * u
-	tile: paint.Path
-	defer paint.path_destroy(&tile)
-	paint.round_rect(&tile, m, m, S - 2 * m, S - 2 * m, r)
-	paint.fill(&big, tile, paint.linear({0, m}, {0, S - m}, paint.hex(LOGO_TILE_TOP), paint.hex(LOGO_TILE_BOTTOM), .Repeat), .Even_Odd)
-	if detail >= 1 {
-		// lit rim (top) fading to nothing (bottom), and again from the top colour past 70 % (GDI+'s gradients repeat)
-		rim: paint.Path
-		defer paint.path_destroy(&rim)
-		paint.round_rect(&rim, m + 1.2 * u, m + 1.2 * u, S - 2 * m - 2.4 * u, S - 2 * m - 2.4 * u, r - 1.2 * u)
-		paint.stroke(&big, rim, {width = 1.4 * u}, paint.linear({0, m}, {0, S * 0.7}, paint.hex(0xFFFFFF, 70), paint.hex(0xFFFFFF, 0), .Repeat))
-	}
-	paint.stroke(&big, tile, {width = max(1.6 * u, px)}, paint.solid(paint.hex(0x000000, 230)))
+	logo_tile(&big, S, u, px, detail)
 
 	// the mark: a bolt of brushed silver, lit from above, with a warm edge of the peach accent where it would catch the light of the tile
 	points: [len(LOGO_BOLT)][2]f32
@@ -93,19 +86,11 @@ draw_logo :: proc(pixels, size, hint: int) -> paint.Canvas {
 	bolt: paint.Path
 	defer paint.path_destroy(&bolt)
 	paint.polygon(&bolt, points[:])
-	moved :: proc(c: ^paint.Canvas, bolt: paint.Path, dx, dy: f32, color: paint.Color) {
-		p := paint.path_clone(bolt)
-		defer paint.path_destroy(&p)
-		paint.path_transform(&p, paint.translate(paint.IDENTITY, dx, dy))
-		paint.fill(c, p, paint.solid(color), .Even_Odd)
-	}
 	// its shadow on the tile, and the peach behind it
-	if detail >= 1 {
-		for k in ([?]int{3, 2, 1}) { moved(&big, bolt, 0, f32(k) * 0.8 * u, paint.hex(0x000000, 40 + 25 * (3 - k))) }
-	}
+	if detail >= 1 { logo_shadow(&big, bolt, u) }
 	if hint >= 1 {
 		d: f32 = detail == 0 ? 2.2 : 1.6
-		moved(&big, bolt, -d * u, d * u, paint.hex(LOGO_PEACH))
+		logo_moved(&big, bolt, -d * u, d * u, paint.hex(LOGO_PEACH))
 	}
 	// the face: silver, turning warm at its tip
 	y0, y1 := LOGO_BOLT_TOP * u, LOGO_BOLT_BOTTOM * u
@@ -116,4 +101,35 @@ draw_logo :: proc(pixels, size, hint: int) -> paint.Canvas {
 		paint.stroke(&big, bolt, {width = max(0.7 * u, px)}, paint.solid(paint.hex(0x000000, 170)))
 	}
 	return big
+}
+
+// The machined dark tile every design sits on, with its lit rim from detail 1.
+logo_tile :: proc(big: ^paint.Canvas, S, u, px: f32, detail: int) {
+	m := detail == 0 ? 1 * u : 3 * u
+	r := 13 * u
+	tile: paint.Path
+	defer paint.path_destroy(&tile)
+	paint.round_rect(&tile, m, m, S - 2 * m, S - 2 * m, r)
+	paint.fill(big, tile, paint.linear({0, m}, {0, S - m}, paint.hex(LOGO_TILE_TOP), paint.hex(LOGO_TILE_BOTTOM), .Repeat), .Even_Odd)
+	if detail >= 1 {
+		// lit rim (top) fading to nothing (bottom), and again from the top colour past 70 % (GDI+'s gradients repeat)
+		rim: paint.Path
+		defer paint.path_destroy(&rim)
+		paint.round_rect(&rim, m + 1.2 * u, m + 1.2 * u, S - 2 * m - 2.4 * u, S - 2 * m - 2.4 * u, r - 1.2 * u)
+		paint.stroke(big, rim, {width = 1.4 * u}, paint.linear({0, m}, {0, S * 0.7}, paint.hex(0xFFFFFF, 70), paint.hex(0xFFFFFF, 0), .Repeat))
+	}
+	paint.stroke(big, tile, {width = max(1.6 * u, px)}, paint.solid(paint.hex(0x000000, 230)))
+}
+
+// A copy of the shape filled `color`, moved by (dx, dy).
+logo_moved :: proc(c: ^paint.Canvas, shape: paint.Path, dx, dy: f32, color: paint.Color) {
+	p := paint.path_clone(shape)
+	defer paint.path_destroy(&p)
+	paint.path_transform(&p, paint.translate(paint.IDENTITY, dx, dy))
+	paint.fill(c, p, paint.solid(color), .Even_Odd)
+}
+
+// The shadow a mark drops on the tile, below it (detail 1 and up).
+logo_shadow :: proc(c: ^paint.Canvas, shape: paint.Path, u: f32) {
+	for k in ([?]int{3, 2, 1}) { logo_moved(c, shape, 0, f32(k) * 0.8 * u, paint.hex(0x000000, 40 + 25 * (3 - k))) }
 }
