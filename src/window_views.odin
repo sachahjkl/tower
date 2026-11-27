@@ -143,7 +143,7 @@ views_answers :: proc(app: ^App) {
 	if _, ok := ui.view_ended(vs, PREVIEW_VIEW); ok { preview_close(app) }
 	if _, ok := ui.view_ended(vs, STATS_VIEW); ok { app.stats.open = false }
 	if _, ok := ui.view_ended(vs, MEDIA_VIEW); ok { app.media.open = false }
-	if _, ok := ui.view_ended(vs, SWARM_VIEW); ok { app.swarm.open = false }
+	if _, ok := ui.view_ended(vs, SWARM_VIEW); ok { app.swarm.open = false; swarm_left(app) }
 	if _, ok := ui.view_ended(vs, BTW_VIEW); ok { btw_close(app) }
 	if _, ok := ui.view_ended(vs, TERMINAL_VIEW); ok { terminals_hide(app) }
 	s := &app.cx.terms

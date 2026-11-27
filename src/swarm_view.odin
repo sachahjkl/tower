@@ -30,9 +30,9 @@ SWARM_MENU       :: "swarm_menu"
 SWARM_FIT_MARGIN :: 24    // logical px around the tree when it opens
 SWARM_ZOOM_LEAST :: 0.85  // the fit of the whole tree goes no smaller: under it a card's words read with effort
 SWARM_ZOOM_TIGHT :: 0.8   // ... columns that tile the box, no smaller: one more column rather than zoom 1 with room over
-// The graph's share of the panel's height; the detail under it takes the rest.
-SWARM_GRAPH_LEAST :: 0.3
-SWARM_GRAPH_MOST  :: 0.7
+// The pane under the graph: its share of the room when it first opens, its least height.
+SWARM_PANE_SHARE    :: 0.45
+SWARM_PANE_LEAST_EM :: 8
 
 // What is made from the model, kept until one of its sources moves (swarm_sync).
 Swarm_Kept :: struct {
@@ -75,7 +75,11 @@ Swarm_View :: struct {
 	selected: [dynamic]u64,
 	fit_due:  bool,               // fit the view to the nodes at its next build (it opened, or the root changed)
 	fit_w:    f32,                // the graph box's width at the last build while a fit waits (frame px)
-	graph_h:  f32,                // the graph's height that shows the tree at its zoom, logical px (0: not known yet)
+	main:     bool,               // the swarm is the main view: it takes the conversation's place (swarm.md)
+	focus_due: bool,              // give the graph the keyboard at its next build (it became the main view)
+	pane:     int,                // the slot of the pane under the graph (0: none)
+	split:    ui.Pane,            // the pane's height (the toolkit's split)
+	output:   string,             // the shell whose output shows under the graph (owned; "": none)
 	minimap:  bool,               // shown: the tree does not fit the graph's box
 	menu:     u64,                // the node of the menu open
 	hover:    u64,                // the node under the pointer (0: none)
@@ -87,7 +91,7 @@ Swarm_View :: struct {
 
 swarm_open :: proc(app: ^App) {
 	app.swarm.open = true
-	app.swarm.fit_due = true
+	app.swarm.main = false   // (one place at a time: the graph's view is one)
 	ui.view_open(&app.program_views, SWARM_VIEW, app, owner = &app.state)   // (one open comes forward: its tab in front)
 	host.host_settle(&app.window)
 }
@@ -95,7 +99,32 @@ swarm_open :: proc(app: ^App) {
 swarm_close :: proc(app: ^App) {
 	app.swarm.open = false
 	ui.view_close(&app.program_views, SWARM_VIEW)
+	swarm_left(app)
 	host.host_settle(&app.window)
+}
+
+// The swarm takes the conversation's place, the keyboard on the graph; the panel, if open, closes (one place at a time).
+swarm_main_on :: proc(app: ^App) {
+	sv := &app.swarm
+	if sv.open { sv.open = false; ui.view_close(&app.program_views, SWARM_VIEW) }
+	sv.main, sv.focus_due = true, true
+	host.host_settle(&app.window)
+}
+
+// Back to the conversation, its composer with the keyboard; the graph's pan, zoom and selection stay for the next time.
+swarm_main_off :: proc(app: ^App) {
+	app.swarm.main = false
+	swarm_left(app)
+	main_pane(app).composer.focus_next = true
+	host.host_settle(&app.window)
+}
+
+swarm_main_toggle :: proc(app: ^App) { if app.swarm.main { swarm_main_off(app) } else { swarm_main_on(app) } }
+
+// The swarm is shown nowhere: its pane and its output go (they come back with the selection when it shows again).
+swarm_left :: proc(app: ^App) {
+	swarm_pane_close(app)
+	swarm_output_release(app)
 }
 
 // Shown, hidden. (Open, but under another tab: it comes up.)
@@ -129,6 +158,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 		clear(&k.pos)
 		app.swarm.fit_due = true
 		clear(&app.swarm.selected)
+		swarm_left(app)
 	}
 	a := arena_renew(&k.arena)
 	swarm_from_tower(app, &k.model, root, a)
@@ -136,12 +166,11 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	swarm_graph(k, em, a)
 	k.made, k.at, k.em = true, at, em
 	k.computed += 1
-	// (the graph's height follows the tree as it grows, at the zoom the person has)
-	if !app.swarm.fit_due { app.swarm.graph_h = (k.hi.y - k.lo.y) * ui.graph_zoom(&app.swarm.view) + 2 * SWARM_FIT_MARGIN }
 	return k
 }
 
 swarm_free :: proc(app: ^App) {
+	swarm_left(app)
 	k := &app.swarm.kept
 	virtual.arena_destroy(&k.arena)
 	delete(k.root)
@@ -181,16 +210,16 @@ swarm_graph :: proc(k: ^Swarm_Kept, em: f32, a: mem.Allocator) {
 			k.ids[strings.clone(sn.id)] = id
 		}
 		gid[i] = id
-		rows[i] = max(sn.parent >= 0 ? 1 : 0, card(outs[i]))
+		rows[i] = 1   // (one in port, one out port: every body starts at the same height; swarm.md)
 		k.heights[i] = swarm_node_h(rows[i], em)
 		if swarm_live(sn.state) { append(&k.live, i) }
 	}
 	swarm_place(k, gid, rows, em)
 	for &sn, i in sw.nodes {
 		first := len(k.ports)
-		if sn.parent >= 0 { append(&k.ports, ui.Graph_Port{id = 0, kind = u8(sn.edge), side = .In}) }
+		if sn.parent >= 0 { append(&k.ports, ui.Graph_Port{id = 0, side = .In}) }
 		middle := len(k.ports)
-		for e in Swarm_Edge_Kind { if e in outs[i] { append(&k.ports, ui.Graph_Port{id = 1 + u32(e), kind = u8(e), side = .Out}) } }
+		if outs[i] != {} { append(&k.ports, ui.Graph_Port{id = 1, side = .Out}) }
 		// (the header says what it is; the title, on two lines, is the body's: the widget's header has one)
 		head := swarm_subtitle(&sn, a)
 		if head == "" { head = swarm_kind_word(sn.kind) }
@@ -202,7 +231,7 @@ swarm_graph :: proc(k: ^Swarm_Kept, em: f32, a: mem.Allocator) {
 		})
 		k.index[gid[i]] = i
 	}
-	for e in sw.edges { append(&k.links, ui.Graph_Link{gid[e.from], 1 + u32(e.kind), gid[e.to], 0}) }
+	for e in sw.edges { append(&k.links, ui.Graph_Link{gid[e.from], 1, gid[e.to], 0}) }
 	swarm_bounds(k)
 }
 
@@ -345,20 +374,25 @@ swarm_fit :: proc(view: ^ui.Graph_View, k: ^Swarm_Kept, room: f32) -> f32 {
 ////////////////////////////////
 // The view
 
-// The header's tool: the panel, while the tree has more than the session (features/bars.md).
+// The header's tool: the swarm as the main view, while the tree has more than the session (features/bars.md).
 swarm_tool :: proc(app: ^App, pane: ^Chat_Pane) {
 	if pane != main_pane(app) || pane.chat.id == "" { return }
 	k := &app.swarm.kept
 	k = swarm_sync(app, k.made ? k.em : ui.font_size() / max(ui.scale(), 0.01), swarm_look())
-	if len(k.model.nodes) < 2 { return }
-	if ui.toolbar_tool("swarm", {label = i18n.tr("Swarm"), icon = lucide.NETWORK, priority = 1, on = app.swarm.open, command = {id = "swarm.open"}}) { swarm_toggle(app) }
+	if len(k.model.nodes) < 2 && !app.swarm.main { return }
+	if ui.toolbar_tool("swarm", {label = i18n.tr("Swarm"), icon = lucide.NETWORK, priority = 1, on = app.swarm.main, command = {id = "swarm.open"}}) { swarm_main_toggle(app) }
 }
 
-// The panel's view: the graph, as tall as the tree asks within its share, and under it the detail.
+// The panel's view.
 swarm_view :: proc(v: ^ui.View, app: ^App) {
+	app.swarm.built = true
+	swarm_area(app, ui.font_size())
+}
+
+// The swarm where it is built, the panel or the main view (swarm.md, "The view: two places, one build"): the graph, the
+// toolkit's split, the pane of the node selected.
+swarm_area :: proc(app: ^App, em: f32) {
 	sv := &app.swarm
-	sv.built = true
-	em := ui.font_size()
 	sc := max(ui.scale(), 0.01)
 	k := swarm_sync(app, em / sc, swarm_look())
 	if len(k.model.nodes) == 0 {
@@ -366,9 +400,8 @@ swarm_view :: proc(v: ^ui.View, app: ^App) {
 		return
 	}
 	if sv.fit_due && sv.view.size.x > 0 && abs(sv.view.size.x - sv.fit_w) < 0.5 {
-		sv.graph_h = swarm_fit(&sv.view, k, sv.view.size.x / sc)
+		_ = swarm_fit(&sv.view, k, sv.view.size.x / sc)
 		sv.fit_due, sv.fit_w = false, 0
-		animate(app)   // (the box takes its height at the next build)
 	} else if sv.fit_due {
 		// (the box's width as laid out, the same two builds in a row: a panel that opens glides to its width)
 		sv.fit_w = sv.view.size.x
@@ -380,16 +413,17 @@ swarm_view :: proc(v: ^ui.View, app: ^App) {
 		o, s := sv.view.origin, sv.view.origin + sv.view.size
 		sv.minimap = a.x < o.x - 1 || a.y < o.y - 1 || b.x > s.x + 1 || b.y > s.y + 1
 	}
-	room := ui.view_room(v).y
-	h := sv.graph_h > 0 ? sv.graph_h * sc : room * SWARM_GRAPH_MOST
-	h = clamp(h, room * SWARM_GRAPH_LEAST, room * SWARM_GRAPH_MOST)
-	// (by Swarm_Edge_Kind: a child, a job, a wait)
-	colors := [3]Color{ui.hue(.Accent), ui.hue(.Green), ui.hue(.Yellow)}
-	ui.next({width = ui.fill(), height = ui.px(math.round(h))})
+	swarm_pane_follow(app)
+	swarm_keys(app, k)
+	room := ui.parent_box().rect
+	room_h := (room.max.y - room.min.y) / sc
+	colors := [1]Color{ui.hue(.Accent)}
+	ui.next({width = ui.fill(), height = ui.fill()})
 	events := ui.node_graph("###swarm_graph", &sv.view, k.nodes[:], k.links[:], sv.selected[:], {
 		user = app, kind_colors = colors[:], icon_font = app.icons, minimap = sv.minimap, body = swarm_body,
 		can_link = proc(_: rawptr, _: ui.Graph_Link) -> bool { return false },   // (a view of what runs: no link is drawn by hand)
 	})
+	if sv.focus_due && sv.view.key != 0 { ui.set_focus(sv.view.key); sv.focus_due = false }
 	for e in events {
 		#partial switch x in e {
 		case ui.Graph_Moved:
@@ -401,6 +435,7 @@ swarm_view :: proc(v: ^ui.View, app: ^App) {
 		case ui.Graph_Selected:
 			clear(&sv.selected)
 			append(&sv.selected, ..x.nodes)
+			swarm_pane_follow(app)
 		case ui.Graph_Opened:
 			swarm_act_open(app, x.node)
 		case ui.Graph_Context:
@@ -412,7 +447,30 @@ swarm_view :: proc(v: ^ui.View, app: ^App) {
 	}
 	if ui.focus_key() == sv.view.key && len(sv.selected) == 1 && ui.key_press(.Return) { swarm_act_open(app, sv.selected[0]) }
 	swarm_hover(app, k, em)
-	swarm_detail(app, k, em)
+	r := ui.pane_split("###swarm_split", .Y, &sv.split, {side = .After, total = room_h, default_size = room_h * SWARM_PANE_SHARE, min_size = em / sc * SWARM_PANE_LEAST_EM, collapsible = true, title = i18n.tr("Session")})
+	if r.size > 0 {
+		ui.next({width = ui.fill(), height = ui.px(math.round(r.size * sc)), axis = .Y})
+		if ui.column(id = "###swarm_lower") { swarm_lower(app, k, em) }
+	}
+}
+
+// The keys of the swarm (swarm.md, "Keys"), taken before the widget's and the pane's own.
+@(private = "file")
+swarm_keys :: proc(app: ^App, k: ^Swarm_Kept) {
+	sv := &app.swarm
+	pane := swarm_pane(app)
+	if sv.view.key != 0 && ui.focus_key() == sv.view.key {
+		// (the widget's Escape clears the selection: in the main view it goes back to the conversation, the selection kept)
+		if sv.main && ui.key_press(.Escape) { swarm_main_off(app); return }
+		if ui.key_press(.Left)  { swarm_step(app, .Parent) }
+		if ui.key_press(.Right) { swarm_step(app, .Child) }
+		if ui.key_press(.Up)    { swarm_step(app, .Before) }
+		if ui.key_press(.Down)  { swarm_step(app, .After) }
+		if pane != nil && ui.key_press(.Tab) { pane.composer.focus_next = true }
+	}
+	if pane != nil && pane.composer.focused && !overlay_open(app) && !mention_takes_escape(app, pane) {
+		if ui.key_press(.Escape) || ui.key_press(.Tab) { ui.set_focus(sv.view.key) }
+	}
 }
 
 // A node's body: its title on two lines at most, its lamp and its run time, its last activity. Built only for the nodes in
@@ -621,33 +679,41 @@ swarm_state_words :: proc(n: ^Swarm_Node) -> string {
 	return word
 }
 
-// Under the graph: the node selected, its state and what it said (a report, an output's tail, a request's words); with none,
-// what runs and waits now, a row each, a click selects it.
+// Under the graph: what the node selected is (swarm.md, "Working from the swarm"): a session's conversation, a shell's output,
+// another job's report; with none, what runs and waits now.
 @(private = "file")
-swarm_detail :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
-	sv := &app.swarm
-	edge_line("###swarm_detail_edge")
-	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
-	// (its rows in the block of ui.parent: its end is deferred to that block's)
-	if ui.parent(ui.build_box({}, "###swarm_detail")) {
-		ui.space(ui.SPACE_3)
-		if len(sv.selected) == 1 && sv.selected[0] in k.index {
-			swarm_detail_node(app, &k.model.nodes[k.index[sv.selected[0]]], em)
-		} else {
-			swarm_running(app, k, em)
-		}
+swarm_lower :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
+	n := swarm_selected(app)
+	if pane := swarm_pane(app); pane != nil {
+		// (the same conversation as the main view's and /btw's: its messages, its waits, its composer)
+		conversation(app, pane, em, ui.parent_box().rect.max.x - ui.parent_box().rect.min.x)
+		return
 	}
-}
-
-// What runs and waits now, a row each; a click selects it.
-@(private = "file")
-swarm_running :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
-	sv := &app.swarm
+	if n != nil && n.kind == .Shell {
+		if v := output_view_find(app, n.id); v != nil { output_view_body(app, v, em) }
+		return
+	}
+	if n != nil {
+		ui.next({width = ui.fill(), height = ui.fill()})
+		if ui.scroll_y("###swarm_report") {
+			ui.space(ui.SPACE_3)
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+			if ui.row(id = "###swarm_report_row") {
+				ui.space(ui.PAGE_MARGIN)
+				report := n.report != "" ? n.report : swarm_live(n.state) ? i18n.tr("Its report comes when it ends.") : i18n.tr("Its report is in its own session.")
+				ui.next({width = ui.fill(), font_size = math.round(em * FS_NOTE)})
+				ui.paragraph(fmt.tprintf("%s###swarm_report_text", label_safe(report)))
+				ui.space(ui.PAGE_MARGIN)
+			}
+		}
+		return
+	}
+	ui.space(ui.SPACE_3)
 	section_label("swarm_running", i18n.tr("Running now"), em)
 	ui.space(ui.SPACE_1)
 	if len(k.live) == 0 {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-		if ui.parent(ui.build_box({}, "###swarm_none")) {
+		if ui.row(id = "###swarm_none") {
 			ui.space(ui.PAGE_MARGIN)
 			text("t", i18n.tr("Nothing runs now."), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE), height = ui.px(math.round(em * 1.3))})
 		}
@@ -656,72 +722,133 @@ swarm_running :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
 	ui.next({width = ui.fill(), height = ui.fill()})
 	if ui.scroll_y("###swarm_live") {
 		for i in k.live {
-			n := &k.model.nodes[i]
+			m := &k.model.nodes[i]
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 2.6)), axis = .X, cross = .Center, cursor = .Hand})
-			ui.a11y({role = .Button, name = n.title})
+			ui.a11y({role = .Button, name = m.title})
 			b := ui.build_box({.Clickable}, fmt.tprintf("###swarm_live_%d", i))
 			b.custom = row_hover_draw
-			if ui.signal(b).clicked {
-				clear(&sv.selected)
-				for id, j in k.index { if j == i { append(&sv.selected, id) } }
-			}
+			if ui.signal(b).clicked { swarm_select(app, k.nodes[i].id) }
 			if ui.parent(b) {
 				ui.space(ui.PAGE_MARGIN)
-				swarm_lamp(n, math.round(em * 0.8))
+				swarm_lamp(m, math.round(em * 0.8))
 				ui.space(ui.SPACE_2)
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 				if ui.column() {
-					text("n", n.title, ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE), height = ui.px(math.round(em * 1.3))}, ui.fill())
-					text("w", n.activity != "" ? n.activity : swarm_subtitle(n, context.temp_allocator), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
+					text("n", m.title, ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE), height = ui.px(math.round(em * 1.3))}, ui.fill())
+					text("w", m.activity != "" ? m.activity : swarm_subtitle(m, context.temp_allocator), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
 				}
 				ui.space(ui.SPACE_2)
-				if n.started > 0 { text("d", duration_text(n.started, now_epoch_ms()), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}) }
+				if m.started > 0 { text("d", duration_text(m.started, now_epoch_ms()), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}) }
 				ui.space(ui.PAGE_MARGIN)
 			}
 		}
 	}
 }
 
-// The detail of the node selected: its title, its state, its report.
+////////////////////////////////
+// The selection and the pane
+
+// The node selected alone (nil: none, or several).
+swarm_selected :: proc(app: ^App) -> ^Swarm_Node {
+	sv := &app.swarm
+	k := &sv.kept
+	if len(sv.selected) != 1 { return nil }
+	i, ok := k.index[sv.selected[0]]
+	return ok ? &k.model.nodes[i] : nil
+}
+
+// The one door of a selection made by Tower (the arrows, a row of the list): the graph shows it, the pane follows.
+swarm_select :: proc(app: ^App, node: u64) {
+	sv := &app.swarm
+	clear(&sv.selected)
+	if node != 0 { append(&sv.selected, node) }
+	swarm_pane_follow(app)
+}
+
+// The pane under the graph (nil: none).
+swarm_pane :: proc(app: ^App) -> ^Chat_Pane {
+	sv := &app.swarm
+	if sv.pane == 0 || !app.panes[sv.pane].shown { return nil }
+	return &app.panes[sv.pane]
+}
+
+// The session whose conversation the pane shows for the selection ("": none): a session's own, a wait's session's.
 @(private = "file")
-swarm_detail_node :: proc(app: ^App, n: ^Swarm_Node, em: f32) {
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-	if ui.parent(ui.build_box({}, "###swarm_detail_head")) {
-		ui.space(ui.PAGE_MARGIN)
-		glyph(swarm_icon(n.kind), ui.theme_color("weak text"), math.round(em * ICON_REGULAR))
-		ui.space(ui.SPACE_2)
-		text("title", n.title != "" ? n.title : i18n.tr("Untitled"), ui.theme_color("bright text"), ui.Style_Mod{font = ui.styled_face(app.font, true, false), height = ui.px(math.round(em * 1.5))}, ui.fill())
-		ui.space(ui.PAGE_MARGIN)
+swarm_pane_session :: proc(app: ^App) -> string {
+	n := swarm_selected(app)
+	if n == nil { return "" }
+	#partial switch n.kind {
+	case .Session, .Subagent: return n.id
+	case .Wait:               return app.swarm.kept.model.nodes[n.parent].id
 	}
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-	if ui.parent(ui.build_box({}, "###swarm_detail_state")) {
-		ui.space(ui.PAGE_MARGIN)
-		swarm_lamp(n, math.round(em * 0.7))
-		ui.space(ui.SPACE_2)
-		text("state", swarm_state_words(n), ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(math.round(em * 1.3))}, ui.fill())
-		ui.space(ui.PAGE_MARGIN)
-	}
-	ui.space(ui.SPACE_2)
-	ui.next({width = ui.fill(), height = ui.fill()})
-	if ui.scroll_y("###swarm_report") {
-		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-		if ui.parent(ui.build_box({}, "###swarm_report_row")) {
-			ui.space(ui.PAGE_MARGIN)
-			report := n.report
-			if report == "" {
-				switch {
-				case n.kind == .Wait:     report = i18n.tr("Open its session to answer.")
-				case swarm_live(n.state): report = i18n.tr("Its report comes when it ends.")
-				case:                     report = i18n.tr("Its report is in its own session.")
-				}
-			}
-			// (an output in the mono face; the rest in the panel's)
-			ui.next({width = ui.fill(), font = report == n.report && n.kind == .Shell ? app.mono : ui.top_style().font, font_size = math.round(em * FS_NOTE)})
-			ui.paragraph(fmt.tprintf("%s###swarm_report_text", label_safe(report)))
-			ui.space(ui.PAGE_MARGIN)
+	return ""
+}
+
+// The pane and the output shown follow the selection: what is already shown stays (no reading again); asked at each build
+// of the swarm, it costs two lookups when nothing changed.
+swarm_pane_follow :: proc(app: ^App) {
+	sv := &app.swarm
+	sid := swarm_pane_session(app)
+	if sid == "" {
+		swarm_pane_close(app)
+	} else {
+		pane := swarm_pane(app)
+		if pane == nil {
+			pane = pane_free(app)
+			if pane == nil { return }   // (every slot taken: the main view, /btw's, and one more)
+			sv.pane = pane_index(app, pane)
 		}
-		ui.space(ui.SPACE_2)
+		pane_show(app, pane, sid)
 	}
+	n := swarm_selected(app)
+	shell := n != nil && n.kind == .Shell ? n.id : ""
+	if shell != sv.output {
+		swarm_output_release(app)
+		if shell != "" {
+			sv.output = strings.clone(shell)
+			_ = output_view_embed(app, n.id, n.task, app.activity.dir)
+		}
+	}
+}
+
+// The pane closes (the swarm left, the selection is no session): its slot is free, its composer's text in its draft.
+swarm_pane_close :: proc(app: ^App) {
+	sv := &app.swarm
+	if pane := swarm_pane(app); pane != nil { pane_close(app, pane) }
+	sv.pane = 0
+}
+
+// The output shown under the graph goes, unless its own view shows it too.
+@(private = "file")
+swarm_output_release :: proc(app: ^App) {
+	sv := &app.swarm
+	if sv.output == "" { return }
+	if v := output_view_find(app, sv.output); v != nil && !ui.view_is_open(&app.program_views, OUTPUT_VIEW, v.name) { output_view_close(app, v) }
+	delete(sv.output)
+	sv.output = ""
+}
+
+// What the arrows do on the graph.
+Swarm_Step :: enum u8 { Parent, Child, Before, After }
+
+// The selection moves along the tree: its parent, its first child, its sibling before or after. Nothing selected: the root.
+swarm_step :: proc(app: ^App, step: Swarm_Step) {
+	k := &app.swarm.kept
+	if len(k.nodes) == 0 { return }
+	n := swarm_selected(app)
+	if n == nil { swarm_select(app, k.nodes[0].id); return }
+	i := k.index[app.swarm.selected[0]]
+	to := -1
+	switch step {
+	case .Parent: to = n.parent
+	case .Child:
+		for j in i + 1 ..< len(k.model.nodes) { if k.model.nodes[j].parent == i { to = j; break } }
+	case .Before:
+		for j := i - 1; j >= 0; j -= 1 { if k.model.nodes[j].parent == n.parent { to = j; break } }
+	case .After:
+		for j in i + 1 ..< len(k.model.nodes) { if k.model.nodes[j].parent == n.parent { to = j; break } }
+	}
+	if to >= 0 { swarm_select(app, k.nodes[to].id) }
 }
 
 ////////////////////////////////

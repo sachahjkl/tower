@@ -142,6 +142,7 @@ pane_close :: proc(app: ^App, pane: ^Chat_Pane) {
 // The pane the keyboard is in: the panel's while the focus is in its view, else the main view's.
 keys_pane :: proc(app: ^App) -> ^Chat_Pane {
 	if p := btw_pane(app); p != nil && ui.view_has_focus(&app.program_views, BTW_VIEW) { return p }
+	if p := swarm_pane(app); p != nil && p.composer.focused { return p }   // (the swarm's pane: swarm.md)
 	return main_pane(app)
 }
 

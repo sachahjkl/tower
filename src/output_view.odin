@@ -62,6 +62,28 @@ output_view_of_shell :: proc(app: ^App, id: string) -> ^Output_View {
 	return nil
 }
 
+// The output of command `id` shown elsewhere than its view (the swarm's pane: swarm.md): the same record, read as its view
+// reads it, no view opened. Its view opened later shows the same one.
+output_view_embed :: proc(app: ^App, id, command, dir: string) -> ^Output_View {
+	v := output_view_of_shell(app, id)
+	if v == nil {
+		v = output_view_new(app, id, "", command, dir)
+		output_view_ask_state(app, v)
+	}
+	return v
+}
+
+// The record of command `id` (nil: none, or closed).
+output_view_find :: proc(app: ^App, id: string) -> ^Output_View { return output_view_of_shell(app, id) }
+
+// Its grid and its bar, where it is built (its view's body, the swarm's pane). The grid does not take the keyboard by itself.
+output_view_body :: proc(app: ^App, v: ^Output_View, em: f32, shown := true, focus := false) {
+	if !v.over { animate(app) }
+	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
+	if ui.column(id = "###out_grid") { terminal_panel(app, em, v.term, shown, focus) }
+	output_view_bar(app, v, em)
+}
+
 @(private = "file")
 output_view_new :: proc(app: ^App, shell, tool, command, dir: string) -> ^Output_View {
 	o := &app.cx.outputs

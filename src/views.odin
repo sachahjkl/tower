@@ -64,7 +64,8 @@ app_menu :: proc(app: ^App, key: string, em: f32) {
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }
 		if ui.menu_item(i18n.tr("Statistics panel"), command_shortcut(app, "session.stats"), app.stats.open, icon = lucide.GAUGE, disabled = pane.chat.id == "").clicked { stats_toggle(app) }
 		if ui.menu_item(i18n.tr("Session media"), command_shortcut(app, "session.media"), app.media.open, icon = lucide.IMAGES, disabled = pane.chat.id == "").clicked { media_toggle(app) }
-		if ui.menu_item(i18n.tr("Swarm"), command_shortcut(app, "swarm.open"), app.swarm.open, icon = lucide.NETWORK, disabled = pane.chat.id == "").clicked { swarm_toggle(app) }
+		if ui.menu_item(i18n.tr("Swarm"), command_shortcut(app, "swarm.open"), app.swarm.main, icon = lucide.NETWORK, disabled = pane.chat.id == "").clicked { swarm_main_toggle(app) }
+		if ui.menu_item(i18n.tr("Swarm in a panel"), "", app.swarm.open, icon = lucide.NETWORK, disabled = pane.chat.id == "").clicked { swarm_toggle(app) }
 		if preview_available(app) {
 			if ui.menu_item(i18n.tr("Preview panel"), command_shortcut(app, "view.preview"), app.preview.open, icon = lucide.GLOBE).clicked { command_run(app, command_find("view.preview")) }
 		}
@@ -102,6 +103,17 @@ new_session :: proc(app: ^App) {
 // as the last layout had it (the box's own size is the last frame's: a window being resized would lag a frame behind).
 main_area :: proc(app: ^App, em: f32) {
 	pane := main_pane(app)
+	if app.swarm.main && pane.chat.id != "" {
+		// (the swarm in the conversation's place, under the session's header: swarm.md. The conversation is not built meanwhile:
+		// its pane keeps its state)
+		ui.next({width = ui.fill(), height = ui.fill(), axis = .Y, bg = ui.theme_color("background")})
+		if ui.column(flags = {.Draw_Background}, id = "###swarm_main") {
+			chat_header(app, em)
+			ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
+			if ui.column(id = "###swarm_main_body") { swarm_area(app, em) }
+		}
+		return
+	}
 	c := &pane.conversation
 	b := ui.parent_box()
 	if w := b.rect.max.x - b.rect.min.x; w > 0 && c.layout_win_w > 0 { c.beside_px = max(c.layout_win_w - w, 0) }
