@@ -78,6 +78,7 @@ COMMANDS := [?]Command{
 	{id = "app.add_server", title = i18n.later("Add a server…"), tags = "connect host remote url", group = i18n.later("General"), icon = lucide.PLUG, run = proc(app: ^App) { server_edit_open(app, -1) }},
 	{id = "app.add_agent", title = i18n.later("Add an agent…"), tags = "acp gemini antigravity claude codex", group = i18n.later("General"), icon = lucide.BOT, run = proc(app: ^App) { agent_edit_open(app, -1) }},
 	{id = "app.pair", title = i18n.later("Pair a device…"), tags = "phone mobile qr link", group = i18n.later("General"), icon = lucide.GLOBE, run = pair_open, enabled = online, needs = {.Pairing}},
+	{id = "app.about", title = i18n.later("About Tower"), tags = "about version licence changelog diagnostics info", group = i18n.later("General"), icon = lucide.INFO, run = proc(app: ^App) { app.about_open = true }},
 	{id = "app.setup", title = i18n.later("Installation and about"), tags = "about version install uninstall setup path info", group = i18n.later("General"), icon = lucide.PACKAGE, run = proc(app: ^App) { settings_open_on(app, prefs_page.INSTALL_PAGE) }},
 	{id = "app.diagnostics", title = i18n.later("Diagnostics"), tags = "gpu graphics slow performance frames renderer report", group = i18n.later("General"), icon = lucide.ACTIVITY, run = proc(app: ^App) { settings_open_on(app, prefs_page.DIAGNOSTICS_PAGE) }},
 	{id = "app.update", title = i18n.later("Check for updates"), tags = "upgrade version new release", group = i18n.later("General"), icon = lucide.REFRESH_CW, run = update_check_now},

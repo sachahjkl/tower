@@ -3,6 +3,7 @@
 // (desktop.odin setup_options) and its logo in the dialog.
 package tower
 
+import "core:fmt"
 import "gt:draw"
 import "gt:png"
 import prefs_page "gt:prefs_page"
@@ -78,4 +79,25 @@ setup_frame :: proc(app: ^App, em: f32) {
 	app.install.logo = nil
 	if app.logo.tex != 0 { app.install.logo = setup.Logo{app.logo.tex, app.logo.size} }
 	if prefs_page.install_frame(&app.install) == .Launched { app.quit = true }   // (the installed copy starts at the end: main)
+}
+
+// The toolkit's About modal: logo, version, licence, What's new, links (routed through system_open), and copyable diagnostics.
+about_frame :: proc(app: ^App) {
+	if !app.about_open { return }
+	logo_follow_accent(app)
+	srv := app.server >= 0 && app.server < len(app.servers) ? app.servers[app.server].name : "none"
+	ui.about_modal("about", &app.about_open, {
+		name         = APP_TITLE,
+		version      = APP_VERSION,
+		tagline      = APP_DESCRIPTION,
+		licence      = "MIT",
+		copyright    = "© 2026 " + APP_PUBLISHER,
+		logo         = app.logo.tex,
+		on_whats_new = proc(user: rawptr) { settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE) },
+		website_url  = "https://tower.froment.software/",
+		releases_url = "https://tower.froment.software/changelog/",
+		diagnostics  = fmt.tprintf("Server: %s", srv),
+		on_link      = proc(url: string, _: rawptr) { system_open(url, .Url) },
+		user         = app,
+	})
 }

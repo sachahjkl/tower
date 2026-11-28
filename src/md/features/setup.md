@@ -4,8 +4,7 @@ The install's screen, the settings' Installation page and `--install`, `--uninst
 are gt:setup's, held by `prefs_page.Install` (`app.install`). The program gives only its content, through
 `setup_options` (desktop.odin) and the `Install` fields:
 
-- its identity: the name, and the description the screen shows under it (it says the project is not the OpenCode
-  team's);
+- its identity: the name and the description the screen shows under it;
 - its logo, painted in the accent (setup.odin `logo_load`, also the title bar's), passed each frame by `setup_frame`;
 - its vendor: `Identity.vendor`, `Setup_Options.vendor_url` (the vendor's site) and `Install.vendor_mark` (the site's
   mark, `site/img/froment-software-64.png`): the screen's "By" line;
@@ -22,3 +21,7 @@ are gt:setup's, held by `prefs_page.Install` (`app.install`). The program gives 
   what the program does. The same fact twice on one screen is refused.
 - **No screen of the program's own.** A program draws its own only for another layout (`setup.start`); Tower
   needs none.
+- **About modal.** "About Tower" (app menu and palette command `app.about`) opens the toolkit's `ui.about_modal`
+  (`about_frame` in `src/setup.odin`) with the accented logo, version, toolkit version, MIT licence, built-in
+  "What's new" action (jumping to the settings Changelog page), website and release notes links (routed through
+  `system_open`), and copyable version and diagnostics.

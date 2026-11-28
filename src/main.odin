@@ -128,6 +128,7 @@ App :: struct {
 	pictures:         pictures.Cache,   // the textures of the images, by Image_Ref.key and size (images.odin)
 	devtools:         ^devtools.Server,   // TOOLKIT_DEVTOOLS=<port>: driven over the Chrome DevTools Protocol (the toolkit's tk cdp, or gt:cdp in towertool)
 	install:          prefs_page.Install,   // the install: its offer, its dialog, the settings' Installation page (setup.odin)
+	about_open:       bool,                 // the toolkit's About modal (setup.odin about_frame)
 	crash_bar:        crash_bar.Bar,        // the last session's crash, said in a bar under the title bar
 	quit:             bool,
 	// the program's file as it started (heap): an update moves the running file aside (<exe>.old on Windows), after which the

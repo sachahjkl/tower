@@ -5,7 +5,6 @@
 package tower
 
 import crash_bar "gt:crash_bar"
-import prefs_page "gt:prefs_page"
 import "gt:ui"
 import lucide "gt:lucide"
 import remote "gt:remote"
@@ -39,6 +38,7 @@ build_ui :: proc(app: ^App) {
 	}
 	rename_follow(app)
 	setup_frame(app, em)
+	about_frame(app)
 	integrations_watch(app)
 	image_view_wait(app)
 	window_overlays(app, em)
@@ -73,8 +73,7 @@ app_menu :: proc(app: ^App, key: string, em: f32) {
 		if ui.menu_item(i18n.tr("Keyboard shortcuts"), command_shortcut(app, "app.help"), icon = lucide.KEYBOARD).clicked { help_open(app) }
 		if ui.menu_item(i18n.tr("Sub-agent sessions in the list"), "", app.prefs.subagents == "flat", icon = lucide.BOT).clicked { pref_set(app, "sidebar.subagents", app.prefs.subagents == "flat" ? "nested" : "flat") }
 		ui.menu_separator()
-		// (the settings' Installation page says the version, where the install is, and acts on it)
-		if ui.menu_item(i18n.tr("About Tower"), icon = lucide.INFO).clicked { settings_open_on(app, prefs_page.INSTALL_PAGE) }
+		if ui.menu_item(i18n.tr("About Tower"), icon = lucide.INFO).clicked { app.about_open = true }
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Quit"), command_shortcut(app, "app.quit"), icon = lucide.LOG_OUT).clicked { app.quit = true }
 	}

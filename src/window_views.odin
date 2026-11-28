@@ -170,7 +170,7 @@ views_answers :: proc(app: ^App) {
 // window of its own has its own menus: one open in the main window does not stop a right click there), the file dialog. What
 // reads the keyboard behind them asks here.
 overlay_open :: proc(app: ^App) -> bool {
-	return ui.views_hold_keys(&app.program_views) || len(built_state(app).menus) > 0 || ui.file_dialog_shown(&app.state)
+	return ui.views_hold_keys(&app.program_views) || app.about_open || len(built_state(app).menus) > 0 || ui.file_dialog_shown(&app.state)
 }
 
 // The State `pane` is built in: the panel's window of its own when it has one, else the main window's.
