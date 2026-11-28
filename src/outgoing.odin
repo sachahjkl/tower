@@ -294,6 +294,7 @@ created_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 }
 
 created_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+	tower_mcp_launch_failed(app, r.out, message)
 	outgoing_answered(app, r, false)
 	return false
 }
@@ -422,6 +423,7 @@ outgoing_created :: proc(app: ^App, r: ^Request, id: string) {
 	o := outgoing_find(app, r.out)
 	if o == nil { return }
 	if shown && o.launch.swarm { swarm_main_on(app) }   // (swarm-launch.md: on the session made, where it is shown)
+	tower_mcp_launch_created(app, o.id, id)
 	delete(o.session)
 	o.session = strings.clone(id)
 	outgoing_setup(app, o.id, .Agent)

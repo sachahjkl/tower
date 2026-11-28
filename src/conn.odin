@@ -24,6 +24,7 @@ Conn :: struct {
 	acp:       ^Acp,           // an ACP agent's process and its translation (acp.odin; nil: a server)
 	browser:   ^Browser_Link,           // the agents' browser tools on this connection, while they are wanted (browser_mcp.odin)
 	browsers_left: [dynamic]^Browser_Link,   // ... in the folders one left while an agent works there
+	tower_mcp: Mcp_Pool,                // the agents' Tower workspace tools on this connection (tower_mcp.odin)
 }
 
 // Requests are short reads, mostly: stream_up asks for about fifteen at once, which a server answers four at a time faster than a
@@ -113,6 +114,7 @@ conn_free :: proc(c: ^Conn) {
 	tasks.stop(&c.pool)
 	c.transport.close(c)
 	delete(c.browsers_left)
+	delete(c.tower_mcp.left)
 	free(c)
 }
 

@@ -65,6 +65,8 @@ App :: struct {
 	stores:         Stores,            // what it remembers beside the preferences, written on workers (stores.odin)
 	preview:        Preview,           // the page beside the conversation (preview.odin)
 	browser:        Browser,           // the agents' tools on that page (browser_mcp.odin)
+	mcp:            Client_Mcp_Host,   // shared client-MCP async calls (client_mcp.odin)
+	tower_mcp:      Tower_Mcp,         // Tower workspace MCP server state (tower_mcp.odin)
 	updates:        prefs_page.Updates,   // a new version: checked, downloaded, in place (updates.odin; updater nil: none started)
 	program_views:  ui.Views,          // the dialogs, the sidebar, the panels, the windows of their own, and how each was last shown (window_views.odin; `views` is host.Shared's: their windows)
 	rename:         Rename,            // a session's title (context_menus.odin)
@@ -418,7 +420,7 @@ main_after_frame :: proc(h: ^host.Host) {
 	commands_apply(app)
 	preview_follow(app)
 	terms_close_due(app)
-	browser_tick(app)
+	client_mcp_tick(app)
 	servers_rediscover(app)
 	activity_tick(app)
 	deferred_tick(app)
@@ -471,7 +473,7 @@ deferred_tick :: proc(app: ^App) {
 	soonest := 0
 	for &d in cx.due { if ms := ui.deferred_in_ms(&d); ms > 0 { soonest = soonest == 0 ? ms : min(soonest, ms) } }
 	for &pane in app.panes { if ms := ui.deferred_in_ms(&pane.view.restore_due); ms > 0 { soonest = soonest == 0 ? ms : min(soonest, ms) } }
-	for ms in ([?]int{activity_in_ms(app), rediscover_in_ms(app), browser_in_ms(app)}) {
+	for ms in ([?]int{activity_in_ms(app), rediscover_in_ms(app), client_mcp_in_ms(app)}) {
 		if ms > 0 { soonest = soonest == 0 ? ms : min(soonest, ms) }
 	}
 	if soonest > 0 { ui.wake_within(&app.state, soonest) }

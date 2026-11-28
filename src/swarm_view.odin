@@ -1591,3 +1591,43 @@ swarm_menu_items :: proc(app: ^App, n: ^Swarm_Node, model: ^Swarm) {
 	ui.menu_separator()
 	if ui.menu_item(i18n.tr("Copy the ID"), icon = lucide.HASH).clicked { clip_set(n.id) }
 }
+
+////////////////////////////////
+// Thin hooks for tools.tower.swarm_* (src/tower_mcp.odin)
+// MERGE(t093-swarm2): wire pane_mode and .Manual layout / manual_pos directly after merging t093-swarm2.
+
+swarm_mcp_pane_mode :: proc(app: ^App) -> string {
+	return "bottom"
+}
+
+swarm_mcp_set_pane_mode :: proc(app: ^App, mode: string) -> bool {
+	return mode == "bottom"
+}
+
+swarm_mcp_move_nodes :: proc(app: ^App, ids: []string, coords: [][2]f32, fit: bool) {
+	sv := &app.swarm
+	k := &sv.kept
+	k.moving = false
+	for id, j in ids {
+		gid, ok := k.ids[id]
+		if !ok { continue }
+		i, iok := k.index[gid]
+		if !iok { continue }
+		k.nodes[i].pos = coords[j]
+		k.pos[gid] = coords[j]
+		k.to[i] = coords[j]
+	}
+	swarm_bounds(k)
+	if fit { swarm_mcp_fit(app) }
+}
+
+swarm_mcp_fit :: proc(app: ^App) {
+	sv := &app.swarm
+	sv.fit_due = true
+	if sv.view.size.x > 0 && sv.view.size.y > 0 {
+		sc := max(ui.scale(), 0.01)
+		swarm_fit_view(&sv.view, &sv.kept, sv.view.size / sc)
+		sv.fit_due = false
+		sv.fit, sv.fitted = {sv.view.offset, sv.view.zoom}, true
+	}
+}

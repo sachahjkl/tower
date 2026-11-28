@@ -85,6 +85,7 @@ PREF_DEFS := [?]config.Def{
 	{name = "session.model", description = "The model a new session starts with: the one chosen last.", kind = .String, default = {s = ""}, hidden = true},
 	{name = "session.provider", description = "The provider of that model.", kind = .String, default = {s = ""}, hidden = true},
 	{name = "session.variant", description = "How hard that model thinks (one of its variants; empty: its default).", kind = .String, default = {s = ""}, hidden = true},
+	{name = "tower.tools", title = i18n.later("Tower tools"), description = i18n.later("Let agents inspect and drive Tower's workspace (sessions, Swarm graph, side views and tabs) through tools.tower.* while this window is open."), kind = .Bool, default = {b = true}},
 	{name = "browser.tools", title = i18n.later("Tools"), description = i18n.later("Let the agents drive the Preview panel (open pages, read them, click, run scripts): the browser tools, while this window is open."), kind = .Bool, default = {b = true}},
 	{name = "general.start", title = i18n.later("Start"), description = i18n.later("What the window opens on: the home page, or the session it showed when it closed (the latest one if it showed none yet)."), kind = .String, default = {s = "last"}, choices = {"home", "last"}, choice_labels = {i18n.later("Home"), i18n.later("Last")}},
 	{name = "advanced.experimental", title = i18n.later("Experimental"), description = i18n.later("Turn on the experimental options of a server on this computer, in its configuration file. What you set there yourself stays."), kind = .Bool, default = {b = true}},
@@ -130,6 +131,7 @@ Prefs :: struct {
 	start:        string,
 	show_fps:     bool,
 	throbber:     string,
+	tower_tools:  bool,
 	browser_tools: bool,
 	experimental: bool,
 	system_title: bool,    // window.system_title (title_apply)
@@ -162,7 +164,7 @@ prefs_register :: proc(p: ^config.Prefs) {
 PREF_GROUPS := [?][2]string{
 	{"conversation", i18n.later("Conversation")}, {"composer", i18n.later("Composer")}, {"sidebar", i18n.later("Sidebar")},
 	{"notify", i18n.later("Notify")}, {"notices", i18n.later("Notices")}, {"permission", i18n.later("Permission")},
-	{"browser", i18n.later("Browser")}, {"advanced", i18n.later("Advanced")},
+	{"tower", i18n.later("Tower")}, {"browser", i18n.later("Browser")}, {"advanced", i18n.later("Advanced")},
 }
 
 // `file` "": the defaults, nothing read or saved (a test).
@@ -238,6 +240,7 @@ prefs_refresh :: proc(app: ^App) {
 	s.start = config.string_of(p, "general.start")
 	s.show_fps = config.bool_of(p, "advanced.fps")
 	s.throbber = config.string_of(p, "appearance.throbber")
+	s.tower_tools = config.bool_of(p, "tower.tools")
 	s.browser_tools = config.bool_of(p, "browser.tools")
 	s.experimental = config.bool_of(p, "advanced.experimental")
 	s.system_title = config.bool_of(p, "window.system_title")
@@ -707,7 +710,7 @@ SETTINGS_PAGES := [?]prefs_page.Page_Info{
 	{category = "timing", title = i18n.later("Delays and menus"), icon = lucide.TIMER},
 	{category = "update", title = i18n.later("Updates"), icon = lucide.REFRESH_CW},
 	{category = "rendering", title = i18n.later("Rendering"), icon = lucide.MONITOR},
-	{category = "advanced", title = i18n.later("Advanced"), icon = lucide.WRENCH, names = {"browser.tools", "advanced.experimental", "advanced.fps"}},
+	{category = "advanced", title = i18n.later("Advanced"), icon = lucide.WRENCH, names = {"tower.tools", "browser.tools", "advanced.experimental", "advanced.fps"}},
 	{category = "server", title = i18n.later("Server & shell"), icon = lucide.SQUARE_TERMINAL, heading = "OPENCODE", build = proc(user: rawptr, em: f32) { page_server((^App)(user), em) }},
 	{category = "connections", title = i18n.later("Connections"), icon = lucide.USER, build = proc(user: rawptr, em: f32) { page_connections((^App)(user), em) }},
 	{category = "mcp", title = i18n.later("MCP servers"), icon = lucide.PLUG, build = proc(user: rawptr, em: f32) { page_mcp((^App)(user), em) }},

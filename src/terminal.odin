@@ -1337,3 +1337,16 @@ pty_size_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) ->
 	term_size_answered(app, r.tag)
 	return true
 }
+
+// Path for POST /api/pty in `dir` (shared with tower_mcp.odin tabs_open).
+term_mcp_list_path :: proc(dir: string) -> string { return term_list_path(dir) }
+
+// Adopts a PTY created by tools.tower.tabs_open into the Terminal panel.
+term_mcp_add :: proc(app: ^App, dir: string, v: json.Value, focus: bool) -> ^Term {
+	t := term_add(app, tk_json.get(v, "data"), dir)
+	if t == nil { return nil }
+	app.cx.terms.open = true
+	terminals_views(app)
+	if focus { term_front(app, t) }
+	return t
+}
