@@ -10,9 +10,11 @@ purpose, the decisions, what was refused.
 
 - [features/selection-scroll.md](features/selection-scroll.md): a selection dragged to the conversation's edge scrolls
   it: a selecting drag lets go of the bottom; the messages are the selection's rows, a copy reads those not built.
+- [features/context-menus.md](features/context-menus.md): right-click menus with `ui.menu_submenu`: primary acts stay
+  flat; Copy and Export submenus group repeated variants; single and pair items stay flat.
 - [features/views.md](features/views.md): the dialogs and the panels as views; the program's state as the truth of what
   is open; a dialog that opens with its answer, or fast when a key summons it; a shell's input in a window of its own;
-  the Preview's page across windows.
+  the Preview's page across windows; multi-tab side views on Underline tabs.
 - [features/bars.md](features/bars.md): the composer's bar and the header's actions on the toolkit's tool bar: what
   stays and what folds into "…", by use (an item at its default folds first); the title keeps the room.
 - [features/taskbar.md](features/taskbar.md): the window's taskbar button: a progress while sessions run, the count of

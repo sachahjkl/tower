@@ -1317,3 +1317,104 @@ preview_browser_tabs_switch_and_close :: proc(t: ^testing.T) {
 		testing.expect(t, fr(app) == one, "close button closes second tab")
 	})
 }
+
+// Multi-tab side views: Preview shows its Underline tab strip with close button and "+" even for one tab, "+" opens a
+// new tab right inside the Underline strip, and closing tabs removes them cleanly (closing the last closes the panel).
+@(test)
+preview_underline_tabs_plus_and_close :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://localhost:3000/", "Dashboard")
+		session.frames(s, 3)
+
+		// Even a single tab shows in the Underline strip with its close button and the "+" button inside pv_tabs.
+		strip := session.find(s, "pv_tabs")
+		bar := session.find(s, "pv_bar")
+		if !testing.expect(t, strip != nil && bar != nil, "preview strip and bar built") { return }
+		testing.expect(t, session.find(s, "pv_tab_0", within = strip) != nil, "single tab shown in Underline strip")
+		testing.expect(t, session.find(s, "pv_tab_x_0", within = strip) != nil, "close button on tab")
+		plus := session.find(s, "pv_new", within = strip)
+		if !testing.expect(t, plus != nil, "+ button inside Underline strip") { return }
+		testing.expect(t, session.find(s, "pv_new", within = bar) == nil, "no duplicate + button in address bar")
+
+		// Clicking "+" in the Underline strip opens a second tab.
+		session.click_at(s, session.center(plus))
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.preview.tabs), 2)
+		loaded(app, "http://localhost:3000/docs", "API Docs")
+		_ = second_tab(app, "http://localhost:3000/logs", "Console")
+		session.frames(s, 3)
+
+		strip = session.find(s, "pv_tabs")
+		t2 := session.find(s, "pv_tab_2", within = strip)
+		plus = session.find(s, "pv_new", within = strip)
+		if !testing.expect(t, t2 != nil && plus != nil, "three tabs and + button in strip") { return }
+		testing.expectf(t, plus.rect.min.x >= t2.rect.max.x - 1, "+ sits after the last tab: %v vs %v", plus.rect, t2.rect)
+		session.save_png(s, "preview-tabs.png")
+
+		// Close via x button, middle-click, and closing the last tab closes the panel.
+		session.click(s, "pv_tab_x_1")
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 2)
+		testing.expect_value(t, app.preview.tabs[1].title, "Console")
+
+		session.click(s, "pv_tab_1", .Middle)
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 1)
+		testing.expect_value(t, app.preview.tabs[0].title, "Dashboard")
+
+		session.click(s, "pv_tab_x_0")
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.preview.tabs), 0)
+		testing.expect(t, !app.preview.open, "closing last tab closes Preview panel")
+	})
+}
+
+// Terminal and Aside side views render in the toolkit's Underline panel tab strip; Terminal's "+" requests a new shell
+// and closing a shell removes its tab.
+@(test)
+terminal_and_aside_side_views_use_underline_tabs :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+
+		terminal_toggle(app)
+		bench_answer(app, bench_take(t, .Pty_List), 200, `{"data":[{"id":"sh1","title":"bash","status":"running"},{"id":"sh2","title":"zsh","status":"running"}]}`)
+		for sh in app.cx.terms.list { term_link_set(app, sh, .Attached) }
+		bench_clear(app)
+		session.wait_box(s, "view_zone_Bottom")
+		session.frames(s, 3)
+
+		bottom := session.get(s, "view_zone_Bottom")
+		testing.expect(t, session.find(s, "view_tab_strip", within = bottom) != nil, "terminal Underline tab strip")
+		plus := session.find(s, "view_new_tab", within = bottom)
+		if !testing.expect(t, plus != nil, "terminal + button in strip") { return }
+		session.click_at(s, session.center(plus))
+		session.frames(s, 2)
+		r := bench_take(t, .Pty_Made)
+		bench_answer(app, r, 200, `{"data":{"id":"sh3","title":"fish","status":"running"}}`)
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.cx.terms.list), 3)
+
+		// Closing one shell removes its tab cleanly.
+		term_close(app, term_find(app, "sh2"))
+		bench_clear(app)
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.cx.terms.list), 2)
+		testing.expect(t, !ui.view_is_open(&app.program_views, TERMINAL_VIEW, "sh2"), "closed terminal view removed")
+
+		// Aside (/btw) uses Underline tab strip (tabs_always) with its Open-in-main button.
+		_ = btw_open(app, app.sessions[0].id)
+		bench_clear(app)
+		session.wait_box(s, "view_zone_Right")
+		session.frames(s, 3)
+		right := session.get(s, "view_zone_Right")
+		testing.expect(t, session.find(s, "view_tab_strip", within = right) != nil, "Aside Underline tab strip")
+		testing.expect(t, session.find(s, "btw_main", within = right) != nil, "Aside Open in main view button")
+	})
+}
