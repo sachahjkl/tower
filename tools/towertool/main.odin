@@ -29,7 +29,7 @@ TOWER_PROJECT := toolbox.Project{
 	systems = {.Windows, .Linux},
 	launcher = {others = "--help,--version,--status,--install,--uninstall,--frames"},
 	title = "Tower", publisher = "Froment Software",
-	description = "OpenCode client",
+	description = "Coding agent client",
 	copyright = "Copyright (c) 2026 Sacha Froment (Froment Software)",
 	// (THIRD-PARTY-NOTICES: the program's own Rust library, which links the toolkit's webp and mermaid crates and, on
 	// Windows, WebView2's; the terminal's emulation and the fonts it embeds)
