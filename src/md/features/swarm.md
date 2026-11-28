@@ -86,9 +86,23 @@ panel. A layout now is a function of the tree shown, the place's size and the pe
   eased out from the time of the change; each node between its old place and its new one; none when the animations are
   off). Not `ui.tween`: it keeps a state per key, and each move would need keys of its own. Only while it moves is
   each node's place set per frame.
-- **Refused: stable places** (rounds 1 to 3: a node kept its place, a new one went under the lowest of its column). A
-  layout that fills the place must move nodes when the tree grows; the move is animated instead. A node the person
-  drags stays where they put it until the next layout.
+- **Manual** (dragging a node, choosing Manual, or `swarm_move_nodes`): freezes every node at its current displayed
+  coordinates in `Swarm_Kept.manual_pos` (keyed by `nodeID`) and keeps the active port direction so links do not jump.
+  State machine:
+  - `Auto | Right | Down | Up | Radial | Grid` → `Manual` when the user drags a node (`Graph_Moved`), calls
+    `swarm_move_nodes`, or selects `Manual`. Transitioning seeds `manual_pos` fresh from the displayed positions and
+    stops any active layout animation.
+  - While in `Manual`, tree rebuilds and panel resizes never overwrite existing nodes' coordinates and do not trigger an
+    automatic camera fit.
+  - A newly arrived node absent from `manual_pos` is placed beside its parent (or below it when the kept port direction
+    is `.Down`), stepped past any overlapping node without moving existing nodes, and stored in `manual_pos`.
+  - On a cold start with `swarm.layout = manual` and an empty `manual_pos`, the first sync seeds `manual_pos` from
+    `swarm_auto` and fits the view once.
+  - `Manual` → `Auto | Right | Down | Up | Radial | Grid` when the user or a tool picks another layout; nodes animate
+    from their manual places into the new layout and the view fits.
+- **Refused: keeping a node's drag inside Auto without switching mode.** Rebuilding the tree or resizing the panel
+  clobbered the drag or produced a hybrid layout whose rules were opaque. Switching explicitly into `Manual` makes the
+  freeze visible in the bar and reversible in one click.
 
 ## The fit
 
@@ -101,8 +115,8 @@ panel. A layout now is a function of the tree shown, the place's size and the pe
   cut at the top and the bottom, and the test checked a room large enough to hide it. The window's test now checks every
   node on the frame shown, the move over, with the widget's own rectangles. Refused before it (round 2): Right's columns
   that tile the box, which cut a tall column at the bottom.
-- **The graph and the pane share the height by the toolkit's split** (`ui.pane_split`): the pane opens at 45 % of
-  the room, the person moves the handle.
+- **The graph and the session pane share the Swarm area according to `swarm.pane_mode`** (`.Side`, `.Bottom`, or
+  `.Overlap`), persisted as a preference and switched from three compact icon buttons in the bar.
 - **The minimap only while some of the tree is out of the box** (two corners compared, by the last layout).
 - The width is read when the box's width is the same two builds in a row: the panel glides open.
 
@@ -180,20 +194,38 @@ graph and the keys read: the arrows walk what shows.
 
 ## Working from the swarm: the session pane
 
-- **Under the graph, the selected node's session** in a `Chat_Pane` of its own (`Swarm_View.pane`, a slot as /btw's):
-  the same conversation build, live from the events, its dock with its waits (a permission's Allow and Reject, a
-  form) and the same composer, whose prompts go to that session. No second renderer: refused, every feature of the
-  conversation would need its swarm copy (chat-panes.md says why).
+- **Beside, under, or over the graph, the selected node's session** in a `Chat_Pane` of its own (`Swarm_View.pane`, a
+  slot as /btw's): the same conversation build, live from the events, its dock with its waits (a permission's Allow and
+  Reject, a form) and the same composer, whose prompts go to that session. No second renderer: refused, every feature of
+  the conversation would need its swarm copy (chat-panes.md says why).
+- **Three pane modes** (`Swarm_Pane_Mode`, preference `swarm.pane_mode`, default `.Side`):
+  - **Side by side (`.Side`, default)**: the graph on the left and the session pane on the right, divided by a
+    horizontal `ui.pane_split` (`.X`). With nothing selected, the right pane shows the "Running now" list so clicking
+    a node does not jump the graph's width; the user can fold the pane to its strip at any time.
+  - **Top and bottom (`.Bottom`)**: the graph on top and the session pane below, divided by a vertical
+    `ui.pane_split` (`.Y`), matching the earlier stacked layout.
+  - **Overlay drawer (`.Overlap`)**: the graph always fills 100 % of the Swarm body. Selecting a node opens a floating
+    drawer (`.Plate`, shadow, border, `.Press_Stop`) overlapping the right side of the graph without shrinking it.
+    Clicking its `×` button, clicking empty graph background, or pressing Escape dismisses the drawer by clearing the
+    selection.
+- **Refused: a separate `drawer_open` boolean beside the selection.** Keeping a selected node with a hidden drawer
+  creates two states that look identical to "nothing selected" and lets a hidden composer keep a pane slot. Tying the
+  drawer to `swarm_selected(app) != nil` keeps one state machine: selecting opens the drawer, dismissing clears the
+  selection and frees the pane slot.
 - **What a node shows there**: a session (the root, a sub-agent at any depth) its conversation; a wait its session's,
   where the wait is answered; a shell its output as the output view shows it (`output_view_embed`: the same grid,
   read as the dialog reads it; the dialog of the same command shares it); a script, an image or a video the report
-  the detail showed. With nothing selected, what runs and waits now, a row each.
+  the detail showed. With nothing selected (in `.Side` and `.Bottom`), what runs and waits now, a row each.
 - **Selecting another node switches the pane** (`swarm_select`, the one door: a click, the arrows, a row of the
   list). Enter or a double click still drills down into the full conversation.
-- **No header of its own**: the node card beside it says the title, the agent, the model, the state. The pane is the
-  conversation and its composer alone (each fact once).
-- **The split is the toolkit's** (`ui.pane_split`, `Swarm_View.split`): the pane's height, kept while Tower runs;
-  folded to its strip, the graph alone.
+- **Slim action mini-bar**: when a node is selected, a single compact row at the top of the pane shows its elided title
+  (not repeating agent, model, state, or duration) and action icons to extract the view: "Open in side panel" opens the
+  session in `BTW_VIEW` (Aside) so it can be docked, floated, or popped out to its own window independently of Swarm;
+  "Open in the main view" drills into that session in the main view; a shell shows "Show the output"; in `.Overlap`,
+  a `×` button closes the drawer.
+- **The split is the toolkit's** (`ui.pane_split`, `Swarm_View.split`): `ui.Pane` stores an independent size per
+  axis (`.X` for `.Side` and `.Overlap` width, `.Y` for `.Bottom` height), kept while Tower runs; folded to its
+  strip, the graph alone.
 - **The pane closes** with the swarm, at a root's change, and when no session node is selected: its slot is freed,
   its composer's text waits in its session's draft.
 
@@ -203,10 +235,10 @@ graph and the keys read: the arrows walk what shows.
   Up and Down the sibling before and after; nothing selected, the root. They are taken before the widget's, which
   would move the nodes.
 - **Tab** from the graph goes to the pane's composer; **Tab** or **Escape** from that composer comes back to the
-  graph, unless a list of the composer (a mention, a command) takes them. The pane's run is stopped from the node's
-  menu: its composer's Escape is the way back.
-- **Escape on the graph**: in the main zone, back to the conversation; the selection stays (the widget's Escape,
-  which clears it, is taken first).
+  graph, unless a list of the composer (a mention, a command) takes them. In `.Overlap`, Escape also dismisses the
+  drawer. The pane's run is stopped from the node's menu: its composer's Escape is the way back.
+- **Escape on the graph**: in `.Overlap` with a node selected, dismisses the drawer first. Otherwise, in the main
+  zone, returns to the conversation with the selection kept (the widget's Escape, which clears it, is taken first).
 
 ## The node's body: aligned
 

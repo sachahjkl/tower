@@ -284,26 +284,30 @@ hide_finished_keeps_what_matters :: proc(t: ^testing.T) {
 	swarm_free(app)
 }
 
-// Both preferences persist: written to the preferences' file and read back.
+// Swarm preferences persist: written to the preferences' file and read back (including manual layout and pane mode).
 @(test)
 the_swarm_preferences_persist :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := bench_new()
-	pref_set(app, "swarm.layout", "radial")
+	pref_set(app, "swarm.layout", "manual")
+	pref_set(app, "swarm.pane_mode", "overlap")
 	pref_set(app, "swarm.hide_finished", "false")
-	testing.expect_value(t, app.prefs.swarm_layout, Swarm_Layout.Radial)
+	testing.expect_value(t, app.prefs.swarm_layout, Swarm_Layout.Manual)
+	testing.expect_value(t, app.prefs.swarm_pane_mode, Swarm_Pane_Mode.Overlap)
 	testing.expect(t, !app.prefs.swarm_hide)
 	path := "build/swarm_prefs_test.txt"
 	testing.expect(t, config.save_user(&app.cfg_prefs, path))
 	again := config.prefs_make()
 	prefs_register(&again)
 	_, _ = config.load_file(&again, path, .User)
-	testing.expect_value(t, config.string_of(&again, "swarm.layout"), "radial")
+	testing.expect_value(t, config.string_of(&again, "swarm.layout"), "manual")
+	testing.expect_value(t, config.string_of(&again, "swarm.pane_mode"), "overlap")
 	testing.expect(t, !config.bool_of(&again, "swarm.hide_finished"))
 	fresh := config.prefs_make()
 	prefs_register(&fresh)
 	testing.expect(t, config.bool_of(&fresh, "swarm.hide_finished"), "checked by default")
 	testing.expect_value(t, config.string_of(&fresh, "swarm.layout"), "auto")
+	testing.expect_value(t, config.string_of(&fresh, "swarm.pane_mode"), "side")
 }
 
 // The node of a session in the window: its centre on the screen.
@@ -550,7 +554,7 @@ the_swarm_as_the_main_view_works_on_a_session :: proc(t: ^testing.T) {
 		// (the content laid out at no size, its state kept; the swarm in its place)
 		chat := session.find(s, "chat")
 		testing.expect(t, chat == nil || chat.rect.max.x - chat.rect.min.x < 1 || chat.rect.max.y - chat.rect.min.y < 1, "the conversation hidden under it")
-		testing.expect(t, session.get(s, "swarm_graph").rect.max.x - session.get(s, "swarm_graph").rect.min.x > 900, "the swarm in its place")
+		testing.expect(t, session.get(s, "swarm_body").rect.max.x - session.get(s, "swarm_body").rect.min.x > 900, "the swarm in its place")
 		k := &app.swarm.kept
 		made := k.computed
 		session.frames(s, 10)
@@ -683,7 +687,9 @@ the_swarm_layouts_and_hide_finished_in_the_window :: proc(t: ^testing.T) {
 		testing.expect(t, session.find_text(s, "5 hidden") != nil, "the count, once")
 		testing.expect(t, session.find_text(s, fmt.tprintf("Auto · %s", swarm_layout_label(k.layout))) != nil, "the bar says Auto's choice")
 		session.save_png(s, "swarm-hidden.png")
-		// each layout, chosen: the selection kept across them
+		// each layout, chosen at full graph width (Bottom pane): the selection kept across them
+		swarm_set_pane_mode(app, .Bottom)
+		session.frames(s, 2)
 		swarm_select(app, k.nodes[swarm_find(k, "kid_a")].id)
 		chosen := app.swarm.selected[0]
 		for l in ([]Swarm_Layout{.Right, .Down, .Up, .Radial, .Grid}) {
@@ -780,6 +786,203 @@ clicking_nodes_keeps_their_names_for_the_accessibility_tree :: proc(t: ^testing.
 		testing.expect_value(t, app.swarm.kept.renewed_drawn, 0)
 		testing.expect(t, app.swarm.kept.deferred > 0, "the clicks' makes waited for the next build")
 		swarm_close(app)
+		session.frames(s, 2)
+		swarm_free(app)
+	})
+}
+
+// Saves the current offscreen renderer frame directly to an absolute PNG path (for visual inspection).
+@(private = "file")
+swarm_save_png_abs :: proc(s: ^session.Session, path: string) {
+	px := render.read_pixels(s.renderer, context.temp_allocator)
+	if px == nil { return }
+	data := png.encode(px, s.renderer.size.x, s.renderer.size.y, .Fast, context.temp_allocator)
+	_ = os.write_entire_file(path, data)
+}
+
+// Manual layout mode (swarm.md, "The layouts"): dragging a node switches to Manual, seeds manual_pos, preserves exact
+// coordinates across rebuilds and panel resizes, places newly arrived children without moving existing nodes, validates
+// swarm_move_nodes, and selecting Down leaves Manual.
+@(test)
+manual_layout_keeps_dragged_positions_across_rebuilds_and_resizes :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		root := swarm_window_tree(t, app)
+		session.key(s, .W, {.Ctrl, .Shift})
+		session.wait_box(s, "swarm_graph")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return !(^App)(s.user).swarm.fit_due }, "the graph fitted")
+		session.frames(s, 3)
+
+		k := &app.swarm.kept
+		testing.expect(t, app.prefs.swarm_layout != .Manual, "starts outside Manual")
+		ia, ib := swarm_find(k, "kid_a"), swarm_find(k, "kid_b")
+		if !testing.expect(t, ia >= 0 && ib >= 0, "kid_a and kid_b present") { return }
+		pos_a0, pos_b0 := k.nodes[ia].pos, k.nodes[ib].pos
+
+		// Pointer-drag kid_a by (110, 75) screen px: node_graph emits Graph_Moved -> switches to Manual.
+		from := swarm_node_at(app, "kid_a")
+		to := from + {110, 75}
+		session.move(s, from)
+		session.event(s, {kind = .Mouse_Press, button = .Left, pos = from})
+		session.frames(s, 1)
+		session.event(s, {kind = .Mouse_Move, pos = to, buttons = {.Left}})
+		session.frames(s, 1)
+		session.event(s, {kind = .Mouse_Release, button = .Left, pos = to})
+		session.frames(s, 3)
+
+		testing.expect_value(t, app.prefs.swarm_layout, Swarm_Layout.Manual)
+		testing.expect_value(t, k.layout, Swarm_Layout.Manual)
+		dragged_a, has_a := k.manual_pos["kid_a"]
+		kept_b, has_b := k.manual_pos["kid_b"]
+		testing.expect(t, has_a && has_b, "manual_pos seeded for all nodes")
+		testing.expectf(t, dragged_a.x > pos_a0.x + 20 && dragged_a.y > pos_a0.y + 10, "kid_a moved from %v to %v", pos_a0, dragged_a)
+		testing.expect_value(t, kept_b, pos_b0)
+
+		// Rebuilding the tree and resizing the panel never overwrite manual coordinates.
+		marks_changed(app)
+		app.swarm.room = {1480, 880}
+		session.frames(s, 3)
+		testing.expect_value(t, k.nodes[swarm_find(k, "kid_a")].pos, dragged_a)
+		testing.expect_value(t, k.nodes[swarm_find(k, "kid_b")].pos, pos_b0)
+
+		// Adding a new child places it without moving any existing node and stores its position in manual_pos.
+		now := now_epoch_ms()
+		append(&app.sessions, Session_Info{id = "kid_e", title = "Verify the checksums", parent = root, agent = "general", model = "claude-sonnet-4", created = now - 5_000, updated = now})
+		sessions_changed(app)
+		set_busy(app, "kid_e", true)
+		marks_changed(app)
+		session.frames(s, 3)
+		ie := swarm_find(k, "kid_e")
+		if !testing.expect(t, ie >= 0, "new child kid_e added") { return }
+		testing.expect_value(t, k.nodes[swarm_find(k, "kid_a")].pos, dragged_a)
+		testing.expect_value(t, k.nodes[swarm_find(k, "kid_b")].pos, pos_b0)
+		pos_e, has_e := k.manual_pos["kid_e"]
+		testing.expect(t, has_e && k.nodes[ie].pos == pos_e, "new child saved in manual_pos")
+		// No overlap with any existing node.
+		for &gn, j in k.nodes {
+			if j == ie { continue }
+			over := pos_e.x < gn.pos.x + gn.width && gn.pos.x < pos_e.x + k.nodes[ie].width && pos_e.y < gn.pos.y + k.heights[j] && gn.pos.y < pos_e.y + k.heights[ie]
+			testing.expectf(t, !over, "kid_e at %v overlaps %s at %v", pos_e, k.model.nodes[j].id, gn.pos)
+		}
+
+		// Helper swarm_move_nodes places nodes explicitly and rejects NaN.
+		nan := f32(0)
+		nan = nan / nan
+		testing.expect_value(t, swarm_move_nodes(app, {{id = "kid_b", pos = {nan, 10}}}), 0)
+		testing.expect_value(t, swarm_move_nodes(app, {{id = "kid_b", pos = {420, 260}}}), 1)
+		session.frames(s, 2)
+		testing.expect_value(t, k.nodes[swarm_find(k, "kid_b")].pos, [2]f32{420, 260})
+
+		// Selecting Down explicitly leaves Manual and lays nodes out in Down.
+		swarm_set_layout(app, .Down)
+		session.frames(s, 2)
+		session.wait_until(s, proc(s: ^session.Session) -> bool { a := (^App)(s.user); return !a.swarm.kept.moving && !a.swarm.fit_due }, "Down layout settled")
+		testing.expect_value(t, app.prefs.swarm_layout, Swarm_Layout.Down)
+		testing.expect_value(t, k.layout, Swarm_Layout.Down)
+
+		swarm_main_off(app)
+		session.frames(s, 2)
+		swarm_free(app)
+	})
+}
+
+// Swarm pane modes (swarm.md, "Working from the swarm"): Side (default, graph left of session pane), Bottom (pane below
+// graph), and Overlap (graph full width, drawer overlapping graph's right side without shrinking it, dismissed by × or
+// Escape). Also tests extracting a focused session to Aside (BTW_VIEW) and saves screenshots for visual inspection.
+@(test)
+swarm_pane_modes_side_bottom_and_overlap :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		_ = swarm_window_tree(t, app)
+		testing.expect_value(t, app.prefs.swarm_pane_mode, Swarm_Pane_Mode.Side)
+
+		session.key(s, .W, {.Ctrl, .Shift})
+		session.wait_box(s, "swarm_graph")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return !(^App)(s.user).swarm.fit_due }, "the graph fitted")
+		session.frames(s, 3)
+
+		// Default Side mode: graph on the left, session pane on the right.
+		k := &app.swarm.kept
+		bench_clear(app)
+		swarm_select(app, k.nodes[swarm_find(k, "kid_d")].id)
+		session.frames(s, 2)
+		bench_answer(app, bench_take(t, .Messages), 200, SWARM_KID_PAGE)
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find_text(s, "Write the Adam7 test for the PNG reader.") != nil }, "kid_d conversation in side pane")
+		session.frames(s, 3)
+
+		gr := session.get(s, "swarm_graph").rect
+		pr := session.get(s, "swarm_lower").rect
+		testing.expectf(t, gr.max.x <= pr.min.x + 2, "Side mode: graph (%v) left of pane (%v)", gr, pr)
+		testing.expectf(t, pr.max.x - pr.min.x > 200, "Side mode: pane has readable width: %v", pr)
+		swarm_aligned(t, s, app)
+		swarm_save_png_abs(s, "/tmp/disk/ocn-work/swarm-side.png")
+
+		// Extract focused session to Aside (BTW_VIEW) from the mini-bar.
+		session.click(s, "swarm_extract_aside")
+		session.frames(s, 3)
+		testing.expect(t, btw_pane(app) != nil && btw_pane(app).chat.id == "kid_d", "extracted session opened in Aside")
+		btw_close(app)
+		session.frames(s, 2)
+
+		// Switch to Bottom mode via the bar button: session pane below graph.
+		session.click(s, "swarm_pane_bottom")
+		session.frames(s, 3)
+		testing.expect_value(t, app.prefs.swarm_pane_mode, Swarm_Pane_Mode.Bottom)
+		gr = session.get(s, "swarm_graph").rect
+		pr = session.get(s, "swarm_lower").rect
+		testing.expectf(t, gr.max.y <= pr.min.y + 2, "Bottom mode: graph (%v) above pane (%v)", gr, pr)
+
+		// Switch to Overlap mode via the bar button: graph fills 100% width; drawer overlaps right side without shrinking graph.
+		session.click(s, "swarm_pane_overlap")
+		session.frames(s, 3)
+		testing.expect_value(t, app.prefs.swarm_pane_mode, Swarm_Pane_Mode.Overlap)
+
+		// Clear selection: drawer hidden, graph at full body width.
+		swarm_select(app, 0)
+		session.frames(s, 3)
+		testing.expect(t, session.find(s, "swarm_lower") == nil, "Overlap with nothing selected: drawer hidden")
+		body_r := session.get(s, "swarm_body").rect
+		gr_full := session.get(s, "swarm_graph").rect
+		full_w := gr_full.max.x - gr_full.min.x
+		testing.expectf(t, abs(full_w - (body_r.max.x - body_r.min.x)) <= 2, "Overlap: graph fills body width (%v vs %v)", full_w, body_r.max.x - body_r.min.x)
+
+		// Select kid_d: drawer opens over graph's right side, graph width unchanged.
+		bench_clear(app)
+		swarm_select(app, k.nodes[swarm_find(k, "kid_d")].id)
+		session.frames(s, 2)
+		bench_answer(app, bench_take(t, .Messages), 200, SWARM_KID_PAGE)
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find_text(s, "Write the Adam7 test for the PNG reader.") != nil }, "kid_d conversation in overlap drawer")
+		session.frames(s, 3)
+
+		gr_open := session.get(s, "swarm_graph").rect
+		dr := session.get(s, "swarm_lower").rect
+		testing.expectf(t, abs((gr_open.max.x - gr_open.min.x) - full_w) <= 2, "Overlap: graph did not shrink when drawer opened (%v vs %v)", gr_open.max.x - gr_open.min.x, full_w)
+		testing.expectf(t, dr.min.x > gr_open.min.x + 100 && dr.max.x <= gr_open.max.x + 1 && dr.min.y >= gr_open.min.y && dr.max.y <= gr_open.max.y + 1, "Overlap: drawer (%v) overlaps graph's right side (%v)", dr, gr_open)
+		swarm_save_png_abs(s, "/tmp/disk/ocn-work/swarm-overlap.png")
+
+		// Close button (×) dismisses the drawer while keeping graph full width.
+		session.click(s, "swarm_drawer_close")
+		session.frames(s, 3)
+		testing.expect(t, session.find(s, "swarm_lower") == nil, "drawer closed by × button")
+		testing.expect(t, swarm_selected(app) == nil, "selection cleared on drawer close")
+		testing.expect(t, swarm_in_main(app), "Swarm stays open")
+
+		// Escape also dismisses the drawer without leaving Swarm.
+		swarm_select(app, k.nodes[swarm_find(k, "kid_a")].id)
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "swarm_lower") != nil, "drawer opened for kid_a")
+		ui.set_focus(app.swarm.view.key)
+		session.frames(s, 1)
+		app.state.focus_key = app.swarm.view.key
+		session.key(s, .Escape)
+		session.frames(s, 3)
+		testing.expect(t, session.find(s, "swarm_lower") == nil, "drawer dismissed by Escape")
+		testing.expect(t, swarm_in_main(app), "Escape dismissed drawer, stayed in Swarm")
+
+		swarm_set_pane_mode(app, .Side)
+		swarm_main_off(app)
 		session.frames(s, 2)
 		swarm_free(app)
 	})
