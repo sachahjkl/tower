@@ -212,27 +212,36 @@ message_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
 // (`m` holds the call: most of an answer at work is its tool calls, and a press on one comes here.)
 @(private = "file")
 tool_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, p: ^Part) {
-	if ui.menu_item(i18n.tr("Copy the output"), icon = lucide.COPY, disabled = p.output == "").clicked { copied(p.output, i18n.tr("Output copied")) }
-	if p.patch != "" { if ui.menu_item(i18n.tr("Copy the diff"), icon = lucide.COPY).clicked { copied(p.patch, i18n.tr("Diff copied")) } }
-	if c := p.command; c != "" {
-		if ui.menu_item(i18n.tr("Copy the command"), icon = lucide.SQUARE_TERMINAL).clicked { copied(c, i18n.tr("Command copied")) }
+	// Group into a Copy submenu when three or more Copy variants exist; keep two flat (src/md/features/context-menus.md).
+	copy_count := 2 + int(p.patch != "") + int(p.command != "") + int(p.file_path != "")
+	if copy_count >= 3 {
+		if ui.menu_submenu(i18n.tr("Copy"), icon = lucide.COPY, icon_font = ui.lucide_icons()) {
+			if ui.menu_item(i18n.tr("Output"), icon = lucide.COPY, disabled = p.output == "").clicked { copied(p.output, i18n.tr("Output copied")) }
+			if p.patch != "" { if ui.menu_item(i18n.tr("Diff"), icon = lucide.FILE_DIFF).clicked { copied(p.patch, i18n.tr("Diff copied")) } }
+			if p.command != "" { if ui.menu_item(i18n.tr("Command"), icon = lucide.SQUARE_TERMINAL).clicked { copied(p.command, i18n.tr("Command copied")) } }
+			if p.file_path != "" { if ui.menu_item(i18n.tr("Path"), icon = lucide.FILE).clicked { copied(p.file_path, i18n.tr("Path copied")) } }
+			if ui.menu_item(i18n.tr("Input"), icon = lucide.CODE, disabled = p.input == "").clicked { copied(p.input, i18n.tr("Input copied")) }
+		}
+	} else {
+		if ui.menu_item(i18n.tr("Copy the output"), icon = lucide.COPY, disabled = p.output == "").clicked { copied(p.output, i18n.tr("Output copied")) }
+		if ui.menu_item(i18n.tr("Copy the input"), icon = lucide.COPY, disabled = p.input == "").clicked { copied(p.input, i18n.tr("Input copied")) }
 	}
 	if tool_kind(p.tool_name) == .Shell && output_view_can(p) && caps_has(app, .Jobs) {
 		if ui.menu_item(i18n.tr("Inspect the output"), icon = lucide.SQUARE_TERMINAL).clicked { output_view_open_part(app, p) }
 	}
 	if path := p.file_path; path != "" {
-		if ui.menu_item(i18n.tr("Copy the path"), icon = lucide.FILE).clicked { copied(path, i18n.tr("Path copied")) }
 		if ui.menu_item(i18n.tr("Show in the folder"), icon = lucide.FOLDER).clicked { reveal_path(path) }
 		// (the file is the server's, which may be another computer: it comes here)
 		if caps_has(app, .Files) && ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { download_ask(app, path, pane_dir(app, pane)) }
 	}
-	if ui.menu_item(i18n.tr("Copy the input"), icon = lucide.COPY, disabled = p.input == "").clicked { copied(p.input, i18n.tr("Input copied")) }
 	if url := first_url(p.output); url != "" {
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Open the link"), icon = lucide.GLOBE).clicked { preview_open(app, url) }
 	}
-	ui.menu_separator()
-	fork_item(app, pane, m)
+	if caps_has(app, .Fork) {
+		ui.menu_separator()
+		fork_item(app, pane, m)
+	}
 }
 
 // At the end of a window's build (window_overlays), for what a right press noted in that window. (Another window's builds build

@@ -615,7 +615,7 @@ server_menu :: proc(app: ^App, key: string, em: f32) {
 		}
 		// (this server's terminal shell, as opencode 2.3.0's server menu; an agent has none)
 		if caps_has(app, .Server_Config) {
-			if ui.menu_submenu(i18n.tr("Terminal shell"), lucide.SQUARE_TERMINAL, disabled = app.conn == nil) { shell_menu_items(app) }
+			if ui.menu_submenu(i18n.tr("Terminal shell"), lucide.SQUARE_TERMINAL, disabled = app.conn == nil, icon_font = ui.lucide_icons()) { shell_menu_items(app) }
 		}
 	}
 }

@@ -273,11 +273,12 @@ preview_set_title :: proc(t: ^Preview_Tab, title: string) {
 	t.title = strings.clone(title)
 }
 
-// The tabs of a session that has several, above its address: the toolkit's Underline strip over the panel's surface,
-// with each tab's title and close button, plus middle-click close.
+// The browser tabs of a session, above its address: the toolkit's Underline strip over the panel's surface,
+// always shown for one or more tabs, with each tab's title and close button, middle-click close, and a "+" button after
+// the last tab.
 @(private = "file")
 preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
-	if len(p.tabs) < 2 { return }
+	if len(p.tabs) == 0 { return }
 	labels := make([]string, len(p.tabs), context.temp_allocator)
 	for t, i in p.tabs {
 		title := t.title != "" ? t.title : t.url != "" ? t.url : i18n.tr("New tab")
@@ -301,8 +302,20 @@ preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
 						ui.a11y({role = .Button, name = i18n.tr("Close this tab")})
 						sz := math.round(em * GLYPH_BUTTON_EM * 0.85)
 						ui.next({width = ui.px(sz), height = ui.px(sz)})
-						if ui.button(fmt.tprintf("pv_tab_x_%d", tc.index), icon = lucide.X, o = {face = .Ghost}).clicked {
+						if ui.button(fmt.tprintf("pv_tab_x_%d", tc.index), icon = lucide.X, o = {face = .Ghost, tip = i18n.tr("Close this tab")}).clicked {
 							p.due_close = p.tabs[tc.index]
+						}
+						ui.space(ui.SPACE_1)
+					},
+					after = proc(user: rawptr) {
+						p := (^Preview)(user)
+						em := ui.font_size()
+						ui.space(ui.SPACE_1)
+						sz := math.round(em * GLYPH_BUTTON_EM)
+						ui.a11y({role = .Button, name = i18n.tr("New browser tab")})
+						ui.next({width = ui.px(sz), height = ui.px(sz)})
+						if ui.button("pv_new", icon = lucide.PLUS, o = {face = .Ghost, tip = i18n.tr("New browser tab")}).clicked {
+							p.due_new = true
 						}
 						ui.space(ui.SPACE_1)
 					},
@@ -376,9 +389,6 @@ preview_bar :: proc(app: ^App, t: ^Preview_Tab, em: f32) {
 			}
 		}
 		ui.space(ui.SPACE_1)
-		ui.a11y({role = .Button, name = i18n.tr("New browser tab")})
-		ui.next({width = ui.px(size), height = ui.px(size)})
-		if ui.button("pv_new", icon = lucide.PLUS).clicked { p.due_new = true }
 		ui.next({width = ui.px(size), height = ui.px(size)})
 		if ui.button("pv_out", icon = lucide.GLOBE).clicked && t.url != "" { system_open(t.url, .Url) }
 		ui.space(ui.CONTROL_GAP)

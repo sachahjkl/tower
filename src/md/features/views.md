@@ -23,15 +23,22 @@ window's full height. Tower keeps the toolkit's default; the person chooses othe
 
 ## The shells' strip
 
-The shells' stack always has its tab strip (`tabs_always`), one shell or several, as a terminal has: its tab says which
-shell it is, its "+" (`new_tab`, "New terminal") makes another. Floating or in a window of its own, a shell has no strip:
-its header has the "+". The grid's own menu does not repeat it. A new shell is made by the server (`term_create`, an
-answer later): its view opens when the answer comes, not during the "+"'s call, so it opens where the shells' memory says
-(the last place a shell was docked), not by the toolkit's rule that puts what the call opens in its stack.
+The shells' stack always has its `.Underline` tab strip (`tabs_always`, the frame's default tab style), one shell or
+several, as a terminal has: its tab says which shell it is, its "+" (`new_tab`, `i18n.later("New terminal")`) makes
+another, and each tab closes through its menu, Ctrl+W, or the stack's close button. Floating or in a window of its own,
+a shell has no strip: its header has the "+". The grid's own menu does not repeat it. A new shell is made by the server
+(`term_create`, an answer later): its view opens when the answer comes, not during the "+"'s call, so it opens where the
+shells' memory says (the last place a shell was docked), not by the toolkit's rule that puts what the call opens in its
+stack.
 
 The Preview and the Statistics have no `tabs_always`. The old dock drew a strip over every stack, the Preview's alone
 too, as a dock's leaf must; the user's rule for the views is that a panel alone adds no chrome. The Preview has its own
-strip of browser tabs: a second strip over it would say "Preview" twice. Both open, they share a stack and its strip.
+`.Underline` strip of browser tabs: a second strip over it would say "Preview" twice. Both open, they share a stack and
+its `.Underline` strip.
+
+The Aside (`/btw`, `BTW_VIEW`) keeps `tabs_always` so its `.Underline` tab shows the fork's title and its strip carries
+"Open in the main view" (`chat-panes.md`). It stays a single-instance pane with no "+" button because an aside begins
+from `/btw <question>`, not from a blank tab.
 
 ## The program's state says what is open
 
@@ -80,8 +87,10 @@ child windows (`render.set_under_children`), draws overlapping tooltips, menus, 
 an above-children composition surface, and shields interactive intersections so pointer input reaches them. The page
 stays visible behind them instead of stepping aside.
 
-The session's browser tabs (`preview_strip`) use `ui.tabs_ex` with `.Underline` over the panel's background, with each
-tab's title and close button in `Tabs_Options.content` and middle-click close through `Tabs_Result.closed`.
+The session's browser tabs (`preview_strip`) always show when the session has at least one tab. They use `ui.tabs_ex`
+with `.Underline` over the panel's background, each tab's title and close button (`×`) in `Tabs_Options.content`,
+middle-click close through `Tabs_Result.closed`, and the "+" button (`pv_new`) right after the last tab in
+`Tabs_Options.after`. The address bar does not repeat the "+" button.
 
 ## A dialog opens with its answer
 

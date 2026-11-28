@@ -96,11 +96,10 @@ panels_register :: proc(app: ^App) {
 	ui.view_register(vs, BTW_VIEW, btw_view, ui.View_Options{title = i18n.later("Aside"), icon = lucide.MESSAGE_CIRCLE,
 		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, height_em = 40, min_width_em = PANEL_MIN_EM,
 		tabs_always = true})
-	// (the shells' strip shows with one shell too: its tab says which, its "+" makes another, as a terminal's does. Its
-	// label is translated once here: the language is read before (prefs_init))
+	// (the shells' strip shows with one shell too: its tab says which, its "+" makes another, as a terminal's does)
 	ui.view_register(vs, TERMINAL_VIEW, terminal_view, ui.View_Options{title = i18n.later("Terminal"), icon = lucide.SQUARE_TERMINAL, quick = true,
 		home = .Panel, home_place = {edge = .Bottom}, extent_em = TERMINAL_EM, width_em = 60, height_em = 30, min_width_em = PANEL_MIN_EM,
-		tabs_always = true, new_tab = proc(data: rawptr) { term_create((^App)(data)) }, new_tab_label = i18n.tr("New terminal")})
+		tabs_always = true, new_tab = proc(data: rawptr) { term_create((^App)(data)) }, new_tab_label = i18n.later("New terminal")})
 }
 
 // The dialogs, each with the size it opens at and the least the user can make it (the views' memory keeps theirs).

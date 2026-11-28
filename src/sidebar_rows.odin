@@ -348,30 +348,58 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 session_menu :: proc(app: ^App, em: f32) {
 	key := "session_menu"
 	if ui.menu(key, em * 17) {
-		if ui.menu_item(i18n.tr("Open"), icon = lucide.EXTERNAL_LINK).clicked { open_root(app, app.sidebar.menu_session) }
-		if session_pinnable(app, app.sidebar.menu_session) {
-			pinned := session_pinned(app, app.sidebar.menu_session)
-			if ui.menu_item(pinned ? i18n.tr("Unpin") : i18n.tr("Pin"), icon = pinned ? lucide.PIN_OFF : lucide.PIN).clicked { session_pin(app, app.sidebar.menu_session, !pinned) }
+		id := app.sidebar.menu_session
+		s := find_session(app, id)
+		if ui.menu_item(i18n.tr("Open"), icon = lucide.EXTERNAL_LINK).clicked { open_root(app, id) }
+		if session_pinnable(app, id) {
+			pinned := session_pinned(app, id)
+			if ui.menu_item(pinned ? i18n.tr("Unpin") : i18n.tr("Pin"), icon = pinned ? lucide.PIN_OFF : lucide.PIN).clicked { session_pin(app, id, !pinned) }
 		}
-		if caps_has(app, .Rename) && ui.menu_item(i18n.tr("Rename…"), command_shortcut(app, "session.rename"), icon = lucide.PENCIL).clicked { rename_open(app, app.sidebar.menu_session) }
-		if caps_has(app, .Fork) && ui.menu_item(i18n.tr("Fork"), icon = lucide.GIT_FORK).clicked { fork_session(app, app.sidebar.menu_session, "") }
-		if caps_has(app, .Move) && ui.menu_item(i18n.tr("Move to a folder…"), icon = lucide.FOLDER_INPUT).clicked { session_move_pick(app, app.sidebar.menu_session) }
-		if s := find_session(app, app.sidebar.menu_session); s != nil && caps_has(app, .Projects) { project_icon_items(app, s.project) }
-		archived := session_is_archived(app, app.sidebar.menu_session)
-		if caps_has(app, .Archive) && ui.menu_item(archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), icon = archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE).clicked { session_archive(app, app.sidebar.menu_session, !archived) }
-		if caps_has(app, .Revert) && ui.menu_item(i18n.tr("What it changed"), icon = lucide.FILE_DIFF).clicked { changes_open(app, app.sidebar.menu_session) }
-		if caps_has(app, .Automations) && ui.menu_item(i18n.tr("Automations"), icon = lucide.CALENDAR_CLOCK).clicked { automations_open(app, app.sidebar.menu_session) }
-		if caps_has(app, .Export) && ui.menu_item(i18n.tr("Export…"), icon = lucide.DOWNLOAD).clicked { session_export(app, app.sidebar.menu_session) }
-		if caps_has(app, .Export) && ui.menu_item(i18n.tr("Export without the text…"), icon = lucide.FILE_DOWN).clicked { session_export(app, app.sidebar.menu_session, redacted = true) }
+		if caps_has(app, .Rename) && ui.menu_item(i18n.tr("Rename…"), command_shortcut(app, "session.rename"), icon = lucide.PENCIL).clicked { rename_open(app, id) }
+		if caps_has(app, .Fork) && ui.menu_item(i18n.tr("Fork"), icon = lucide.GIT_FORK).clicked { fork_session(app, id, "") }
+		archived := session_is_archived(app, id)
+		if caps_has(app, .Archive) && ui.menu_item(archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), icon = archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE).clicked { session_archive(app, id, !archived) }
+		has_secondary := caps_has(app, .Revert) || caps_has(app, .Automations) || caps_has(app, .Move) || (s != nil && caps_has(app, .Projects) && s.project != "") || caps_has(app, .Export)
+		if has_secondary {
+			ui.menu_separator()
+			if caps_has(app, .Revert) && ui.menu_item(i18n.tr("What it changed"), icon = lucide.FILE_DIFF).clicked { changes_open(app, id) }
+			if caps_has(app, .Automations) && ui.menu_item(i18n.tr("Automations"), icon = lucide.CALENDAR_CLOCK).clicked { automations_open(app, id) }
+			if caps_has(app, .Move) && ui.menu_item(i18n.tr("Move to a folder…"), icon = lucide.FOLDER_INPUT).clicked { session_move_pick(app, id) }
+			if s != nil && caps_has(app, .Projects) { project_icon_items(app, s.project) }
+			if caps_has(app, .Export) {
+				if ui.menu_submenu(i18n.tr("Export"), icon = lucide.DOWNLOAD, icon_font = ui.lucide_icons()) {
+					if ui.menu_item(i18n.tr("Export…"), icon = lucide.DOWNLOAD).clicked { session_export(app, id) }
+					if ui.menu_item(i18n.tr("Export without the text…"), icon = lucide.FILE_DOWN).clicked { session_export(app, id, redacted = true) }
+				}
+			}
+		}
 		ui.menu_separator()
-		if ui.menu_item(i18n.tr("Copy session ID"), icon = lucide.HASH).clicked { session_id_copy(app, app.sidebar.menu_session) }
-		if s := find_session(app, app.sidebar.menu_session); s != nil {
-			if ui.menu_item(i18n.tr("Copy folder path"), icon = lucide.CLIPBOARD_COPY).clicked { clip_set(s.directory) }
+		if ui.menu_submenu(i18n.tr("Copy"), icon = lucide.COPY, icon_font = ui.lucide_icons()) {
+			title := s != nil ? s.title : ""
+			if ui.menu_item(i18n.tr("Title"), icon = lucide.TYPE, disabled = title == "").clicked {
+				clip_set(title)
+				ui.announce(&app.announcer, .Good, i18n.tr("Title copied"))
+			}
+			if ui.menu_item(i18n.tr("Session ID"), icon = lucide.HASH, disabled = id == "").clicked { session_id_copy(app, id) }
+			if s != nil && s.directory != "" {
+				if ui.menu_item(i18n.tr("Project name"), icon = lucide.FOLDER).clicked {
+					clip_set(base_name(s.directory))
+					ui.announce(&app.announcer, .Good, i18n.tr("Project name copied"))
+				}
+				if ui.menu_item(i18n.tr("Folder path"), icon = lucide.CLIPBOARD_COPY).clicked {
+					clip_set(s.directory)
+					ui.announce(&app.announcer, .Good, i18n.tr("Folder path copied"))
+				}
+			}
+		}
+		if s != nil && s.directory != "" {
 			if ui.menu_item(i18n.tr("Show the folder"), icon = lucide.FOLDER_OPEN).clicked { reveal_path(s.directory) }
 			if ui.menu_item(i18n.tr("Open a terminal here"), icon = lucide.TERMINAL).clicked { terminal_open(s.directory) }
 		}
-		ui.menu_separator()
-		if caps_has(app, .Delete) && ui.menu_item(i18n.tr("Delete…"), icon = lucide.TRASH_2).clicked { delete_ask(app, app.sidebar.menu_session) }
+		if caps_has(app, .Delete) {
+			ui.menu_separator()
+			if ui.menu_item(i18n.tr("Delete…"), icon = lucide.TRASH_2).clicked { delete_ask(app, id) }
+		}
 	}
 }
 
