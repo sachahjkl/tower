@@ -4,6 +4,18 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.92.0] - 2026-11-28 12:37
+
+### Added
+- **About Tower dialog**: About Tower (app menu and palette) opens the standard About modal with the accented logo, program and toolkit versions, MIT licence, built-in What's new button, website and release notes links, and Copy version / Copy diagnostics.
+
+### Changed
+- **Permanent panel headers, improved debug window, and smoother submenus** (gui_toolkit v0.370.1): lone docked panels keep a slim header bar with a drag grip, menu and Close button; the debug window keeps its drag grip, scrollable tabs and Close button visible at any tab count with cleaner section spacing; theme picker incomplete rows align to the 3-column grid; context submenus keep a 300 ms safe-triangle corridor.
+- **Server tabs and Preview browser tabs**: the sidebar's server tabs and the Preview panel's browser tabs now use the toolkit's Underline strip over their surface, and right-clicking (or pressing Menu or Shift+F10 on) a server tab opens the servers menu again.
+
+### Fixed
+- **Tooltips, menus, toasts, and dialogs over the Preview panel**: on Windows, popups now draw above the embedded web view with drop shadows and full pointer input instead of falling behind it or blanking out the page while open.
+
 ## [0.91.0] - 2026-11-27 21:23
 
 ### Added
@@ -2117,6 +2129,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.92.0]: https://github.com/sachahjkl/tower/releases/tag/v0.92.0
 [0.91.0]: https://github.com/sachahjkl/tower/releases/tag/v0.91.0
 [0.90.0]: https://github.com/sachahjkl/tower/releases/tag/v0.90.0
 [0.89.0]: https://github.com/sachahjkl/tower/releases/tag/v0.89.0
