@@ -3508,17 +3508,18 @@ a_copy_across_messages_not_built_is_their_text :: proc(t: ^testing.T) {
 			session.wait_idle(s)
 		}
 		sb := session.get(s, "chat")
-		// (the open tool calls' outputs are most of the view: text that starts in its upper middle, whatever its height)
+		// (the open tool calls' outputs are most of the view: selectable text covering its upper middle)
 		starts_mid :: proc(sb, b: ^ui.Box) -> ^ui.Box {
 			if .Clickable in b.flags { return nil }
 			h := sb.rect.max.y - sb.rect.min.y
-			if .Selectable in b.flags && b.rect.max.x - b.rect.min.x > 200 && b.rect.min.y > sb.rect.min.y + h * 0.2 && b.rect.min.y < sb.rect.min.y + h * 0.6 { return b }
+			mid := sb.rect.min.y + h * 0.4
+			if .Selectable in b.flags && b.rect.max.x - b.rect.min.x > 200 && b.rect.min.y < sb.rect.min.y + h * 0.6 && b.rect.max.y > mid { return b }
 			for c := b.first; c != nil; c = c.next { if p := starts_mid(sb, c); p != nil { return p } }
 			return nil
 		}
 		text := starts_mid(sb, sb)
 		if !testing.expect(t, text != nil, "text in the middle of the view") { return }
-		from := [2]f32{text.rect.min.x + 4, text.rect.min.y + 6}
+		from := [2]f32{text.rect.min.x + 4, max(text.rect.min.y + 6, sb.rect.min.y + (sb.rect.max.y - sb.rect.min.y) * 0.25)}
 		to := [2]f32{from.x + 40, sb.rect.max.y + 150}
 		session.press(s, from)
 		session.move(s, {from.x + 40, from.y})   // (past the slop: a selection)

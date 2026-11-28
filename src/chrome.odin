@@ -289,6 +289,7 @@ chat_header :: proc(app: ^App, em: f32) {
 			// (its items at its end, after the title)
 			if ui.toolbar_group("session", {title = i18n.tr("Session"), end = true}) {
 				if !editing {
+					detail_tool(app)
 					if caps_has(app, .Children) { subagents_tool(app, pane) }
 					swarm_tool(app, pane)
 					media_tool(app, pane)
@@ -303,7 +304,7 @@ chat_header :: proc(app: ^App, em: f32) {
 				}
 			}
 		}
-		if !editing { subagents_menu(app, pane, em) }
+		if !editing { detail_menu(app); subagents_menu(app, pane, em) }
 		ui.space(ui.SPACE_4)
 	}
 	edge_line("###hdredge")

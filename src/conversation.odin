@@ -26,9 +26,10 @@ Conversation :: struct {
 	width:            f32,            // the conversation's room, frame pixels (this frame)
 	beside_px:        f32,            // what the views beside it took of the window's width at the last layout (views.odin main_area)
 	layout_win_w:     f32,            // ... the window's width then
-	prompt_rail:      Prompt_Rail,    // the marks of the prompts on its scroll bar (prompt_rail.odin)
-	root:             ui.Key,         // its column's box, at its last build (pane_at: what is under the pointer)
-	pointer_item:     ui.Key,         // the message's lazy item under the pointer in this build, 0: none (the quote chip's anchor)
+	prompt_rail:      Prompt_Rail,       // the marks of the prompts on its scroll bar (prompt_rail.odin)
+	tool_groups:      Tool_Groups_Cache, // cached per-message runs of routine tool calls (detail_levels.odin)
+	root:             ui.Key,            // its column's box, at its last build (pane_at: what is under the pointer)
+	pointer_item:     ui.Key,            // the message's lazy item under the pointer in this build, 0: none (the quote chip's anchor)
 }
 
 ////////////////////////////////
@@ -441,18 +442,36 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 	#partial switch m.kind {
 	case .User: copy_box(t, m.text)
 	case .Assistant:
-		for &p, k in m.parts {
+		groups := message_tool_groups(pane, m, app.prefs.detail)
+		gi := 0
+		for k := 0; k < len(m.parts); {
+			if groups != nil && gi < len(groups.items) && groups.items[gi].start == k {
+				grp := &groups.items[gi]
+				gkey := tool_group_key(m.id, gi)
+				gopen := part_open(app, gkey, tool_group_default_open(app, grp))
+				if copy_fold(t, gkey, gopen) {
+					defer copy_unfold(t, gopen)
+					for j in grp.start ..< grp.end {
+						tool_part_text(t, app, pane, &m.parts[j], fmt.tprintf("%s_%d", m.id, j))
+					}
+				}
+				k = grp.end
+				gi += 1
+				continue
+			}
+			p := &m.parts[k]
 			pid := fmt.tprintf("%s_%d", m.id, k)
 			switch p.kind {
 			case .Text: if len(p.text) > 0 { md_text(t, app, pid, string(p.text[:])) }
 			case .Reasoning:
-				open := part_open(app, pid, app.prefs.reasoning == "expanded")
+				open := part_open(app, pid, reasoning_default_open(app))
 				if app.prefs.reasoning != "hidden" && copy_fold(t, pid, open) {
 					defer copy_unfold(t, open)
 					copy_box(t, string(p.text[:]))
 				}
-			case .Tool: if plain_tool(&p) { tool_part_text(t, app, pane, &p, pid) } else { subagent_card_text(t, app, pane, &p, pid) }
+			case .Tool: if plain_tool(p) { tool_part_text(t, app, pane, p, pid) } else { subagent_card_text(t, app, pane, p, pid) }
 			}
+			k += 1
 		}
 	case .Synthetic:
 		if m.sub_child != "" {
@@ -637,7 +656,19 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, con
 		}
 		ui.space(ui.SPACE_2)
 		}
-		for &p, i in m.parts {
+		groups := message_tool_groups(pane, m, app.prefs.detail)
+		gi := 0
+		for i := 0; i < len(m.parts); {
+			if groups != nil && gi < len(groups.items) && groups.items[gi].start == i {
+				grp := &groups.items[gi]
+				above := i > 0 ? plain_tool(&m.parts[i - 1]) : cont && prev != nil && len(prev.parts) > 0 && plain_tool(&prev.parts[len(prev.parts) - 1])
+				below := grp.end < len(m.parts) ? plain_tool(&m.parts[grp.end]) : next != nil && len(next.parts) > 0 && plain_tool(&next.parts[0])
+				tool_group_part(app, pane, m, grp, gi, em, above, below)
+				i = grp.end
+				gi += 1
+				continue
+			}
+			p := &m.parts[i]
 			pid := fmt.tprintf("%s_%d", m.id, i)
 			switch p.kind {
 			case .Text:
@@ -645,15 +676,16 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, con
 					markdown.view(md_doc(&pane.chat, pid), pid, string(p.text[:]), md_config(app, ui.theme_color("text"), pane))
 					ui.space(ui.SPACE_2)
 				}
-			case .Reasoning: reasoning_part(app, pane, &p, pid, em)
+			case .Reasoning: reasoning_part(app, pane, p, pid, em)
 			case .Tool:
-				if !plain_tool(&p) { subagent_card(app, pane, &p, pid, em); break }
+				if !plain_tool(p) { subagent_card(app, pane, p, pid, em); break }
 				// consecutive calls share the timeline's rail, across the steps that go on from each other
 				above := i > 0 ? plain_tool(&m.parts[i - 1]) : cont && prev != nil && len(prev.parts) > 0 && plain_tool(&prev.parts[len(prev.parts) - 1])
 				below := i + 1 < len(m.parts) ? plain_tool(&m.parts[i + 1]) : next != nil && len(next.parts) > 0 && plain_tool(&next.parts[0])
-				tool_part(app, pane, &p, pid, em, above, below)
+				tool_part(app, pane, p, pid, em, above, below)
 				ctx_check(app, ui.prev_box(fmt.tprintf("###tp_%s", pid)), .Tool, m.id, i, pane = pane)
 			}
+			i += 1
 		}
 		if app.prefs.usage && !m.streaming && m.tokens_out > 0 && m.finish == "stop" {
 			ui.next({width = ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center})

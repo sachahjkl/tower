@@ -53,6 +53,7 @@ PREF_DEFS := [?]config.Def{
 	{name = TERMINAL_FONT_PREF, title = i18n.later("Terminal font"), description = i18n.later("The family of the shells. Default: the client's own, Fira Mono, with no ligatures."), kind = .String, default = {s = ""}},
 	{name = "appearance.content_zoom", title = i18n.later("Content zoom"), description = i18n.later("Zoom of the conversation alone, whatever the interface's: each session's until it has its own (Ctrl + = / - while the keyboard is in it, Ctrl + wheel over it; Ctrl + 0 brings it back to this one)."), kind = .Float, default = {f = 1}, bounded = true, min = CONTENT_ZOOM_MIN, max = CONTENT_ZOOM_MAX},
 	{name = "conversation.width", title = i18n.later("Width"), description = i18n.later("Widest the conversation column gets, in logical pixels."), kind = .Int, default = {i = 880}, bounded = true, min = COLUMN_W_MIN, max = COLUMN_W_MAX},
+	{name = "conversation.detail", title = i18n.later("Detail"), description = i18n.later("How much of the agent's work shows: Compact collapses consecutive routine tool calls into one summary row and folds reasoning; Standard groups consecutive runs of routine tool calls; Full shows every tool call and reasoning block individually."), kind = .String, default = {s = "standard"}, choices = {"compact", "standard", "full"}, choice_labels = {i18n.later("Compact"), i18n.later("Standard"), i18n.later("Full")}},
 	{name = "conversation.reasoning", title = i18n.later("Reasoning"), description = i18n.later("How the model's reasoning shows: folded under a line, unfolded, or not at all."), kind = .String, default = {s = "collapsed"}, choices = {"collapsed", "expanded", "hidden"}, choice_labels = {i18n.later("Collapsed"), i18n.later("Expanded"), i18n.later("Hidden")}},
 	{name = "conversation.expand_tools", title = i18n.later("Expand tools"), description = i18n.later("Tool calls open with their input and output shown."), kind = .Bool, default = {b = false}},
 	{name = "conversation.diff_layout", description = "How a diff's full view shows it: old and new stacked, or side by side.", kind = .String, default = {s = "stacked"}, choices = {"stacked", "split"}, hidden = true},
@@ -98,6 +99,7 @@ Prefs :: struct {
 	zoom:         f32,
 	glow:         bool,   // appearance.glow above 0, in a finish with halos
 	column_w:     f32,
+	detail:       Detail_Level,   // conversation.detail (detail_levels.odin)
 	reasoning:    string,
 	expand_tools: bool,
 	tool_lines:   int,
@@ -202,6 +204,7 @@ prefs_refresh :: proc(app: ^App) {
 	s.zoom = f32(config.float_of(p, "appearance.zoom"))
 	s.glow = look.glow > 0 && look.finish != .Flat   // (no halos in the flat finish)
 	s.column_w = f32(config.int_of(p, "conversation.width"))
+	s.detail = detail_level_of(config.string_of(p, "conversation.detail"))
 	s.reasoning = config.string_of(p, "conversation.reasoning")
 	s.expand_tools = config.bool_of(p, "conversation.expand_tools")
 	s.tool_lines = int(config.int_of(p, "conversation.tool_lines"))

@@ -22,8 +22,7 @@ part_toggle :: proc(app: ^App, pane: ^Chat_Pane, id: string, head: ^ui.Box, defa
 	chat_scroll_event(pane, Scroll_Anchor{head, head.rect.min.y})
 }
 
-@(private = "file")
-head_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+part_head_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 	if b.hot_t > FADE_VISIBLE {
 		r := b.rect
 		draw.rect(dc, r, {1, 1, 1, 0.035 * b.hot_t}, 7 * ui.scale())
@@ -53,12 +52,10 @@ status_color :: proc(s: Tool_Status) -> Color {
 	return {}
 }
 
-@(private = "file")
 Rail_Draw :: struct { status: Tool_Status, above, below: bool, head: f32 }
 
 // The timeline's gutter: a carved rail through the calls of a run, and at the height of the header the call's mark:
 // a lamp while it runs, a pip once it is done, a red pip when it failed.
-@(private = "file")
 rail_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 	d := (^Rail_Draw)(user)
 	r := b.rect
@@ -88,7 +85,8 @@ TOOL_IMAGE_H_PX         :: 150
 // A tool call on the timeline: a flat row (its header lights under the pointer), its input and output in wells when
 // open. `above`, `below`: calls right before and after it, joined by the rail.
 tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, above := false, below := false) {
-	open := part_open(app, p.tool_id != "" ? p.tool_id : pid, app.prefs.expand_tools)
+	def_open := tool_default_open(app, p)
+	open := part_open(app, p.tool_id != "" ? p.tool_id : pid, def_open)
 	head_h := math.round(em * 2.0)
 	running := p.status == .Running || p.status == .Pending
 	if running { animate(app) }
@@ -105,9 +103,9 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 		// header (click to open)
 		ui.next({width = ui.fill(), height = ui.px(head_h), axis = .X, cross = .Center})
 		hb := ui.build_box({.Clickable, .Focusable}, "###head")
-		hb.custom = head_draw
+		hb.custom = part_head_draw
 		hs := ui.signal(hb)
-		if hs.clicked { part_toggle(app, pane, p.tool_id != "" ? p.tool_id : pid, hb) }
+		if hs.clicked { part_toggle(app, pane, p.tool_id != "" ? p.tool_id : pid, hb, def_open) }
 		edits := tool_kind(p.tool_name) == .Edit
 		if edits { _ = part_patch(p, pane.chat.alloc) }
 		if ui.parent(hb) {
@@ -130,7 +128,7 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 			if took := tool_elapsed(p, running, now_epoch_ms()); took != "" {
 				ui.next({width = ui.text_size(0), height = ui.pct(1), fg = running ? ui.theme_color("soft text") : ui.theme_color("faint text"), font = app.mono, font_size = math.round(em * FS_CAPTION), text_pad = 0})
 				tk := ui.signal(ui.build_box({.Draw_Text, .Clickable}, fmt.tprintf("%s###tk", took)))
-				if tk.clicked { part_toggle(app, pane, p.tool_id != "" ? p.tool_id : pid, hb) }
+				if tk.clicked { part_toggle(app, pane, p.tool_id != "" ? p.tool_id : pid, hb, def_open) }
 				if ui.hovered_for(tk) { if ui.tooltip() { ui.tooltip_text(tool_when(p, running, now_epoch_ms(), app.prefs.clock24)) } }
 				ui.space(ui.SPACE_2)
 			}
@@ -191,7 +189,7 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 // error.
 tool_part_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string) {
 	key := p.tool_id != "" ? p.tool_id : pid
-	open := part_open(app, key, app.prefs.expand_tools)
+	open := part_open(app, key, tool_default_open(app, p))
 	edits := tool_kind(p.tool_name) == .Edit
 	if edits { _ = part_patch(p, pane.chat.alloc) }
 	if copy_fold(t, key, open) {
@@ -206,12 +204,13 @@ tool_part_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part, pid
 
 reasoning_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32) {
 	if app.prefs.reasoning == "hidden" { return }
-	open := part_open(app, pid, app.prefs.reasoning == "expanded")
+	def_open := reasoning_default_open(app)
+	open := part_open(app, pid, def_open)
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center})
 	hb := ui.build_box({.Clickable, .Focusable}, fmt.tprintf("###rh_%s", pid))
-	hb.custom = head_draw
+	hb.custom = part_head_draw
 	hs := ui.signal(hb)
-	if hs.clicked { part_toggle(app, pane, pid, hb) }
+	if hs.clicked { part_toggle(app, pane, pid, hb, def_open) }
 	if ui.parent(hb) {
 		ui.space(ui.SPACE_1)
 		glyph(lucide.LIGHTBULB, ui.theme_color("faint text"), math.round(em * ICON_REGULAR))

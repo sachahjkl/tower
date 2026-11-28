@@ -35,6 +35,9 @@ purpose, the decisions, what was refused.
 - [features/chat-panes.md](features/chat-panes.md): conversation panes, the main view one of them; /btw forks the
   session into a panel on the right with the same composer; its menus in its window of its own; one draft for a
   session in both panes.
+- [features/detail-levels.md](features/detail-levels.md): conversation detail levels (Compact, Standard, Full) and
+  collapsible tool call groups on the timeline: cached per message, error and running state on the header, revealed by
+  find.
 - [features/find.md](features/find.md): find in the conversation is the toolkit's, one per view; Tower gives the
   messages' whole text (folded parts included), their stamp, the reveal of a fold, the scopes All and Prompts (which
   replaced Jump to message).
