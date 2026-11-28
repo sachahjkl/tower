@@ -75,11 +75,13 @@ the_server_lists_in_two_shapes :: proc(t: ^testing.T) {
 }
 
 // The agents' tools are offered on a thread of the program's own: what live waits for before a prompt is the line the
-// program logs, and its words are the program's (src/browser_mcp.odin). A line reworded there is a wait that never ends.
+// shared client-MCP host logs (src/client_mcp.odin) for BROWSER_NAME ("preview"). A line reworded there is a wait that never ends.
 @(test)
 the_program_says_when_its_tools_are_listed :: proc(t: ^testing.T) {
-	source := read_text("src/browser_mcp.odin")
-	testing.expect(t, strings.contains(source, `log.infof("` + TOOLS_LISTED + `%s", to.link.dir)`), "the program logs TOOLS_LISTED and the folder")
+	client_src := read_text("src/client_mcp.odin")
+	const_src := read_text("src/constants.odin")
+	testing.expect(t, strings.contains(const_src, `BROWSER_NAME        :: "preview"`), "browser MCP server is named preview")
+	testing.expect(t, strings.contains(client_src, `log.infof("%s: tools listed for %s", def.name, to.link.dir)`), "the program logs <server>: tools listed for <folder>")
 }
 
 // What the program says is waited for in its log, under a bound: a line there ends the wait at once, none ends it at the bound.

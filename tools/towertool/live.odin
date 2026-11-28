@@ -30,7 +30,7 @@ TURN_MESSAGES   :: 3
 BROWSER_TURN_LIMIT :: 150 * time.Second
 // What the program logs once the server listed the agents' tools of a folder (src/browser_mcp.odin), then the folder: the
 // socket that offers them opens on a thread of its own, and nothing in the window says it did.
-TOOLS_LISTED    :: "browser: tools listed for "
+TOOLS_LISTED    :: "preview: tools listed for "
 
 Live :: struct {
 	exe, session, dir: string,
