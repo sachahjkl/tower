@@ -97,6 +97,8 @@ purpose, the decisions, what was refused.
   pictures: fetched and reduced on two workers of their own, bounded in bytes; the toolkit's cache keyed by the server.
 - [features/debug-panels.md](features/debug-panels.md): Ctrl+Alt+Shift+D: the toolkit's debug window on the main window,
   with Tower's panels (connection, sessions, swarm, caches, updates, feature flags); cheap, kept by version.
+- [api/tower-tools.md](api/tower-tools.md): structured MCP / Code Mode tools under `tools.tower.*` (sessions, Swarm,
+  views and tabs), shared `client-mcp` WebSocket host, typed contracts, security invariants and phased plan.
 - [infrastructure/agents.md](infrastructure/agents.md): opencode first, other agents through ACP: opencode v2's wire as
   the model's language, an ACP connection as a translating transport; capabilities that make a view absent, never
   degraded; the swarm across backends; what is lost, the order of work, the fake agent of the tests.
