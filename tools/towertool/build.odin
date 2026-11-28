@@ -209,18 +209,6 @@ vt_build_command :: proc(zig: string) -> []string {
 	return args
 }
 
-// Environment entries without empty strings: Odin dev-2026-11a's core:os/env_linux.odin _environ has an off-by-one bug
-// over posix.environ that appends a trailing "", which gui_toolkit v0.367.0's spawn_linux.odin and toolbox.env_with
-// preserve in envp; Zig 0.17.0 segfaults immediately on an empty envp entry.
-vt_env :: proc(all: []string, allocator := context.temp_allocator) -> []string {
-	if all == nil { return nil }
-	out := make([dynamic]string, 0, len(all), allocator)
-	for e in all {
-		if len(e) > 0 { append(&out, e) }
-	}
-	return out[:]
-}
-
 @(private = "file")
 build_vt :: proc(force: bool) -> bool {
 	stamp_file := VT_OUT + "/STAMP"
@@ -236,9 +224,8 @@ build_vt :: proc(force: bool) -> bool {
 	}
 	if !run("git", "-C", VT_SOURCE, "fetch", "-q", "--depth", "1", "origin", GHOSTTY_COMMIT) { return false }
 	if !run("git", "-C", VT_SOURCE, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", GHOSTTY_COMMIT) { return false }
-	env := vt_env(toolbox.env_with(nil))
-	if !toolbox.run(vt_fetch_command(zig), {dir = VT_SOURCE, echo = true, env = env}) { return false }
-	if !toolbox.run(vt_build_command(zig), {dir = VT_SOURCE, echo = true, env = env}) { return false }
+	if !toolbox.run(vt_fetch_command(zig), {dir = VT_SOURCE, echo = true}) { return false }
+	if !toolbox.run(vt_build_command(zig), {dir = VT_SOURCE, echo = true}) { return false }
 	made := make([dynamic]string, context.temp_allocator)
 	files_under(VT_SOURCE + "/zig-out/lib", &made)
 	for f in made {

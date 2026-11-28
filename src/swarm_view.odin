@@ -31,10 +31,10 @@ SWARM_BODY_EM    :: SWARM_STATE_EM + SWARM_ACT_EM
 SWARM_HEADER_EM  :: 2.9 + 1.25
 SWARM_PAD_EM     :: 0.55
 // The body's inset under the header and over the card's end, the same both ways (swarm.md, "The node's body: aligned"): the
-// widget leaves half a pad above the body and 0.7 of one under it (node_graph.odin node_graph_geometry); the body adds the rest.
+// widget leaves half a pad above and below the body (node_graph.odin GRAPH_BODY_GAP_PAD); the body adds the rest.
 SWARM_INSET_EM   :: ui.SPACE_2
 SWARM_TOP_ADD_EM :: SWARM_INSET_EM - SWARM_PAD_EM * 0.5
-SWARM_END_ADD_EM :: SWARM_INSET_EM - SWARM_PAD_EM * 0.7
+SWARM_END_ADD_EM :: SWARM_INSET_EM - SWARM_PAD_EM * 0.5
 SWARM_CARD_EM    :: 24    // the hover card at its widest, as the rail's
 SWARM_CARD_H_EM  :: 8     // ... its height before it was ever measured
 SWARM_TASK_RUNES :: 280   // what the card shows of a task

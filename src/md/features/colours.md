@@ -45,7 +45,7 @@ keys are on in the activity tray, the `@` and `/` lists, What you missed's list:
   and semantic hues keep their hue at 4.5:1 contrast against the row's ground.
 
 Every theme therefore reads at 4.5:1 on Tower's selected rows, while themes that give no fill (OpenCode) keep Tower's own
-ground. The servers' tabs are not rows: they are the toolkit's tabs (`ui.tabs`), with the toolkit's look.
+ground. The servers' tabs are not rows: they are the toolkit's tabs (`ui.tabs_ex`, `.Underline`), on the sidebar's ground.
 
 ## Decisions
 

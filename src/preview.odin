@@ -1,8 +1,8 @@
 // The Preview panel: a web page beside the conversation, a view (PREVIEW_VIEW: docked at its right, floating, in a window of its
 // own, wherever the user puts it). What an agent builds shows here, and the agents can drive it (browser_mcp.odin). The Statistics
-// panel (stats.odin) shares its place at first: one stack, a tab each. The page is a child window of the system's, over everything
-// the toolkit draws in its place: it steps aside while a dialog or a menu is open over it, and follows the view to another window
-// (preview_moved). Each session has its own browser, of one tab or several, inside this one panel (preview_views.odin): what is
+// panel (stats.odin) shares its place at first: one stack, a tab each. The page is a child window of the system's, registered with
+// ui.native_child so overlapping tooltips, menus, toasts, floating views, and dialogs draw above it; it follows the view to another
+// window (preview_moved). Each session has its own browser, of one tab or several, inside this one panel (preview_views.odin): what is
 // here is the session shown's, and what it does to the page it does to its front tab, unless it is given another.
 package tower
 
@@ -10,7 +10,6 @@ import host "gt:host"
 import "core:fmt"
 import "core:math"
 import "core:strings"
-import "gt:draw"
 import "gt:platform"
 import "gt:ui"
 import lucide "gt:lucide"
@@ -71,32 +70,9 @@ Preview :: struct {
 	gone:     bool,               // its session was deleted: it is not parked
 	body:     Rect,               // where the page goes, at the last layout (frame pixels of the window it is built in)
 	shown:    bool,               // the panel's body was built in this frame (preview_after_frames reads it, then lets go of it)
-	occluded: bool,               // ... and a view floats over it, or a dialog is over it (it steps aside)
 	addr_key: ui.Key,             // the address field: what the page says does not overwrite what one types
 	due_new:  bool,               // what the panel's boxes asked for, done where nothing is built (preview_dues)
 	due_front, due_close: ^Preview_Tab,
-}
-
-// The look of a session's browser tabs: a flat bar, and on it words. No tab has a surface or an edge of its own: the one shown
-// is lit, with a line as wide as it lying on the bar's lower edge. What a tab is shows by what it says, not by a box around it.
-@(private = "file")
-tab_look_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-	if user == nil { return }   // (not the one shown)
-	r := b.rect
-	h := 2 * px1()
-	inset := TAB_LINE_INSET_EM * ui.font_size()
-	draw.rect(dc, {{r.min.x + inset, r.max.y - h}, {r.max.x - inset, r.max.y}}, ui.hue(.Accent))
-}
-
-// The strip's bar under those tabs.
-@(private = "file")
-strip_look :: proc() {
-	b := ui.parent_box()
-	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-		if ui.edged() { ui.caption_face(dc, b.rect, ui.theme_color("bar background"), ui.theme_color("bar background"), false); return }
-		draw.rect(dc, b.rect, ui.theme_color("bar background"))
-		draw.rect(dc, {{b.rect.min.x, b.rect.max.y - px1()}, b.rect.max}, ui.theme_color("border"))
-	}
 }
 
 // The Preview's title: its front page's.
@@ -297,31 +273,42 @@ preview_set_title :: proc(t: ^Preview_Tab, title: string) {
 	t.title = strings.clone(title)
 }
 
-// The tabs of a session that has several, above its address: the look of the dock's, inside its panel.
+// The tabs of a session that has several, above its address: the toolkit's Underline strip over the panel's surface,
+// with each tab's title and close button, plus middle-click close.
 @(private = "file")
 preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
 	if len(p.tabs) < 2 { return }
+	labels := make([]string, len(p.tabs), context.temp_allocator)
+	for t, i in p.tabs {
+		title := t.title != "" ? t.title : t.url != "" ? t.url : i18n.tr("New tab")
+		labels[i] = label_safe(ellipsize(title, PREVIEW_TAB_TITLE_MOST))
+	}
+	chosen := p.front
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * PREVIEW_TAB_H_EM)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###pv_tabs") {
-		strip_look()
-		for t, i in p.tabs {
-			in_front := i == p.front
-			title := t.title != "" ? t.title : t.url != "" ? t.url : i18n.tr("New tab")
-			ui.a11y({role = .Button, name = fmt.tprintf(i18n.tr("Browser tab: %s"), title)})
-			ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
-			b := ui.build_box({.Clickable, .Middle_Click, .Hot_Within, .Clip}, fmt.tprintf("###pv_tab_%s", t.id))
-			b.custom, b.custom_user = tab_look_draw, in_front ? rawptr(app) : nil
-			sig := ui.signal(b)
-			if sig.clicked { p.due_front = t }
-			if sig.middle_clicked { p.due_close = t }
-			if ui.parent(b) {
-				col := in_front ? ui.theme_color("bright text") : sig.hovering ? ui.theme_color("soft text") : ui.theme_color("weak text")
-				ui.space(ui.SPACE_2)
-				text("t", ellipsize(title, PREVIEW_TAB_TITLE_MOST), col, ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill())
-				ui.a11y({role = .Button, name = i18n.tr("Close this tab")})
-				ui.next({width = ui.px(math.round(em * GLYPH_BUTTON_EM * 0.75)), height = ui.px(math.round(em * GLYPH_BUTTON_EM * 0.75))})
-				if ui.button("pv_tab_x", icon = lucide.X).clicked { p.due_close = t }
-				ui.space(ui.SPACE_1)
+		if ui.tabs_over(.Underline, {ground = ui.theme_color("background")}) {
+			if ui.style({font_size = math.round(em * FS_NOTE)}) {
+				res := ui.tabs_ex("###pv_tab", labels, nil, &chosen, {
+					style = .Underline,
+					user = p,
+					content = proc(user: rawptr, tc: ui.Tab_Content) {
+						p := (^Preview)(user)
+						em := ui.font_size()
+						ui.space(ui.SPACE_2)
+						ui.next({width = ui.tab_title_width(tc.label), height = ui.pct(1)})
+						_ = ui.build_box({.Draw_Text}, fmt.tprintf("%s###t", tc.label))
+						ui.space(ui.SPACE_1)
+						ui.a11y({role = .Button, name = i18n.tr("Close this tab")})
+						sz := math.round(em * GLYPH_BUTTON_EM * 0.85)
+						ui.next({width = ui.px(sz), height = ui.px(sz)})
+						if ui.button(fmt.tprintf("pv_tab_x_%d", tc.index), icon = lucide.X, o = {face = .Ghost}).clicked {
+							p.due_close = p.tabs[tc.index]
+						}
+						ui.space(ui.SPACE_1)
+					},
+				})
+				if res.changed && chosen >= 0 && chosen < len(p.tabs) { p.due_front = p.tabs[chosen] }
+				if res.closed >= 0 && res.closed < len(p.tabs) { p.due_close = p.tabs[res.closed] }
 			}
 		}
 	}
@@ -415,11 +402,7 @@ preview_view :: proc(v: ^ui.View, app: ^App) {
 		b := ui.build_box({}, "###pv_page")
 		if v.shown {
 			p.body = b.rect
-			// (a floating view over the page: it steps aside, or it would hide it)
-			p.occluded = false
-			for r in ui.view_occluders(v) {
-				if r.min.x < b.rect.max.x && b.rect.min.x < r.max.x && r.min.y < b.rect.max.y && b.rect.min.y < r.max.y { p.occluded = true }
-			}
+			if p.open && t.view != nil { ui.native_child(b) }
 		}
 		if ui.parent(b) {
 			msg := ""
@@ -430,7 +413,7 @@ preview_view :: proc(v: ^ui.View, app: ^App) {
 			case Web_Creating:
 				msg = i18n.tr("Starting the web view…")
 			case Web_Ready:
-				if preview_covered(app) { msg = t.title } else if t.url == "" { msg = i18n.tr(PREVIEW_NOTHING) }
+				if t.url == "" { msg = i18n.tr(PREVIEW_NOTHING) }
 			case nil:
 				msg = t.asked ? i18n.tr("Starting the web view…") : i18n.tr(PREVIEW_NOTHING)
 			}
@@ -447,15 +430,6 @@ preview_view :: proc(v: ^ui.View, app: ^App) {
 	}
 }
 
-// Something of the toolkit's is over the page in the window it is in: a view that floats or a dialog over it (its last
-// build: ui.view_occluders), a menu, the file browser. (The page is a child window of the system's: it would hide them.)
-preview_covered :: proc(app: ^App) -> bool {
-	st := preview_state(app)
-	// (a dialog anywhere: its scrim dims the whole window, the page with it; the page in a dialog: those over it, occluded)
-	dialog := len(st.modals_open) > 0 && ui.view_presentation(&app.program_views, PREVIEW_VIEW) != .Dialog
-	return app.preview.occluded || dialog || len(st.menus) > 0 || ui.file_dialog_shown(st)
-}
-
 // The page follows its view to another window of the system (View_Options.moved), at once: the window it leaves may close
 // before the frame ends. (The web view is told its parent; what it says comes back on its own queue: web_events_drain.)
 preview_moved :: proc(data: rawptr, win: ^platform.Window) {
@@ -469,10 +443,9 @@ preview_home :: proc(app: ^App) {
 	if app.previews.win != nil { preview_moved(app, app.win) }
 }
 
-// After the frames of every window (the main one, then the views'): the page where its panel was laid out, or out of the
-// way of what the toolkit shows over it.
+// After the frames of every window (the main one, then the views'): the page where its panel was laid out.
 preview_after_frames :: proc(app: ^App) {
-	preview_place(app, preview_covered(app))
+	preview_place(app)
 	app.preview.shown = false
 }
 
@@ -481,12 +454,12 @@ preview_panel_window :: proc(app: ^App) -> ^platform.Window {
 	return app.previews.win != nil ? app.previews.win : app.win
 }
 
-// The page where the panel's body was laid out (`over`: something of the toolkit's is over it: out of the way).
-preview_place :: proc(app: ^App, over: bool) {
+// The page where the panel's body was laid out.
+preview_place :: proc(app: ^App) {
 	p := &app.preview
 	t := preview_front(p)
 	if t == nil { return }
-	show := p.open && p.shown && !over
+	show := p.open && p.shown
 	r := p.body
 	x, y := int(math.round(r.min.x)), int(math.round(r.min.y))
 	w, h := int(math.round(r.max.x - r.min.x)), int(math.round(r.max.y - r.min.y))

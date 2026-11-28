@@ -621,7 +621,7 @@ zooms_destroy :: proc(app: ^App) {
 	ui.zoom_memory_destroy(&app.term_zooms)
 }
 
-// The fonts, before the renderer: they load while the graphics device is made (render.preload_device).
+// The fonts, before the renderer: they load while the graphics device is made (host.program_start).
 fonts_init :: proc(app: ^App) -> bool {
 	settings := font.DEFAULT_SETTINGS
 	// small text drawn from outlines (Slug) has its baseline and x-height on whole pixels: unhinted, round and flat letters stood
@@ -647,11 +647,9 @@ main :: proc() {
 	// one window per person: a second start hands what it asks to the first and ends, before it writes or shows anything
 	forwarded, owner, owns := instance_acquire(opts)
 	if forwarded { os.exit(0) }
-	// (the files keep the technical name; their folders are the program's, in its vendor's)
+	// (the files keep the technical name; their folders are the program's, in its vendor's; starts the early graphics device)
 	program := host.program_start({name = APP_SLUG, folder = APP_FOLDER, version = APP_VERSION}, runtime.heap_allocator())
 	context.logger = program.logger
-	// the graphics device on a thread of its own while the rest starts (the driver's load is the longest step: 160 ms here)
-	render.preload_device()
 	set_app_id()           // (before the first window: the taskbar groups it under the shortcuts)
 
 	app := new(App)

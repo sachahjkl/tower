@@ -11,6 +11,8 @@ import "core:sync"
 import "core:testing"
 import "gt:markdown"
 import "gt:platform"
+import session "gt:testkit/session"
+import "gt:testkit/unwatched"
 import "gt:ui"
 
 // Whether the Preview's view is open.
@@ -192,7 +194,7 @@ only_the_page_shown_is_visible :: proc(t: ^testing.T) {
 	a := fake(fr(app))
 	app.preview.shown = true
 	app.preview.body = {{10, 20}, {110, 220}}
-	preview_place(app, false)
+	preview_place(app)
 	testing.expect(t, a.visible, "shown")
 	go_to(app, "b")
 	testing.expect(t, !a.visible, "hidden the moment it stops being shown")
@@ -200,7 +202,7 @@ only_the_page_shown_is_visible :: proc(t: ^testing.T) {
 	go_to(app, "a")
 	app.preview.shown = true
 	app.preview.body = {{10, 20}, {110, 220}}
-	preview_place(app, false)
+	preview_place(app)
 	testing.expect(t, a.visible, "shown again at the first frame, not after the pace of a move")
 }
 
@@ -885,9 +887,9 @@ a_view_made_after_its_tab_was_laid_out_is_placed :: proc(t: ^testing.T) {
 	tab := preview_tab_add(app, &app.preview)
 	app.preview.shown = true
 	app.preview.body = {{10, 20}, {110, 220}}
-	preview_place(app, false)
+	preview_place(app)
 	preview_commit(app, tab, "http://two.local/")
-	preview_place(app, false)
+	preview_place(app)
 	testing.expect(t, fake(tab).visible, "it shows")
 	testing.expect_value(t, fake(tab).bounds, [4]int{10, 20, 100, 200})
 }
@@ -904,7 +906,7 @@ the_page_takes_the_keyboard_when_its_view_comes :: proc(t: ^testing.T) {
 	testing.expect_value(t, fake(tab).focused, 0)
 	app.preview.shown = true
 	app.preview.body = {{10, 20}, {110, 220}}
-	preview_place(app, false)
+	preview_place(app)
 	web_event_add(tab.view, .Ready, 0, nil)
 	web_event_add(tab.view, .Nav_Start, 1, nil)
 	web_events_drain(app)
@@ -1227,4 +1229,91 @@ a_folder_at_work_keeps_its_link :: proc(t: ^testing.T) {
 	browser_tick(app)
 	testing.expect(t, sync.atomic_load(&l.stop), "the agent done, it goes")
 	testing.expect_value(t, len(app.conn.browsers_left), 0)
+}
+
+// The Preview page registers its box with ui.native_child while shown, so tooltips, toasts, and menus draw above it
+// through the toolkit's overlay layer instead of hiding the web view behind them.
+@(test)
+preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://a.local/", "Page A")
+		session.frames(s, 3)
+
+		testing.expect(t, ui.has_native_children(s.state), "preview page registered as native child")
+		rects := ui.native_child_rects(s.state)
+		testing.expect_value(t, len(rects), 1)
+		testing.expect(t, !ui.has_native_overlay(s.state), "no overlay when idle")
+		testing.expect_value(t, len(ui.native_input_rects(s.state)), 0)
+		testing.expect(t, fake(fr(app)).visible, "web view stays visible when idle")
+
+		// A toast in the bottom-right overlaps the right-docked Preview: overlay activates, input shield covers only the toast.
+		app.announcer.mode = .Window
+		ui.announce(&app.announcer, .Info, "Toast over preview")
+		session.frames(s, 4)
+		testing.expect(t, ui.has_native_overlay(s.state), "toast activates overlay above native child")
+		shield := ui.native_input_rects(s.state)
+		testing.expect_value(t, len(shield), 1)
+		if len(shield) == 1 && len(rects) == 1 {
+			testing.expect(t, (shield[0].max.y - shield[0].min.y) < (rects[0].max.y - rects[0].min.y) * 0.5, "toast shields only its own band")
+		}
+		testing.expect(t, fake(fr(app)).visible, "web view stays visible under a toast")
+
+		// A menu shields the whole native child so clicking outside dismisses it, while keeping the page visible.
+		session.click(s, "srv_menu")
+		session.frames(s, 3)
+		testing.expect(t, ui.menu_is_open(SERVER_MENU_KEY), "server menu open")
+		menu_shield := ui.native_input_rects(s.state)
+		testing.expect_value(t, len(menu_shield), 1)
+		if len(menu_shield) == 1 && len(rects) == 1 {
+			testing.expect_value(t, menu_shield[0], rects[0])
+		}
+		testing.expect(t, fake(fr(app)).visible, "web view stays visible behind an open menu")
+
+		session.key(s, .Escape)
+		preview_close(app)
+		session.frames(s, 3)
+		testing.expect(t, !ui.has_native_children(s.state), "closing preview unregisters native child")
+	})
+}
+
+// The Preview's browser tabs use ui.tabs_ex (Underline): clicking switches tabs, middle-clicking or clicking the close
+// button closes a tab.
+@(test)
+preview_browser_tabs_switch_and_close :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://one.local/", "Page One")
+		one := fr(app)
+		two := second_tab(app, "http://two.local/", "Docs ## API")
+		three := second_tab(app, "http://three.local/", "Page Three")
+		session.frames(s, 3)
+
+		t0, t1, t2 := session.find(s, "pv_tab_0"), session.find(s, "pv_tab_1"), session.find(s, "pv_tab_2")
+		if !testing.expect(t, t0 != nil && t1 != nil && t2 != nil, "three browser tabs in ui.tabs_ex") { return }
+		t1_label := session.find(s, "t", within = t1)
+		testing.expect(t, t1_label != nil && strings.contains(t1_label.text, "API"), "tab title containing ## is escaped and keeps stable ###t key")
+		testing.expect(t, t2.a11y != nil && (t2.a11y.selected.? or_else false), "front tab selected")
+
+		session.click(s, "pv_tab_0")
+		session.frames(s, 2)
+		testing.expect(t, fr(app) == one, "clicking first tab switches to it")
+
+		session.click(s, "pv_tab_2", .Middle)
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 2)
+		testing.expect(t, app.preview.tabs[1] == two && fr(app) == one, "middle-clicking third tab closes it")
+		_ = three
+
+		session.click(s, "pv_tab_x_1")
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 1)
+		testing.expect(t, fr(app) == one, "close button closes second tab")
+	})
 }

@@ -88,6 +88,7 @@ a_drawing_on_an_attachment_takes_its_place :: proc(t: ^testing.T) {
 		session.frames(s, 2)
 		session.click(s, "att_draw0")
 		session.wait_until(s, draw_shown, "the editor")
+		session.wait_idle(s)
 		testing.expect_value(t, draw_editor_size(app), [2]int{300, 200})
 		// Cancel: the attachment as it was
 		session.click_text(s, "Cancel")

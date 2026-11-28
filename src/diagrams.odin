@@ -329,7 +329,7 @@ diagram_view :: proc(view: ^ui.View, app: ^App) {
 						dd := (^Diagram_Draw)(user)
 						bold := ui.styled_face(the_app.font, true, false)
 						svg.draw_doc(dc, dd.doc, dst.min, (dst.max.x - dst.min.x) / max(dd.doc.view[2], 1), {regular = the_app.font, bold = bold})
-					}, dd, {buttons = true, grow = true, wheel_pans = true})
+					}, dd, {buttons = true, grow = true, wheel = .Pans})
 					if v.focus { ui.set_focus(r.box.key); v.focus = false }
 					if ui.context_take(r.box) { ctx_open(app, .Diagram, msg = v.code) }
 				}

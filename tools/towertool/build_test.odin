@@ -85,14 +85,3 @@ the_pictures_of_a_run :: proc(t: ^testing.T) {
 		seen[p.name] = true
 	}
 }
-
-@(test)
-vt_env_drops_empty_entries :: proc(t: ^testing.T) {
-	testing.expect(t, vt_env(nil) == nil)
-	got := vt_env({"HOME=/tmp", "", "=C:=C:\\", "PATH=/bin", ""})
-	testing.expect_value(t, strings.join(got, "|", context.temp_allocator), "HOME=/tmp|=C:=C:\\|PATH=/bin")
-	real := vt_env(toolbox.env_with(nil))
-	for e in real {
-		testing.expect(t, len(e) > 0)
-	}
-}

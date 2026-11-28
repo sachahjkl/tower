@@ -69,11 +69,19 @@ zoom, the drops, the side buttons of the mouse) stays the main window's.
 
 ## The Preview's page
 
-The page is a child window of the system's. It follows the panel to another window at once (`View_Options.moved`, at
-a move and at an opening straight into a window), because the window it leaves may close before the frame ends; the
-panel closed, it goes back to the main window first (`preview_home`). It is placed after the frames of every window
-(`frame`: `preview_after_frames`), where its panel was laid out. It steps aside while a floating view or a dialog is
-over it (`ui.view_occluders`), while a dialog's scrim dims its window, a menu or the file browser is open there.
+The page is a child window of the system's (WebView2 on Windows). It follows the panel to another window at once
+(`View_Options.moved`, at a move and at an opening straight into a window), because the window it leaves can close
+before the frame ends; the panel closed, it goes back to the main window first (`preview_home`). It is placed after
+the frames of every window (`frame`: `preview_after_frames`), where its panel was laid out.
+
+While the page is shown (`v.shown && p.open && t.view != nil`), `preview_view` registers its page box with
+`ui.native_child(b)` (gui_toolkit `popup-over-native.md`). The toolkit places the main DirectComposition surface below
+child windows (`render.set_under_children`), draws overlapping tooltips, menus, toasts, floating views, and dialogs on
+an above-children composition surface, and shields interactive intersections so pointer input reaches them. The page
+stays visible behind them instead of stepping aside.
+
+The session's browser tabs (`preview_strip`) use `ui.tabs_ex` with `.Underline` over the panel's background, with each
+tab's title and close button in `Tabs_Options.content` and middle-click close through `Tabs_Result.closed`.
 
 ## A dialog opens with its answer
 

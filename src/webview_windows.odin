@@ -6,13 +6,9 @@ import "base:runtime"
 import "core:path/filepath"
 import win "core:sys/windows"
 import "gt:platform"
-import "gt:render"
 
 @(private = "file") VK_CONTROL :: 0x11
 @(private = "file") VK_SHIFT   :: 0x10
-
-@(private = "file")
-composed_below: bool   // composition_below_children ran
 
 web_available :: proc() -> bool {
 	key := win.utf8_to_wstring(`SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`)
@@ -32,32 +28,13 @@ on_web :: proc "c" (user: rawptr, kind: i32, id: u64, data: [^]u8, n: uint) {
 	web_event_add((^Web_View)(user), k, id, data[:n], k == .Key && win.GetKeyState(VK_CONTROL) < 0 && win.GetKeyState(VK_SHIFT) >= 0)
 }
 
-// The window's picture is a composition, on top of its child windows: the page would load, unseen, under it. Its target is
-// made again below them. (Once: nothing changes for those who never open the panel.)
-@(private = "file")
-composition_below_children :: proc(app: ^App) {
-	r := &app.r
-	if r.dcomp == nil || r.dcomp_target == nil { return }
-	r.dcomp_target->Release()
-	r.dcomp_target = nil
-	target: ^render.IDCompositionTarget
-	if win.SUCCEEDED(r.dcomp->CreateTargetForHwnd(app.win.hwnd, false, &target)) {
-		r.dcomp_target = target
-		target->SetRoot(r.dcomp_visual)
-		r.dcomp->Commit()
-	}
-}
-
 @(private = "file")
 hwnd_of :: proc(w: ^platform.Window) -> int { return int(uintptr(rawptr(w.hwnd))) }
 
-// A view on its way. (All of them in the one folder: the system gives views of the same folder one browser and its processes.)
+// A view on its way. (All of them in the one folder: the system gives views of the same folder one browser and its processes.
+// ui.native_child in preview_view tells gt:host to move the main DirectComposition target below child windows automatically.)
 @(private = "file")
 system_open :: proc(app: ^App, v: ^Web_View, parent: ^platform.Window) -> rawptr {
-	if !composed_below {
-		composed_below = true
-		composition_below_children(app)
-	}
 	folder := pjoin({filepath.dir(prefs_path()), "webview"})
 	return tower_webview_new(hwnd_of(parent), raw_data(folder), len(folder), on_web, v)
 }

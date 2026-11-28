@@ -216,14 +216,12 @@ graph and the keys read: the arrows walk what shows.
 - **One in port and one out port** per node, links styled one by one (`link_looks`): a port per kind of link is no
   longer needed for their colours.
 - **One inset above the body and under it, the same** (`SWARM_INSET_EM`, `ui.SPACE_2`): the widget leaves half a pad
-  above a body and 0.7 of one under it (`node_graph.odin`, `node_graph_geometry`); the body adds the rest at its top
-  and its end, in exact lengths, its whole height a whole number of pixels (the widget reads it back from its snapped
-  box). Then top-down: the state line, the activity line when it says something (none for a finished agent: round 4's
-  empty line was the "empty space at the bottom"), the card ends. Nothing centred.
+  above and below a body (`node_graph.odin`, `GRAPH_BODY_GAP_PAD`); the body adds the rest at its top and its end, in
+  exact lengths, its whole height a whole number of pixels (the widget reads it back from its snapped box). Then
+  top-down: the state line, the activity line when it says something (none for a finished agent: round 4's empty line
+  was the "empty space at the bottom"), the card ends. Nothing centred.
 - **The test measures the frame shown** (`swarm_aligned`): in every node in view, the state line one inset under the
-  header (a title of one or two lines), the card ending one inset under the last line, within two pixels: the widget
-  snaps a node's box and its body's to whole pixels each on its own (gui_toolkit `node_graph_draw.odin`, the node's
-  `next({fixed_x, fixed_y, fixed_w, fixed_h})`), a toolkit request to snap them together.
+  header (a title of one or two lines), the card ending one inset under the last line, within two pixels.
 
 ## The minimap
 

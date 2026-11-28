@@ -507,13 +507,13 @@ link_word :: proc(app: ^App) -> string {
 
 SERVER_MENU_KEY :: "server_menu"
 
-// A tab per server, at the top of the sidebar: the toolkit's tabs (ui.tabs), as every strip of tabs looks; a click on
-// another connects to it. Even a single server has its tab: the choice is always in the same place. After the tabs, the
-// state of the link (a pip when it is up, a lamp that breathes while it is not) and the menu of the servers, which adds
-// a server or an agent (no "+" of its own: two servers' names had no room beside it).
-// The names are cut so that every tab fits the sidebar's width (server_tab_chars); past that, the toolkit's strip, with
-// an arrow on each side that hides tabs and the content faded beyond it. The row starts with the sidebar's fold button
-// (`v`: the sidebar's view), where the rail has it too (sidebar-rail.md).
+// A tab per server, at the top of the sidebar: the toolkit's Underline tabs (ui.tabs_ex) over the sidebar's ground; a click on
+// another connects to it, and a right click (or Menu / Shift+F10) opens the servers' menu. Even a single server has its tab:
+// the choice is always in the same place. After the tabs, the state of the link (a pip when it is up, a lamp that breathes
+// while it is not) and the menu of the servers, which adds a server or an agent (no "+" of its own: two servers' names had
+// no room beside it). The names are cut so that every tab fits the sidebar's width (server_tab_names); past that, the
+// toolkit's strip scrolls with arrows and faded edges. The row starts with the sidebar's fold button (`v`: the sidebar's
+// view), where the rail has it too (sidebar-rail.md).
 server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 	h := math.round(em * SERVER_TABS_H_EM)
 	ui.next({width = ui.fill(), height = ui.px(h), axis = .X, cross = .Center})
@@ -525,11 +525,15 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 		if ui.row(.Start, id = "###srv_tab_room") {
 			room := ui.parent_box()
 			names := make([]string, len(app.servers), context.temp_allocator)
-			for s, i in app.servers { names[i] = i18n.tr(s.name) }   // ("This computer" is the program's word)
-			server_tab_names(app, names, room.rect.max.x - room.rect.min.x, fs)
+			for s, i in app.servers { names[i] = label_safe(i18n.tr(s.name)) }   // ("This computer" is the program's word)
 			chosen := app.server
-			if ui.style({font_size = fs}) {
-				if ui.tabs("###srv_tab", names, nil, &chosen) && chosen != app.server { server_connect(app, chosen) }
+			if ui.tabs_over(.Underline, {ground = ui.theme_color("bar background")}) {
+				server_tab_names(app, names, room.rect.max.x - room.rect.min.x, fs)
+				if ui.style({font_size = fs}) {
+					res := ui.tabs_ex("###srv_tab", names, nil, &chosen, {style = .Underline})
+					if res.changed && chosen != app.server { server_connect(app, chosen) }
+					if res.menu >= 0 { ui.menu_open(SERVER_MENU_KEY, res.menu_at, from_keyboard = res.menu_keyboard) }
+				}
 			}
 		}
 		ui.space(ui.SPACE_1)

@@ -52,3 +52,20 @@ the_server_tabs_scroll_with_arrows :: proc(t: ^testing.T) {
 		testing.expectf(t, left != nil, "the arrow at the start now (offset %v, limit %v, view %v)", view.view_off.x, ui.view_limit(view, .X), view.rect)
 	})
 }
+
+// Right-clicking a server tab opens the servers menu without switching servers (ui.tabs_ex Tabs_Result.menu).
+@(test)
+right_click_on_server_tab_opens_server_menu :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		append(&app.servers, Server{name = "Work", url = "http://work:4096"})
+		session.frames(s, 3)
+		seq := app.connect_seq
+		session.click(s, "srv_tab_1", .Right)
+		session.frames(s, 2)
+		testing.expect(t, ui.menu_is_open(SERVER_MENU_KEY), "right click opens the servers menu")
+		testing.expect(t, session.find_text(s, "Add a server…") != nil, "menu items built")
+		testing.expect_value(t, app.connect_seq, seq)
+	})
+}

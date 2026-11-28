@@ -165,7 +165,6 @@ THROBBER_LIGHT_MIN  :: 0.42   // a letter out of the wave
 ////////////////////////////////
 // The Preview panel
 
-TAB_LINE_INSET_EM :: 0.6 // the line under the browser's tab shown, from its ends
 PREVIEW_TAB_H_EM  :: 2.1 // the strip of a session's browser tabs
 HEADER_MORE_ROOM_EM :: 2.8   // the header's actions keep at least the room of their "…" button and its gaps (features/bars.md)
 PREVIEW_PLACE_MS :: 40   // the page follows a move at this pace at most
