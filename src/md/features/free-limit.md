@@ -25,3 +25,6 @@ can run until it resets. opencode 2.3.0's desktop shows a panel in the composer'
 
 - The time is the event's (`created`), the server's clock: a late event does not move the reset.
 - A newer refusal replaces the reset; an older one (an event replayed) does not shorten it.
+- **Per-server and opencode-only:** `free_limit_forget` clears the limit on a server switch (`FEATURE_FORGET`), and
+  `free_limit_active` requires `.Models` and `.Integrations` capabilities so an ACP agent (such as Antigravity,
+  whose model list is empty on Tower) never inherits opencode's free-limit panel.

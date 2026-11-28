@@ -50,8 +50,15 @@ free_limit_paid :: proc(app: ^App) -> bool {
 	return f.paid
 }
 
-// The panel stands in the composer's place now.
+// Clears the free-limit state when leaving a server (FEATURE_FORGET).
+free_limit_forget :: proc(app: ^App) {
+	app.free_limit = {}
+}
+
+// The panel stands in the composer's place now: only on an opencode server that manages models and providers, never
+// on an ACP agent (whose empty model list would otherwise look unpaid).
 free_limit_active :: proc(app: ^App) -> bool {
+	if !caps_has(app, .Models) || !caps_has(app, .Integrations) { return false }
 	f := &app.free_limit
 	return f.reset_ms > 0 && !free_limit_paid(app) && f.reset_ms > now_epoch_ms()
 }

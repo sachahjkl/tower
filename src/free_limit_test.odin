@@ -50,5 +50,20 @@ the_free_limit_takes_the_composers_place :: proc(t: ^testing.T) {
 		app.free_limit = {}
 		failed(app, "provider.free-limit", now, "")
 		testing.expect(t, abs(app.free_limit.reset_ms - (now + FREE_LIMIT_FALLBACK_MS)) < 1, "an hour when none is said")
+
+		// Switching to an ACP agent clears the opencode free limit and never shows the panel even if a limit were set
+		// (an ACP agent has no opencode model list, so free_limit_paid would be false without the capability gate).
+		server_forget(app)
+		testing.expect_value(t, app.free_limit.reset_ms, f64(0))
+		acp_conn := conn_make(app, {}, BENCH_TRANSPORT, 0)
+		acp_conn.caps = {.Sessions, .Prompt, .Permissions}
+		prev_conn := app.conn
+		app.conn = acp_conn
+		defer { app.conn = prev_conn; conn_free(acp_conn) }
+		app.free_limit.reset_ms = now + 600000
+		session.frames(s, 2)
+		testing.expect(t, !free_limit_active(app), "free limit never applies to an ACP agent")
+		testing.expect(t, session.find(s, "free_limit") == nil, "no free-limit panel on an ACP agent")
+		testing.expect(t, session.find(s, "composer_well") != nil, "composer stays visible on an ACP agent")
 	})
 }

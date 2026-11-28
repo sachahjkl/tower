@@ -379,7 +379,7 @@ server_connect_now :: proc(app: ^App, i: int) {
 // that says something is on its way, since the answer will be dropped (answer) and could not lower it. A Remote is reset there too.
 Feature :: enum u8 {
 	View, Activity, Find, Waits, Permissions, Forms, Busy, Slash, Queue, Outgoing, Dialogs, Known, Facts, Mcp_Events, Stats, Changes, Integrations, Plugins,
-	Automations, Artifacts, Server_Files, Mentions, Terminals, Outputs, Browser, Preview,
+	Automations, Artifacts, Server_Files, Mentions, Terminals, Outputs, Browser, Preview, Free_Limit,
 }
 
 @(rodata) FEATURE_FORGET := [Feature]proc(app: ^App){
@@ -409,6 +409,7 @@ Feature :: enum u8 {
 	.Outputs      = output_views_forget,
 	.Browser      = browser_forget,
 	.Preview      = preview_forget,
+	.Free_Limit   = free_limit_forget,
 }
 
 // What was read from the server left, in the order of Feature. `app.conn` is still that server: what must be undone there can be asked of it
