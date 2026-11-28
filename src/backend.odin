@@ -97,6 +97,7 @@ caps_have :: proc(app: ^App, caps: Backend_Caps) -> bool { return app.conn == ni
 	.Queue_Replace = .Queue, .Queue_Check = .Queue, .Queue_First_Copy = .Queue, .Queue_First_Cancel = .Queue,
 	.Queue_First_Withdraw = .Queue,
 	.Session_Viewed = .Viewed,
+	.Mcp_Request = .Sessions,
 }
 
 // A request that its connection cannot answer: not sent, counted (the test that every view is absent where it cannot

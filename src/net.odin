@@ -217,6 +217,7 @@ Req_Kind :: enum u8 {
 	Context,        // GET /api/session/:id/context: what the model has in front of it (stats.odin)
 	Session_Viewed, // POST /api/session/:id/view: the end of its last run was seen (sidebar.odin)
 	Missed_Report,  // GET /api/session/:id/message: what a run of a session "What you missed" lists did (missed_report.odin)
+	Mcp_Request,    // server mutation initiated by a tools.tower.* MCP call (tower_mcp.odin)
 }
 
 Request :: struct {
@@ -505,6 +506,7 @@ quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 	.Context          = {json = true, life = .Chat, on_ok = context_on_ok, on_fail = quiet_on_fail},
 	.Session_Viewed   = {on_fail = quiet_on_fail},   // (session.viewed says it, to every client; the next list shows it as it stands)
 	.Missed_Report    = {json = true, on_ok = missed_report_on_ok, on_fail = missed_report_on_fail, on_left = missed_report_on_left},   // (life .Server: the view shows it whatever the conversation is)
+	.Mcp_Request      = {on_ok = tower_mcp_req_on_ok, on_fail = tower_mcp_req_on_fail, on_left = tower_mcp_req_on_left},
 }
 
 // The conversation it was asked for is gone: what it says is about nothing shown, success or failure.
@@ -786,7 +788,7 @@ stream_up :: proc(app: ^App) {
 	if was != .Connecting { server_files_renew(app) }
 	if was == .Retrying {
 		terminals_renew(app)
-		browser_renew(app)
+		client_mcp_renew(app)
 	}
 	refresh_sessions(app)
 	for &pane, i in app.panes { if pane_is_shown(app, i) { chat_read(app, &pane) } }
