@@ -2,7 +2,7 @@
 
 <h1 align="center">Tower</h1>
 
-<p align="center"><b>Run and follow your <a href="https://opencode.ai">opencode</a> sessions, on this computer or on a server.</b></p>
+<p align="center"><b><a href="https://opencode.ai">OpenCode</a> client</b></p>
 
 <p align="center">
 <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.93.0-fab283" alt="version 0.93.0"></a>

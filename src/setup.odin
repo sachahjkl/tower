@@ -89,7 +89,6 @@ about_frame :: proc(app: ^App) {
 	ui.about_modal("about", &app.about_open, {
 		name         = APP_TITLE,
 		version      = APP_VERSION,
-		tagline      = APP_DESCRIPTION,
 		licence      = "MIT",
 		copyright    = "© 2026 " + APP_PUBLISHER,
 		logo         = app.logo.tex,

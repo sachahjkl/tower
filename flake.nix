@@ -195,7 +195,7 @@
           name = "tower";
           desktopName = "Tower";
           genericName = "opencode client";
-          comment = "Run and follow your opencode sessions, on this computer or on a server.";
+          comment = "OpenCode client";
           exec = "tower %U";
           icon = "tower";
           categories = ["Development"];
@@ -214,7 +214,7 @@
       '';
 
       meta = {
-        description = "Run and follow your opencode sessions, on this computer or on a server";
+        description = "OpenCode client";
         homepage = "https://tower.froment.software/";
         license = lib.licenses.mit;
         platforms = [system];

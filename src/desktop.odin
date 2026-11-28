@@ -39,7 +39,7 @@ APP_FOLDER :: APP_VENDOR_KEY + platform.USER_DIR_SEPARATOR + APP_FOLDER_NAME
 APP_SLUG :: "tower"   // the .desktop file, the icon, the windows' class, the executable
 
 // What the program does for its user: the menu entry's comment, Settings > Apps, the command line's summary.
-APP_DESCRIPTION :: "Run and follow your opencode sessions, on this computer or on a server."
+APP_DESCRIPTION :: "OpenCode client"
 
 // The earlier identity, Opencode Native (0.88.1 and before): what its installs and folders carry on people's machines.
 // Tower takes them over once at its start (adopt_earlier; src/md/features/rename-to-tower.md).
