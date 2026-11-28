@@ -5,7 +5,7 @@
 <p align="center"><b><a href="https://opencode.ai">OpenCode</a> client</b></p>
 
 <p align="center">
-<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.93.0-fab283" alt="version 0.93.0"></a>
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.93.1-fab283" alt="version 0.93.1"></a>
 <a href="https://tower.froment.software/"><img src="https://img.shields.io/badge/site-tower.froment.software-56b6c2" alt="site"></a>
 </p>
 

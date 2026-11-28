@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.93.1] - 2026-11-28 15:48
+
+### Changed
+- **Shorter description and cleaner About dialog**: Tower uses the concise OpenCode client description across the site, desktop entry, and metadata, and omits the subtitle inside About Tower.
+
 ## [0.93.0] - 2026-11-28 14:21
 
 ### Added
@@ -2144,6 +2149,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.93.1]: https://github.com/sachahjkl/tower/releases/tag/v0.93.1
 [0.93.0]: https://github.com/sachahjkl/tower/releases/tag/v0.93.0
 [0.92.0]: https://github.com/sachahjkl/tower/releases/tag/v0.92.0
 [0.91.0]: https://github.com/sachahjkl/tower/releases/tag/v0.91.0
