@@ -68,7 +68,8 @@ PREF_DEFS := [?]config.Def{
 	{name = "composer.send", title = i18n.later("Send"), description = i18n.later("The key that sends: Enter (Shift+Enter breaks the line) or Ctrl+Enter (Enter breaks the line)."), kind = .String, default = {s = "enter"}, choices = {"enter", "ctrl+enter"}, choice_labels = {i18n.later("Enter"), i18n.later("Ctrl+enter")}},
 	{name = "composer.model_picker", title = i18n.later("Model picker"), description = i18n.later("What the composer's model button opens: the palette's Set the model form, or a list of the models with their context sizes."), kind = .String, default = {s = "form"}, choices = {"form", "list"}, choice_labels = {i18n.later("Form"), i18n.later("List")}},
 	{name = "sidebar.subagents", title = i18n.later("Subagents"), description = i18n.later("Sub-agent sessions: under their parent, in the list with the others, or not shown."), kind = .String, default = {s = "nested"}, choices = {"nested", "flat", "hidden"}, choice_labels = {i18n.later("Nested"), i18n.later("Flat"), i18n.later("Not shown")}},   // ("Not shown", not the reasoning's "Hidden": in French these words agree with the sub-agents' sessions, a feminine plural)
-	{name = "swarm.layout", title = i18n.later("Swarm layout"), description = i18n.later("How the swarm lays its tree out: Auto picks the layout that shows the most of it at a zoom that reads, in the place it has; or always to the right, downward, upward, around the root, or in a grid."), kind = .String, default = {s = "auto"}, choices = {"auto", "right", "down", "up", "radial", "grid"}, choice_labels = {i18n.later("Auto"), i18n.later("Right"), i18n.later("Down"), i18n.later("Up"), i18n.later("Radial"), i18n.later("Grid")}},
+	{name = "swarm.layout", title = i18n.later("Swarm layout"), description = i18n.later("How the swarm lays its tree out: Auto picks the layout that shows the most of it at a zoom that reads, in the place it has; or always to the right, downward, upward, around the root, in a grid, or manual positions kept where you drag nodes."), kind = .String, default = {s = "auto"}, choices = {"auto", "right", "down", "up", "radial", "grid", "manual"}, choice_labels = {i18n.later("Auto"), i18n.later("Right"), i18n.later("Down"), i18n.later("Up"), i18n.later("Radial"), i18n.later("Grid"), i18n.later("Manual")}},
+	{name = "swarm.pane_mode", title = i18n.later("Swarm session pane"), description = i18n.later("Where the selected node's session shows in the swarm: side by side on the right, below the graph, or as an overlay drawer over the graph's right side."), kind = .String, default = {s = "side"}, choices = {"side", "bottom", "overlap"}, choice_labels = {i18n.later("Side by side"), i18n.later("Top and bottom"), i18n.later("Overlay drawer")}},
 	{name = "swarm.level", title = i18n.later("Swarm level"), description = i18n.later("What the swarm shows: the agents and what waits on them (their commands and scripts as a count on their card), or the jobs too as nodes of their own."), kind = .String, default = {s = "agents"}, choices = {"agents", "jobs"}, choice_labels = {i18n.later("Agents"), i18n.later("Agents and jobs")}},
 	{name = "swarm.hide_finished", title = i18n.later("Hide finished"), description = i18n.later("The swarm hides the agents and jobs that ended a while ago and whose result you read, unless something under them still runs or waits."), kind = .Bool, default = {b = true}},
 	{name = "swarm.hide_after", title = i18n.later("Hide after"), description = i18n.later("Minutes after its end before a finished agent or job whose result you read is hidden."), kind = .Int, default = {i = 5}, bounded = true, min = 0, max = 240},
@@ -112,8 +113,9 @@ Prefs :: struct {
 	model_list:   bool,   // composer.model_picker: the model button opens the models' chooser (else Set the model's form)
 	steer_first:  bool,   // while a turn runs, Enter sends into it (conversation.while_running)
 	subagents:    string,
-	swarm_layout: Swarm_Layout,   // swarm.layout
-	swarm_level:  Swarm_Level,    // swarm.level
+	swarm_layout:    Swarm_Layout,     // swarm.layout
+	swarm_pane_mode: Swarm_Pane_Mode,  // swarm.pane_mode
+	swarm_level:     Swarm_Level,      // swarm.level
 	swarm_hide:   bool,           // swarm.hide_finished
 	swarm_hide_min: int,          // swarm.hide_after
 	sidebar_mode: Sidebar_Mode,
@@ -218,6 +220,7 @@ prefs_refresh :: proc(app: ^App) {
 	s.steer_first = config.string_of(p, "conversation.while_running") == "steer"
 	s.subagents = config.string_of(p, "sidebar.subagents")
 	s.swarm_layout = swarm_layout_of(config.string_of(p, "swarm.layout"))
+	s.swarm_pane_mode = swarm_pane_mode_of(config.string_of(p, "swarm.pane_mode"))
 	s.swarm_level = swarm_level_of(config.string_of(p, "swarm.level"))
 	s.swarm_hide = config.bool_of(p, "swarm.hide_finished")
 	s.swarm_hide_min = int(config.int_of(p, "swarm.hide_after"))
@@ -697,7 +700,7 @@ SETTINGS_PAGES := [?]prefs_page.Page_Info{
 	{category = "appearance", title = i18n.later("Appearance"), icon = lucide.PALETTE},
 	{category = "window", title = i18n.later("Window"), icon = lucide.APP_WINDOW},
 	{category = "conversation", title = i18n.later("Conversation"), icon = lucide.MESSAGE_SQUARE},
-	{category = "behaviour", title = i18n.later("Behaviour"), icon = lucide.BELL, names = {"composer.send", "composer.model_picker", "sidebar.mode", "sidebar.subagents", "swarm.layout", "swarm.level", "swarm.hide_finished", "swarm.hide_after", "notify.finished", "permission.new_sessions", "notify.permission", "notices.view", "notices.badge", "notices.keep"}},
+	{category = "behaviour", title = i18n.later("Behaviour"), icon = lucide.BELL, names = {"composer.send", "composer.model_picker", "sidebar.mode", "sidebar.subagents", "swarm.layout", "swarm.pane_mode", "swarm.level", "swarm.hide_finished", "swarm.hide_after", "notify.finished", "permission.new_sessions", "notify.permission", "notices.view", "notices.badge", "notices.keep"}},
 	{category = "scrolling", title = i18n.later("Scrolling"), icon = lucide.SCROLL},
 	{category = "input", title = i18n.later("Input"), icon = lucide.KEYBOARD},
 	{category = "keys", title = i18n.later("Keys"), icon = lucide.KEYBOARD},

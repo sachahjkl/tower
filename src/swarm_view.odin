@@ -41,9 +41,14 @@ SWARM_TASK_RUNES :: 280   // what the card shows of a task
 SWARM_MENU       :: "swarm_menu"
 SWARM_FIT_MARGIN :: 24    // logical px around the tree when it opens
 SWARM_ZOOM_LEAST :: 0.85  // the fit of the whole tree goes no smaller: under it a card's words read with effort
-// The pane under the graph: its share of the room when it first opens, its least height.
-SWARM_PANE_SHARE    :: 0.45
-SWARM_PANE_LEAST_EM :: 8
+// The session pane: its share of the room when it first opens, its least sizes (side, bottom, overlap drawer).
+SWARM_PANE_SHARE       :: 0.45
+SWARM_PANE_LEAST_EM    :: 8
+SWARM_SIDE_SHARE       :: 0.38
+SWARM_SIDE_LEAST_EM    :: 18
+SWARM_GRAPH_MIN_EM     :: 16
+SWARM_MINI_BAR_EM      :: 2.1
+SWARM_DRAWER_SHADOW_PX :: 10
 
 // What is made from the model, kept until one of its sources moves (swarm_sync).
 Swarm_Kept :: struct {
@@ -52,9 +57,12 @@ Swarm_Kept :: struct {
 	made:     bool,
 	at:       Swarm_At,                   // what it was made at
 	root:     string,                     // whose tree (owned)
-	ids:      map[string]u64,             // a node's id in the graph, by its own: kept while the root is (keys owned)
-	next_id:  u64,
-	pos:      map[u64][2]f32,             // where each node is now, graph units (a move starts from there)
+	ids:        map[string]u64,           // a node's id in the graph, by its own: kept while the root is (keys owned)
+	next_id:    u64,
+	pos:        map[u64][2]f32,           // where each node is now, graph units (a move starts from there)
+	manual_pos: map[string][2]f32,        // saved coordinates per nodeID in Manual layout (keys owned; kept while the root is)
+	manual_dir: ui.Graph_Direction,       // port direction kept when entering Manual so links do not jump
+	manual_up:  bool,                     // reversed child->parent links kept when entering Manual from Up
 	from:     map[u64][2]f32,             // ... and where it was before the last layout, while it moves
 	to:       [][2]f32,                   // the last layout's places, by node (arena)
 	moving:   bool,                       // the nodes move to their new places
@@ -101,9 +109,9 @@ SWARM_LEVEL_WORDS := [Swarm_Level]string{.Agents = "agents", .Jobs = "jobs"}
 swarm_level_of :: proc(word: string) -> Swarm_Level { return word == "jobs" ? .Jobs : .Agents }
 
 // The layouts (swarm.md, "The layouts"). Auto is a choice, never a layout made.
-Swarm_Layout :: enum u8 { Auto, Right, Down, Up, Radial, Grid }
+Swarm_Layout :: enum u8 { Auto, Right, Down, Up, Radial, Grid, Manual }
 
-SWARM_LAYOUT_WORDS := [Swarm_Layout]string{.Auto = "auto", .Right = "right", .Down = "down", .Up = "up", .Radial = "radial", .Grid = "grid"}
+SWARM_LAYOUT_WORDS := [Swarm_Layout]string{.Auto = "auto", .Right = "right", .Down = "down", .Up = "up", .Radial = "radial", .Grid = "grid", .Manual = "manual"}
 
 swarm_layout_of :: proc(word: string) -> Swarm_Layout {
 	for w, l in SWARM_LAYOUT_WORDS { if w == word { return l } }
@@ -118,6 +126,7 @@ swarm_layout_label :: proc(l: Swarm_Layout) -> string {
 	case .Up:     return i18n.tr("Up")
 	case .Radial: return i18n.tr("Radial")
 	case .Grid:   return i18n.tr("Grid")
+	case .Manual: return i18n.tr("Manual")
 	}
 	return ""
 }
@@ -130,8 +139,43 @@ swarm_layout_icon :: proc(l: Swarm_Layout) -> string {
 	case .Up:     return lucide.ARROW_UP
 	case .Radial: return lucide.ORBIT
 	case .Grid:   return lucide.LAYOUT_GRID
+	case .Manual: return lucide.MOVE
 	}
 	return ""
+}
+
+// Where the focused agent's session pane sits relative to the graph (swarm.md, "Working from the swarm").
+Swarm_Pane_Mode :: enum u8 { Side, Bottom, Overlap }
+
+SWARM_PANE_MODE_WORDS := [Swarm_Pane_Mode]string{.Side = "side", .Bottom = "bottom", .Overlap = "overlap"}
+
+swarm_pane_mode_of :: proc(word: string) -> Swarm_Pane_Mode {
+	for w, m in SWARM_PANE_MODE_WORDS { if w == word { return m } }
+	return .Side
+}
+
+swarm_pane_mode_label :: proc(m: Swarm_Pane_Mode) -> string {
+	switch m {
+	case .Side:    return i18n.tr("Side by side")
+	case .Bottom:  return i18n.tr("Top and bottom")
+	case .Overlap: return i18n.tr("Overlay drawer")
+	}
+	return ""
+}
+
+swarm_pane_mode_icon :: proc(m: Swarm_Pane_Mode) -> string {
+	switch m {
+	case .Side:    return lucide.PANEL_RIGHT
+	case .Bottom:  return lucide.PANEL_BOTTOM
+	case .Overlap: return lucide.LAYERS_2
+	}
+	return ""
+}
+
+// One node move for swarm_move_nodes (graph units, keyed by nodeID).
+Swarm_Node_Move :: struct {
+	id:  string,
+	pos: [2]f32,
 }
 
 // The theme's colours a node takes: the session shown's header, a waiting one's, the others'. Given by the build (a test makes
@@ -244,6 +288,8 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	root := swarm_root(app)
 	room := sv.room.x > 0 && sv.room.y > 0 ? sv.room : SWARM_ROOM_DEFAULT
 	room = {math.round(room.x / 8) * 8, math.round(room.y / 8) * 8}
+	// (in Manual mode, resizing the panel never changes node coordinates or triggers a rebuild)
+	if app.prefs.swarm_layout == .Manual && k.made { room = k.at.room }
 	at := Swarm_At{
 		root = hash.fnv64a(transmute([]u8)root), sessions = app.cx.sessions_ver, marks = app.cx.marks_ver, children = c.children_ver,
 		subs = c.subs_seq, live = c.live_ver, jobs = app.activity.jobs_ver, gen = c.gen, em = em, look = look,
@@ -268,6 +314,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 		for key in k.ids { delete(key) }
 		clear(&k.ids)
 		clear(&k.pos)
+		swarm_manual_clear(k)
 		sv.fit_due, sv.fitted = true, false
 		clear(&sv.selected)
 		swarm_left(app)
@@ -287,8 +334,8 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	if len(sv.selected) == 1 && sv.selected[0] not_in k.index {
 		if p, ok := sv.level_parent[sv.selected[0]]; ok && p in k.index { sv.selected[0] = p; sv.sel_ver += 1; at.sel = sv.sel_ver; k.at = at }
 	}
-	// (a view the person has not moved since the last fit is fitted to the new layout; theirs stays)
-	if sv.fitted && !sv.fit_due && (sv.view.offset == sv.fit.offset && sv.view.zoom == sv.fit.zoom || k.layout != before) { sv.fit_due = true }
+	// (a view the person has not moved since the last fit is fitted to the new layout; theirs stays; Manual keeps the camera)
+	if k.layout != .Manual && sv.fitted && !sv.fit_due && (sv.view.offset == sv.fit.offset && sv.view.zoom == sv.fit.zoom || k.layout != before) { sv.fit_due = true }
 	return k
 }
 
@@ -302,6 +349,8 @@ swarm_free :: proc(app: ^App) {
 	delete(k.ids)
 	delete(k.pos)
 	delete(k.from)
+	swarm_manual_clear(k)
+	delete(k.manual_pos)
 	delete(sv.level_parent)
 	sv.level_parent = {}
 	delete(sv.selected)
@@ -309,6 +358,97 @@ swarm_free :: proc(app: ^App) {
 	delete(sv.read)
 	k^ = {}
 	sv.selected, sv.read = {}, {}
+}
+
+@(private = "file")
+swarm_manual_clear :: proc(k: ^Swarm_Kept) {
+	for key in k.manual_pos { delete(key) }
+	clear(&k.manual_pos)
+}
+
+@(private = "file")
+swarm_manual_put :: proc(k: ^Swarm_Kept, id: string, pos: [2]f32) {
+	if id == "" { return }
+	if _, ok := k.manual_pos[id]; ok {
+		k.manual_pos[id] = pos
+	} else {
+		k.manual_pos[strings.clone(id)] = pos
+	}
+}
+
+// Transitions into .Manual from the current displayed positions: seeds manual_pos, keeps port direction, stops layout
+// animation, and persists swarm.layout = "manual".
+@(private = "file")
+swarm_enter_manual :: proc(app: ^App) {
+	k := &app.swarm.kept
+	if k.layout != .Manual {
+		swarm_manual_clear(k)
+		if k.made {
+			k.manual_dir = k.direction
+			k.manual_up = k.layout == .Up
+			for &sn, i in k.model.nodes {
+				if i < len(k.nodes) { swarm_manual_put(k, sn.id, k.nodes[i].pos) }
+			}
+		}
+		k.layout = .Manual
+		k.moving = false
+	}
+	if app.prefs.swarm_layout != .Manual { pref_set(app, "swarm.layout", "manual") }
+}
+
+// Safe fallback em when called outside a UI build (e.g. MCP tool or unit test).
+@(private = "file")
+swarm_default_em :: proc(app: ^App) -> f32 {
+	if app.swarm.kept.em > 0 { return app.swarm.kept.em }
+	if app.prefs.font_size > 0 { return app.prefs.font_size }
+	return 16
+}
+
+// Switches the swarm layout mode (for the bar menu, settings, and MCP tools). Entering Manual seeds manual_pos from the
+// current displayed positions; leaving Manual runs and animates the new layout.
+swarm_set_layout :: proc(app: ^App, layout: Swarm_Layout, fit := false) {
+	if layout == .Manual {
+		swarm_enter_manual(app)
+	} else {
+		pref_set(app, "swarm.layout", SWARM_LAYOUT_WORDS[layout])
+	}
+	if fit { app.swarm.fit_due = true }
+}
+
+// Places nodes at explicit graph coordinates, switching layout to Manual automatically. Rejects NaN/Inf coordinates.
+// Returns the number of valid moves applied.
+swarm_move_nodes :: proc(app: ^App, moves: []Swarm_Node_Move, fit := false) -> (applied: int) {
+	valid := false
+	for m in moves {
+		if m.id != "" && !math.is_nan(m.pos.x) && !math.is_nan(m.pos.y) && !math.is_inf(m.pos.x, 0) && !math.is_inf(m.pos.y, 0) {
+			valid = true
+			break
+		}
+	}
+	if !valid { return 0 }
+	k := &app.swarm.kept
+	if !k.made { k = swarm_sync(app, swarm_default_em(app), k.look) }
+	swarm_enter_manual(app)
+	for m in moves {
+		if m.id == "" || math.is_nan(m.pos.x) || math.is_nan(m.pos.y) || math.is_inf(m.pos.x, 0) || math.is_inf(m.pos.y, 0) { continue }
+		swarm_manual_put(k, m.id, m.pos)
+		if gid, ok := k.ids[m.id]; ok {
+			if i, iok := k.index[gid]; iok {
+				k.nodes[i].pos = m.pos
+				k.pos[gid] = m.pos
+				k.to[i] = m.pos
+			}
+		}
+		applied += 1
+	}
+	swarm_bounds(k)
+	if fit { app.swarm.fit_due = true }
+	return applied
+}
+
+// Switches the swarm session pane mode (Side, Bottom, Overlap) and persists swarm.pane_mode.
+swarm_set_pane_mode :: proc(app: ^App, mode: Swarm_Pane_Mode) {
+	pref_set(app, "swarm.pane_mode", SWARM_PANE_MODE_WORDS[mode])
 }
 
 // A job's result was shown (selected in the swarm, opened in the activity tray): read (swarm.md, "Hide finished").
@@ -421,24 +561,46 @@ swarm_graph :: proc(k: ^Swarm_Kept, em: f32, room: [2]f32, choice: Swarm_Layout,
 		k.heights[i] = swarm_node_h(em)   // (one in port, one out port: every node the same size; swarm.md)
 		if swarm_live(sn.state) { append(&k.live, i) }
 	}
-	k.layout = choice == .Auto ? swarm_auto(sw, em, room) : choice
-	swarm_layout(sw, k.layout, em, room, k.to)
-	// (the move: from where each node was to its new place; a new node is at its place at once)
-	clear(&k.from)
-	k.moving = false
-	for i in 0 ..< n {
-		if p, ok := k.pos[gid[i]]; ok && move {
-			k.from[gid[i]] = p
-			if p != k.to[i] { k.moving = true }
+	before := k.layout
+	up := false
+	if choice == .Manual {
+		// (transitioning into Manual via Settings or debug panel: seed from the previous layout's positions)
+		if before != .Manual {
+			swarm_manual_clear(k)
+			k.manual_dir = k.direction
+			k.manual_up = before == .Up
+			for &sn, i in sw.nodes {
+				if p, ok := k.pos[gid[i]]; ok { swarm_manual_put(k, sn.id, p) }
+			}
 		}
+		k.layout = .Manual
+		swarm_manual_layout(k, em, room, k.to)
+		clear(&k.from)
+		k.moving = false
+		clear(&k.pos)
+		for i in 0 ..< n { k.pos[gid[i]] = k.to[i] }
+		k.direction = k.manual_dir
+		up = k.manual_up
+	} else {
+		k.layout = choice == .Auto ? swarm_auto(sw, em, room) : choice
+		swarm_layout(sw, k.layout, em, room, k.to)
+		// (the move: from where each node was to its new place; a new node is at its place at once)
+		clear(&k.from)
+		k.moving = false
+		for i in 0 ..< n {
+			if p, ok := k.pos[gid[i]]; ok && move {
+				k.from[gid[i]] = p
+				if p != k.to[i] { k.moving = true }
+			}
+		}
+		clear(&k.pos)
+		for i in 0 ..< n { k.pos[gid[i]] = k.to[i] }
+		k.move_ms = ui.now_ms()
+		// (Down and Up: ports on the top and bottom edges. Up's links go from a child's bottom down to its parent's top: the out port
+		// is the child's, so no link climbs back over its node)
+		k.direction = k.layout == .Down || k.layout == .Up ? .Down : .Right
+		up = k.layout == .Up
 	}
-	clear(&k.pos)
-	for i in 0 ..< n { k.pos[gid[i]] = k.to[i] }
-	k.move_ms = ui.now_ms()
-	// (Down and Up: ports on the top and bottom edges. Up's links go from a child's bottom down to its parent's top: the out port
-	// is the child's, so no link climbs back over its node)
-	k.direction = k.layout == .Down || k.layout == .Up ? .Down : .Right
-	up := k.layout == .Up
 	for &sn, i in sw.nodes {
 		first := len(k.ports)
 		toward_parent, toward_kids := sn.parent >= 0, has_kids[i]
@@ -633,10 +795,73 @@ swarm_layout :: proc(sw: ^Swarm, kind: Swarm_Layout, em: f32, room: [2]f32, out:
 		gx, gy := em * SWARM_COL_GAP_EM, em * SWARM_LEVEL_GAP_EM
 		cols := max(1, int((room.x - 2 * SWARM_FIT_MARGIN + gx) / (w + gx)))
 		for i in 0 ..< n { out[i] = {f32(i % cols) * (w + gx), f32(i / cols) * (h + gy)} }
+	case .Manual:
+		// (Manual positions come from Swarm_Kept.manual_pos via swarm_manual_layout; direct calls fall back to Right)
+		swarm_layout(sw, .Right, em, room, out)
+		return
 	}
 	lo := out[0]
 	for p in out { lo = {min(lo.x, p.x), min(lo.y, p.y)} }
 	for &p in out { p -= lo }
+}
+
+// Places nodes in Manual mode (swarm.md, "The layouts"): preserves every node saved in k.manual_pos, seeds from swarm_auto
+// if none is saved yet, and places newly arrived nodes neatly beside/below their parent without moving existing nodes.
+@(private = "file")
+swarm_manual_layout :: proc(k: ^Swarm_Kept, em: f32, room: [2]f32, out: [][2]f32) {
+	sw := &k.model
+	n := len(sw.nodes)
+	if n == 0 { return }
+	placed := make([]bool, n, context.temp_allocator)
+	any_known := false
+	for &sn, i in sw.nodes {
+		if p, ok := k.manual_pos[sn.id]; ok {
+			out[i] = p
+			placed[i] = true
+			any_known = true
+		}
+	}
+	if !any_known {
+		// (cold start in Manual with no saved positions: seed from Auto and keep those coordinates)
+		seed := swarm_auto(sw, em, room)
+		swarm_layout(sw, seed, em, room, out)
+		k.manual_dir = seed == .Down || seed == .Up ? .Down : .Right
+		k.manual_up = seed == .Up
+		for &sn, i in sw.nodes { swarm_manual_put(k, sn.id, out[i]) }
+		return
+	}
+	w, h := em * SWARM_NODE_W_EM, swarm_node_h(em)
+	pad := em * 0.5
+	overlaps :: proc(cand: [2]f32, out: [][2]f32, placed: []bool, w, h, pad: f32) -> bool {
+		for p, j in out {
+			if !placed[j] { continue }
+			if cand.x < p.x + w + pad && p.x < cand.x + w + pad && cand.y < p.y + h + pad && p.y < cand.y + h + pad { return true }
+		}
+		return false
+	}
+	// (depth-first order guarantees a node's parent is already placed before its children)
+	for &sn, i in sw.nodes {
+		if placed[i] { continue }
+		cand, step: [2]f32
+		if sn.parent >= 0 && placed[sn.parent] {
+			pp := out[sn.parent]
+			if k.manual_dir == .Down {
+				dy := h + em * SWARM_LEVEL_GAP_EM
+				cand = {pp.x, k.manual_up ? pp.y - dy : pp.y + dy}
+				step = {w + em * SWARM_SIB_GAP_EM, 0}
+			} else {
+				cand = {pp.x + w + em * SWARM_COL_GAP_EM, pp.y}
+				step = {0, h + em * SWARM_ROW_GAP_EM}
+			}
+		} else {
+			cand = {0, 0}
+			step = {0, h + em * SWARM_ROW_GAP_EM}
+		}
+		for overlaps(cand, out, placed, w, h, pad) { cand += step }
+		out[i] = cand
+		placed[i] = true
+		swarm_manual_put(k, sn.id, cand)
+	}
 }
 
 // The layout Auto picks for `sw` in a place of `room` (swarm.md): of Right, Down, Radial and Grid, the one that shows the whole
@@ -722,52 +947,109 @@ swarm_area :: proc(app: ^App, em: f32) {
 	swarm_pane_follow(app)
 	swarm_keys(app, k)
 	room := ui.parent_box().rect
+	em_lo := em / sc
+	room_w := (room.max.x - room.min.x) / sc
 	room_h := (room.max.y - room.min.y) / sc
+	body_h := max(room_h - em_lo * SWARM_BAR_EM, 0)
 	swarm_bar(app, k, em)
-	colors := [1]Color{ui.hue(.Accent)}
-	sv.drawn_state = built_state(app)
-	sv.drawn_build = sv.drawn_state.build_index
-	ui.next({width = ui.fill(), height = ui.fill()})
-	events := ui.node_graph("###swarm_graph", &sv.view, k.nodes[:], k.links[:], sv.selected[:], {
-		user = app, kind_colors = colors[:], icon_font = app.icons, body = swarm_body,
-		minimap = {show = sv.minimap, corner = sv.corner}, direction = k.direction, link_looks = k.looks[:],
-		can_link = proc(_: rawptr, _: ui.Graph_Link) -> bool { return false },   // (a view of what runs: no link is drawn by hand)
-	})
-	if sv.focus_due && sv.view.key != 0 { ui.set_focus(sv.view.key); sv.focus_due = false }
-	for e in events {
-		#partial switch x in e {
-		case ui.Graph_Moved:
-			// (a place the person gives is kept: the layout places only new nodes)
-			for id in x.nodes {
-				if i, ok := k.index[id]; ok { k.nodes[i].pos += x.delta; k.pos[id] = k.nodes[i].pos; k.to[i] = k.nodes[i].pos }
-			}
-			swarm_bounds(k)
-		case ui.Graph_Selected:
-			clear(&sv.selected)
-			append(&sv.selected, ..x.nodes)
-			sv.sel_ver += 1
-			swarm_pane_follow(app)
-		case ui.Graph_Opened:
-			swarm_act_open(app, x.node)
-		case ui.Graph_Context:
-			if x.node != 0 {
-				sv.menu = x.node
-				ui.menu_open(SWARM_MENU, ui.mouse_pos())
+	ui.hline(ui.fill())
+	mode := app.prefs.swarm_pane_mode
+	body_axis: ui.Axis = mode == .Side ? .X : .Y
+	ui.next({width = ui.fill(), height = ui.fill(), axis = body_axis})
+	body := ui.build_box({.Clip}, "###swarm_body")
+	if ui.parent(body) {
+		colors := [1]Color{ui.hue(.Accent)}
+		sv.drawn_state = built_state(app)
+		sv.drawn_build = sv.drawn_state.build_index
+		ui.next({width = ui.fill(), height = ui.fill()})
+		events := ui.node_graph("###swarm_graph", &sv.view, k.nodes[:], k.links[:], sv.selected[:], {
+			user = app, kind_colors = colors[:], icon_font = app.icons, body = swarm_body,
+			minimap = {show = sv.minimap, corner = sv.corner}, direction = k.direction, link_looks = k.looks[:],
+			can_link = proc(_: rawptr, _: ui.Graph_Link) -> bool { return false },   // (a view of what runs: no link is drawn by hand)
+		})
+		if sv.focus_due && sv.view.key != 0 { ui.set_focus(sv.view.key); sv.focus_due = false }
+		for e in events {
+			#partial switch x in e {
+			case ui.Graph_Moved:
+				// (dragging a node switches to Manual and freezes every node's coordinates in manual_pos)
+				swarm_enter_manual(app)
+				for id in x.nodes {
+					if i, ok := k.index[id]; ok {
+						k.nodes[i].pos += x.delta
+						k.pos[id] = k.nodes[i].pos
+						k.to[i] = k.nodes[i].pos
+						swarm_manual_put(k, k.model.nodes[i].id, k.nodes[i].pos)
+					}
+				}
+				swarm_bounds(k)
+			case ui.Graph_Selected:
+				clear(&sv.selected)
+				append(&sv.selected, ..x.nodes)
+				sv.sel_ver += 1
+				swarm_pane_follow(app)
+			case ui.Graph_Opened:
+				swarm_act_open(app, x.node)
+			case ui.Graph_Context:
+				if x.node != 0 {
+					sv.menu = x.node
+					ui.menu_open(SWARM_MENU, ui.mouse_pos())
+				}
 			}
 		}
-	}
-	if ui.focus_key() == sv.view.key && len(sv.selected) == 1 && ui.key_press(.Return) { swarm_act_open(app, sv.selected[0]) }
-	swarm_hover(app, k, em)
-	r := ui.pane_split("###swarm_split", .Y, &sv.split, {side = .After, total = room_h, default_size = room_h * SWARM_PANE_SHARE, min_size = em / sc * SWARM_PANE_LEAST_EM, collapsible = true, title = i18n.tr("Session")})
-	if r.size > 0 {
-		ui.next({width = ui.fill(), height = ui.px(math.round(r.size * sc)), axis = .Y})
-		if ui.column(id = "###swarm_lower") { swarm_lower(app, k, em) }
+		if ui.focus_key() == sv.view.key && len(sv.selected) == 1 && ui.key_press(.Return) { swarm_act_open(app, sv.selected[0]) }
+		swarm_hover(app, k, em)
+		switch mode {
+		case .Side:
+			r := ui.pane_split("###swarm_split", .X, &sv.split, {
+				side = .After, total = room_w, default_size = room_w * SWARM_SIDE_SHARE,
+				min_size = em_lo * SWARM_SIDE_LEAST_EM, min_other = em_lo * SWARM_GRAPH_MIN_EM,
+				collapsible = true, title = i18n.tr("Session"),
+			})
+			if r.size > 0 {
+				ui.next({width = ui.px(math.round(r.size * sc)), height = ui.fill(), axis = .Y})
+				if ui.column(id = "###swarm_lower") { swarm_lower(app, k, em) }
+			}
+		case .Bottom:
+			r := ui.pane_split("###swarm_split", .Y, &sv.split, {
+				side = .After, total = body_h, default_size = body_h * SWARM_PANE_SHARE,
+				min_size = em_lo * SWARM_PANE_LEAST_EM, min_other = em_lo * SWARM_PANE_LEAST_EM,
+				collapsible = true, title = i18n.tr("Session"),
+			})
+			if r.size > 0 {
+				ui.next({width = ui.fill(), height = ui.px(math.round(r.size * sc)), axis = .Y})
+				if ui.column(id = "###swarm_lower") { swarm_lower(app, k, em) }
+			}
+		case .Overlap:
+			if swarm_selected(app) != nil {
+				bw := body.rect.max.x - body.rect.min.x
+				bh := body.rect.max.y - body.rect.min.y
+				if bw <= 0 { bw = room_w * sc }
+				if bh <= 0 { bh = body_h * sc }
+				dw_lo := sv.split.size[.X] > 0 ? sv.split.size[.X] : room_w * SWARM_SIDE_SHARE
+				dw_lo = clamp(dw_lo, em_lo * SWARM_SIDE_LEAST_EM, max(em_lo * SWARM_SIDE_LEAST_EM, room_w * 0.65))
+				margin := math.round(em * ui.SPACE_2)
+				dw := math.round(min(dw_lo * sc, max(bw - margin * 2, 0)))
+				dh := max(bh - 2 * margin, 0)
+				dx := max(bw - dw - margin, margin)
+				bg := ui.theme_color("background")
+				ui.next({
+					fixed_x = dx, fixed_y = margin,
+					width = ui.px(dw), height = ui.px(dh),
+					axis = .Y, bg = bg, border = ui.theme_color("border"),
+					radius = math.round(em * ui.shape_of(.Card)),
+				})
+				drawer := ui.build_box({.Clickable, .Press_Stop, .Draw_Background, .Draw_Border, .Draw_Shadow, .Plate, .Clip}, "###swarm_lower")
+				drawer.plate = ui.frame_new(ui.Plate_Look)
+				drawer.plate^ = {top = bg, bottom = bg, border = ui.theme_color("border"), shadow = SWARM_DRAWER_SHADOW_PX}
+				if ui.parent(drawer) { swarm_lower(app, k, em) }
+			}
+		}
 	}
 }
 
 SWARM_LAYOUT_MENU :: "swarm_layout_menu"
 
-// The view's bar (swarm.md, "The layouts", "Hide finished"): the layout, Hide finished, how many it hides.
+// The view's bar (swarm.md, "The layouts", "Hide finished"): level, layout, Hide finished, and the session pane mode selector.
 @(private = "file")
 swarm_bar :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * SWARM_BAR_EM)), axis = .X, cross = .Center})
@@ -791,6 +1073,19 @@ swarm_bar :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
 			if ui.button("swarm_hidden", fmt.tprintf(i18n.tr(k.hidden, "%d hidden", "%d hidden"), k.hidden), o = {face = .Ghost}).clicked { pref_set(app, "swarm.hide_finished", "false") }
 		}
 		ui.spacer(ui.fill())
+		// Compact pane-mode switcher: Side by side, Top and bottom, Overlay drawer.
+		btn := math.round(em * BUTTON_COMPACT_H_EM)
+		ids := [Swarm_Pane_Mode]string{.Side = "swarm_pane_side", .Bottom = "swarm_pane_bottom", .Overlap = "swarm_pane_overlap"}
+		for m in Swarm_Pane_Mode {
+			active := app.prefs.swarm_pane_mode == m
+			ui.next({width = ui.px(btn), height = ui.px(btn)})
+			ic: Maybe(Color) = active ? ui.hue(.Accent) : nil
+			if ui.button(ids[m], icon = swarm_pane_mode_icon(m), o = {face = active ? .Toggled : .Ghost, tip = swarm_pane_mode_label(m), icon_color = ic}).clicked {
+				swarm_set_pane_mode(app, m)
+			}
+			if m != .Overlap { ui.space(ui.SPACE_1) }
+		}
+		ui.space(ui.SPACE_2)
 	}
 }
 
@@ -800,9 +1095,17 @@ swarm_layout_menu :: proc(app: ^App, em: f32) {
 	if !ui.menu_is_open(SWARM_LAYOUT_MENU) { return }
 	if ui.menu(SWARM_LAYOUT_MENU, em * 12) {
 		for l in Swarm_Layout {
-			if ui.menu_item(swarm_layout_label(l), "", app.prefs.swarm_layout == l, icon = swarm_layout_icon(l)).clicked { pref_set(app, "swarm.layout", SWARM_LAYOUT_WORDS[l]) }
+			if ui.menu_item(swarm_layout_label(l), "", app.prefs.swarm_layout == l, icon = swarm_layout_icon(l)).clicked { swarm_set_layout(app, l) }
 		}
 	}
+}
+
+// Whether box is ancestor or a child inside it (for checking focus inside the Overlap drawer).
+@(private = "file")
+swarm_box_within :: proc(box, ancestor: ^ui.Box) -> bool {
+	if box == nil || ancestor == nil { return false }
+	for p := box; p != nil; p = p.parent { if p == ancestor { return true } }
+	return false
 }
 
 // The keys of the swarm (swarm.md, "Keys"), taken before the widget's and the pane's own.
@@ -810,9 +1113,14 @@ swarm_layout_menu :: proc(app: ^App, em: f32) {
 swarm_keys :: proc(app: ^App, k: ^Swarm_Kept) {
 	sv := &app.swarm
 	pane := swarm_pane(app)
+	mode := app.prefs.swarm_pane_mode
+	drawer_open := mode == .Overlap && swarm_selected(app) != nil
 	if sv.view.key != 0 && ui.focus_key() == sv.view.key {
-		// (the widget's Escape clears the selection: in the main view it goes back to the conversation, the selection kept)
-		if swarm_in_main(app) && ui.key_press(.Escape) { swarm_main_off(app); return }
+		if ui.key_press(.Escape) {
+			if drawer_open { swarm_select(app, 0); return }
+			// (the widget's Escape clears the selection: in the main view it goes back to the conversation, the selection kept)
+			if swarm_in_main(app) { swarm_main_off(app); return }
+		}
 		if ui.key_press(.Left)  { swarm_step(app, .Parent) }
 		if ui.key_press(.Right) { swarm_step(app, .Child) }
 		if ui.key_press(.Up)    { swarm_step(app, .Before) }
@@ -820,7 +1128,21 @@ swarm_keys :: proc(app: ^App, k: ^Swarm_Kept) {
 		if pane != nil && ui.key_press(.Tab) { pane.composer.focus_next = true }
 	}
 	if pane != nil && pane.composer.focused && !overlay_open(app) && !mention_takes_escape(app, pane) {
-		if ui.key_press(.Escape) || ui.key_press(.Tab) { ui.set_focus(sv.view.key) }
+		if ui.key_press(.Escape) {
+			ui.set_focus(sv.view.key)
+			if drawer_open { swarm_select(app, 0) }
+		} else if ui.key_press(.Tab) {
+			ui.set_focus(sv.view.key)
+		}
+	}
+	// (Overlap: Escape while focus is elsewhere in the drawer, or unfocused in the main view, dismisses the drawer)
+	if drawer_open && !overlay_open(app) && ui.focus_key() != sv.view.key && (pane == nil || !pane.composer.focused) {
+		fk := ui.focus_key()
+		in_drawer := fk != 0 && swarm_box_within(built_state(app).boxes[fk] or_else nil, ui.prev_box("###swarm_lower"))
+		if (in_drawer || (fk == 0 && swarm_in_main(app))) && ui.key_press(.Escape) {
+			swarm_select(app, 0)
+			if sv.view.key != 0 { ui.set_focus(sv.view.key) }
+		}
 	}
 }
 
@@ -978,11 +1300,60 @@ swarm_state_words :: proc(n: ^Swarm_Node) -> string {
 	return word
 }
 
-// Under the graph: what the node selected is (swarm.md, "Working from the swarm"): a session's conversation, a shell's output,
-// another job's report; with none, what runs and waits now.
+// Slim mini-bar above the focused node's pane: its elided title, extract actions (side panel / main view / output), and a
+// close button in Overlap mode.
+@(private = "file")
+swarm_pane_bar :: proc(app: ^App, n: ^Swarm_Node, em: f32) -> (closed: bool) {
+	btn := math.round(em * BUTTON_COMPACT_H_EM)
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * SWARM_MINI_BAR_EM)), axis = .X, cross = .Center})
+	if ui.row(id = "###swarm_pane_bar") {
+		ui.space(ui.SPACE_3)
+		title := n.title != "" ? n.title : i18n.tr("Untitled")
+		text("t", title, ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(math.round(em * 1.3))}, ui.fill())
+		ui.space(ui.SPACE_2)
+		sid := swarm_pane_session(app)
+		if sid != "" {
+			ui.next({width = ui.px(btn), height = ui.px(btn)})
+			if ui.button("swarm_extract_aside", icon = lucide.PANEL_RIGHT_OPEN, o = {face = .Ghost, tip = i18n.tr("Open in side panel")}).clicked {
+				btw_open(app, sid)
+			}
+			if sid != main_pane(app).chat.id {
+				ui.space(ui.SPACE_1)
+				ui.next({width = ui.px(btn), height = ui.px(btn)})
+				if ui.button("swarm_extract_main", icon = lucide.MAXIMIZE_2, o = {face = .Ghost, tip = i18n.tr("Open in the main view")}).clicked {
+					drill_down(app, sid)
+					if swarm_in_main(app) { swarm_main_off(app) }
+				}
+			}
+		} else if n.kind == .Shell {
+			ui.next({width = ui.px(btn), height = ui.px(btn)})
+			if ui.button("swarm_extract_output", icon = lucide.EXTERNAL_LINK, o = {face = .Ghost, tip = i18n.tr("Show the output")}).clicked {
+				output_view_open_shell(app, n.id, n.task, app.activity.dir)
+			}
+		}
+		if app.prefs.swarm_pane_mode == .Overlap {
+			ui.space(ui.SPACE_1)
+			ui.next({width = ui.px(btn), height = ui.px(btn)})
+			if ui.button("swarm_drawer_close", icon = lucide.X, o = {face = .Ghost, tip = i18n.tr("Close")}).clicked {
+				swarm_select(app, 0)
+				if app.swarm.view.key != 0 { ui.set_focus(app.swarm.view.key) }
+				closed = true
+			}
+		}
+		ui.space(ui.SPACE_2)
+	}
+	ui.hline(ui.fill())
+	return closed
+}
+
+// Beside, under, or over the graph: what the node selected is (swarm.md, "Working from the swarm"): a session's conversation,
+// a shell's output, another job's report; with none, what runs and waits now.
 @(private = "file")
 swarm_lower :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
 	n := swarm_selected(app)
+	if n != nil {
+		if swarm_pane_bar(app, n, em) { return }
+	}
 	if pane := swarm_pane(app); pane != nil {
 		// (the same conversation as the main view's and /btw's: its messages, its waits, its composer)
 		conversation(app, pane, em, ui.parent_box().rect.max.x - ui.parent_box().rect.min.x)
