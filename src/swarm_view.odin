@@ -1594,30 +1594,25 @@ swarm_menu_items :: proc(app: ^App, n: ^Swarm_Node, model: ^Swarm) {
 
 ////////////////////////////////
 // Thin hooks for tools.tower.swarm_* (src/tower_mcp.odin)
-// MERGE(t093-swarm2): wire pane_mode and .Manual layout / manual_pos directly after merging t093-swarm2.
 
 swarm_mcp_pane_mode :: proc(app: ^App) -> string {
-	return "bottom"
+	return SWARM_PANE_MODE_WORDS[app.prefs.swarm_pane_mode]
 }
 
 swarm_mcp_set_pane_mode :: proc(app: ^App, mode: string) -> bool {
-	return mode == "bottom"
+	for w, m in SWARM_PANE_MODE_WORDS {
+		if w == mode {
+			swarm_set_pane_mode(app, m)
+			return true
+		}
+	}
+	return false
 }
 
 swarm_mcp_move_nodes :: proc(app: ^App, ids: []string, coords: [][2]f32, fit: bool) {
-	sv := &app.swarm
-	k := &sv.kept
-	k.moving = false
-	for id, j in ids {
-		gid, ok := k.ids[id]
-		if !ok { continue }
-		i, iok := k.index[gid]
-		if !iok { continue }
-		k.nodes[i].pos = coords[j]
-		k.pos[gid] = coords[j]
-		k.to[i] = coords[j]
-	}
-	swarm_bounds(k)
+	moves := make([]Swarm_Node_Move, len(ids), context.temp_allocator)
+	for id, j in ids { moves[j] = {id = id, pos = coords[j]} }
+	_ = swarm_move_nodes(app, moves, fit)
 	if fit { swarm_mcp_fit(app) }
 }
 
