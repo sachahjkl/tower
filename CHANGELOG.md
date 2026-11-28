@@ -4,6 +4,21 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.93.0] - 2026-11-28 14:21
+
+### Added
+- **Conversation detail levels and collapsible tool groups**: pick Compact, Standard, or Full from the session header, Settings > Conversation, or the command palette; consecutive routine tool calls collapse into an expandable timeline row with live running and error indicators, and find reveals matches inside collapsed groups.
+- **Tower MCP workspace tools**: agents can inspect and drive sessions, the Swarm graph, side views, and tabs through typed `tools.tower.*` tools, controlled by the `tower.tools` preference in Settings > Advanced.
+- **Swarm manual layout and pane modes**: dragging a Swarm node switches to Manual layout and keeps every node where you placed it while placing newly arrived children without moving existing nodes. The focused agent session pane now opens side by side by default and switches between Side by side, Top and bottom, and an Overlay drawer with quick actions to open the session in a side panel or the main view.
+
+### Changed
+- **Tighter tabs, stacked view tab close buttons, and cleaner Palette Recent** (gui_toolkit v0.370.2): tabs use compact padding without wasting horizontal space; stacked view tabs show a close cross on the active tab and middle-clicking any view tab closes only that view; items in Palette Recent are no longer duplicated below; debug sections keep clean vertical spacing.
+- **Preview browser tabs strip**: the Preview panel always shows its Underline tab strip with a close button on each tab and the new-tab (+) button right after the last tab, removing the duplicate + button from the address bar.
+- **Context menus with Copy and Export submenus**: the session menu groups Title, Session ID, Project name, and Folder path under a Copy submenu and groups Export variants under an Export submenu; tool call menus with three or more Copy variants group them under a Copy submenu while primary actions stay flat.
+
+### Fixed
+- **Composer stays visible on ACP agents**: switching from an opencode server with a free-limit notice to an ACP agent (such as Antigravity) no longer replaces the composer with opencode's Connect provider panel.
+
 ## [0.92.0] - 2026-11-28 12:37
 
 ### Added
@@ -2129,6 +2144,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.93.0]: https://github.com/sachahjkl/tower/releases/tag/v0.93.0
 [0.92.0]: https://github.com/sachahjkl/tower/releases/tag/v0.92.0
 [0.91.0]: https://github.com/sachahjkl/tower/releases/tag/v0.91.0
 [0.90.0]: https://github.com/sachahjkl/tower/releases/tag/v0.90.0
