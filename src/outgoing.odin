@@ -436,7 +436,7 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 	p := &app.cfg_prefs
 	// (a step the connection cannot take is skipped: a refused request would leave the prompt waiting, backend.odin)
 	if next == .Agent && caps_has(app, .Agents) {
-		if agent := o.launch.agent != "" ? o.launch.agent : config.string_of(p, "session.agent"); agent != "" {
+		if agent := o.launch.agent != "" ? o.launch.agent : config.string_of(p, "session.agent"); agent != "" && agent_offered(app, agent) {
 			o.stage = .Agent
 			request(app, .Session_Agent, "POST", fmt.tprintf("/api/session/%s/agent", o.session), fmt.tprintf(`{{"agent":%s}}`, tk_json.quote(agent)), o.session, out = o.id)
 			for &pane, i in app.panes {
@@ -448,8 +448,9 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 	}
 	if next <= .Model && caps_has(app, .Models) {
 		launched := o.launch.model != ""
-		if model := launched ? o.launch.model : config.string_of(p, "session.model"); model != "" {
-			provider := launched ? o.launch.provider : config.string_of(p, "session.provider")
+		model := launched ? o.launch.model : config.string_of(p, "session.model")
+		provider := launched ? o.launch.provider : config.string_of(p, "session.provider")
+		if model != "" && model_offered(app, model, provider) {
 			variant := launched ? o.launch.variant : config.string_of(p, "session.variant")
 			o.stage = .Model
 			request(app, .Session_Model, "POST", fmt.tprintf("/api/session/%s/model", o.session), model_body(model, provider, variant), o.session, out = o.id)
@@ -461,6 +462,23 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 		}
 	}
 	outgoing_send(app, o)
+}
+
+// Whether the connection's list holds it, or is not read yet. (A preference is the last choice, of whatever connection:
+// an opencode agent's name means nothing to an ACP agent, agents.md "As built (step 4)".)
+@(private = "file")
+agent_offered :: proc(app: ^App, agent: string) -> bool {
+	if len(app.agents) == 0 { return true }
+	for a in app.agents { if a.id == agent { return true } }
+	return false
+}
+
+@(private = "file")
+model_offered :: proc(app: ^App, model, provider: string) -> bool {
+	if len(app.models) == 0 { return true }
+	for m in app.models { if m.id == model && m.provider == provider { return true } }
+	for s in app.speeds { if s.id == model && s.provider == provider { return true } }
+	return false
 }
 
 // How its session's making or its own POST ended. (Also for a server left since: the prompt was on its way.)

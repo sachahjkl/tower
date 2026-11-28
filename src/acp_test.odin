@@ -25,6 +25,9 @@ FAKE_AGENT_ENV :: "TOWER_FAKE_ACP"
 //           says the option chosen and the turn ends (cancelled if the permission was)
 //   auth    session/new asks for a sign-in (ACP's auth_required)
 //   crash   a prompt makes it say why on its standard error and exit
+//   pro     what Antigravity announces: images and embedded files, its modes and models (the objects) and a level of
+//           thought (a config option), its commands after session/new; a prompt is answered with what it got:
+//           "got: <each block> mode=<mode> model=<model> effort=<level>"
 @(init, private = "file")
 fake_agent_init :: proc "contextless" () {
 	context = runtime.default_context()
@@ -50,6 +53,7 @@ fake_agent_serve :: proc(script: string) -> int {
 	buf: [dynamic]u8
 	chunk: [4096]u8
 	prompt_id := ""   // the turn waiting for its permission's answer (the JSON text of its id)
+	mode, model, effort := "default", "gemini-pro", "medium"   // (pro: what its session is set to)
 	for {
 		nl := strings.index_byte(string(buf[:]), '\n')
 		if nl < 0 {
@@ -64,14 +68,49 @@ fake_agent_serve :: proc(script: string) -> int {
 		id := tk_json.to_text(tk_json.get(v, "id"))
 		switch tk_json.text(v, "method") {
 		case "initialize":
-			fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"},"authMethods":[{"id":"login","name":"Log in"}]}`)
+			if script == "pro" {
+				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}},"agentInfo":{"name":"fake","version":"1.0"}}`)
+			} else {
+				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"},"authMethods":[{"id":"login","name":"Log in"}]}`)
+			}
 		case "session/new":
-			if script == "auth" {
+			if script == "pro" {
+				fake_reply(id, fmt.tprintf(`{{"sessionId":"ses_fake","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan","description":"Plans first"}}]}},"models":{{"currentModelId":"gemini-pro","availableModels":[{{"modelId":"gemini-pro","name":"Gemini Pro"}},{{"modelId":"gemini-flash","name":"Gemini Flash"}}]}},"configOptions":%s}}`, fake_effort(effort)))
+				fake_update("ses_fake", `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review the changes","input":{"hint":"what to review"}}]}`)
+			} else if script == "auth" {
 				fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"Authentication required"}}}}`, id))
 			} else {
 				fake_reply(id, `{"sessionId":"ses_fake"}`)
 			}
+		case "session/set_mode":
+			mode = strings.clone(tk_json.text(v, "params", "modeId"))
+			fake_reply(id, "{}")
+		case "session/set_model":
+			model = strings.clone(tk_json.text(v, "params", "modelId"))
+			fake_reply(id, "{}")
+		case "session/set_config_option":
+			effort = strings.clone(tk_json.text(v, "params", "value"))
+			fake_reply(id, fmt.tprintf(`{{"configOptions":%s}}`, fake_effort(effort)))
 		case "session/prompt":
+			if script == "pro" {
+				b := strings.builder_make(context.temp_allocator)
+				strings.write_string(&b, "got:")
+				for block in tk_json.array(v, "params", "prompt") {
+					kind := tk_json.text(block, "type")
+					what := ""
+					switch kind {
+					case "text":          what = tk_json.text(block, "text")
+					case "image":         what = fmt.tprintf("%s %s", tk_json.text(block, "mimeType"), tk_json.text(block, "data"))
+					case "resource_link": what = tk_json.text(block, "uri")
+					case "resource":      what = fmt.tprintf("%s %s", tk_json.text(block, "resource", "mimeType"), tk_json.text(block, "resource", "blob"))
+					}
+					fmt.sbprintf(&b, " [%s %s]", kind, what)
+				}
+				fmt.sbprintf(&b, " mode=%s model=%s effort=%s", mode, model, effort)
+				fake_update(tk_json.text(v, "params", "sessionId"), fmt.tprintf(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":%s}}}}`, tk_json.quote(strings.to_string(b))))
+				fake_reply(id, `{"stopReason":"end_turn"}`)
+				continue
+			}
 			if script == "crash" {
 				_, _ = os.write_string(os.stderr, "panic: the model went away\n")
 				return 3
@@ -102,6 +141,12 @@ fake_agent_serve :: proc(script: string) -> int {
 		}
 		free_all(context.temp_allocator)
 	}
+}
+
+// The level of thought as a config option of category thought_level, set to `current`.
+@(private = "file")
+fake_effort :: proc(current: string) -> string {
+	return fmt.tprintf(`[{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":%s,"options":[{{"value":"low","name":"Low"}},{{"value":"medium","name":"Medium"}},{{"value":"high","name":"High"}}]}}]`, tk_json.quote(current))
 }
 
 // An App of the bench (no window) connected to the fake agent running a script.
@@ -197,6 +242,122 @@ an_agent_answers_a_prompt_with_its_calls_and_a_permission :: proc(t: ^testing.T)
 	testing.expect_value(t, len(app.sessions), 1)
 	testing.expect_value(t, app.conn.acp.unsupported, 0)
 	testing.expect_value(t, app.cx.refused, 0)
+	// (it announced no modes, models, commands or files: their controls are absent)
+	testing.expect(t, app.conn.caps & {.Agents, .Models, .Commands, .Attachments} == {}, "nothing it did not announce")
+	fake_agent_end(t, app)
+}
+
+// The text of the last answer shown (temp).
+@(private = "file")
+last_answer :: proc(app: ^App) -> string {
+	msgs := main_pane(app).chat.messages
+	#reverse for &m in msgs {
+		if m.kind != .Assistant { continue }
+		for &p in m.parts { if p.kind == .Text { return string(p.text[:]) } }
+	}
+	return ""
+}
+
+// A prompt to the pro agent, sent and answered: what the agent says it got. (Temp.)
+@(private = "file")
+pro_prompt :: proc(t: ^testing.T, app: ^App, text: string) -> string {
+	n := len(main_pane(app).chat.messages)
+	outgoing_composer(app, main_pane(app), text, "")
+	@(static) before: int
+	before = n
+	settle(t, app, proc(app: ^App) -> bool {
+		c := &main_pane(app).chat
+		return len(c.messages) > before && !c.busy && strings.has_prefix(last_answer(app), "got:") && app.pending == 0
+	}, "the answer")
+	return strings.clone(last_answer(app), context.temp_allocator)
+}
+
+// The modes, the models and the level of thought that a session announces are the composer's agents, models and
+// variants; the session's own values show; a choice in the composer is the agent's method for it (set_mode, set_model,
+// set_config_option), answered before the next prompt goes.
+@(test)
+an_agent_s_modes_models_and_levels_are_the_composer_s :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("pro")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	testing.expect(t, !caps_has(app, .Agents) && !caps_has(app, .Models), "nothing before a session announces it")
+	got := pro_prompt(t, app, "hi")
+	testing.expectf(t, strings.contains(got, "mode=default model=gemini-pro effort=medium"), "its defaults: %s", got)
+	settle(t, app, proc(app: ^App) -> bool { return len(app.agents) == 2 && len(app.models) == 2 }, "the lists")
+	testing.expect(t, caps_has(app, .Agents) && caps_has(app, .Models), "the pickers are offered")
+	testing.expect_value(t, app.agents[1].id, "plan")
+	testing.expect_value(t, app.agents[1].mode, "primary")
+	testing.expect_value(t, app.models[0].provider, "Fake")
+	testing.expect_value(t, app.models[0].efforts, "low, medium, high")
+	pane := main_pane(app)
+	model, provider := shown_model(app, pane)
+	testing.expect_value(t, model, "gemini-pro")
+	testing.expect_value(t, provider, "Fake")
+	testing.expect_value(t, shown_agent(app, pane), "default")
+	testing.expect_value(t, shown_variant(app, pane), "medium")
+	choose_agent(app, pane, "plan")
+	model_choose(app, pane, model_key("Fake", "gemini-flash"))
+	choose_variant(app, pane, "high")
+	settle(t, app, proc(app: ^App) -> bool {
+		c := &main_pane(app).chat
+		return c.agent == "plan" && c.model == "gemini-flash" && c.variant == "high" && app.pending == 0
+	}, "the session's own values")
+	got = pro_prompt(t, app, "again")
+	testing.expectf(t, strings.contains(got, "mode=plan model=gemini-flash effort=high"), "set on the agent: %s", got)
+	testing.expect_value(t, app.conn.acp.unsupported, 0)
+	testing.expect_value(t, app.cx.refused, 0)
+	fake_agent_end(t, app)
+}
+
+// The commands an agent announces are the composer's slash commands; one sent is the prompt's text.
+@(test)
+an_agent_s_commands_are_slash_commands :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("pro")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	testing.expect(t, !caps_has(app, .Commands), "none before it announces them")
+	pro_prompt(t, app, "hi")
+	settle(t, app, proc(app: ^App) -> bool { return slash_known(app, "review") }, "the commands")
+	testing.expect(t, caps_has(app, .Commands), "the commands are offered")
+	testing.expect_value(t, app.cx.slash[0].description, "Review the changes")
+	pane := main_pane(app)
+	testing.expect(t, slash_send(app, pane, "/review the diff"), "a command")
+	@(static) n: int
+	n = len(pane.chat.messages)
+	settle(t, app, proc(app: ^App) -> bool {
+		return len(main_pane(app).chat.messages) > n && !main_pane(app).chat.busy && strings.contains(last_answer(app), "[text /review the diff]") && app.pending == 0
+	}, "the command's answer")
+	testing.expect_value(t, app.cx.refused, 0)
+	fake_agent_end(t, app)
+}
+
+// Files with a prompt, when the agent announces them: an image is an image block, another file an embedded resource, a
+// file named with @ a link; the @ list is read from this computer's disk.
+@(test)
+an_agent_takes_images_files_and_mentions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("pro")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) && caps_has(app, .Attachments) }, "initialize")
+	pane := main_pane(app)
+	append(&pane.composer.attachments, attachment_of("data:image/png;base64,iVBORw0KGgo=", "a.png"))
+	append(&pane.composer.attachments, attachment_of("data:application/pdf;base64,JVBERi0=", "b.pdf"))
+	append(&pane.composer.mentions.chosen, Mention{.File, strings.clone("@c.txt"), strings.clone("file:///tmp/c.txt"), strings.clone("c.txt")})
+	got := pro_prompt(t, app, "look at @c.txt")
+	testing.expectf(t, strings.contains(got, "[text look at @c.txt]"), "the text: %s", got)
+	testing.expectf(t, strings.contains(got, "[image image/png iVBORw0KGgo=]"), "the image: %s", got)
+	testing.expectf(t, strings.contains(got, "[resource application/pdf JVBERi0=]"), "the file: %s", got)
+	testing.expectf(t, strings.contains(got, "[resource_link file:///tmp/c.txt]"), "the mention: %s", got)
+	// (the @ list: the folder this test runs in, from the disk)
+	m := &pane.composer.mentions
+	m.open = true
+	delete(m.query)
+	m.query = strings.clone("acp_test")
+	dir, _ := os.get_working_directory(context.temp_allocator)
+	request(app, .Mention_Files, "GET", fmt.tprintf("/api/fs/find?%s&query=acp_test&type=file&limit=10", location_query(dir)), reading = &m.read, pane = pane)
+	settle(t, app, proc(app: ^App) -> bool { return len(main_pane(app).composer.mentions.hits) > 0 }, "the @ list")
+	testing.expect_value(t, m.hits[0].label, "src/acp_test.odin")
+	testing.expect_value(t, app.cx.refused, 0)
+	testing.expect_value(t, app.conn.acp.unsupported, 0)
 	fake_agent_end(t, app)
 }
 
@@ -262,49 +423,66 @@ DIALOG_VIEWS := [?]string{SETTINGS_VIEW, STATS_VIEW, MEDIA_VIEW, SWARM_VIEW, CHA
 // conversation: build/session/<this test>/acp-agent.png.
 @(test)
 with_an_agent_nothing_asks_what_it_cannot_answer :: proc(t: ^testing.T) {
-	unwatched.run(t, proc(t: ^testing.T) {
-		context.allocator = runtime.heap_allocator()
-		app, s := bench_app(t)
-		// (the tab of the agent, as "Add an agent" makes it: the picture shows it)
-		append(&app.servers, Server{name = "Antigravity", command = "agy acp"})
-		app.server = len(app.servers) - 1
-		fake_agent_connect(app, "chat", "Antigravity")
-		chat_home(app)
-		session.wait_until(s, proc(s: ^session.Session) -> bool { return online((^App)(s.user)) }, "initialize")
-		pane := main_pane(app)
-		outgoing_composer(app, pane, "List the files and write b.txt", "")
+	unwatched.run(t, proc(t: ^testing.T) { nothing_unanswerable(t, "chat") })
+}
+
+// The same with an agent that announces modes, models, a level, commands and files: what its caps grew to open does not
+// ask more than they feed.
+@(test)
+with_an_agent_that_announces_more_nothing_asks_what_it_cannot_answer :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) { nothing_unanswerable(t, "pro") })
+}
+
+@(private = "file")
+nothing_unanswerable :: proc(t: ^testing.T, script: string) {
+	context.allocator = runtime.heap_allocator()
+	app, s := bench_app(t)
+	// (the tab of the agent, as "Add an agent" makes it: the picture shows it)
+	append(&app.servers, Server{name = "Antigravity", command = "agy acp"})
+	app.server = len(app.servers) - 1
+	fake_agent_connect(app, script, "Antigravity")
+	chat_home(app)
+	session.wait_until(s, proc(s: ^session.Session) -> bool { return online((^App)(s.user)) }, "initialize")
+	pane := main_pane(app)
+	outgoing_composer(app, pane, "List the files and write b.txt", "")
+	if script == "chat" {
 		session.wait_until(s, proc(s: ^session.Session) -> bool { return len((^App)(s.user).permissions) == 1 }, "the permission")
 		session.frames(s, 4)
 		session.click_text(s, "Allow once")
-		session.wait_until(s, proc(s: ^session.Session) -> bool { app := (^App)(s.user); return !main_pane(app).chat.busy && app.pending == 0 }, "the turn's end")
-		session.advance(s, 2000)   // (the list read again once things are quiet: the title the agent's session took)
-		session.frames(s, 4)
+	}
+	session.wait_until(s, proc(s: ^session.Session) -> bool { app := (^App)(s.user); return main_pane(app).chat.id != "" && !main_pane(app).chat.busy && app.pending == 0 }, "the turn's end")
+	session.advance(s, 2000)   // (the list read again once things are quiet: the title the agent's session took)
+	session.frames(s, 4)
+	if script == "chat" {
 		session.save_png(s, "acp-agent.png")
 		testing.expect(t, session.find_text(s, "Hello world") != nil, "the answer shows")
-		testing.expect_value(t, app.cx.refused, 0)
-		// (app.setup: the toolkit's install page starts its folders' watcher on the interface's thread: gui_toolkit
-		// setup/dialog.odin:227, a toolkit request; system_open_test.odin says it)
-		skip := []string{"app.quit", "app.restart", "app.update_install", "app.update_restart", "session.copy_id", "session.pin", "session.new", "nav.home", "app.setup"}
-		commands: for &c in COMMANDS {
-			for id in skip { if c.id == id { continue commands } }
-			if !command_enabled(app, &c) { continue }
-			c.run(app)
-			commands_apply(app)
-			session.frames(s, 3)
-			for name in DIALOG_VIEWS { ui.view_close(&app.program_views, name) }
-			ui.palette_close(&app.palette.pal)
-			ui.shortcuts_sheet_close(&app.palette.sheet)
-			session.frames(s, 2)
-			testing.expectf(t, app.cx.refused == 0, "%s: a request outside the agent's caps (%v)", c.id, app.cx.refused_last)
-			app.cx.refused = 0
-		}
-		testing.expect_value(t, app.conn.acp.unsupported, 0)
-		c := app.conn
-		conn_stop(c)
-		session.wait_until(s, proc(s: ^session.Session) -> bool { return (^App)(s.user).conn.holders == 1 }, "the agent ended")
-		app.conn = nil
-		conn_release(app, c)
-	})
+	} else {
+		session.save_png(s, "acp-agent-pro.png")
+		testing.expect(t, caps_have(app, {.Agents, .Models, .Commands, .Attachments}), "what it announced is offered")
+	}
+	testing.expect_value(t, app.cx.refused, 0)
+	// (app.setup: the toolkit's install page starts its folders' watcher on the interface's thread: gui_toolkit
+	// setup/dialog.odin:227, a toolkit request; system_open_test.odin says it)
+	skip := []string{"app.quit", "app.restart", "app.update_install", "app.update_restart", "session.copy_id", "session.pin", "session.new", "nav.home", "app.setup"}
+	commands: for &c in COMMANDS {
+		for id in skip { if c.id == id { continue commands } }
+		if !command_enabled(app, &c) { continue }
+		c.run(app)
+		commands_apply(app)
+		session.frames(s, 3)
+		for name in DIALOG_VIEWS { ui.view_close(&app.program_views, name) }
+		ui.palette_close(&app.palette.pal)
+		ui.shortcuts_sheet_close(&app.palette.sheet)
+		session.frames(s, 2)
+		testing.expectf(t, app.cx.refused == 0, "%s: a request outside the agent's caps (%v)", c.id, app.cx.refused_last)
+		app.cx.refused = 0
+	}
+	testing.expect_value(t, app.conn.acp.unsupported, 0)
+	c := app.conn
+	conn_stop(c)
+	session.wait_until(s, proc(s: ^session.Session) -> bool { return (^App)(s.user).conn.holders == 1 }, "the agent ended")
+	app.conn = nil
+	conn_release(app, c)
 }
 
 // A line of servers.txt says an agent or a server, and reads back as it was written; a command line splits as a

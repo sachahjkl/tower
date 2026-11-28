@@ -29,7 +29,8 @@ Backend_Cap :: enum u8 {
 	Artifacts,
 	Plugins,
 	Integrations,
-	Files,           // the server's files (/api/fs): browse, @ files, download
+	Files,           // the server's files (/api/fs): browse, download
+	Mentions,        // @ files in the composer (an agent's: this computer's disk)
 	Revert,          // what a session changed, going back, take back
 	Queue,           // the inbox: what waits during a run
 	Viewed,          // the end of a run seen, said to the server
@@ -46,11 +47,11 @@ Backend_Caps :: bit_set[Backend_Cap; u64]
 
 BACKEND_ALL :: Backend_Caps{.Sessions, .Prompt, .Permissions, .Questions, .Agents, .Models, .Commands, .Children, .Info,
 	.Server_Config, .Projects, .Statistics, .Jobs, .Goal, .Pairing, .Fork, .Move, .Export, .Shells, .Automations,
-	.Artifacts, .Plugins, .Integrations, .Files, .Revert, .Queue, .Viewed, .Rename, .Archive, .Delete, .Compact,
+	.Artifacts, .Plugins, .Integrations, .Files, .Mentions, .Revert, .Queue, .Viewed, .Rename, .Archive, .Delete, .Compact,
 	.Attachments, .Browser, .Approval}
 
-// An ACP v1 agent as the first version reads it (agents.md, "As built").
-AGENT_CAPS :: Backend_Caps{.Sessions, .Prompt, .Permissions}
+// An ACP v1 agent before it announces more (agents.md, "As built"): what it announces adds to these.
+AGENT_CAPS :: Backend_Caps{.Sessions, .Prompt, .Permissions, .Mentions}
 
 // Whether the connection in use feeds the cap. No connection: nothing is asked of anyone, and nothing is hidden.
 caps_has :: proc(app: ^App, cap: Backend_Cap) -> bool { return app.conn == nil || cap in app.conn.caps }
@@ -90,7 +91,7 @@ caps_have :: proc(app: ^App, caps: Backend_Caps) -> bool { return app.conn == ni
 	.Plugins = .Plugins, .Plugins_Check = .Plugins, .Plugin_Update = .Plugins,
 	.Integrations = .Integrations, .Credentials = .Integrations, .Credential_Done = .Integrations, .Connected = .Integrations,
 	.Connect_Begin = .Integrations, .Connect_Status = .Integrations,
-	.Mention_Files = .Files, .Server_Files_List = .Files, .Server_File_Read = .Files, .Server_Files_Find = .Files,
+	.Mention_Files = .Mentions, .Server_Files_List = .Files, .Server_File_Read = .Files, .Server_Files_Find = .Files,
 	.Changes_Range = .Revert, .Changes = .Revert, .Revert_Staged = .Revert, .Revert_Done = .Revert, .Revert_Cancelled = .Revert,
 	.Take_Back_Stop = .Revert, .Take_Back_Wait = .Revert, .Take_Back_Stage = .Revert, .Take_Back_Commit = .Revert,
 	.Inbox = .Queue, .Inbox_Take = .Queue, .Queue_List = .Queue, .Queue_Steer = .Queue, .Queue_Cancel = .Queue,

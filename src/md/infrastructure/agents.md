@@ -8,7 +8,7 @@ is refused.
 Designed on 2026-11-27; the person's answers on 2026-11-27: an agent is a tab like a server; the swarm across backends
 waits for several connections live at once; a sign-in shows the agent's command and waits; ACP v2 comes later, as an
 option; no remote agent over SSH in the first version; the first agent is Google Antigravity (`agy acp`). Steps 2 and 3
-of "Order of work" are built ("As built" says how).
+of "Order of work" are built, and the part of step 4 that Antigravity offers ("As built" says how).
 
 ## The facts it rests on
 
@@ -126,7 +126,7 @@ of "Order of work" are built ("As built" says how).
   | `usage_update` | `session.usage.updated` (the cost); the context window for Statistics |
   | `request_permission` | `permission.asked` (id `acp:<rpc id>`); the reply `once`, `always` or `reject` picks the option of that kind |
   | `elicitation/create` (form, url) | `form.created`; the reply or its cancel answers the request |
-  | config options `mode`, `model`, `thought_level`, `speed` | the agents, the models, the variants, the speeds; a choice is `session/set_config_option` |
+  | config options `mode`, `model`, `thought_level`, `speed`; the `modes` and `models` objects | the agents, the models, the variants, the speeds; a choice is `session/set_config_option`, else `session/set_mode` or `session/set_model` |
   | `available_commands_update` | the slash commands |
   | `subagent_update`, a child's updates, `session_message` | a child session (`parent`), its live line (`child_event`), a synthetic report |
   | `notice`, `compaction_update` | a toast in the session, a compaction message |
@@ -213,6 +213,41 @@ of "Order of work" are built ("As built" says how).
   on spaces, quotes kept together.
 - **Presets** are checked on the PATH on a chore (`process.resolve_command`); the dialog says "not found" beside the
   ones the chore did not find.
+
+## As built (step 4, what Antigravity offers)
+
+`agy acp` 1.5.18 announces `promptCapabilities` (`image`, `embeddedContext`), and its sessions give their modes, models
+and commands. This part reads them for any ACP agent; each item is absent while the agent does not announce it.
+
+- **The caps of an agent grow with what it announces.** `AGENT_CAPS` is the floor. `initialize` adds `.Attachments`
+  when `image` or `embeddedContext` is true. A session's `modes`, or a config option of category `mode`, adds
+  `.Agents`; its `models`, or an option of category `model`, adds `.Models`; an `available_commands_update` adds
+  `.Commands`. `.Mentions` is there from the start: a `resource_link` is baseline in v1. The drain posts the growth
+  to the interface's thread before the events that need it. Caps do not shrink during a run: a view built on a cap
+  does not lose it halfway.
+- **One catalogue per connection: the last one announced.** ACP gives modes, models and commands per session; Tower's
+  pickers read one list per connection. The connection keeps the last lists that a session gave and answers
+  `/api/agent`, `/api/model` and `/api/command` from them. A change posts `agent.updated`, `model.updated` or
+  `command.updated`, and Tower reads the list again, as it does for opencode. Each session keeps its own current
+  values; its JSON, its page and its `step.started` say them, and `current_mode_update`, `config_option_update` and a
+  choice answered post `session.agent.selected` and `session.model.selected`.
+- **What each is in Tower.** A mode is an agent (mode `primary`). A model is a model whose provider is the agent
+  entry's name. The values of the option of category `thought_level` are the variants of every model: ACP sets the
+  level per session, not per model. Variants show only when the agent also gives models. Options of other categories
+  (`speed`, `model_config`, booleans) have no control yet.
+- **A choice is the agent's method for it.** `session/set_config_option` when the agent gave the setting as a config
+  option, else `session/set_mode` or `session/set_model`. The schema removed `models` and `session/set_model` on
+  2026-06-01; Antigravity still sends `models`, so both are read. The request is answered at the agent's answer: a new
+  session's first prompt goes after its mode and model are set. A value the agent does not offer changes nothing and is
+  answered 200. A new session does not send a preference that the loaded list does not hold (an opencode agent's name).
+- **A slash command is a prompt.** `/name text` goes as the prompt text `/name text` (ACP v1 runs commands from the
+  prompt).
+- **Files with a prompt.** An image is an `image` block (the base64 of its data URL) when `image` is announced; another
+  file is a `resource` with a `blob` when `embeddedContext` is. A file that the agent cannot take refuses the prompt
+  with its reason, and the prompt returns to the composer. A file named with `@` is a `resource_link` to its `file://`
+  URI. The `@` list is read from this computer's disk, on the connection's worker and outside the connection's lock:
+  the agent runs here, so its folders are this machine's. The walk is bounded and skips hidden folders and
+  `node_modules`.
 
 ## Refused
 
