@@ -10,6 +10,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import tk_json "gt:json"
@@ -28,6 +29,10 @@ FAKE_AGENT_ENV :: "TOWER_FAKE_ACP"
 //   pro     what Antigravity announces: images and embedded files, its modes and models (the objects) and a level of
 //           thought (a config option), its commands after session/new; a prompt is answered with what it got:
 //           "got: <each block> mode=<mode> model=<model> effort=<level>"
+//   claude  what claude-agent-acp 0.113.0 sends (its initialize answer as it came, the shapes of its source): a Bash call
+//           with a display terminal, a Write call, a sub-agent (subagent_update, session_message, the Agent call's
+//           session reference, the child's own text), then a question (elicitation/create); each only to a client that
+//           advertises it, as the adapter does. The answer ends the turn: "answer: <action> <content>"
 @(init, private = "file")
 fake_agent_init :: proc "contextless" () {
 	context = runtime.default_context()
@@ -54,6 +59,7 @@ fake_agent_serve :: proc(script: string) -> int {
 	chunk: [4096]u8
 	prompt_id := ""   // the turn waiting for its permission's answer (the JSON text of its id)
 	mode, model, effort := "default", "gemini-pro", "medium"   // (pro: what its session is set to)
+	subagents, questions, terminals := false, false, false     // (claude: what the client advertised)
 	for {
 		nl := strings.index_byte(string(buf[:]), '\n')
 		if nl < 0 {
@@ -68,13 +74,21 @@ fake_agent_serve :: proc(script: string) -> int {
 		id := tk_json.to_text(tk_json.get(v, "id"))
 		switch tk_json.text(v, "method") {
 		case "initialize":
-			if script == "pro" {
+			caps := tk_json.get(v, "params", "clientCapabilities")
+			subagents = tk_json.has(caps, "subagents")
+			questions = tk_json.has(caps, "elicitation", "form")
+			terminals = tk_json.boolean(caps, "_meta", "terminal_output")
+			if script == "claude" {
+				fake_reply(id, CLAUDE_INITIALIZE)
+			} else if script == "pro" {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}},"agentInfo":{"name":"fake","version":"1.0"}}`)
 			} else {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"},"authMethods":[{"id":"login","name":"Log in"}]}`)
 			}
 		case "session/new":
-			if script == "pro" {
+			if script == "claude" {
+				fake_reply(id, fmt.tprintf(`{{"sessionId":"ses_fake","modes":{{"currentModeId":"auto","availableModes":[{{"id":"default","name":"Manual"}},{{"id":"auto","name":"Auto"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"default","options":[{{"value":"default","name":"Default (recommended)"}},{{"value":"opus","name":"Opus 5.5"}}]}},%s]}}`, fake_claude_effort(effort)))
+			} else if script == "pro" {
 				fake_reply(id, fmt.tprintf(`{{"sessionId":"ses_fake","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan","description":"Plans first"}}]}},"models":{{"currentModelId":"gemini-pro","availableModels":[{{"modelId":"gemini-pro","name":"Gemini Pro"}},{{"modelId":"gemini-flash","name":"Gemini Flash"}}]}},"configOptions":%s}}`, fake_effort(effort)))
 				fake_update("ses_fake", `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review the changes","input":{"hint":"what to review"}}]}`)
 			} else if script == "auth" {
@@ -90,8 +104,40 @@ fake_agent_serve :: proc(script: string) -> int {
 			fake_reply(id, "{}")
 		case "session/set_config_option":
 			effort = strings.clone(tk_json.text(v, "params", "value"))
-			fake_reply(id, fmt.tprintf(`{{"configOptions":%s}}`, fake_effort(effort)))
+			if script == "claude" {
+				fake_reply(id, fmt.tprintf(`{{"configOptions":[%s]}}`, fake_claude_effort(effort)))
+			} else {
+				fake_reply(id, fmt.tprintf(`{{"configOptions":%s}}`, fake_effort(effort)))
+			}
 		case "session/prompt":
+			if script == "claude" {
+				sid := tk_json.text(v, "params", "sessionId")
+				if terminals {
+					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"ls","kind":"execute","status":"pending","rawInput":{"command":"ls","description":"List files"},"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_info":{"terminal_id":"toolu_1"}}}`)
+					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","content":[{"type":"terminal","terminalId":"toolu_1"}],"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_info":{"terminal_id":"toolu_1"},"terminal_output":{"terminal_id":"toolu_1","data":"a.txt\nb.txt\n"},"terminal_exit":{"terminal_id":"toolu_1","exit_code":0,"signal":null}}}`)
+				} else {
+					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"ls","kind":"execute","status":"pending","rawInput":{"command":"ls","description":"List files"},"_meta":{"claudeCode":{"toolName":"Bash"}}}`)
+					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"(console) a.txt b.txt"}}],"_meta":{"claudeCode":{"toolName":"Bash"}}}`)
+				}
+				fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_2","title":"Write /tmp/c.txt","kind":"edit","status":"pending","rawInput":{"file_path":"/tmp/c.txt","content":"hi"},"locations":[{"path":"/tmp/c.txt"}],"_meta":{"claudeCode":{"toolName":"Write"}}}`)
+				fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_2","status":"completed","_meta":{"claudeCode":{"toolName":"Write"}}}`)
+				if subagents {
+					fake_update(sid, `{"sessionUpdate":"subagent_update","sessionId":"ses_child","title":"Explore","description":"Find the tests","capabilities":{"cancel":{}},"state":{"state":"running"}}`)
+					fake_update("ses_child", `{"sessionUpdate":"session_message","messageId":"toolu_3","senderSessionId":"ses_fake","recipientSessionId":"ses_child","senderMessageId":"toolu_3","content":[{"type":"text","text":"Find the tests"}]}`)
+					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_3","title":"Find the tests","kind":"think","status":"pending","rawInput":{"description":"Find the tests","prompt":"Find the tests in src","subagent_type":"Explore"},"_meta":{"claudeCode":{"toolName":"Agent"}},"content":[{"type":"session","sessionId":"ses_child"}]}`)
+					fake_update("ses_child", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Found 3 tests"}}`)
+					fake_update(sid, `{"sessionUpdate":"subagent_update","sessionId":"ses_child","state":{"state":"idle","stopReason":"end_turn"}}`)
+					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Found 3 tests"}},{"type":"session","sessionId":"ses_child"}],"_meta":{"claudeCode":{"toolName":"Agent"}}}`)
+				}
+				if questions {
+					fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{{"mode":"form","sessionId":%s,"toolCallId":"toolu_4","message":"Which framework?","requestedSchema":{{"type":"object","properties":{{"question_0_custom":{{"type":"string","title":"Other","description":"Type your own answer"}},"question_0":{{"type":"string","title":"Framework","oneOf":[{{"const":"odin","title":"odin"}},{{"const":"rust","title":"rust","description":"The other one"}}]}}}}}}}}}}`, tk_json.quote(sid)))
+					prompt_id = strings.clone(id)
+				} else {
+					fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer: none"}}`)
+					fake_reply(id, `{"stopReason":"end_turn"}`)
+				}
+				continue
+			}
 			if script == "pro" {
 				b := strings.builder_make(context.temp_allocator)
 				strings.write_string(&b, "got:")
@@ -125,7 +171,14 @@ fake_agent_serve :: proc(script: string) -> int {
 			fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{{"sessionId":%s,"toolCall":{{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{{"path":"/tmp/b.txt"}}]}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}`, tk_json.quote(sid)))
 			prompt_id = strings.clone(id)
 		case "":
-			// an answer: the permission's
+			// an answer: the question's (claude), the permission's (chat)
+			if tk_json.integer(v, "id") == 901 && prompt_id != "" {
+				text := fmt.tprintf("answer: %s %s", tk_json.text(v, "result", "action"), tk_json.to_text(tk_json.get(v, "result", "content")))
+				fake_update("ses_fake", fmt.tprintf(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":%s}}}}`, tk_json.quote(text)))
+				fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
+				prompt_id = ""
+				continue
+			}
 			if tk_json.integer(v, "id") != 900 || prompt_id == "" { continue }
 			if tk_json.text(v, "result", "outcome", "outcome") == "cancelled" {
 				fake_reply(prompt_id, `{"stopReason":"cancelled"}`)
@@ -141,6 +194,16 @@ fake_agent_serve :: proc(script: string) -> int {
 		}
 		free_all(context.temp_allocator)
 	}
+}
+
+// claude-agent-acp 0.113.0's answer to initialize, as it came on this computer.
+@(private = "file")
+CLAUDE_INITIALIZE :: `{"protocolVersion":1,"agentCapabilities":{"_meta":{"claudeCode":{"promptQueueing":true},"authStatus":{}},"promptCapabilities":{"image":true,"embeddedContext":true},"mcpCapabilities":{"http":true,"sse":true,"acp":true},"auth":{"logout":{},"status":{}},"providers":{},"loadSession":true,"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"options":{},"resume":{},"status":{},"systemPrompt":{"mode":{"override":{}}},"title":{}}},"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.113.0"},"authMethods":[],"_meta":{"steering":{"supported":true}}}`
+
+// Claude's level of thought: its first value is "default".
+@(private = "file")
+fake_claude_effort :: proc(current: string) -> string {
+	return fmt.tprintf(`{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":%s,"options":[{{"value":"default","name":"Default"}},{{"value":"low","name":"Low"}},{{"value":"high","name":"High"}}]}}`, tk_json.quote(current))
 }
 
 // The level of thought as a config option of category thought_level, set to `current`.
@@ -359,6 +422,130 @@ an_agent_takes_images_files_and_mentions :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.cx.refused, 0)
 	testing.expect_value(t, app.conn.acp.unsupported, 0)
 	fake_agent_end(t, app)
+}
+
+// The parts of a conversation's tool calls, by name (temp).
+@(private = "file")
+tool_parts :: proc(app: ^App, name: string) -> []^Part {
+	out := make([dynamic]^Part, context.temp_allocator)
+	for &m in main_pane(app).chat.messages { for &p in m.parts { if p.kind == .Tool && p.tool_name == name { append(&out, &p) } } }
+	return out[:]
+}
+
+// A turn of Claude Code (claude-agent-acp): its Bash call shows its terminal's raw output, its Write call is Tower's
+// write, its sub-agent is a child session of the connection with its card in the parent (agent, prompt, session), and the
+// child's own text is in the child's page.
+@(test)
+claude_code_s_tools_terminal_and_sub_agents :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("claude")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	pane := main_pane(app)
+	outgoing_composer(app, pane, "look around", "")
+	settle(t, app, proc(app: ^App) -> bool { return len(app.cx.forms) == 1 }, "the question")
+	// (dismissed: the turn ends; the question has its own test)
+	form_dismiss(app, app.cx.forms[0])
+	settle(t, app, proc(app: ^App) -> bool { return !main_pane(app).chat.busy && strings.has_prefix(last_answer(app), "answer:") && app.pending == 0 }, "the turn's end")
+	testing.expectf(t, strings.contains(last_answer(app), "answer: decline"), "a dismissal declines: %s", last_answer(app))
+	bash := tool_parts(app, "bash")
+	testing.expect_value(t, len(bash), 1)
+	if len(bash) == 1 { testing.expect_value(t, bash[0].output, "a.txt\nb.txt\n") }
+	testing.expect_value(t, len(tool_parts(app, "write")), 1)
+	card: ^Part
+	for &m in pane.chat.messages { for &p in m.parts { if p.kind == .Tool && p.sub_session != "" { card = &p } } }
+	testing.expect(t, card != nil, "the sub-agent's card")
+	if card != nil {
+		testing.expect_value(t, card.sub_session, "ses_child")
+		testing.expect_value(t, card.sub_agent, "Explore")
+		testing.expect_value(t, card.sub_prompt, "Find the tests in src")
+	}
+	testing.expect(t, caps_has(app, .Children), "sub-agents are offered")
+	// (the frame's deferred_tick reads the children after its debounce: asked here, then run as it would)
+	testing.expect(t, ui.deferred_in_ms(&app.cx.due[.Children]) > 0, "the children are read again")
+	load_children(app, pane)
+	settle(t, app, proc(app: ^App) -> bool { return find_child(&main_pane(app).chat, "ses_child") != nil }, "the child in the parent's list")
+	child := find_child(&pane.chat, "ses_child")
+	testing.expect_value(t, child.parent, "ses_fake")
+	testing.expect_value(t, child.title, "Explore")
+	testing.expect(t, !(app.busy["ses_child"] or_else false), "the child's run ended")
+	// (its own page: the task it got, then its text)
+	sync_lock_and_page :: proc(app: ^App) -> string {
+		a := app.conn.acp
+		sync.lock(&a.lock)
+		defer sync.unlock(&a.lock)
+		for s in a.sessions { if s.id == "ses_child" { return acp_page(a, s) } }
+		return ""
+	}
+	page := sync_lock_and_page(app)
+	testing.expectf(t, strings.contains(page, "Find the tests") && strings.contains(page, "Found 3 tests"), "the child's page: %s", page)
+	testing.expect_value(t, app.conn.acp.unsupported, 0)
+	testing.expect_value(t, app.cx.refused, 0)
+	fake_agent_end(t, app)
+}
+
+// A question of Claude Code (elicitation/create, as its AskUserQuestion tool makes it) is a form: a field per property,
+// in the order of their keys, a choice with its options; the answer goes back as accept with the content.
+@(test)
+claude_code_s_questions_are_forms :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("claude")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	testing.expect(t, !caps_has(app, .Questions), "no forms before one comes")
+	outgoing_composer(app, main_pane(app), "ask me", "")
+	settle(t, app, proc(app: ^App) -> bool { return len(app.cx.forms) == 1 }, "the question")
+	testing.expect(t, caps_has(app, .Questions), "forms are offered")
+	f := app.cx.forms[0]
+	testing.expect_value(t, f.title, "Which framework?")
+	testing.expect_value(t, f.session, "ses_fake")
+	testing.expect_value(t, len(f.fields), 2)
+	if len(f.fields) == 2 {
+		testing.expect_value(t, f.fields[0].key, "question_0")
+		testing.expect_value(t, f.fields[0].title, "Framework")
+		testing.expect_value(t, len(f.fields[0].options), 2)
+		testing.expect_value(t, f.fields[0].options[1].description, "The other one")
+		testing.expect_value(t, f.fields[1].key, "question_0_custom")
+		f.fields[0].choice = 1
+	}
+	body, problem, _ := form_answer(f)
+	testing.expect_value(t, problem, "")
+	request(app, .Form_Reply, "POST", fmt.tprintf("/api/session/%s/form/%s/reply", f.session, f.id), body, f.id)
+	settle(t, app, proc(app: ^App) -> bool { return len(app.cx.forms) == 0 && !main_pane(app).chat.busy && strings.has_prefix(last_answer(app), "answer:") && app.pending == 0 }, "the answer")
+	testing.expectf(t, strings.contains(last_answer(app), `answer: accept {"question_0":"rust"}`), "the answer: %s", last_answer(app))
+	testing.expect_value(t, app.cx.refused, 0)
+	fake_agent_end(t, app)
+}
+
+// Claude's level named "default" is the composer's own default: not among the variants, and set again by it.
+@(test)
+claude_code_s_default_level_is_the_composer_s :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("claude")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	outgoing_composer(app, main_pane(app), "ask me", "")
+	settle(t, app, proc(app: ^App) -> bool { return len(app.cx.forms) == 1 && len(app.models) == 2 }, "the session")
+	testing.expect_value(t, app.models[0].efforts, "low, high")
+	pane := main_pane(app)
+	choose_variant(app, pane, "high")
+	settle(t, app, proc(app: ^App) -> bool { return main_pane(app).chat.variant == "high" && app.pending == 0 }, "high")
+	choose_variant(app, pane, "")
+	settle(t, app, proc(app: ^App) -> bool { return main_pane(app).chat.variant == "" && app.pending == 0 }, "the default again")
+	form_dismiss(app, app.cx.forms[0])
+	settle(t, app, proc(app: ^App) -> bool { return !main_pane(app).chat.busy && app.pending == 0 }, "the turn's end")
+	fake_agent_end(t, app)
+}
+
+// The Claude Code preset runs its adapter through npx when the PATH has npx and not the adapter; the sign-in is claude's
+// either way.
+@(test)
+the_claude_code_preset_goes_through_npx :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	claude: Agent_Preset
+	for p in AGENT_PRESETS { if p.label == "Claude Code" { claude = p } }
+	testing.expect_value(t, preset_command(claude, .Found), "claude-agent-acp")
+	testing.expect_value(t, preset_command(claude, .Through_Npx), "npx -y @agentclientprotocol/claude-agent-acp")
+	login := acp_login_command(claude.npx)
+	defer delete(login)
+	testing.expect_value(t, login, "claude")
 }
 
 // Stop while the agent waits for a permission: session/cancel, the permission answered cancelled (ACP v1), its card

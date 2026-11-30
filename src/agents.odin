@@ -19,17 +19,21 @@ Agent_Preset :: struct {
 	program: string,   // the file the PATH must have
 	command: string,   // the command line that starts it as an ACP agent
 	login:   string,   // what a person runs in a terminal to sign in ("": the command line and --login)
+	npx:     string,   // the command line through npx when the PATH has npx and not the program ("": none)
 }
 
 // (agents.md, "How each agent starts")
 AGENT_PRESETS := [?]Agent_Preset{
 	{label = "Antigravity", program = "agy", command = "agy acp", login = "agy acp --login"},
 	{label = "Gemini CLI", program = "gemini", command = "gemini --acp", login = "gemini"},
-	{label = "Claude Code", program = "claude-agent-acp", command = "claude-agent-acp", login = "claude"},
+	{label = "Claude Code", program = "claude-agent-acp", command = "claude-agent-acp", login = "claude", npx = "npx -y @agentclientprotocol/claude-agent-acp"},
 	{label = "Codex", program = "codex-acp", command = "codex-acp", login = "codex login"},
 }
 
-Preset_Found :: enum u8 { Unknown, Found, Missing }
+Preset_Found :: enum u8 { Unknown, Found, Through_Npx, Missing }
+
+// The command line a preset fills, given what the PATH has.
+preset_command :: proc(p: Agent_Preset, found: Preset_Found) -> string { return found == .Through_Npx ? p.npx : p.command }
 
 Agent_Edit :: struct {
 	index:   int,   // the entry edited (-1: a new one)
@@ -66,9 +70,13 @@ agent_presets_look :: proc(data: rawptr) {
 	e := &app.agent_edit
 	path := os.get_env("PATH", context.temp_allocator)
 	pathext := os.get_env("PATHEXT", context.temp_allocator)
+	exists :: proc(path: string, user: rawptr) -> bool { return os.exists(path) }
+	_, npx := process.resolve_command("npx", path, pathext, ODIN_OS == .Windows, exists, allocator = context.temp_allocator)
 	for p, i in AGENT_PRESETS {
-		_, ok := process.resolve_command(p.program, path, pathext, ODIN_OS == .Windows, proc(path: string, user: rawptr) -> bool { return os.exists(path) }, allocator = context.temp_allocator)
-		sync.atomic_store(&e.found[i], ok ? Preset_Found.Found : .Missing)
+		_, ok := process.resolve_command(p.program, path, pathext, ODIN_OS == .Windows, exists, allocator = context.temp_allocator)
+		found := ok ? Preset_Found.Found : .Missing
+		if !ok && npx && p.npx != "" { found = .Through_Npx }
+		sync.atomic_store(&e.found[i], found)
 	}
 	sync.atomic_store(&e.looking, false)
 	free_all(context.temp_allocator)
@@ -91,13 +99,14 @@ agent_view :: proc(v: ^ui.View, app: ^App) {
 			command := strings.trim_space(ui.line_edit_string(&e.command))
 			for p, i in AGENT_PRESETS {
 				found := sync.atomic_load(&e.found[i])
+				line := preset_command(p, found)
 				label := found == .Missing ? fmt.tprintf(i18n.tr("%s (not found)"), p.label) : p.label
-				sig := ui.button(p.program, ui.text_shown(label), lucide.BOT, {face = command == p.command ? .Toggled : .Raised, height = math.round(em * BUTTON_COMPACT_H_EM)})
+				sig := ui.button(p.program, ui.text_shown(label), lucide.BOT, {face = command == line ? .Toggled : .Raised, height = math.round(em * BUTTON_COMPACT_H_EM)})
 				if sig.clicked {
 					ui.line_edit_set(&e.name, p.label)
-					ui.line_edit_set(&e.command, p.command)
+					ui.line_edit_set(&e.command, line)
 				}
-				if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(p.command) } }
+				if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(line) } }
 			}
 			if ui.button("custom", i18n.tr("Custom"), lucide.PENCIL, {face = .Ghost, height = math.round(em * BUTTON_COMPACT_H_EM)}).clicked {
 				ui.line_edit_set(&e.name, "")

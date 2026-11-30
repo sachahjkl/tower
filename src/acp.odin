@@ -13,6 +13,7 @@ import "core:mem/virtual"
 import "core:net"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -30,6 +31,7 @@ ACP_DRAIN_BUDGET :: 256                // messages per drain: a burst is spread,
 ACP_AUTH_REQUIRED :: -32000            // ACP's auth_required
 ACP_FIND_BOUND :: 20000                // entries an @ search reads at most: a home folder must not hold a worker for long
 ACP_LIST_BOUND :: 500                  // entries of a folder an @ list gives at most
+ACP_DEFAULT :: "default"               // the value of a level that the composer shows as its own "default"
 
 @(private = "file")
 Tag :: enum u64 { Initialize = 1, List, New, Load, Prompt, Set }
@@ -56,6 +58,7 @@ Acp :: struct {
 	caps_said:    Backend_Caps,   // the caps posted to the connection so far (they only grow)
 	sessions:     [dynamic]^Acp_Session,
 	perms:        [dynamic]Acp_Permission,
+	forms:        [dynamic]Acp_Form,
 	unsupported:  int,        // requests it had no answer for (the caps test reads it)
 	made:         int,        // the ids it made
 	// (the interface's thread only: what the home page says of it, set by posts)
@@ -65,6 +68,7 @@ Acp :: struct {
 // A session as the agent's connection knows it: the agent owns its history, this is what Tower saw of it in this run.
 Acp_Session :: struct {
 	id, cwd, title: string,
+	parent:    string,            // a sub-agent's: the session that announced it (subagent_update)
 	created, updated: f64,
 	busy:      bool,
 	loaded:    bool,              // its messages are known (made here, or replayed by session/load)
@@ -115,6 +119,14 @@ Acp_Permission :: struct {
 
 Acp_Option :: struct { id, kind: string }
 
+// An elicitation waiting for its answer: the form Tower shows (its JSON, as GET /form gives it).
+Acp_Form :: struct {
+	id:      string,
+	rpc_id:  rpc.Id,
+	session: string,
+	json:    string,
+}
+
 // A session/new on its way: the request it answers, the folder asked.
 @(private = "file")
 Acp_New :: struct { r: ^Request, cwd: string }
@@ -145,6 +157,7 @@ acp_conn_make :: proc(app: ^App, s: Server, env: []string = nil) -> ^Conn {
 	a.alloc = virtual.arena_allocator(&a.arena)
 	a.sessions = make([dynamic]^Acp_Session)
 	a.perms = make([dynamic]Acp_Permission)
+	a.forms = make([dynamic]Acp_Form, a.alloc)
 	for &list in a.catalog { list = make([dynamic]Acp_Value, a.alloc) }
 	a.commands = make([dynamic]Acp_Value, a.alloc)
 	a.caps_said = AGENT_CAPS
@@ -161,7 +174,9 @@ acp_start :: proc(a: ^Acp) {
 	dir := a.folder
 	if dir != "" && !os.is_dir(dir) { dir = "" }   // (a folder gone: the agent starts where Tower runs; each session says its cwd)
 	a.peer = rpc.start({command = a.command, dir = dir, env = a.env, wake = acp_wake, wake_user = a})
-	params := fmt.tprintf(`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false}},"clientInfo":{{"name":"Tower","version":%s}}}}`, ACP_PROTOCOL, tk_json.quote(APP_VERSION))
+	// (sub-agents as sessions, questions as forms, a command's output as text: agents.md, "As built (step 4, what Claude
+	// Code offers)"; the terminal_output keys are the _meta extension of Claude's and Codex's adapters)
+	params := fmt.tprintf(`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false,"subagents":{{}},"elicitation":{{"form":{{}}}},"_meta":{{"terminal_output":true,"terminal_output_delta":true}}}},"clientInfo":{{"name":"Tower","version":%s}}}}`, ACP_PROTOCOL, tk_json.quote(APP_VERSION))
 	rpc.call(a.peer, "initialize", params, tag = u64(Tag.Initialize), timeout = ACP_CALL_TIMEOUT)
 }
 
@@ -238,7 +253,10 @@ acp_login_command :: proc(line: string) -> string {
 	parts := acp_split_command(line)
 	defer { for p in parts { delete(p) }; delete(parts) }
 	program := len(parts) > 0 ? strings.to_lower(filepath.stem(filepath.base(parts[0])), context.temp_allocator) : ""
-	for p in AGENT_PRESETS { if p.program == program && p.login != "" { return strings.clone(p.login) } }
+	for p in AGENT_PRESETS {
+		if p.login == "" { continue }
+		if p.program == program || (p.npx != "" && strings.trim_space(line) == p.npx) { return strings.clone(p.login) }
+	}
 	return strings.concatenate({line, " --login"})
 }
 
@@ -348,6 +366,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		acp_answer_close(a, s, "")
 		s.loading = false
 		s.loaded = m.ok
+		for c in a.sessions { if c.parent == s.id { c.loading = false } }   // (its children replayed with it)
 		if m.ok {
 			acp_choices_read(a, s, m.result)
 			acp_catalog_note(a, s)
@@ -689,14 +708,36 @@ acp_tool_name :: proc(kind, title: string) -> string {
 	return title != "" ? title : "tool"
 }
 
+// Claude's own name of a call (_meta.claudeCode.toolName), when it is one of Tower's tools. "": not one.
+@(private = "file")
+acp_claude_tool :: proc(u: json.Value) -> string {
+	name := strings.to_lower(tk_json.text(u, "_meta", "claudeCode", "toolName"), context.temp_allocator)
+	switch name {
+	case "bash", "edit", "write", "read", "grep", "glob", "webfetch", "websearch": return name
+	}
+	return ""
+}
+
+// The child session a call operates on (a `session` reference in its content). "": none.
+@(private = "file")
+acp_tool_child :: proc(u: json.Value) -> string {
+	for c in tk_json.array(u, "content") { if tk_json.text(c, "type") == "session" { return tk_json.text(c, "sessionId") } }
+	return ""
+}
+
 // A call's input as Tower's views read it: the agent's rawInput, with the keys they need that ACP gives elsewhere (the
 // path of its first location, a diff's texts, a command's title). (Temp.)
 @(private = "file")
-acp_tool_input :: proc(update: json.Value, name: string) -> string {
+acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	w := tk_json.writer_make(&b)
 	tk_json.begin_object(&w)
 	raw := tk_json.object(update, "rawInput")
+	// (an update without rawInput adds to what the call had: Claude's last update of a sub-agent carries only its result)
+	if !tk_json.has(update, "rawInput") && prev != "" {
+		v, _ := json.parse_string(prev, allocator = context.temp_allocator)
+		raw = tk_json.object(v)
+	}
 	for k, v in raw { tk_json.key(&w, k); tk_json.write_value(&w, v) }
 	add :: proc(w: ^tk_json.Writer, raw: json.Object, k, v: string) {
 		if v == "" || k in raw { return }
@@ -712,6 +753,15 @@ acp_tool_input :: proc(update: json.Value, name: string) -> string {
 	}
 	add(&w, raw, "filePath", path)
 	if name == "bash" { add(&w, raw, "command", tk_json.text(update, "title")) }
+	// (the call that launched a sub-agent: the keys of Tower's sub-agent card, model.odin tool_set_input)
+	if child := acp_tool_child(update); child != "" {
+		agent := tk_json.text(raw["subagent_type"] or_else nil)
+		add(&w, raw, "agent", agent != "" ? agent : "agent")
+		prompt := tk_json.text(raw["prompt"] or_else nil)
+		add(&w, raw, "prompt", prompt != "" ? prompt : tk_json.text(update, "title"))
+		add(&w, raw, "description", tk_json.text(update, "title"))
+		add(&w, raw, "sessionID", child)
+	}
 	if len(raw) == 0 && path == "" && name != "bash" { add(&w, raw, "title", tk_json.text(update, "title")) }
 	tk_json.end_object(&w)
 	return strings.to_string(b)
@@ -758,12 +808,13 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 		m = acp_answer(a, s, "")
 		acp_part_close(a, s)
 		name := tk_json.text(u, "name")
+		if name == "" { name = acp_claude_tool(u) }
 		if name == "" { name = acp_tool_name(tk_json.text(u, "kind"), tk_json.text(u, "title")) }
 		append(&m.parts, Acp_Part{kind = .Tool, tool_id = strings.clone(id, a.alloc), name = strings.clone(name, a.alloc), status = "running"})
 		p = &m.parts[len(m.parts) - 1]
 	}
 	if fresh || tk_json.has(u, "rawInput") || len(tk_json.array(u, "content")) > 0 || tk_json.has(u, "locations") {
-		p.input = strings.clone(acp_tool_input(u, p.name), a.alloc)
+		p.input = strings.clone(acp_tool_input(u, p.name, p.input), a.alloc)
 		if !s.loading {
 			e: Ev
 			if fresh {
@@ -778,6 +829,10 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 		}
 	}
 	if out := acp_tool_output(u); out != "" { p.output = strings.clone(out, a.alloc) }
+	// (a display terminal: its whole output, or what it added; agents.md "A command's output is its terminal's")
+	meta := tk_json.get(u, "_meta")
+	if t := tk_json.get(meta, "terminal_output"); t != nil { p.output = strings.clone(tk_json.text(t, "data"), a.alloc) }
+	if t := tk_json.get(meta, "terminal_output_delta"); t != nil { p.output = strings.concatenate({p.output, tk_json.text(t, "data")}, a.alloc) }
 	switch tk_json.text(u, "status") {
 	case "completed": acp_tool_end(a, s, m, p, "completed")
 	case "failed":    acp_tool_end(a, s, m, p, "error")
@@ -856,6 +911,14 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 	case "tool_call":           acp_tool(a, s, u, true)
 	case "tool_call_update":    acp_tool(a, s, u, false)
 	case "plan":                acp_plan(a, s, u)
+	case "subagent_update":      acp_child(a, s, u)
+	case "session_message", "session_message_chunk":
+		// (a message to this session from another: a sub-agent's task. What this session sends, its call shows)
+		if tk_json.text(u, "sessionUpdate") == "session_message" && tk_json.text(u, "recipientSessionId") != s.id { return }
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, tk_json.text(u, "content", "text"))   // (a chunk carries one block)
+		for c in tk_json.array(u, "content") { strings.write_string(&b, tk_json.text(c, "text")) }
+		if strings.builder_len(b) > 0 { acp_user_text(a, s, strings.to_string(b), mid) }
 	case "current_mode_update":
 		s.choices[.Mode].current = strings.clone(tk_json.text(u, "currentModeId"), a.alloc)
 		acp_selected(a, s)
@@ -879,6 +942,47 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 	}
 }
 
+// A sub-agent announced by its parent, or what it does now (the subagents RFD): a child session of the connection.
+@(private = "file")
+acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
+	id := tk_json.text(u, "sessionId")
+	if id == "" || id == parent.id { return }
+	c := acp_session(a, id)
+	fresh := c == nil
+	if fresh {
+		cwd := tk_json.text(u, "cwd")
+		c = acp_session_add(a, id, cwd != "" ? cwd : parent.cwd)
+		c.parent = strings.clone(parent.id, a.alloc)
+		c.loaded = true
+		c.loading = parent.loading   // (announced in a replay: its updates are history too)
+		acp_caps_grow(a, {.Children})
+	}
+	title := tk_json.text(u, "title")
+	if title == "" && c.title == "" { title = tk_json.text(u, "description") }
+	if title != "" { c.title = strings.clone(title, a.alloc) }
+	c.updated = now_epoch_ms()
+	if !c.loading { ev_simple(a, fresh ? "session.created" : "session.updated", c.id) }
+	state, is := tk_json.get(u, "state").(json.Object)
+	if !is { return }
+	switch tk_json.text(state, "state") {
+	case "running", "requires_action":
+		if c.busy { return }
+		c.busy = true
+		if !c.loading { ev_simple(a, "session.execution.started", c.id) }
+	case "idle":
+		if !c.busy { return }
+		reason := tk_json.text(state, "stopReason")
+		acp_answer_close(a, c, reason)
+		c.busy = false
+		if c.loading { return }
+		switch reason {
+		case "cancelled":        ev_simple(a, "session.execution.interrupted", c.id)
+		case "error", "refusal": ev_simple(a, "session.execution.failed", c.id)
+		case:                    ev_simple(a, "session.execution.succeeded", c.id)
+		}
+	}
+}
+
 // The prompt's answer is the turn's end (v1).
 @(private = "file")
 acp_turn_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^rpc.Message) {
@@ -899,11 +1003,104 @@ acp_turn_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^rpc.Message) {
 
 @(private = "file")
 acp_request :: proc(a: ^Acp, m: ^rpc.Message) {
-	if m.method != "session/request_permission" {
+	switch m.method {
+	case "session/request_permission": acp_permission_ask(a, m)
+	case "elicitation/create":         acp_elicit(a, m)
+	case:
 		// (no fs/*, no terminal/*: not advertised, agents.md "Tower serves no fs and no terminal")
 		rpc.reply_error(a.peer, m.id, rpc.METHOD_NOT_FOUND, "not offered by this client")
+	}
+}
+
+// A question as a form (agents.md, "An elicitation is a form"): each property of its schema a field, in the order of
+// their keys.
+@(private = "file")
+acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
+	sid := tk_json.text(m.params, "sessionId")
+	if tk_json.text(m.params, "mode") != "form" || acp_session(a, sid) == nil {
+		// (a URL is not advertised; a question outside a session has no place to show)
+		rpc.reply(a.peer, m.id, `{"action":"decline"}`)
 		return
 	}
+	schema := tk_json.get(m.params, "requestedSchema")
+	props := tk_json.object(schema, "properties")
+	keys := make([dynamic]string, context.temp_allocator)
+	for k in props { append(&keys, k) }
+	slice.sort(keys[:])
+	required := tk_json.array(schema, "required")
+	id := acp_id(a, "frm")
+	b := strings.builder_make(context.temp_allocator)
+	w := tk_json.writer_make(&b)
+	tk_json.begin_object(&w)
+	tk_json.key(&w, "id"); tk_json.write_text(&w, id)
+	tk_json.key(&w, "sessionID"); tk_json.write_text(&w, sid)
+	tk_json.key(&w, "title"); tk_json.write_text(&w, tk_json.text(m.params, "message"))
+	tk_json.key(&w, "fields"); tk_json.begin_array(&w)
+	for k in keys {
+		f := props[k]
+		kind := tk_json.text(f, "type")
+		choices := f
+		switch kind {
+		case "array":                       kind, choices = "multiselect", tk_json.get(f, "items")
+		case "number", "integer", "boolean":
+		case:                               kind = "string"
+		}
+		tk_json.begin_object(&w)
+		tk_json.key(&w, "key"); tk_json.write_text(&w, k)
+		tk_json.key(&w, "type"); tk_json.write_text(&w, kind)
+		tk_json.key(&w, "title"); tk_json.write_text(&w, tk_json.text(f, "title"))
+		tk_json.key(&w, "description"); tk_json.write_text(&w, tk_json.text(f, "description"))
+		must := false
+		for r in required { if tk_json.text(r) == k { must = true } }
+		tk_json.key(&w, "required"); tk_json.write_boolean(&w, must)
+		if tk_json.has(f, "minimum") { tk_json.key(&w, "minimum"); tk_json.write_number(&w, tk_json.number(f, "minimum")) }
+		if tk_json.has(f, "maximum") { tk_json.key(&w, "maximum"); tk_json.write_number(&w, tk_json.number(f, "maximum")) }
+		if d := tk_json.get(f, "default"); d != nil { tk_json.key(&w, "default"); tk_json.write_value(&w, d) }
+		tk_json.key(&w, "options"); tk_json.begin_array(&w)
+		for e in tk_json.array(choices, "enum") {
+			tk_json.begin_object(&w)
+			tk_json.key(&w, "value"); tk_json.write_text(&w, tk_json.text(e)); tk_json.key(&w, "label"); tk_json.write_text(&w, tk_json.text(e))
+			tk_json.end_object(&w)
+		}
+		listed := tk_json.array(choices, "oneOf")
+		if len(listed) == 0 { listed = tk_json.array(choices, "anyOf") }
+		for o in listed {
+			value := tk_json.text(o, "const")
+			label := tk_json.text(o, "title")
+			tk_json.begin_object(&w)
+			tk_json.key(&w, "value"); tk_json.write_text(&w, value)
+			tk_json.key(&w, "label"); tk_json.write_text(&w, label != "" ? label : value)
+			tk_json.key(&w, "description"); tk_json.write_text(&w, tk_json.text(o, "description"))
+			tk_json.end_object(&w)
+		}
+		tk_json.end_array(&w)
+		tk_json.end_object(&w)
+	}
+	tk_json.end_array(&w)
+	tk_json.end_object(&w)
+	form := Acp_Form{id = id, rpc_id = m.id, session = strings.clone(sid, a.alloc), json = strings.clone(strings.to_string(b), a.alloc)}
+	append(&a.forms, form)
+	acp_caps_grow(a, {.Questions})
+	e: Ev
+	ev_start(&e, "form.created", sid)
+	tk_json.key(&e.w, "form"); tk_json.write_raw(&e.w, form.json)
+	ev_post(a, &e)
+}
+
+// A form answered: accept with its content, decline, or cancel (a Stop). Gone from Tower's view.
+@(private = "file")
+acp_form_answer :: proc(a: ^Acp, i: int, result: string) {
+	f := a.forms[i]
+	ordered_remove(&a.forms, i)
+	rpc.reply(a.peer, f.rpc_id, result)
+	e: Ev
+	ev_start(&e, "form.replied", f.session)
+	ev_text(&e, "id", f.id)
+	ev_post(a, &e)
+}
+
+@(private = "file")
+acp_permission_ask :: proc(a: ^Acp, m: ^rpc.Message) {
 	sid := tk_json.text(m.params, "sessionId")
 	call := tk_json.get(m.params, "toolCall")
 	perm := Acp_Permission{id = acp_id(a, "per"), rpc_id = m.id, session = strings.clone(sid, a.alloc), options = make([dynamic]Acp_Option, a.alloc)}
@@ -998,6 +1195,13 @@ acp_ended :: proc(a: ^Acp, end: rpc.End) {
 		ev_post(a, &e)
 	}
 	clear(&a.perms)
+	for f in a.forms {
+		e: Ev
+		ev_start(&e, "form.cancelled", f.session)
+		ev_text(&e, "id", f.id)
+		ev_post(a, &e)
+	}
+	clear(&a.forms)
 	acp_down(a, why, true)
 	conn_release_post(a.conn)   // (acp_start's hold, after every post above: none of them meets a freed connection)
 }
@@ -1034,8 +1238,12 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 	if !a.up { return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running"))) }
 	switch {
 	case sid == "" && r.method == "GET":
-		if strings.contains(query, "parentID") { return acp_answer_now(r, 200, `{"data":[]}`) }   // (no sub-agents yet)
-		return acp_answer_now(r, 200, acp_list(a))
+		parent, children := "", false
+		for pair in strings.split(query, "&", context.temp_allocator) {
+			k, _, v := strings.partition(pair, "=")
+			if k == "parentID" { parent, children = v, true }
+		}
+		return acp_answer_now(r, 200, acp_list(a, parent, children))
 	case sid == "" && r.method == "POST":
 		return acp_new(a, r)
 	case sid == "active" && len(parts) == 1:
@@ -1082,7 +1290,33 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		rpc.notify(a.peer, "session/cancel", fmt.tprintf(`{{"sessionId":%s}}`, tk_json.quote(s.id)))
 		// (v1: the client answers the pending permissions with cancelled, prompt-turn.mdx "Cancellation")
 		for i := len(a.perms) - 1; i >= 0; i -= 1 { if a.perms[i].session == s.id { acp_permission_answer(a, i, "") } }
+		for i := len(a.forms) - 1; i >= 0; i -= 1 { if a.forms[i].session == s.id { acp_form_answer(a, i, `{"action":"cancel"}`) } }
 		return acp_answer_now(r, 200, "{}")
+	case what == "form" && len(parts) == 2 && r.method == "GET":
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"data":[`)
+		n := 0
+		for f in a.forms {
+			if f.session != s.id { continue }
+			if n > 0 { strings.write_byte(&b, ',') }
+			strings.write_string(&b, f.json)
+			n += 1
+		}
+		strings.write_string(&b, "]}")
+		return acp_answer_now(r, 200, strings.to_string(b))
+	case what == "form" && len(parts) >= 3 && (r.method == "DELETE" || (len(parts) == 4 && parts[3] == "reply" && r.method == "POST")):
+		for f, i in a.forms {
+			if f.id != parts[2] { continue }
+			result := `{"action":"decline"}`
+			if r.method == "POST" {
+				v, _ := json.parse_string(r.body, allocator = context.temp_allocator)
+				answer := tk_json.get(v, "answer")
+				result = fmt.tprintf(`{{"action":"accept","content":%s}}`, answer != nil ? tk_json.to_text(answer) : "{}")
+			}
+			acp_form_answer(a, i, result)
+			return acp_answer_now(r, 200, "{}")
+		}
+		return acp_answer_now(r, 404, acp_error_body(i18n.tr("That request was answered")))
 	case what == "permission" && len(parts) == 2 && r.method == "GET":
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"data":[`)
@@ -1139,6 +1373,8 @@ acp_new :: proc(a: ^Acp, r: ^Request) -> bool {
 // `files`: the prompt's JSON's (attachments as data URLs, files named with @).
 @(private = "file")
 acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: json.Array) -> bool {
+	// (the parent runs a sub-agent: the adapter refuses a prompt to it, agents.md "A child session is a sub-agent")
+	if s.parent != "" { return acp_answer_now(r, 409, acp_error_body(i18n.tr("A sub-agent takes its work from its parent"))) }
 	// (v1: one prompt at a time; Tower's own queue sends the next at the turn's end)
 	if s.busy { return acp_answer_now(r, 409, acp_error_body(i18n.tr("The agent is still answering"))) }
 	b := strings.builder_make(context.temp_allocator)
@@ -1198,6 +1434,7 @@ acp_session_json :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 	tk_json.begin_object(&w)
 	tk_json.key(&w, "id"); tk_json.write_text(&w, s.id)
 	tk_json.key(&w, "title"); tk_json.write_text(&w, s.title)
+	if s.parent != "" { tk_json.key(&w, "parentID"); tk_json.write_text(&w, s.parent) }
 	tk_json.key(&w, "location"); tk_json.begin_object(&w); tk_json.key(&w, "directory"); tk_json.write_text(&w, s.cwd); tk_json.end_object(&w)
 	tk_json.key(&w, "time"); tk_json.begin_object(&w)
 	tk_json.key(&w, "created"); tk_json.write_number(&w, s.created)
@@ -1242,7 +1479,10 @@ acp_models_json :: proc(a: ^Acp) -> string {
 		tk_json.key(&w, "name"); tk_json.write_text(&w, v.name)
 		// (ACP sets the level per session: each model has the session's levels)
 		tk_json.key(&w, "variants"); tk_json.begin_array(&w)
-		for e in a.catalog[.Effort] { tk_json.begin_object(&w); tk_json.key(&w, "id"); tk_json.write_text(&w, e.id); tk_json.end_object(&w) }
+		for e in a.catalog[.Effort] {
+			if e.id == ACP_DEFAULT { continue }   // (the composer's own "default" is it: acp_choose)
+			tk_json.begin_object(&w); tk_json.key(&w, "id"); tk_json.write_text(&w, e.id); tk_json.end_object(&w)
+		}
 		tk_json.end_array(&w)
 		tk_json.end_object(&w)
 	}
@@ -1289,6 +1529,8 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 		wanted[.Mode] = tk_json.text(v, "agent")
 	} else {
 		wanted[.Model], wanted[.Effort] = tk_json.text(v, "model", "id"), variant_of(v)
+		// (no variant is the model's default level: Claude's adapter names it "default")
+		if wanted[.Effort] == "" { wanted[.Effort] = ACP_DEFAULT }
 	}
 	set := new(Acp_Set)
 	set^ = {r = r, s = s}
@@ -1388,13 +1630,17 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 	return acp_answer_now(r, 200, strings.to_string(b))
 }
 
+// Every session, or the children of `parent` (opencode's list has them all: Tower draws the tree).
 @(private = "file")
-acp_list :: proc(a: ^Acp) -> string {
+acp_list :: proc(a: ^Acp, parent: string, children: bool) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"data":[`)
-	for s, i in a.sessions {
-		if i > 0 { strings.write_byte(&b, ',') }
+	n := 0
+	for s in a.sessions {
+		if children && s.parent != parent { continue }
+		if n > 0 { strings.write_byte(&b, ',') }
 		strings.write_string(&b, acp_session_json(a, s))
+		n += 1
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)

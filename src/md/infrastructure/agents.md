@@ -8,7 +8,7 @@ is refused.
 Designed on 2026-11-27; the person's answers on 2026-11-27: an agent is a tab like a server; the swarm across backends
 waits for several connections live at once; a sign-in shows the agent's command and waits; ACP v2 comes later, as an
 option; no remote agent over SSH in the first version; the first agent is Google Antigravity (`agy acp`). Steps 2 and 3
-of "Order of work" are built, and the part of step 4 that Antigravity offers ("As built" says how).
+of "Order of work" are built, and the parts of step 4 that Antigravity and Claude Code offer ("As built" says how).
 
 ## The facts it rests on
 
@@ -248,6 +248,46 @@ and commands. This part reads them for any ACP agent; each item is absent while 
   URI. The `@` list is read from this computer's disk, on the connection's worker and outside the connection's lock:
   the agent runs here, so its folders are this machine's. The walk is bounded and skips hidden folders and
   `node_modules`.
+
+## As built (step 4, what Claude Code offers)
+
+`claude-agent-acp` 0.113.0 (npm `@agentclientprotocol/claude-agent-acp`) answered `initialize` and `session/new` here
+with no sign-in: `image` and `embeddedContext`, five modes and a `mode` config option, a `model` option, a
+`thought_level` option whose first value is `default`, a `speed` and a `model_config` option, and its commands. The
+first part reads all of these. This part adds what the adapter sends only to a client that asks for it.
+
+- **A level named `default` is the composer's own "default".** It is not listed among the variants, and the
+  composer's "default" sets it.
+- **The preset finds the adapter through `npx`.** The chore looks for `claude-agent-acp` on the PATH; if only `npx`
+  is there, the preset's command is `npx -y @agentclientprotocol/claude-agent-acp`. The sign-in command stays `claude`.
+- **Tower advertises `subagents`, `elicitation.form` and `_meta.terminal_output`.** The adapter then sends the RFD
+  form of sub-agents, its questions as forms, and a command's raw output. Each is gated by what comes: the caps
+  `.Children` and `.Questions` grow at the first child and the first form.
+- **A child session is a sub-agent.** A `subagent_update` on a parent names a child: the connection adds it with the
+  parent as its `parentID`, its `title` (else its `description`), and the parent's folder unless `cwd` says another.
+  Its `state` is its run: `running` starts it, `idle` ends it with its `stopReason`. The child's own updates come
+  under its id and fill its mirror as a session's do. `/api/session?parentID=` lists the children. A child takes no
+  prompt from Tower (the adapter refuses it); Stop is `session/cancel` on the child, which the adapter grants.
+- **The call that launched a child is its card.** A tool call whose content holds a `session` reference is the call of
+  that child: its input gets `agent` (the `subagent_type` of its raw input, else `agent`), `prompt`, `description`
+  and `sessionID`, the keys by which Tower draws a sub-agent card and drills into the child.
+- **A message to a child is its first user message.** A `session_message` whose recipient is the session is a user
+  message of its mirror; `session_message_chunk` adds to it. The message that a parent sends is not shown twice: the
+  card has it.
+- **An elicitation is a form.** `elicitation/create` in mode `form` becomes `form.created`; each property of
+  `requestedSchema` is a field (`enum` and `oneOf` give a choice, an `array` of `anyOf` a multiple choice,
+  `number`, `integer`, `boolean` their own kinds). The JSON reader keeps no key order, so fields go in the order of
+  their keys: the adapter names them `question_0`, `question_0_custom`, `question_1`. The answer is
+  `{action: accept, content}`, a dismissal `decline`, a Stop `cancel`. A URL elicitation is declined: Tower does
+  not advertise it.
+- **Claude's tool names are Tower's.** `_meta.claudeCode.toolName` names a call when ACP's `name` is absent and it is
+  one of Tower's tools (`Bash`, `Edit`, `Write`, `Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`): the views for
+  those tools read its input, whose keys (`file_path`, `old_string`) they know.
+- **A command's output is its terminal's.** `_meta.terminal_output` replaces the call's output and
+  `terminal_output_delta` adds to it; the `terminal` content itself shows nothing. Tower has no live output for a
+  call: the output shows at the call's end.
+- **What is left:** the `speed` and `model_config` options, the inter-session message that a child hands back to its
+  parent (the call's result carries the report), and the adapter's `_meta` extensions for background tasks.
 
 ## Refused
 
