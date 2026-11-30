@@ -69,6 +69,8 @@ Acp :: struct {
 Acp_Session :: struct {
 	id, cwd, title: string,
 	parent:    string,            // a sub-agent's: the session that announced it (subagent_update)
+	agent:     string,            // a sub-agent's type (the subagent_update's description)
+	card:      string,            // a sub-agent's card in its parent: the id of the task's message
 	created, updated: f64,
 	busy:      bool,
 	loaded:    bool,              // its messages are known (made here, or replayed by session/load)
@@ -807,8 +809,8 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 		if !made && id == "" { return }
 		m = acp_answer(a, s, "")
 		acp_part_close(a, s)
-		name := tk_json.text(u, "name")
-		if name == "" { name = acp_claude_tool(u) }
+		name := acp_claude_tool(u)
+		if name == "" { name = tk_json.text(u, "name") }
 		if name == "" { name = acp_tool_name(tk_json.text(u, "kind"), tk_json.text(u, "title")) }
 		append(&m.parts, Acp_Part{kind = .Tool, tool_id = strings.clone(id, a.alloc), name = strings.clone(name, a.alloc), status = "running"})
 		p = &m.parts[len(m.parts) - 1]
@@ -912,13 +914,7 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 	case "tool_call_update":    acp_tool(a, s, u, false)
 	case "plan":                acp_plan(a, s, u)
 	case "subagent_update":      acp_child(a, s, u)
-	case "session_message", "session_message_chunk":
-		// (a message to this session from another: a sub-agent's task. What this session sends, its call shows)
-		if tk_json.text(u, "sessionUpdate") == "session_message" && tk_json.text(u, "recipientSessionId") != s.id { return }
-		b := strings.builder_make(context.temp_allocator)
-		strings.write_string(&b, tk_json.text(u, "content", "text"))   // (a chunk carries one block)
-		for c in tk_json.array(u, "content") { strings.write_string(&b, tk_json.text(c, "text")) }
-		if strings.builder_len(b) > 0 { acp_user_text(a, s, strings.to_string(b), mid) }
+	case "session_message", "session_message_chunk": acp_message(a, s, u, mid)
 	case "current_mode_update":
 		s.choices[.Mode].current = strings.clone(tk_json.text(u, "currentModeId"), a.alloc)
 		acp_selected(a, s)
@@ -960,6 +956,7 @@ acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
 	title := tk_json.text(u, "title")
 	if title == "" && c.title == "" { title = tk_json.text(u, "description") }
 	if title != "" { c.title = strings.clone(title, a.alloc) }
+	if d := tk_json.text(u, "description"); d != "" && c.agent == "" { c.agent = strings.clone(d, a.alloc) }
 	c.updated = now_epoch_ms()
 	if !c.loading { ev_simple(a, fresh ? "session.created" : "session.updated", c.id) }
 	state, is := tk_json.get(u, "state").(json.Object)
@@ -974,6 +971,9 @@ acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
 		reason := tk_json.text(state, "stopReason")
 		acp_answer_close(a, c, reason)
 		c.busy = false
+		switch reason {
+		case "cancelled", "error", "refusal": acp_card_end(a, parent, c, "", "failed")   // (no reply comes)
+		}
 		if c.loading { return }
 		switch reason {
 		case "cancelled":        ev_simple(a, "session.execution.interrupted", c.id)
@@ -981,6 +981,73 @@ acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
 		case:                    ev_simple(a, "session.execution.succeeded", c.id)
 		}
 	}
+}
+
+// A message between a session and its sub-agent (the subagents RFD): to the child, its task (a user message there, a
+// card in the parent); from the child, its report (the card's result).
+@(private = "file")
+acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, tk_json.text(u, "content", "text"))   // (a chunk carries one block)
+	for c in tk_json.array(u, "content") {
+		t := tk_json.text(c, "text")
+		if strings.has_prefix(t, "<tools-used-before-summary>") { continue }   // (the adapter's note for the model)
+		strings.write_string(&b, t)
+	}
+	text := strings.to_string(b)
+	if tk_json.text(u, "sessionUpdate") == "session_message_chunk" {
+		if s.parent != "" && text != "" { acp_user_text(a, s, text, mid) }
+		return
+	}
+	from, to := tk_json.text(u, "senderSessionId"), tk_json.text(u, "recipientSessionId")
+	if to == s.id {
+		if c := acp_session(a, from); c != nil && c.parent == s.id {
+			acp_card_end(a, s, c, text, "completed")
+		} else if text != "" {
+			acp_user_text(a, s, text, mid)
+		}
+		return
+	}
+	c := acp_session(a, to)
+	if from != s.id || c == nil || c.parent != s.id || c.card != "" || mid == "" { return }
+	c.card = strings.clone(mid, a.alloc)
+	vb := strings.builder_make(context.temp_allocator)
+	w := tk_json.writer_make(&vb)
+	tk_json.begin_object(&w)
+	tk_json.key(&w, "toolCallId"); tk_json.write_text(&w, mid)
+	tk_json.key(&w, "name"); tk_json.write_text(&w, "subagent")
+	tk_json.key(&w, "status"); tk_json.write_text(&w, "pending")
+	tk_json.key(&w, "rawInput"); tk_json.begin_object(&w)
+	tk_json.key(&w, "agent"); tk_json.write_text(&w, c.agent != "" ? c.agent : "agent")
+	tk_json.key(&w, "description"); tk_json.write_text(&w, c.title)
+	tk_json.key(&w, "prompt"); tk_json.write_text(&w, text)
+	tk_json.key(&w, "sessionID"); tk_json.write_text(&w, c.id)
+	tk_json.end_object(&w)
+	tk_json.end_object(&w)
+	v, _ := json.parse_string(strings.to_string(vb), allocator = context.temp_allocator)
+	acp_tool(a, s, v, true)
+}
+
+// A sub-agent's card ended: with its report, or failed. Once: a later reply finds no card.
+@(private = "file")
+acp_card_end :: proc(a: ^Acp, parent, c: ^Acp_Session, report, status: string) {
+	if c.card == "" { return }
+	vb := strings.builder_make(context.temp_allocator)
+	w := tk_json.writer_make(&vb)
+	tk_json.begin_object(&w)
+	tk_json.key(&w, "toolCallId"); tk_json.write_text(&w, c.card)
+	tk_json.key(&w, "status"); tk_json.write_text(&w, status)
+	if report != "" {
+		tk_json.key(&w, "content"); tk_json.begin_array(&w); tk_json.begin_object(&w)
+		tk_json.key(&w, "type"); tk_json.write_text(&w, "content")
+		tk_json.key(&w, "content"); tk_json.begin_object(&w)
+		tk_json.key(&w, "type"); tk_json.write_text(&w, "text"); tk_json.key(&w, "text"); tk_json.write_text(&w, report)
+		tk_json.end_object(&w); tk_json.end_object(&w); tk_json.end_array(&w)
+	}
+	tk_json.end_object(&w)
+	v, _ := json.parse_string(strings.to_string(vb), allocator = context.temp_allocator)
+	c.card = ""
+	acp_tool(a, parent, v, false)
 }
 
 // The prompt's answer is the turn's end (v1).

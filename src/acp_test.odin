@@ -113,8 +113,13 @@ fake_agent_serve :: proc(script: string) -> int {
 			if script == "claude" {
 				sid := tk_json.text(v, "params", "sessionId")
 				if terminals {
-					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"ls","kind":"execute","status":"pending","rawInput":{"command":"ls","description":"List files"},"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_info":{"terminal_id":"toolu_1"}}}`)
-					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","content":[{"type":"terminal","terminalId":"toolu_1"}],"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_info":{"terminal_id":"toolu_1"},"terminal_output":{"terminal_id":"toolu_1","data":"a.txt\nb.txt\n"},"terminal_exit":{"terminal_id":"toolu_1","exit_code":0,"signal":null}}}`)
+					// (as 0.113.0 sent them: name capitalised, rawInput in pieces, the output as a delta, then the exit)
+					fake_update(sid, `{"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_info":{"terminal_id":"toolu_1"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[{"type":"terminal","terminalId":"toolu_1"}]}`)
+					fake_update(sid, `{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call_update","rawInput":{"command":"ls"},"title":"ls"}`)
+					fake_update(sid, `{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call_update","rawInput":{"command":"ls","description":"List files"}}`)
+					fake_update(sid, `{"_meta":{"claudeCode":{"toolResponse":{"stdout":"a.txt\nb.txt","stderr":"","interrupted":false},"toolName":"Bash"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call_update"}`)
+					fake_update(sid, `{"_meta":{"terminal_output_delta":{"terminal_id":"toolu_1","data":"a.txt\nb.txt\n"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call_update"}`)
+					fake_update(sid, `{"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_exit":{"terminal_id":"toolu_1","exit_code":0,"signal":null}},"toolCallId":"toolu_1","sessionUpdate":"tool_call_update","status":"completed"}`)
 				} else {
 					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_1","title":"ls","kind":"execute","status":"pending","rawInput":{"command":"ls","description":"List files"},"_meta":{"claudeCode":{"toolName":"Bash"}}}`)
 					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"(console) a.txt b.txt"}}],"_meta":{"claudeCode":{"toolName":"Bash"}}}`)
@@ -122,12 +127,14 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_2","title":"Write /tmp/c.txt","kind":"edit","status":"pending","rawInput":{"file_path":"/tmp/c.txt","content":"hi"},"locations":[{"path":"/tmp/c.txt"}],"_meta":{"claudeCode":{"toolName":"Write"}}}`)
 				fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_2","status":"completed","_meta":{"claudeCode":{"toolName":"Write"}}}`)
 				if subagents {
-					fake_update(sid, `{"sessionUpdate":"subagent_update","sessionId":"ses_child","title":"Explore","description":"Find the tests","capabilities":{"cancel":{}},"state":{"state":"running"}}`)
-					fake_update("ses_child", `{"sessionUpdate":"session_message","messageId":"toolu_3","senderSessionId":"ses_fake","recipientSessionId":"ses_child","senderMessageId":"toolu_3","content":[{"type":"text","text":"Find the tests"}]}`)
-					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"toolu_3","title":"Find the tests","kind":"think","status":"pending","rawInput":{"description":"Find the tests","prompt":"Find the tests in src","subagent_type":"Explore"},"_meta":{"claudeCode":{"toolName":"Agent"}},"content":[{"type":"session","sessionId":"ses_child"}]}`)
+					// (as 0.113.0 sent them to a client that advertises subagents: no Agent call; the task as a message on both
+					// sessions, the child's report as a message back)
+					fake_update(sid, `{"sessionUpdate":"subagent_update","sessionId":"ses_child","title":"Find the tests","description":"Explore","capabilities":{"cancel":{}},"state":{"state":"running"}}`)
+					fake_update(sid, `{"sessionUpdate":"session_message","messageId":"toolu_3","senderSessionId":"ses_fake","recipientSessionId":"ses_child","content":[{"type":"text","text":"Find the tests in src"}],"recipientMessageId":"toolu_3"}`)
+					fake_update("ses_child", `{"sessionUpdate":"session_message","messageId":"toolu_3","senderSessionId":"ses_fake","recipientSessionId":"ses_child","content":[{"type":"text","text":"Find the tests in src"}],"senderMessageId":"toolu_3"}`)
 					fake_update("ses_child", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Found 3 tests"}}`)
 					fake_update(sid, `{"sessionUpdate":"subagent_update","sessionId":"ses_child","state":{"state":"idle","stopReason":"end_turn"}}`)
-					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"toolu_3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Found 3 tests"}},{"type":"session","sessionId":"ses_child"}],"_meta":{"claudeCode":{"toolName":"Agent"}}}`)
+					fake_update(sid, `{"sessionUpdate":"session_message","messageId":"toolu_3:reply","senderSessionId":"ses_child","recipientSessionId":"ses_fake","content":[{"type":"text","text":"<tools-used-before-summary>Bash</tools-used-before-summary>\n"},{"type":"text","text":"Found 3 tests"}]}`)
 				}
 				if questions {
 					fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{{"mode":"form","sessionId":%s,"toolCallId":"toolu_4","message":"Which framework?","requestedSchema":{{"type":"object","properties":{{"question_0_custom":{{"type":"string","title":"Other","description":"Type your own answer"}},"question_0":{{"type":"string","title":"Framework","oneOf":[{{"const":"odin","title":"odin"}},{{"const":"rust","title":"rust","description":"The other one"}}]}}}}}}}}}}`, tk_json.quote(sid)))
@@ -458,7 +465,12 @@ claude_code_s_tools_terminal_and_sub_agents :: proc(t: ^testing.T) {
 		testing.expect_value(t, card.sub_session, "ses_child")
 		testing.expect_value(t, card.sub_agent, "Explore")
 		testing.expect_value(t, card.sub_prompt, "Find the tests in src")
+		testing.expect_value(t, card.sub_desc, "Find the tests")
+		testing.expect(t, card.done, "the reply ends the card")
+		testing.expect_value(t, card.output, "Found 3 tests")
 	}
+	// (the report is the card's: never a user message of the parent)
+	for m in pane.chat.messages { testing.expect(t, !(m.kind == .User && strings.contains(m.text, "Found 3 tests")), "the report is not a user message") }
 	testing.expect(t, caps_has(app, .Children), "sub-agents are offered")
 	// (the frame's deferred_tick reads the children after its debounce: asked here, then run as it would)
 	testing.expect(t, ui.deferred_in_ms(&app.cx.due[.Children]) > 0, "the children are read again")
@@ -466,7 +478,7 @@ claude_code_s_tools_terminal_and_sub_agents :: proc(t: ^testing.T) {
 	settle(t, app, proc(app: ^App) -> bool { return find_child(&main_pane(app).chat, "ses_child") != nil }, "the child in the parent's list")
 	child := find_child(&pane.chat, "ses_child")
 	testing.expect_value(t, child.parent, "ses_fake")
-	testing.expect_value(t, child.title, "Explore")
+	testing.expect_value(t, child.title, "Find the tests")
 	testing.expect(t, !(app.busy["ses_child"] or_else false), "the child's run ended")
 	// (its own page: the task it got, then its text)
 	sync_lock_and_page :: proc(app: ^App) -> string {
