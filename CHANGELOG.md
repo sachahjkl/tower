@@ -4,6 +4,16 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.94.0] - 2026-11-30 13:42
+
+### Added
+- **Claude Code as an agent**: the Claude Code preset starts its ACP adapter through npx when it is not installed; its sub-agents show as cards and swarm nodes, its questions as forms, and its commands' output in their tool calls.
+- **Antigravity in the composer.** An ACP agent such as Antigravity now offers its modes, models and thinking levels in the composer pickers, its slash commands after /, and images, files and @ files with a prompt, when the agent announces them.
+- **Binary cache for `nix run`**: `nix run github:sachahjkl/tower` downloads the built program from https://cache.froment.software instead of building it.
+
+### Changed
+- **Description names every agent**: Tower is described as a coding agent client (opencode, Antigravity and other ACP agents), no longer as an OpenCode client only.
+
 ## [0.93.1] - 2026-11-28 15:48
 
 ### Changed
@@ -2149,6 +2159,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.94.0]: https://github.com/sachahjkl/tower/releases/tag/v0.94.0
 [0.93.1]: https://github.com/sachahjkl/tower/releases/tag/v0.93.1
 [0.93.0]: https://github.com/sachahjkl/tower/releases/tag/v0.93.0
 [0.92.0]: https://github.com/sachahjkl/tower/releases/tag/v0.92.0
