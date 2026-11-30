@@ -76,7 +76,7 @@ site_screenshots :: proc(out: string) -> bool {
 // Where the site is published, what it is: the one place that says it. The vendor's fields are the toolkit's.
 site_meta :: proc() -> tk_site.Meta {
 	m := tk_site.meta_default("Tower", "https://tower.froment.software/", "https://github.com/sachahjkl/tower",
-		"OpenCode client", "#111111", "#fab283", card = "img/card.png")
+		"Coding agent client", "#111111", "#fab283", card = "img/card.png")
 	m.card_title = `Tower`
 	m.card_size = 132
 	m.card_logo = 168
