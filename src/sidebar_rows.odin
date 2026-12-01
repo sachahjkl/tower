@@ -215,13 +215,14 @@ session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32) {
 }
 
 // The first letter of a title on the colour its id picks. (A row of another server: the logos are the server shown's.)
-letter_badge :: proc(app: ^App, id, title: string, size: f32) {
+// `alpha`: below 1, the badge of an offline row, dimmed as its title.
+letter_badge :: proc(app: ^App, id, title: string, size: f32, alpha: f32 = 1) {
 	letter := "·"
 	for r, i in title {
 		if unicode.is_letter(r) || unicode.is_digit(r) { letter = strings.to_upper(title[i:i + utf8.rune_size(r)], context.temp_allocator); break }
 	}
 	c := ui.hue(ui.Hue(session_badge_index(id)))
-	ui.next({width = ui.px(size), height = ui.px(size), bg = ui.with_alpha(c, SESSION_BADGE_ALPHA), fg = c, radius = math.round(size * 0.3 * corners()),
+	ui.next({width = ui.px(size), height = ui.px(size), bg = ui.with_alpha(c, SESSION_BADGE_ALPHA * alpha), fg = ui.with_alpha(c, alpha), radius = math.round(size * 0.3 * corners()),
 		text_align = .Center, font = ui.styled_face(app.font, true, false), font_size = math.round(size * 0.55), text_pad = 0})
 	ui.build_box({.Draw_Background, .Draw_Text, .No_Text_Trunc}, fmt.tprintf("%s###badge", letter))
 }

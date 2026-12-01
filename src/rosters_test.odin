@@ -5,6 +5,7 @@ package tower
 // marked offline, and come back with its next list.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
@@ -114,6 +115,48 @@ a_disconnected_servers_rows_stay_offline_and_come_back :: proc(t: ^testing.T) {
 	ra = roster_find(app, "A")
 	testing.expect(t, !ra.offline, "A is online again")
 	testing.expect_value(t, ra.rows[0].title, "one again")
+}
+
+// In the window, as the person sees it: two servers merged, one row running and one waiting, then the second server
+// disconnected (all-servers.png, all-servers-offline.png in the test's output folder).
+@(test)
+the_all_servers_inbox_as_shown :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		append(&app.servers, Server{name = strings.clone("Work laptop"), url = strings.clone("http://work:4096")})
+		a := conn_make(app, {}, BENCH_TRANSPORT, 0)
+		a.server = 0
+		app.conn = a
+		append(&app.live, a)
+		set_busy(app, app.sessions[1].id, true)
+		event_take(app, event_read(a, fmt.tprintf(`{{"type":"permission.asked","data":{{"request":{{"id":"p","sessionID":"%s"}}}}}}`, app.sessions[2].id)))
+		top := app.sessions[0].updated
+		b := conn_make(app, {}, BENCH_TRANSPORT, 0)
+		b.server = 1
+		world_new(app, b)
+		app.server, app.link = 1, .Online
+		listed_text := fmt.tprintf(`{{"data":[{{"id":"w1","title":"Fix the release pipeline","location":{{"directory":"/srv/release"}},"time":{{"updated":%f}}}},{{"id":"w2","title":"Profile the build cache","location":{{"directory":"/srv/cache"}},"time":{{"updated":%f}}}}]}}`, top - 1, top - 1e9)
+		v, _ := json.parse_string(listed_text, allocator = context.temp_allocator)
+		sessions_load(app, v)
+		world_show(app, a)
+		app.server = 0
+		app.prefs.sidebar_mode = .Servers
+		session.frames(s, 4)
+		session.save_png(s, "all-servers.png")
+		w := roster_find(app, "Work laptop")
+		if !testing.expect(t, w != nil && len(w.rows) == 2, "the second server's rows") { return }
+		id := fmt.tprintf("ar_%x", w.rows[0].key)
+		box := session.find(s, id)
+		if !testing.expect(t, box != nil, "its row") { return }
+		rect := box.rect
+		conn_disconnect(app, b)
+		session.frames(s, 4)
+		session.save_png(s, "all-servers-offline.png")
+		testing.expect(t, roster_find(app, "Work laptop").offline, "offline")
+		box = session.find(s, id)
+		if testing.expect(t, box != nil, "the row stays") { testing.expect_value(t, box.rect.max.y - box.rect.min.y, rect.max.y - rect.min.y) }
+	})
 }
 
 // In the window: the rows keep their number, their place and their height when their server is disconnected.

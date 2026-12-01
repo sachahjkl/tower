@@ -33,6 +33,9 @@ Roster :: struct {
 	offline:  bool,            // its server has no live connection, or its link is not up
 }
 
+// An offline row's badge, as faint as its title: a badge at full colour read as a row still live.
+OFFLINE_BADGE_ALPHA :: 0.45
+
 roster_find :: proc(app: ^App, server: string) -> ^Roster {
 	for &r in app.rosters { if r.server == server { return &r } }
 	return nil
@@ -251,7 +254,7 @@ all_item :: proc(app: ^App, r: ^Roster, row: ^Roster_Row, em: f32, now: f64) {
 		if ui.signal(b).clicked { session_ref_open(app, {r.server, row.id}) }
 		if ui.parent(b) {
 			ui.spacer(ui.px(em * ui.SPACE_4))
-			letter_badge(app, row.id, row.title, math.round(em * SESSION_BADGE_INBOX_EM))
+			letter_badge(app, row.id, row.title, math.round(em * SESSION_BADGE_INBOX_EM), r.offline ? OFFLINE_BADGE_ALPHA : 1)
 			ui.space(ui.ICON_GAP)
 			if !r.offline && row.light != .Rest {
 				session_light_lamp(&Session_Info{outcome = row.outcome}, row.light, em)
