@@ -10,6 +10,7 @@ import "core:hash"
 import "core:math"
 import "core:strings"
 import "gt:draw"
+import "gt:markdown"
 import mermaid "gt:mermaid"
 import paint "gt:paint"
 import "gt:platform"
@@ -18,21 +19,32 @@ import "gt:ui"
 import lucide "gt:lucide"
 import i18n "gt:i18n"
 
-// A diagram laid out once for its text and the theme's lightness, kept while it is shown (DIAGRAMS_KEPT at most, the least
-// recently drawn going first).
+// A diagram laid out once for its text and its theme, kept while it is shown (DIAGRAMS_KEPT at most, the least recently drawn
+// going first).
 Diagram :: struct {
 	doc:     svg.Document,
+	theme:   ui.Diagram_Theme,   // the one it is drawn in (never .Program)
+	backed:  bool,               // a theme chosen: drawn on that theme's background (markdown.DIAGRAM_BACKGROUND)
 	why:     string,   // not a diagram: what mermaid says (owned)
 	used:    u64,      // the build it was last shown in
 	pending: bool,     // laid out on the chores (diagram_laid_out): no doc yet
 }
 
 DIAGRAMS_KEPT :: 32
-// Mermaid draws its text at 14 px: at the conversation's size it is as large as the text around it, never wider than the column.
-DIAGRAM_FONT_PX :: 14
+// Mermaid (merman) draws its text at 16 px: at the conversation's size it is as large as the text around it.
+DIAGRAM_FONT_PX :: markdown.DIAGRAM_FONT_PX
 
-diagram_of :: proc(app: ^App, code: string, dark: bool) -> ^Diagram {
-	key := diagram_key(code, dark, .Text)
+// The theme diagrams are drawn in now: the standard setting appearance.diagram_theme (ui.diagram_theme).
+diagram_theme_now :: proc(app: ^App) -> ui.Diagram_Theme { return ui.diagram_theme(&app.state) }
+
+// A chosen theme as drawn: .Program is the program's lightness; any other is drawn on its own background.
+@(private = "file")
+diagram_look :: proc(app: ^App, chosen: ui.Diagram_Theme) -> (t: ui.Diagram_Theme, backed: bool) {
+	return markdown.diagram_theme_resolve(chosen, !app.cx.theme.light), chosen != .Program
+}
+
+diagram_of :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme) -> ^Diagram {
+	key := diagram_key(app, code, chosen, .Text)
 	m := &app.cx.diagrams
 	if m^ == nil { m^ = make(map[u64]Diagram) }
 	if d, ok := &m[key]; ok {
@@ -40,20 +52,23 @@ diagram_of :: proc(app: ^App, code: string, dark: bool) -> ^Diagram {
 		return d
 	}
 	if len(m) >= DIAGRAMS_KEPT { diagrams_trim(app) }
-	doc, why := mermaid.diagram(code, dark)
-	m[key] = Diagram{doc = doc, why = strings.clone(why), used = app.state.build_index}
+	t, backed := diagram_look(app, chosen)
+	doc, why := mermaid.diagram(code, markdown.DIAGRAM_THEME_MERMAID[t])
+	m[key] = Diagram{doc = doc, theme = t, backed = backed, why = strings.clone(why), used = app.state.build_index}
 	return &m[key]
 }
 
-// The key of a layout in App_Context.diagrams: its text, the theme's lightness, its direction.
-diagram_key :: proc(code: string, dark: bool, direction: mermaid.Direction) -> u64 {
-	return hash.fnv64a(transmute([]u8)code) ~ (dark ? 1 : 0) ~ u64(direction) * HASH_MIX_B
+// The key of a layout in App_Context.diagrams: its text, the theme it is drawn in and whether on its background, its
+// direction.
+diagram_key :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme, direction: mermaid.Direction) -> u64 {
+	t, backed := diagram_look(app, chosen)
+	return hash.fnv64a(transmute([]u8)code) ~ u64(t) * HASH_MIX_A ~ (backed ? HASH_MIX_A >> 1 : 0) ~ u64(direction) * HASH_MIX_B
 }
 
 // The diagram of `code` laid out in `direction` (not .Text), or nil while it is laid out: a layout takes time in proportion to
 // the diagram, so it is a task (ui.task), its result kept as diagram_of keeps its own.
-diagram_laid_out :: proc(app: ^App, code: string, dark: bool, direction: mermaid.Direction) -> ^Diagram {
-	key := diagram_key(code, dark, direction)
+diagram_laid_out :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme, direction: mermaid.Direction) -> ^Diagram {
+	key := diagram_key(app, code, chosen, direction)
 	m := &app.cx.diagrams
 	if m^ == nil { m^ = make(map[u64]Diagram) }
 	if d, ok := &m[key]; ok {
@@ -61,8 +76,9 @@ diagram_laid_out :: proc(app: ^App, code: string, dark: bool, direction: mermaid
 		return d.pending ? nil : d
 	}
 	if len(m) >= DIAGRAMS_KEPT { diagrams_trim(app) }
-	m[key] = Diagram{pending = true, used = app.state.build_index}
-	job := new_clone(Diagram_Layout{key = key, code = strings.clone(code), dark = dark, direction = direction})
+	t, backed := diagram_look(app, chosen)
+	m[key] = Diagram{pending = true, theme = t, backed = backed, used = app.state.build_index}
+	job := new_clone(Diagram_Layout{key = key, code = strings.clone(code), theme = t, backed = backed, direction = direction})
 	ui.task(&app.state, diagram_layout_work, diagram_layout_done, job, diagram_layout_lost)
 	return nil
 }
@@ -71,7 +87,8 @@ diagram_laid_out :: proc(app: ^App, code: string, dark: bool, direction: mermaid
 Diagram_Layout :: struct {
 	key:       u64,
 	code:      string,   // (owned)
-	dark:      bool,
+	theme:     ui.Diagram_Theme,
+	backed:    bool,
 	direction: mermaid.Direction,
 	doc:       svg.Document,
 	why:       string,   // (owned)
@@ -80,7 +97,7 @@ Diagram_Layout :: struct {
 @(private = "file")
 diagram_layout_work :: proc(data: rawptr) {
 	job := (^Diagram_Layout)(data)
-	doc, why := mermaid.diagram(job.code, job.dark, direction = job.direction)
+	doc, why := mermaid.diagram(job.code, markdown.DIAGRAM_THEME_MERMAID[job.theme], direction = job.direction)
 	job.doc, job.why = doc, strings.clone(why)
 }
 
@@ -95,7 +112,7 @@ diagram_layout_done :: proc(data: rawptr, _: u64) {
 		delete(job.why)
 		return
 	}
-	m[job.key] = Diagram{doc = job.doc, why = job.why, used = the_app.state.build_index}
+	m[job.key] = Diagram{doc = job.doc, theme = job.theme, backed = job.backed, why = job.why, used = the_app.state.build_index}
 }
 
 @(private = "file")
@@ -175,7 +192,7 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 		ui.next({width = ui.fill(), height = ui.px(2)})
 		ui.build_box({}, "")
 		if ok {
-			diagram_box(app, pane, &d.doc, code, em)
+			diagram_box(app, pane, d, code, em)
 		} else {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 			if ui.row(id = "###body") {
@@ -194,21 +211,38 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 // asked for its text.
 mermaid_diagram :: proc(app: ^App, id, code: string, closed: bool) -> (d: ^Diagram, as_text: bool) {
 	as_text = app.expanded[hash.fnv64a(transmute([]u8)id)] or_else false
-	if closed && !as_text { d = diagram_of(app, code, !app.cx.theme.light) }
+	if closed && !as_text { d = diagram_of(app, code, diagram_theme_now(app)) }
 	return
 }
 
+// The margin of a chosen theme's background around its diagram, in the diagram's units (0: no background).
 @(private = "file")
-Diagram_Draw :: struct { doc: ^svg.Document, scale: f32 }
+diagram_pad :: proc(d: ^Diagram) -> f32 { return d.backed ? f32(markdown.DIAGRAM_PAD_EM * DIAGRAM_FONT_PX) : 0 }
+
+// The size of a diagram with its background's margin, in its units.
+@(private = "file")
+diagram_extent :: proc(d: ^Diagram) -> [2]f32 { return [2]f32{d.doc.view[2], d.doc.view[3]} + 2 * diagram_pad(d) }
+
+@(private = "file")
+Diagram_Draw :: struct { d: ^Diagram, scale: f32 }
+
+// A diagram in its rect, its background first when its theme was chosen.
+@(private = "file")
+diagram_draw :: proc(dc: ^draw.Context, d: ^Diagram, r: ui.Rect, scale: f32) {
+	if d.backed { draw.rect(dc, r, markdown.DIAGRAM_BACKGROUND[d.theme]) }
+	bold := ui.styled_face(the_app.font, true, false)   // (the family's own bold, not a simulated one)
+	svg.draw_doc(dc, &d.doc, r.min + diagram_pad(d) * scale, scale, {regular = the_app.font, bold = bold})
+}
 
 // The diagram at the conversation's size, centred, never wider than the column (its width is the last layout's). A click opens
 // it in the viewer; a right click, its menu.
 @(private = "file")
-diagram_box :: proc(app: ^App, pane: ^Chat_Pane, doc: ^svg.Document, code: string, em: f32) {
+diagram_box :: proc(app: ^App, pane: ^Chat_Pane, d: ^Diagram, code: string, em: f32) {
 	ui.space(ui.SPACE_2)
 	avail := max(pane.conversation.column_w - em * 1.8, em * 8)
-	scale := min(em / DIAGRAM_FONT_PX, avail / max(doc.view[2], 1))
-	sz := svg.size(doc, scale)
+	extent := diagram_extent(d)
+	scale := min(em / DIAGRAM_FONT_PX, avail / max(extent.x, 1))
+	sz := extent * scale
 	ui.next({width = ui.fill(), height = ui.px(math.ceil(sz.y)), axis = .X})
 	if ui.row(id = "###diagram_row") {
 		ui.spacer(ui.fill())
@@ -218,12 +252,11 @@ diagram_box :: proc(app: ^App, pane: ^Chat_Pane, doc: ^svg.Document, code: strin
 		if ui.signal(b).clicked { diagram_view_open(app, code) }
 		ctx_check(app, b, .Diagram, msg = code)
 		dd := ui.frame_new(Diagram_Draw)
-		dd^ = {doc, scale}
+		dd^ = {d, scale}
 		b.custom_user = dd
 		b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 			dd := (^Diagram_Draw)(user)
-			bold := ui.styled_face(the_app.font, true, false)   // (the family's own bold, not a simulated one)
-			svg.draw_doc(dc, dd.doc, b.rect.min, dd.scale, {regular = the_app.font, bold = bold})
+			diagram_draw(dc, dd.d, b.rect, dd.scale)
 		}
 		ui.spacer(ui.fill())
 	}
@@ -238,6 +271,7 @@ Diagram_Viewer :: struct {
 	code:      string,              // (owned)
 	own:       mermaid.Direction,   // the direction its text says (.Text: it takes none, there is no choice)
 	direction: mermaid.Direction,   // the one chosen (.Text: its text's)
+	theme:     ui.Diagram_Theme,    // its look, chosen in its bar (the setting's when it opens)
 	shown:     u64,                 // the layout shown (diagram_key): a new one fits the view again
 	preview:   ui.Preview,
 	focus:     bool,                // it opened: the view takes the keyboard
@@ -255,7 +289,7 @@ diagram_view_open :: proc(app: ^App, code: string) {
 	v := &app.diagram_view
 	delete(v.code)
 	chosen := v.chosen
-	v^ = {code = strings.clone(code), own = mermaid.direction_of(code), direction = chosen[diagram_text_key(code)] or_else .Text, focus = true, chosen = chosen}
+	v^ = {code = strings.clone(code), own = mermaid.direction_of(code), direction = chosen[diagram_text_key(code)] or_else .Text, theme = diagram_theme_now(app), focus = true, chosen = chosen}
 	ui.preview_reset(&v.preview)
 	ui.view_open(&app.program_views, DIAGRAM_VIEW, app)
 }
@@ -270,12 +304,12 @@ diagram_view_choose :: proc(v: ^Diagram_Viewer, d: mermaid.Direction) {
 // The layout of the viewer's diagram that is shown: the one chosen once it is laid out, the one shown before meanwhile
 // (`waiting`), its text's when the chosen one is no diagram.
 @(private = "file")
-diagram_view_shown :: proc(app: ^App, v: ^Diagram_Viewer, dark: bool) -> (d: ^Diagram, key: u64, waiting: bool) {
-	d = diagram_of(app, v.code, dark)
-	key = diagram_key(v.code, dark, .Text)
+diagram_view_shown :: proc(app: ^App, v: ^Diagram_Viewer) -> (d: ^Diagram, key: u64, waiting: bool) {
+	d = diagram_of(app, v.code, v.theme)
+	key = diagram_key(app, v.code, v.theme, .Text)
 	if v.direction == .Text || d == nil || d.why != "" { return }
-	if l := diagram_laid_out(app, v.code, dark, v.direction); l != nil {
-		if l.why == "" { d, key = l, diagram_key(v.code, dark, v.direction) }
+	if l := diagram_laid_out(app, v.code, v.theme, v.direction); l != nil {
+		if l.why == "" { d, key = l, diagram_key(app, v.code, v.theme, v.direction) }
 		return
 	}
 	if before, ok := &app.cx.diagrams[v.shown]; ok && !before.pending && before.why == "" { d, key = before, v.shown }
@@ -287,8 +321,7 @@ diagram_view_shown :: proc(app: ^App, v: ^Diagram_Viewer, dark: bool) -> (d: ^Di
 diagram_view :: proc(view: ^ui.View, app: ^App) {
 	v := &app.diagram_view
 	em := ui.font_size()
-	dark := !app.cx.theme.light
-	d, key, waiting := diagram_view_shown(app, v, dark)
+	d, key, waiting := diagram_view_shown(app, v)
 	if d == nil || d.why != "" { ui.view_end(view, ui.VIEW_CANCELLED); return }
 	// (opened in a direction chosen before: it shows in it, not in its text's for a moment; once shown, "Laying out…" says it)
 	if waiting { ui.view_not_ready(view) }
@@ -309,7 +342,10 @@ diagram_view :: proc(view: ^ui.View, app: ^App) {
 				sel := int(want) - int(mermaid.Direction.Top_Down)
 				ui.a11y({name = i18n.tr("Direction")})
 				if ui.dropdown("###dv_direction", words[:], &sel) { diagram_view_choose(v, mermaid.Direction(sel + int(mermaid.Direction.Top_Down))) }
+				ui.space(ui.SPACE_2)
 			}
+			ui.a11y({name = i18n.tr("Diagram theme")})
+			markdown.diagram_theme_dropdown("###dv_theme", &v.theme)
 		}
 		pad := math.round(em * VIEWER_PAD_EM)
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
@@ -321,14 +357,13 @@ diagram_view :: proc(view: ^ui.View, app: ^App) {
 				well := ui.build_box({}, "###dv_well")
 				well.custom = proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) { draw_well(dc, b.rect, 0, ui.theme_color("well")) }
 				if ui.parent(well) {
-					content := [2]f32{d.doc.view[2], d.doc.view[3]} * diagram_scale(em)
+					content := diagram_extent(d) * diagram_scale(em)
 					dd := ui.frame_new(Diagram_Draw)
-					dd.doc = &d.doc
+					dd.d = d
 					ui.a11y({role = .Image, name = i18n.tr("A diagram")})
 					r := ui.preview("###dv_view", &v.preview, content, proc(dc: ^draw.Context, dst: ui.Rect, user: rawptr) {
 						dd := (^Diagram_Draw)(user)
-						bold := ui.styled_face(the_app.font, true, false)
-						svg.draw_doc(dc, dd.doc, dst.min, (dst.max.x - dst.min.x) / max(dd.doc.view[2], 1), {regular = the_app.font, bold = bold})
+						diagram_draw(dc, dd.d, dst, (dst.max.x - dst.min.x) / max(diagram_extent(dd.d).x, 1))
 					}, dd, {buttons = true, grow = true, wheel = .Pans})
 					if v.focus { ui.set_focus(r.box.key); v.focus = false }
 					if ui.context_take(r.box) { ctx_open(app, .Diagram, msg = v.code) }
@@ -337,7 +372,7 @@ diagram_view :: proc(view: ^ui.View, app: ^App) {
 			}
 			ui.spacer(ui.px(pad))
 		}
-		if ui.key_press(.C, {.Ctrl}) { diagram_copy_png(app, v.code, v.direction) }
+		if ui.key_press(.C, {.Ctrl}) { diagram_copy_png(app, v.code, v.direction, v.theme) }
 	}
 }
 
@@ -347,8 +382,8 @@ DIAGRAM_COPY_SCALE :: 2
 DIAGRAM_COPY_MOST :: 4096
 
 // The diagram of `code` as a picture on the clipboard, laid out in `direction` when that layout is ready (else as its text says).
-diagram_copy_png :: proc(app: ^App, code: string, direction := mermaid.Direction.Text) {
-	c, ok := diagram_picture(app, code, direction)
+diagram_copy_png :: proc(app: ^App, code: string, direction := mermaid.Direction.Text, chosen: Maybe(ui.Diagram_Theme) = nil) {
+	c, ok := diagram_picture(app, code, direction, chosen)
 	if !ok { ui.announce(&app.announcer, .Bad, i18n.tr("The diagram could not be copied: it is not a diagram")); return }
 	defer paint.canvas_destroy(&c)
 	pixels := platform.Clipboard_Image{rgba = paint.to_rgba8(c, context.temp_allocator), size = {c.width, c.height}}
@@ -356,17 +391,18 @@ diagram_copy_png :: proc(app: ^App, code: string, direction := mermaid.Direction
 }
 
 // The pixels of the diagram of `code`, as diagram_copy_png copies them (the caller's: paint.canvas_destroy).
-diagram_picture :: proc(app: ^App, code: string, direction := mermaid.Direction.Text) -> (c: paint.Canvas, ok: bool) {
-	dark := !app.cx.theme.light
-	d := diagram_of(app, code, dark)
+diagram_picture :: proc(app: ^App, code: string, direction := mermaid.Direction.Text, chosen: Maybe(ui.Diagram_Theme) = nil) -> (c: paint.Canvas, ok: bool) {
+	theme := chosen.? or_else diagram_theme_now(app)
+	d := diagram_of(app, code, theme)
 	if d == nil || d.why != "" { return }
 	if direction != .Text {
-		if l, laid := &app.cx.diagrams[diagram_key(code, dark, direction)]; laid && !l.pending && l.why == "" { d = l }
+		if l, laid := &app.cx.diagrams[diagram_key(app, code, theme, direction)]; laid && !l.pending && l.why == "" { d = l }
 	}
 	scale := DIAGRAM_COPY_SCALE * diagram_scale(ui.font_size())
 	scale = min(scale, DIAGRAM_COPY_MOST / max(d.doc.view[2], d.doc.view[3], 1))
 	well := theme_colors().steps[0]
 	bg := svg.Color{f32(well >> 24) / 255, f32((well >> 16) & 0xFF) / 255, f32((well >> 8) & 0xFF) / 255, 1}
+	if d.backed { k := markdown.DIAGRAM_BACKGROUND[d.theme]; bg = svg.Color{k[0], k[1], k[2], 1} }
 	bold := ui.styled_face(app.font, true, false)
 	return svg.raster(&d.doc, scale, &app.fonts, {regular = app.font, bold = bold}, bg), true
 }

@@ -18,6 +18,13 @@ layout runs, what the viewer offers and what it remembers.
 - **A new layout fits the view again.** The old layout stays shown, with "Laying out…", until the new one is ready;
   then the zoom and the pan reset. A zoom kept across a change of shape points at an empty part of a picture that turned
   90 degrees.
+- **A diagram's theme is the toolkit's setting, Appearance › Diagrams** (`ui.diagram_theme`). "As the program" lays
+  it out in the program's lightness, on the conversation's own background. A chosen theme (light, dark, neutral,
+  forest) is drawn on that theme's background (`markdown.DIAGRAM_BACKGROUND`, with `DIAGRAM_PAD_EM` around it), so
+  a light diagram stays readable in a dark program; Copy as PNG uses the same background. A layout's key holds the
+  theme and whether it has its background: the program's dark and a chosen dark are two layouts.
+- **The viewer has its own theme** (`Diagram_Viewer.theme`, the toolkit's `diagram_theme_dropdown` in its bar). It
+  starts at the setting each time the viewer opens; it is a way to look, not a preference.
 - **The choice is remembered per diagram, for the program's run.** `Diagram_Viewer.chosen` maps the hash of a
   diagram's text to its direction. The viewer opens a diagram again in the direction chosen for it, in the conversation
   where it was chosen or in another one. Choosing the text's own direction forgets the entry.
@@ -31,5 +38,5 @@ layout runs, what the viewer offers and what it remembers.
   differences, is a poor key to keep for weeks. The map grows only with the person's own choices.
 - **The conversation's drawing in the chosen direction.** The conversation shows what the answer says; the viewer is
   where a person looks at it another way. Copy as PNG copies what the place shows.
-- **Other layout engines.** mermaid-svg 0.7.0 has one layout (Sugiyama). It reads `layout: elk` and `flowchart-elk` and
-  lays them out the same way; `gt:mermaid` offers no engine to choose.
+- **Other layout engines.** Since gui_toolkit 0.371.0, merman (Mermaid's own parser and layouts) lays diagrams out;
+  `gt:mermaid` offers no engine to choose.
