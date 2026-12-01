@@ -262,15 +262,17 @@
       packages = [odin zig] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       # (nix develop clears LD_LIBRARY_PATH if set as an attribute)
+      # (the hooks' setup first: it runs the system's nix-store, which must not load this nixpkgs' libraries through
+      # LD_LIBRARY_PATH. With a newer glibc here than the system's, it failed and left no .pre-commit-config.yaml)
       shellHook =
-        ''
+        preCommit.shellHook
+        + ''
           export LD_LIBRARY_PATH=${lib.makeLibraryPath (runtime ++ [pkgs.mesa])}
           # Mesa's lavapipe, where towertool's live tests and pictures draw (toolbox.program_session_start finds it by
           # XDG_DATA_DIRS's vulkan/icd.d): on the CPU, never on the machine's graphics card, NixOS or not
           export XDG_DATA_DIRS=${pkgs.mesa}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}
           export FONTCONFIG_FILE=${pkgs.makeFontsConf {fontDirectories = [pkgs.noto-fonts-color-emoji];}}
-        ''
-        + preCommit.shellHook;
+        '';
     };
   };
 }

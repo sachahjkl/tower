@@ -43,6 +43,8 @@ TOWER_PROJECT := toolbox.Project{
 		// (the webview2-com crates' packages ship no licence file: their repository's, github.com/wravery/webview2-rs)
 		{name = "webview2-com", licence = "MIT", file = "assets/licences/webview2-rs-LICENSE.txt", crate = "webview2-com"},
 		{name = "webview2-com-sys", licence = "MIT", file = "assets/licences/webview2-rs-LICENSE.txt", crate = "webview2-com-sys"},
+		// (merman's ELK layout, through gui_toolkit's Mermaid: its licence is in its package's LICENSES folder, not at its root)
+		{name = "merman-elk-layered", licence = "EPL-2.0", file = "assets/licences/merman-elk-layered-EPL-2.0.txt", crate = "merman-elk-layered"},
 	},
 }
 
