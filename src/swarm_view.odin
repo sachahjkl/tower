@@ -301,7 +301,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	// (the graph drew this build from the last make: its node boxes name that make's strings, which the accessibility pass
 	// reads at the build's end (gui_toolkit node_graph_draw.odin, the node's a11y_default with n.title and n.subtitle, not
 	// copied). The make waits for the next build, which makes it before it draws: a click's selection, the header's
-	// swarm_tool after the panel, never free them under it)
+	// swarm_tool after a floating swarm, never free them under it)
 	st := built_state(app)
 	if k.made && sv.drawn_state == st && sv.drawn_build == st.build_index {
 		k.deferred += 1

@@ -85,49 +85,47 @@ session_room :: proc(app: ^App, pane: ^Chat_Pane) -> f32 {
 @(private = "file")
 conversation_body :: proc(app: ^App, pane: ^Chat_Pane, em, avail, zoom: f32) {
 	is_main := pane == main_pane(app)
-	{
-		sc := ui.scale()
-		avail := avail
-		if avail <= 0 { avail = AVAIL_FALLBACK_PX * sc }
-		pane.conversation.width = avail
-		pane.conversation.column_w = 0
-		cem := math.round(em * zoom)   // the conversation's own size: its zoom is not the interface's
-		col := max(COLUMN_MIN_W_PX * sc, min(app.prefs.column_w * sc * zoom, avail - em * 3))
-		side := max(em * 1.5, (avail - col) * 0.5)
-		pane.conversation.column_w = col
-		main := ui.parent_box()
-		sb: ^ui.Box
-		ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
-		if ui.row(id = "###chat_row") {
-			sb = ui.prev_box("###chat")
-			// (before the keys of the conversation: Up and Down are the marks' while they have the keyboard)
-			if prompt_rail_on(app, pane) && sb != nil { prompt_rail(app, pane, sb, em) }
-			// (each pane's view has its find: the toolkit's, one per window, moved to the view it is opened over. Its bar is built
-			// before the content, so that what the find did to the view since the last build reaches chat_scroll_place; after the
-			// marks, so that their magnifier's press shows it in this build)
-			find_scrolled := conversation_find(app, pane, sb)
-			chat_scroll_place(app, pane, sb, em, find_scrolled)
-			ui.next({width = ui.fill(), height = ui.fill()})
-			if ui.scroll_y("###chat") {
-				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-				if ui.row(id = "###lane") {
-					ui.spacer(ui.px(side))
-					ui.next({width = ui.px(col), height = ui.children_sum(), axis = .Y})
-					if ui.column(id = "###col") {
-						if ui.style({font_size = cem}) {
-							if pane_forking(pane) { btw_forking_body(app, pane, cem) } else if pane.chat.id == "" { home(app, pane, cem) } else { messages(app, pane, cem) }
-						}
+	sc := ui.scale()
+	avail := avail
+	if avail <= 0 { avail = AVAIL_FALLBACK_PX * sc }
+	pane.conversation.width = avail
+	pane.conversation.column_w = 0
+	cem := math.round(em * zoom)   // the conversation's own size: its zoom is not the interface's
+	col := max(COLUMN_MIN_W_PX * sc, min(app.prefs.column_w * sc * zoom, avail - em * 3))
+	side := max(em * 1.5, (avail - col) * 0.5)
+	pane.conversation.column_w = col
+	main := ui.parent_box()
+	sb: ^ui.Box
+	ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
+	if ui.row(id = "###chat_row") {
+		sb = ui.prev_box("###chat")
+		// (before the keys of the conversation: Up and Down are the marks' while they have the keyboard)
+		if prompt_rail_on(app, pane) && sb != nil { prompt_rail(app, pane, sb, em) }
+		// (each pane's view has its find: the toolkit's, one per window, moved to the view it is opened over. Its bar is built
+		// before the content, so that what the find did to the view since the last build reaches chat_scroll_place; after the
+		// marks, so that their magnifier's press shows it in this build)
+		find_scrolled := conversation_find(app, pane, sb)
+		chat_scroll_place(app, pane, sb, em, find_scrolled)
+		ui.next({width = ui.fill(), height = ui.fill()})
+		if ui.scroll_y("###chat") {
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+			if ui.row(id = "###lane") {
+				ui.spacer(ui.px(side))
+				ui.next({width = ui.px(col), height = ui.children_sum(), axis = .Y})
+				if ui.column(id = "###col") {
+					if ui.style({font_size = cem}) {
+						if pane_forking(pane) { btw_forking_body(app, pane, cem) } else if pane.chat.id == "" { home(app, pane, cem) } else { messages(app, pane, cem) }
 					}
 				}
 			}
-			pane.conversation.scroll_box = ui.prev_box("###chat")
-			if b := pane.conversation.scroll_box; b != nil { pane.conversation.scroll_key = b.key }
 		}
-		chat_scroll_settle(app, pane, sb)
-		if sb != nil && pane.chat.id != "" && is_main { column_handles(app, pane, sb, main, side, col, avail, em, zoom) }
-		dock(app, pane, em, side, col)
-		go_bottom_pill(app, pane, sb, main, avail, em)
+		pane.conversation.scroll_box = ui.prev_box("###chat")
+		if b := pane.conversation.scroll_box; b != nil { pane.conversation.scroll_key = b.key }
 	}
+	chat_scroll_settle(app, pane, sb)
+	if sb != nil && pane.chat.id != "" && is_main { column_handles(app, pane, sb, main, side, col, avail, em, zoom) }
+	dock(app, pane, em, side, col)
+	go_bottom_pill(app, pane, sb, main, avail, em)
 }
 
 // The conversation's width by hand: a handle each side of its column where there is room, both moving it the same (the column stays

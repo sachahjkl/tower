@@ -765,8 +765,11 @@ clicking_nodes_keeps_their_names_for_the_accessibility_tree :: proc(t: ^testing.
 		app, s := bench_app(t)
 		_ = swarm_window_tree(t, app)
 		ui.a11y_capture(&app.state, true)
-		// (the panel: the session's header asks the swarm too, before its space draws the graph; views.md, Two dock spaces)
+		// (floating in the window: built with the frame, before the content, so the session's header asks the swarm again
+		// in the same build, after a click changed the selection under the drawn graph. Docked, the header comes first:
+		// the session's space is under it; views.md, Two dock spaces)
 		swarm_open(app)
+		ui.view_present(&app.program_views, SWARM_VIEW, .Internal)
 		session.wait_box(s, "swarm_graph")
 		session.wait_until(s, proc(s: ^session.Session) -> bool { return !(^App)(s.user).swarm.fit_due }, "the graph fitted")
 		session.frames(s, 2)
@@ -784,6 +787,7 @@ clicking_nodes_keeps_their_names_for_the_accessibility_tree :: proc(t: ^testing.
 		testing.expectf(t, app.swarm.kept.computed > 10, "the model made again at the clicks: %d", app.swarm.kept.computed)
 		// (never in the build that drew the graph from the last make: its boxes name that make's strings until the build's end)
 		testing.expect_value(t, app.swarm.kept.renewed_drawn, 0)
+		testing.expect(t, app.swarm.kept.deferred > 0, "the clicks' makes waited for the next build")
 		swarm_close(app)
 		session.frames(s, 2)
 		swarm_free(app)
