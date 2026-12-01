@@ -243,6 +243,38 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 	})
 }
 
+// A session's panel opens under the session's header (views.md, Two dock spaces): the header goes on across the
+// window, over the panel, its actions where they were; a panel put in the window's frame goes to the session's space.
+@(test)
+a_session_panel_opens_under_the_header :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		pane := main_pane(app)
+		media_load(t, app, pane)
+		session.frames(s, 3)
+		before := session.get(s, "media").rect
+		session.click(s, "media")
+		session.wait_box(s, "mt0")
+		session.frames(s, 2)
+		hdr := session.get(s, "hdr").rect
+		zone := session.get(s, "view_zone_Right").rect
+		testing.expectf(t, hdr.max.x >= zone.max.x - 0.5, "the header goes on over the panel: %v, the panel %v", hdr, zone)
+		testing.expectf(t, zone.min.y >= hdr.max.y - 0.5, "the panel starts under the header: %v, the header %v", zone, hdr)
+		testing.expectf(t, session.get(s, "media").rect == before, "the header's actions keep their place: %v, before %v", session.get(s, "media").rect, before)
+		info, _ := ui.view_info(&app.program_views, MEDIA_VIEW)
+		testing.expect_value(t, info.space, SESSION_SPACE)
+		session.wait_idle(s)
+		session.save_png(s, "session-panel-under-header.png")
+		// put in the window's frame (a layout remembered before the session's space): it goes back under the header
+		ui.view_present(&app.program_views, MEDIA_VIEW, .Panel, ui.View_Place{edge = .Right})
+		session.frames(s, 3)
+		info, _ = ui.view_info(&app.program_views, MEDIA_VIEW)
+		testing.expect_value(t, info.space, SESSION_SPACE)
+		testing.expect(t, session.get(s, "view_zone_Right").rect.min.y >= session.get(s, "hdr").rect.max.y - 0.5, "under the header again")
+	})
+}
+
 // The viewer walks the images and the video in the conversation's order, starts at the one opened, stops at the ends;
 // the video's Play writes its bytes on a worker, then opens them.
 @(test)

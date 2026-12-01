@@ -8,9 +8,36 @@ file records what Tower decided on top of them.
 - The conversation is the window's content: `views_frame` goes around it, under the title bar and above the status bar.
   The views dock at its edges, not at the window's: the bars stay whole.
 - Views: the sessions' sidebar (home Panel left, open at the first start), the Preview, the Statistics and the session's media
-  (home Panel right: one stack, a tab each; session-media.md), the shells (home Panel bottom, an instance per shell, named by the server's id; the
+  (home Panel right of the session's space: one stack, a tab each; session-media.md), the shells (home Panel bottom, an instance per shell, named by the server's id; the
   instance `""` stands there while there is no shell), each command's output (home Dialog, an instance per command),
   every dialog (`window_views.odin` declares them all).
+
+## Two dock spaces: the window's and the session's
+
+The window's frame (`views_frame`) holds what belongs to the window: the sessions' sidebar and the shells, which are the
+server's, not a session's. Inside it the conversation builds the session's header across its whole width, then a dock
+space of its own, `"session"` (`SESSION_SPACE`, `views_dock` with `content`): the messages and the composer are its
+content. The session's views have their home there: the Preview, the Statistics, the media, the Swarm (its panel and
+the main zone) and the Aside (`session_view`).
+
+- **Why.** A panel of the session at the frame's right cut the session's header in two: the title, the folder and the
+  actions stopped where the panel began, and the panel stood beside the header as if it were the window's. The header
+  names what these panels show; it goes over them.
+- **The main zone is the session space's.** A view "in place of the conversation" (the Swarm, a view the MCP tools put
+  in `main`) takes the messages and the composer, not the header: the header's buttons toggle it, and it names the
+  session whose tree it shows. `show_main` puts it there; `views_main` reads that space.
+- **A session's view is never docked in the frame.** A session's view whose place is the frame (a layout remembered
+  before this space, a drop on one of the frame's edges) goes to the same edge of the session space at the next build
+  (`session_views_home`: five views, read each build). Refused: a migration of the memory's lines (a rule for every
+  start, kept forever); keeping the frame's place (the header is cut again). The extent of the old right zone is not
+  carried over: the zone opens at the views' own width once, then keeps the person's.
+- **The home page.** With no session shown there is no header: the space starts at the top of the content. Its views
+  are the session's (the Statistics and the media are off without one), so the space stays built, its content the home
+  page.
+- **The shells stay under it all.** The frame's bottom zone goes across the frame's content: under the session's space,
+  its side panels included. A shell is the server's, not the session's.
+- **The conversation's width is the space's content's.** `conversation_body` reads the width of the space's content box
+  in the last layout, as `main_area` reads the frame's: a window being resized lags no frame.
 - The ready-made views of the toolkit: the question before a session is deleted (`confirm_open`), its new title
   (`prompt_open`), the install's dialog.
 

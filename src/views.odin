@@ -1,6 +1,6 @@
 // The window: an integrated title bar, the conversation and its composer, a status bar along the bottom. The views go
 // around the conversation (window_views.odin): the sessions' sidebar at the left, the Preview and the Statistics at the
-// right, the shells along the bottom, wherever the user moved them; the dialogs over it all. Each part is in its own file:
+// right under the session's header (its own dock space), the shells along the bottom, wherever the user moved them; the dialogs over it all. Each part is in its own file:
 // chrome.odin (the bars), sidebar_rows.odin, conversation.odin, composer.odin.
 package tower
 
@@ -19,6 +19,7 @@ build_ui :: proc(app: ^App) {
 	fonts_follow(app)   // (a family the toolkit loaded since the last build: this build draws in it)
 	em := ui.font_size()
 	views_answers(app)
+	session_views_home(app)
 	palette_build(app)   // (its keys read with the window's, before the views read theirs)
 	app.stats.built = false
 	app.media.built = false
@@ -98,13 +99,8 @@ new_session :: proc(app: ^App) {
 	pane.composer.focus_next = true
 }
 
-// The conversation: the window's content, what the views go around. Its width is the window's less what is beside it,
-// as the last layout had it (the box's own size is the last frame's: a window being resized would lag a frame behind).
+// The conversation: the window's content, what the views go around. It measures its own room, inside the session's
+// space (conversation.odin session_room).
 main_area :: proc(app: ^App, em: f32) {
-	pane := main_pane(app)
-	c := &pane.conversation
-	b := ui.parent_box()
-	if w := b.rect.max.x - b.rect.min.x; w > 0 && c.layout_win_w > 0 { c.beside_px = max(c.layout_win_w - w, 0) }
-	c.layout_win_w = f32(app.win.size.x)
-	conversation(app, pane, em, f32(app.win.size.x) - c.beside_px)
+	conversation(app, main_pane(app), em, 0)
 }

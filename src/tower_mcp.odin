@@ -1698,7 +1698,7 @@ write_view_summary :: proc(w: ^tk_json.Writer, app: ^App, mcp_id, instance: stri
 
 @(private = "file")
 tm_views_list :: proc(app: ^App, to: Mcp_To, id: string) {
-	main_id, _, has_main := ui.views_main(&app.program_views)
+	main_id, has_main := main_view(app)
 	foc_id, foc_inst, has_foc := ui.views_focus(&app.program_views)
 
 	b := strings.builder_make(context.temp_allocator)
@@ -1853,18 +1853,18 @@ tm_views_open :: proc(app: ^App, to: Mcp_To, id: string, args: json.Value) {
 	switch where_val {
 	case "main":
 		if view_name == "output" {
-			ui.view_show_main(&app.program_views, OUTPUT_VIEW, out_view, resolved_inst, owner = &app.state)
+			show_main(app, OUTPUT_VIEW, out_view, resolved_inst)
 		} else if view_name != "swarm" {
-			ui.view_show_main(&app.program_views, ui_id, app, resolved_inst, owner = &app.state)
+			show_main(app, ui_id, app, resolved_inst)
 		}
 	case "float":
 		ui.view_present(&app.program_views, ui_id, .Internal, {}, resolved_inst)
 	case "window":
 		ui.view_present(&app.program_views, ui_id, .External, {}, resolved_inst)
 	case "panel":
-		ui.view_present(&app.program_views, ui_id, .Panel, ui.View_Place{edge = edge_ui}, resolved_inst)
+		ui.view_present(&app.program_views, ui_id, .Panel, ui.View_Place{space = view_space(ui_id), edge = edge_ui}, resolved_inst)
 	case "":
-		if edge_set { ui.view_present(&app.program_views, ui_id, .Panel, ui.View_Place{edge = edge_ui}, resolved_inst) }
+		if edge_set { ui.view_present(&app.program_views, ui_id, .Panel, ui.View_Place{space = view_space(ui_id), edge = edge_ui}, resolved_inst) }
 	}
 
 	b := strings.builder_make(context.temp_allocator)

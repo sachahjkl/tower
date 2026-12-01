@@ -175,11 +175,11 @@ graph and the keys read: the arrows walk what shows.
 
 ## The view: two places, one build
 
-- **The main view is the toolkit's main zone** (`ui.view_show_main`, gui_toolkit 0.365): the swarm's view takes the
-  content's place (the conversation and its header), the content laid out at no size and its state kept; the sidebar
-  and the panels stay around it. Its tab says "Swarm". The session's header button, Ctrl+Shift+W and the palette's
+- **The main view is the toolkit's main zone** of the session's space (`show_main`, views.md): the swarm's view takes
+  the content's place (the messages and the composer, under the session's header), the content laid out at no size and
+  its state kept; the header, the sidebar and the panels stay around it. Its tab says "Swarm". The session's header button, Ctrl+Shift+W and the palette's
   "Swarm" toggle it (`swarm_main_toggle`); Escape with the keyboard on the graph, or the same key, closes the view and
-  the conversation comes back. Whether it is there is the toolkit's to say (`ui.views_main`, `swarm_in_main`).
+  the conversation comes back. Whether it is there is the toolkit's to say (`main_view`, `swarm_in_main`).
 - **Why the main zone, not a stack's Maximise.** `ui.views_space_maximise` with kept zones fills the space with a
   docked stack: the swarm would take the terminal's and the preview's place too, and it is the content's place that it
   takes. The main zone is meant for a view in place of the content; its place is remembered with the layout.

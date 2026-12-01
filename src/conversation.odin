@@ -24,7 +24,7 @@ Conversation :: struct {
 	column_drag_from: f32,            // the conversation's width when a handle of it was pressed (column_handles)
 	height:           f32,            // of the conversation, at the last frame
 	width:            f32,            // the conversation's room, frame pixels (this frame)
-	beside_px:        f32,            // what the views beside it took of the window's width at the last layout (views.odin main_area)
+	beside_px:        f32,            // what the views beside it took of the window's width at the last layout (session_room)
 	layout_win_w:     f32,            // ... the window's width then
 	prompt_rail:      Prompt_Rail,       // the marks of the prompts on its scroll bar (prompt_rail.odin)
 	tool_groups:      Tool_Groups_Cache, // cached per-message runs of routine tool calls (detail_levels.odin)
@@ -57,6 +57,35 @@ conversation :: proc(app: ^App, pane: ^Chat_Pane, em: f32, avail: f32) {
 	if ui.column(flags = {.Draw_Background, .Fits_Width}, id = "###main") {
 		pane.conversation.root = ui.parent_box().key
 		pane.conversation.pointer_item = 0
+		if !is_main {
+			conversation_body(app, pane, em, avail, zoom)
+			return
+		}
+		// (the session's header across the whole width, then the session's dock space under it: its panels never cut the
+		// header; views.md, Two dock spaces)
+		if pane.chat.id != "" { chat_header(app, em) }
+		if ui.views_dock(&app.program_views, SESSION_SPACE, {content = true}) {
+			conversation_body(app, pane, em, session_room(app, pane), zoom)
+		}
+	}
+}
+
+// The room of the session space's content: the window's width less what is beside it, as the last layout had it (the
+// box's own size is the last frame's: a window being resized would lag a frame behind).
+@(private = "file")
+session_room :: proc(app: ^App, pane: ^Chat_Pane) -> f32 {
+	c := &pane.conversation
+	b := ui.parent_box()
+	if w := b.rect.max.x - b.rect.min.x; w > 0 && c.layout_win_w > 0 { c.beside_px = max(c.layout_win_w - w, 0) }
+	c.layout_win_w = f32(app.win.size.x)
+	return f32(app.win.size.x) - c.beside_px
+}
+
+// The messages, their column's handles, the composer and the pill under them, in the box being built: `avail` its width.
+@(private = "file")
+conversation_body :: proc(app: ^App, pane: ^Chat_Pane, em, avail, zoom: f32) {
+	is_main := pane == main_pane(app)
+	{
 		sc := ui.scale()
 		avail := avail
 		if avail <= 0 { avail = AVAIL_FALLBACK_PX * sc }
@@ -66,9 +95,6 @@ conversation :: proc(app: ^App, pane: ^Chat_Pane, em: f32, avail: f32) {
 		col := max(COLUMN_MIN_W_PX * sc, min(app.prefs.column_w * sc * zoom, avail - em * 3))
 		side := max(em * 1.5, (avail - col) * 0.5)
 		pane.conversation.column_w = col
-		if pane.chat.id != "" && is_main {
-			chat_header(app, em)
-		}
 		main := ui.parent_box()
 		sb: ^ui.Box
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .X})

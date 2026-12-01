@@ -38,6 +38,46 @@ DIAGRAM_VIEW   :: "diagram"
 DELETE_VIEW    :: "delete"
 RENAME_VIEW    :: "rename"
 
+// The dock space of the session shown, under its header (views.md): its content the messages and the composer, its
+// views the session's own. The window's frame keeps the sidebar and the shells.
+SESSION_SPACE :: "session"
+
+// The views of the session shown: their home is the session's space, never the frame (session_views_home).
+SESSION_VIEWS :: [?]string{PREVIEW_VIEW, STATS_VIEW, MEDIA_VIEW, SWARM_VIEW, BTW_VIEW}
+
+session_view :: proc(id: string) -> bool {
+	for s in SESSION_VIEWS { if s == id { return true } }
+	return false
+}
+
+// The space a view docks in when it is put at an edge: the session's for its views, else the window's frame.
+view_space :: proc(id: string) -> string { return session_view(id) ? SESSION_SPACE : "" }
+
+// Opens the view in place of the conversation: the session space's main zone, under the header.
+show_main :: proc(app: ^App, id: string, data: ^$T, instance := "") {
+	vs := &app.program_views
+	ui.view_open(vs, id, data, instance, owner = &app.state)
+	ui.view_present(vs, id, .Panel, ui.View_Place{space = SESSION_SPACE, edge = .Center}, instance)
+}
+
+// Whether a view is in place of the conversation.
+main_view :: proc(app: ^App) -> (id: string, ok: bool) {
+	id, _, ok = ui.views_main(&app.program_views, SESSION_SPACE)
+	return
+}
+
+// A session's view docked in the window's frame (a layout remembered before the session's space, a drop on one of the
+// frame's edges) goes to the same edge of the session's space: in the frame it would cut the header again. Read at
+// each build, before the frame settles its views: five views, whatever the data.
+session_views_home :: proc(app: ^App) {
+	vs := &app.program_views
+	for id in SESSION_VIEWS {
+		info, open := ui.view_info(vs, id)
+		if !open || info.presentation != .Panel || info.space != "" { continue }
+		ui.view_present(vs, id, .Panel, ui.View_Place{space = SESSION_SPACE, edge = info.edge, stack = info.stack})
+	}
+}
+
 // The panels' first sizes (ems): the zone takes the first one's, then the user's.
 SIDEBAR_EM      :: 20
 SIDEBAR_MIN_EM  :: 14
@@ -80,21 +120,21 @@ views_start :: proc(app: ^App, path: string) {
 panels_register :: proc(app: ^App) {
 	vs := &app.program_views
 	ui.view_register(vs, PREVIEW_VIEW, preview_view, ui.View_Options{title = i18n.later("Preview"), icon = lucide.GLOBE, quick = true,
-		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM,
+		home = .Panel, home_place = {space = SESSION_SPACE, edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM,
 		// (its page is a child window of the system's: its window of its own has one, and the page follows the view)
 		under_children = true, moved = preview_moved})
 	ui.view_register(vs, STATS_VIEW, stats_view, ui.View_Options{title = i18n.later("Statistics"), icon = lucide.GAUGE, quick = true,
-		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM})
+		home = .Panel, home_place = {space = SESSION_SPACE, edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM})
 	// (a tab of their stack too: Go to message scrolls the conversation, which must be seen beside it; session-media.md)
 	ui.view_register(vs, MEDIA_VIEW, media_view, ui.View_Options{title = i18n.later("Session media"), icon = lucide.IMAGES, quick = true,
-		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM})
+		home = .Panel, home_place = {space = SESSION_SPACE, edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, min_width_em = PANEL_MIN_EM})
 	// (a tab of their stack too: a drill-down from it opens the session in the conversation beside it; swarm.md)
 	// (wider than its neighbours when it opens first: a tree takes its columns)
 	ui.view_register(vs, SWARM_VIEW, swarm_view, ui.View_Options{title = i18n.later("Swarm"), icon = lucide.NETWORK, quick = true,
-		home = .Panel, home_place = {edge = .Right}, extent_em = SWARM_EM, width_em = SWARM_EM, height_em = 40, min_width_em = PANEL_MIN_EM})
+		home = .Panel, home_place = {space = SESSION_SPACE, edge = .Right}, extent_em = SWARM_EM, width_em = SWARM_EM, height_em = 40, min_width_em = PANEL_MIN_EM})
 	// (/btw's fork: its tab, shown with the panel alone, says its title; its strip has "Open in the main view": btw.odin)
 	ui.view_register(vs, BTW_VIEW, btw_view, ui.View_Options{title = i18n.later("Aside"), icon = lucide.MESSAGE_CIRCLE,
-		home = .Panel, home_place = {edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, height_em = 40, min_width_em = PANEL_MIN_EM,
+		home = .Panel, home_place = {space = SESSION_SPACE, edge = .Right}, extent_em = PREVIEW_EM, width_em = PREVIEW_EM, height_em = 40, min_width_em = PANEL_MIN_EM,
 		tabs_always = true})
 	// (the shells' strip shows with one shell too: its tab says which, its "+" makes another, as a terminal's does)
 	ui.view_register(vs, TERMINAL_VIEW, terminal_view, ui.View_Options{title = i18n.later("Terminal"), icon = lucide.SQUARE_TERMINAL, quick = true,

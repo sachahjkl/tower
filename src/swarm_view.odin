@@ -234,15 +234,15 @@ swarm_close :: proc(app: ^App) {
 
 // Whether the swarm's view is in the main zone (the toolkit's: in place of the conversation).
 swarm_in_main :: proc(app: ^App) -> bool {
-	id, _, ok := ui.views_main(&app.program_views)
+	id, ok := main_view(app)
 	return ok && id == SWARM_VIEW
 }
 
-// The swarm takes the conversation's place (the toolkit's main zone: ui.view_show_main), the keyboard on the graph. Its view is
+// The swarm takes the conversation's place (the session space's main zone: show_main), the keyboard on the graph. Its view is
 // one: from a panel it moves there.
 swarm_main_on :: proc(app: ^App) {
 	sv := &app.swarm
-	ui.view_show_main(&app.program_views, SWARM_VIEW, app, owner = &app.state)
+	show_main(app, SWARM_VIEW, app)
 	sv.open, sv.focus_due = true, true
 	host.host_settle(&app.window)
 }
