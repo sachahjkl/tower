@@ -2105,10 +2105,11 @@ a_diagram_is_zoomed_moved_and_laid_out_in_the_viewer :: proc(t: ^testing.T) {
 		testing.expectf(t, dv.preview.zoom > 1.9, "Ctrl and the wheel zoom: %v", dv.preview.zoom)
 		testing.expectf(t, dv.preview.pan.x < 0 || dv.preview.pan.y < 0, "toward the pointer: %v", dv.preview.pan)
 		session.save_png(s, "diagram_viewer.png")
+		// (Shift and the wheel move it across: this diagram is wide and low, so at this zoom only its width overflows)
 		from := dv.preview.pan
-		session.wheel(s, at, {0, 1})
+		session.wheel(s, at, {0, 1}, {.Shift})
 		session.frames(s, 2)
-		testing.expect(t, dv.preview.pan != from, "the wheel moves it")
+		testing.expectf(t, dv.preview.pan != from, "the wheel moves it: %v, zoom %v", from, dv.preview.zoom)
 		from = dv.preview.pan
 		c := session.center(view)
 		session.press(s, c)
