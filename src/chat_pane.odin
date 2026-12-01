@@ -17,6 +17,7 @@ MAIN_PANE :: 0
 
 Chat_Pane :: struct {
 	shown:        bool,               // the slot holds a pane (MAIN_PANE always does: pane_open)
+	id_shown:     bool,               // its header showed the session's id in the last build (chat_header: the decision's memory)
 	chat:         Chat,
 	view:         Chat_View_State,    // where it is read, and how it moves (one per session shown: chat_view_start starts it over)
 	conversation: Conversation,       // its column, its scroll box, its opened parts, its prompt rail (conversation.odin)

@@ -63,6 +63,13 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
   they stand at the bar's end and fold.
 - **The session's id shows beside the title on hover only when the bar has room for it** (its free width in the last
   layout). Shown anyway, it took the room of an action under the pointer, and that action jumped into the "…" menu.
+  - **The decision does not move what it decides on.** The id takes the bar's room, so the free width of the last
+    layout depends on whether the id was there. The decision adds the id's width back when it was shown: the room is
+    the room without the id. Read raw, the id hid itself, freed its room, and came back the next build: it blinked at
+    a width at the limit.
+  - **It comes back with 1 em to spare** (hysteresis): a width that only just holds it keeps it, and does not bring it.
+  - **Never over the title.** When the title column is narrower than its words (the title is cut), the id is not
+    shown: it would be drawn over the end of the title.
 - **The words of a tool are the toolkit's button**: one line, never cut. A label too long for the bar folds; it never
   wraps.
 - **The menus of the variant, the speed, the approvals and the sub-agents are built after the bar** (`Toolbar_Tool.menu`): a

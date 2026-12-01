@@ -237,6 +237,17 @@ chat_header :: proc(app: ^App, em: f32) {
 		// (what the actions' bar had beyond what it showed in the last layout: the session's id may take it, nothing else)
 		bar_room: f32
 		if bar := ui.prev_box("###hdr_tools"); bar != nil { bar_room = bar.size.x - ui.natural_width(bar) }
+		// (the id decides on what does not move with it: the bar's room as if the id were not there, and the title not
+		// cut. It comes back only with 1 em to spare, so a width at the limit does not flip it each build; features/bars.md)
+		show_id := false
+		if s != nil && !editing && ui.pointer_on(b) {
+			id_w := session_id_width(app, s.id, em)
+			room := bar_room + (pane.id_shown ? id_w : 0)
+			title_cut := false
+			if tb := ui.prev_box("###titles"); tb != nil { title_cut = tb.size.x + 0.5 < ui.natural_width(tb) - (pane.id_shown ? id_w : 0) }
+			show_id = !title_cut && room >= id_w + (pane.id_shown ? 0 : em)
+		}
+		pane.id_shown = show_id
 		// (as wide as its words, and the first to give room only once the actions' bar has folded all it can:
 		// features/bars.md)
 		ui.next({width = editing ? ui.fill() : ui.children_sum(0), height = ui.pct(1), axis = .Y})
@@ -273,7 +284,7 @@ chat_header :: proc(app: ^App, em: f32) {
 					// (the session's id, as opencode 2.3.0 lets it be found: muted beside the title, while the pointer is on the
 					// header; a click copies it. Never there otherwise: it is not something one reads. Only in the room the
 					// actions do not use: it would push one of them into "…" under the pointer)
-					if s != nil && ui.pointer_on(b) && bar_room >= session_id_width(app, s.id, em) {
+					if show_id {
 						ui.space(ui.SPACE_2)
 						if session_id_copy_hint(app, s.id, em) { session_id_copy(app, s.id) }
 					}

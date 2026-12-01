@@ -2124,9 +2124,9 @@ a_diagram_is_zoomed_moved_and_laid_out_in_the_viewer :: proc(t: ^testing.T) {
 		dv.direction = .Top_Down
 		session.wait_until(s, proc(s: ^session.Session) -> bool {
 			app := the_app
-			return app.diagram_view.shown == diagram_key(app.diagram_view.code, !app.cx.theme.light, .Top_Down)
+			return app.diagram_view.shown == diagram_key(app, app.diagram_view.code, app.diagram_view.theme, .Top_Down)
 		}, "the layout from top to bottom")
-		tall := diagram_laid_out(app, dv.code, !app.cx.theme.light, .Top_Down)
+		tall := diagram_laid_out(app, dv.code, dv.theme, .Top_Down)
 		if !testing.expect(t, tall != nil && tall.why == "", "laid out") { return }
 		testing.expectf(t, tall.doc.view[3] > tall.doc.view[2], "from top to bottom, taller than wide: %v", tall.doc.view)
 		session.save_png(s, "diagram_viewer_top_down.png")
@@ -2201,7 +2201,7 @@ a_diagram_opens_again_in_the_direction_chosen_for_it :: proc(t: ^testing.T) {
 		session.click(s, "diagram")
 		session.wait_until(s, proc(s: ^session.Session) -> bool {
 			app := the_app
-			return app.diagram_view.shown == diagram_key(app.diagram_view.code, !app.cx.theme.light, .Top_Down)
+			return app.diagram_view.shown == diagram_key(app, app.diagram_view.code, app.diagram_view.theme, .Top_Down)
 		}, "opened again from top to bottom")
 		testing.expect_value(t, dv.direction, mermaid.Direction.Top_Down)
 
@@ -2556,6 +2556,34 @@ the_header_shows_the_session_id_and_copies_it :: proc(t: ^testing.T) {
 		session.click(s, "session_id")
 		session.frames(s, 2)
 		testing.expect_value(t, session.clipboard(s), BENCH_CHAT_ID)
+	})
+}
+
+// At every width the session's id is shown or not, the same on each build, never over the title: the decision does not
+// read the room the id itself takes (features/bars.md). Swept across the widths where it comes and goes.
+@(test)
+the_header_s_session_id_holds_still_at_its_limit :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		_, s := bench_app(t)
+		flips := 0
+		for w := BENCH_SIZE.x; w >= BENCH_SIZE.x / 2; w -= 7 {
+			session.resize(s, {w, BENCH_SIZE.y})
+			hdr := session.get(s, "hdr")
+			session.move(s, {hdr.rect.max.x - 40, (hdr.rect.min.y + hdr.rect.max.y) * 0.5})
+			session.frames(s, 3)
+			first := session.find(s, "session_id") != nil
+			for _ in 0 ..< 6 {
+				session.frames(s, 1)
+				b := session.find(s, "session_id")
+				if (b != nil) != first { flips += 1 }
+				if b != nil {
+					title := session.get(s, "title")
+					testing.expectf(t, b.rect.min.x >= title.rect.max.x - 0.5, "at %d px the id is over the title: %v, %v", w, b.rect, title.rect)
+				}
+			}
+		}
+		testing.expect_value(t, flips, 0)
 	})
 }
 
