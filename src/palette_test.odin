@@ -522,7 +522,8 @@ the_buttons_name_their_commands :: proc(t: ^testing.T) {
 }
 
 // Every setting the palette lists (not a hidden one) is on a page of the settings (SETTINGS_PAGES), where
-// prefs_page.show finds it; a hidden one is on none.
+// prefs_page.show finds it; a hidden one is on none. A setting drawn on another's line (prefs_page.line_of: the
+// monospace font's features are its Features button) is where that line is.
 @(test)
 every_setting_of_the_palette_is_on_a_page :: proc(t: ^testing.T) {
 	p := config.prefs_make()
@@ -530,8 +531,10 @@ every_setting_of_the_palette_is_on_a_page :: proc(t: ^testing.T) {
 	prefs_register(&p)
 	for &e in p.entries {
 		found := false
+		line := prefs_page.line_of(e.def.name)
+		if line == "" { line = e.def.name }
 		for pg in SETTINGS_PAGES {
-			for name in prefs_page.page_names(&p, pg) { if name == e.def.name { found = true } }
+			for name in prefs_page.page_names(&p, pg) { if name == line { found = true } }
 		}
 		if e.def.hidden {
 			testing.expectf(t, !found, "%s is hidden: on no page", e.def.name)
