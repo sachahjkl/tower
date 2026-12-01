@@ -335,7 +335,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		a.image = tk_json.boolean(caps, "promptCapabilities", "image")
 		a.embedded = tk_json.boolean(caps, "promptCapabilities", "embeddedContext")
 		if a.image || a.embedded { acp_caps_grow(a, {.Attachments}) }   // (before the stream is up: the composer is built with it)
-		ui.post(&a.app.state, proc(data: rawptr, word: u64) { if data == the_app.conn { stream_up(the_app) } }, a.conn)
+		ui.post(&a.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, a.conn)
 		if a.can_list { rpc.call(a.peer, "session/list", "{}", tag = u64(Tag.List), timeout = ACP_CALL_TIMEOUT) }
 	case .List:
 		if !m.ok { return }   // (the list is a help: new sessions work without it)
@@ -1222,7 +1222,10 @@ acp_permission_answer :: proc(a: ^Acp, i: int, decision: string) {
 @(private = "file")
 acp_sign_in :: proc(a: ^Acp) {
 	ui.post(&a.app.state, proc(data: rawptr, word: u64) {
-		if c := (^Conn)(data); c == the_app.conn { the_app.link = .Agent_Sign_In }
+		c := (^Conn)(data)
+		if !world_enter(the_app, c) { return }
+		the_app.link = .Agent_Sign_In
+		world_leave(the_app, c)
 	}, a.conn)
 }
 
@@ -1241,7 +1244,9 @@ acp_down :: proc(a: ^Acp, why: string, ended: bool) {
 		if c.acp == nil { return }
 		delete(c.acp.end_text)
 		c.acp.end_text = strings.clone(d.why)
-		if c == the_app.conn && the_app.link != .Agent_Sign_In { the_app.link = .Agent_Ended }
+		if !world_enter(the_app, c) { return }
+		if the_app.link != .Agent_Sign_In { the_app.link = .Agent_Ended }
+		world_leave(the_app, c)
 	}, d) { delete(d.why); free(d) }
 }
 

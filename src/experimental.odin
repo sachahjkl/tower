@@ -221,7 +221,8 @@ experimental_answer :: proc(data: rawptr, word: u64) {
 	r := (^Experimental_Answer)(data)
 	app := r.app
 	defer { conn_release(app, r.conn); free(r) }
-	if r.conn != app.conn { return }
+	if !world_enter(app, r.conn) { return }
+	defer world_leave(app, r.conn)
 	if r.known { app.cx.no_artifacts = !r.artifacts }
 	if r.changed { ui.announce(&app.announcer, .Good, i18n.tr("The server's experimental options are on")) }
 }

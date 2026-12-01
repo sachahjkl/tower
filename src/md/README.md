@@ -107,6 +107,9 @@ purpose, the decisions, what was refused.
 - [infrastructure/agents.md](infrastructure/agents.md): opencode first, other agents through ACP: opencode v2's wire as
   the model's language, an ACP connection as a translating transport; capabilities that make a view absent, never
   degraded; the swarm across backends; what is lost, the order of work, the fake agent of the tests.
+- [infrastructure/connections.md](infrastructure/connections.md): several connections live, one tab each: a world per
+  connection, the shown one in the App, a parked one swapped in for each post of its connection; what only the screen
+  has; the bound, Disconnect.
 - [infrastructure/demo-data.md](infrastructure/demo-data.md): the pictures' build (`TOWER_DEMO`): a transport that
   answers from fixtures in memory, a fixed clock, the state in the answers; no server, no disk of the person's.
 - [infrastructure/transport.md](infrastructure/transport.md): requests, the event stream and the sockets over the

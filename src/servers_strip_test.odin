@@ -53,9 +53,10 @@ the_server_tabs_scroll_with_arrows :: proc(t: ^testing.T) {
 	})
 }
 
-// Right-clicking a server tab opens the servers menu without switching servers (ui.tabs_ex Tabs_Result.menu).
+// Right-clicking a server tab opens that tab's menu without switching servers (ui.tabs_ex Tabs_Result.menu): its connection
+// (Connect for one not live) and its entry.
 @(test)
-right_click_on_server_tab_opens_server_menu :: proc(t: ^testing.T) {
+right_click_on_server_tab_opens_its_menu :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
 		app, s := bench_app(t)
@@ -64,8 +65,10 @@ right_click_on_server_tab_opens_server_menu :: proc(t: ^testing.T) {
 		seq := app.connect_seq
 		session.click(s, "srv_tab_1", .Right)
 		session.frames(s, 2)
-		testing.expect(t, ui.menu_is_open(SERVER_MENU_KEY), "right click opens the servers menu")
-		testing.expect(t, session.find_text(s, "Add a server…") != nil, "menu items built")
+		testing.expect(t, ui.menu_is_open(SERVER_TAB_MENU_KEY), "right click opens the tab's menu")
+		testing.expect_value(t, app.tab_menu, 1)
+		testing.expect(t, session.find_text(s, "Connect") != nil, "a tab not live: Connect")
+		testing.expect(t, session.find_text(s, "Edit this server…") != nil, "its entry")
 		testing.expect_value(t, app.connect_seq, seq)
 	})
 }

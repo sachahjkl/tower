@@ -10,10 +10,11 @@
 
 - **The rest of ACP for agents.** An agent's notices, its speed and other settings, its background tasks, and a restart
   after a crash ([agents.md](src/md/infrastructure/agents.md)).
-- **The sessions of every server in one list.** A setting shows the sessions of all servers in one list sorted by activity,
-  each with the mark of its server, beside today's one tab per server. This needs a state per server (sessions, event
-  stream, requests, What you missed) and a session identity that carries its server; decide first which servers stay
-  connected, the cost of one event stream each, and how to open another server's session without dropping everything.
+- **The sessions of every server in one list.** A setting shows the sessions of all live connections in one list sorted
+  by activity, each with the mark of its server, beside today's one tab per server. Each live connection has its world
+  already ([connections.md](src/md/infrastructure/connections.md)); this needs a session identity that carries its
+  server, What you missed and the notifications of a connection in the background, and a way to open another server's
+  session from the list.
 
 ## Later
 

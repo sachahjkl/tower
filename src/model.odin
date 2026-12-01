@@ -237,7 +237,7 @@ LAST_SESSION_HOME :: "home"
 
 last_session_keep :: proc(app: ^App) {
 	pane := main_pane(app)
-	if app.prefs_file == "" || !app.opened_first { return }
+	if app.prefs_file == "" || !app.opened_first || app.visiting != nil { return }   // (the shown connection's: connections.odin)
 	id := pane.chat.id != "" ? pane.chat.id : LAST_SESSION_HOME
 	settings_set(app, LAST_SESSION_KEY, id)   // (the same id changes nothing: no write)
 }
@@ -247,7 +247,7 @@ chat_home :: proc(app: ^App) {
 	pane := main_pane(app)
 	draft_leave(app, pane)
 	chat_reset(&pane.chat)
-	pane_marked(pane)
+	pane_marked(app, pane)
 	pane.chat.loaded = true
 	draft_enter(app, pane)
 	last_session_keep(app)
@@ -331,7 +331,7 @@ open_chat :: proc(app: ^App, session_id: string) {
 pane_enter :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	chat_reset(&pane.chat)
 	pane.chat.id = strings.clone(id, pane.chat.alloc)
-	pane_marked(pane)
+	pane_marked(app, pane)
 	draft_enter(app, pane)
 	pane.chat.loading = true
 	chat_view_start(pane, ui.now_ms())

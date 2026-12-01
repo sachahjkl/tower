@@ -154,7 +154,7 @@ agent_view :: proc(v: ^ui.View, app: ^App) {
 		}
 		servers_save(app)
 		ui.view_end(v, ui.VIEW_CANCELLED)
-		server_connect(app, i)
+		server_connect(app, i, again = true)   // (another command: its live process goes)
 	}
 	ui.space(ui.SPACE_4)
 }
@@ -211,7 +211,7 @@ agent_home_card :: proc(app: ^App, em: f32) {
 	ui.space(ui.SPACE_2)
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###h_again") {
-		if ui.button("again", i18n.tr("Try again"), lucide.REFRESH_CW).clicked { server_connect(app, app.server) }
+		if ui.button("again", i18n.tr("Try again"), lucide.REFRESH_CW).clicked { server_connect(app, app.server, again = true) }
 		ui.spacer(ui.fill())
 	}
 }

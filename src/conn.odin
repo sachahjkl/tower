@@ -25,6 +25,15 @@ Conn :: struct {
 	browser:   ^Browser_Link,           // the agents' browser tools on this connection, while they are wanted (browser_mcp.odin)
 	browsers_left: [dynamic]^Browser_Link,   // ... in the folders one left while an agent works there
 	tower_mcp: Mcp_Pool,                // the agents' Tower workspace tools on this connection (tower_mcp.odin)
+	// While it is live (connections.odin, on the interface's thread): its server's index in App.servers, its world while another
+	// is shown (nil: the App's is its own), when it was last shown, what its tab shows meanwhile.
+	server:    int,
+	world:     ^World,
+	shown_seq: u64,
+	waiting, running: bool,
+	// (atomic) each pane slot's mark in its world (pane_marked): what its requests' workers read. On the connection, not in the
+	// pane: a swap of worlds must not make a request of the other look unwanted.
+	marks:     [PANES_MAX]u64,
 }
 
 // Requests are short reads, mostly: stream_up asks for about fifteen at once, which a server answers four at a time faster than a

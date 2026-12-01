@@ -287,7 +287,7 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	p := pane != nil ? pane : main_pane(app)
 	r := new(Request)
 	r^ = {kind = kind, method = strings.clone(method), path = strings.clone(path), body = strings.clone(body), tag = strings.clone(tag), pane = pane_index(app, p), gen = p.chat.gen, conn = to, app = app, delay = delay, reading = reading, out = out, asked_at = app.cx.stream_seq, prompt = prompt}
-	r.life, r.pane_mark = REQ_FACTS[kind].life, sync.atomic_load(&p.mark)
+	r.life, r.pane_mark = REQ_FACTS[kind].life, sync.atomic_load(&to.marks[r.pane])
 	if reading != nil { r.ticket = reading.ticket }
 	sync.atomic_add(&app.pending, 1)
 	append(&app.cx.flights, Flight{kind, strings.clone(tag), to})
@@ -315,9 +315,9 @@ request_finish :: proc(r: ^Request) {
 }
 
 // Seen from a worker: the conversation it was asked for was left (what req_outlived says on the interface, from what a worker can read:
-// its pane's chat changed since, by Chat_Pane.mark; the panes never move: chat_pane.odin).
+// its pane's chat changed since, by its connection's mark of that pane: pane_marked).
 req_unwanted :: proc(r: ^Request) -> bool {
-	return r.life != .Server && sync.atomic_load(&r.app.panes[r.pane].mark) != r.pane_mark
+	return r.life != .Server && sync.atomic_load(&r.conn.marks[r.pane]) != r.pane_mark
 }
 
 // A prompt's body, on the request's worker. Its parts are no longer read after it: the answer may free them.
@@ -549,12 +549,20 @@ answer :: proc(app: ^App, r: ^Request) {
 	}
 	sync.atomic_sub(&app.pending, 1)
 	flight_ends(app, r)
-	if r.conn != app.conn {
-		// a server left: server_forget cleaned up what depends on it. A reading it forgot does not stay Loading.
-		if x := r.reading; x != nil && remote.current(x, r.ticket) { remote.reset(x) }
-		answer_left(app, r)
+	// (its connection's world in the App while it runs: a live one in the background answers too; connections.odin)
+	if world_enter(app, r.conn) {
+		defer world_leave(app, r.conn)
+		answer_live(app, r)
 		return
 	}
+	// a server left: server_forget cleaned up what depends on it. A reading it forgot does not stay Loading.
+	if x := r.reading; x != nil && remote.current(x, r.ticket) { remote.reset(x) }
+	answer_left(app, r)
+}
+
+// An answer of a live connection, its world in the App.
+@(private = "file")
+answer_live :: proc(app: ^App, r: ^Request) {
 	if (r.reading != nil && !remote.current(r.reading, r.ticket)) || r.dropped || req_outlived(app, r) {   // a reading given up, a conversation left
 		answer_left(app, r)
 		return
@@ -689,7 +697,7 @@ stream_run :: proc(c: ^Conn) -> (status: int, err: tk_http.Error) {
 		c := run.conn
 		if !run.up {
 			run.up = true
-			ui.post(&c.app.state, proc(data: rawptr, word: u64) { if data == the_app.conn { stream_up(the_app) } }, c)
+			ui.post(&c.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, c)
 		}
 		e := event_read(c, ev.data)
 		if !ui.post(&c.app.state, on_event, e, EVENT_WORD) { event_free(e); return .Stop }
@@ -718,7 +726,12 @@ events_thread :: proc(data: rawptr) {
 			log.warnf("event stream: %s (status %d)", tk_http.error_text(err), st)
 		}
 		said_status, said_err = st, err
-		ui.post(&c.app.state, proc(data: rawptr, word: u64) { if data == the_app.conn { stream_down(the_app, int(word)) } }, c, u64(st))
+		ui.post(&c.app.state, proc(data: rawptr, word: u64) {
+			c := (^Conn)(data)
+			if !world_enter(the_app, c) { return }
+			stream_down(the_app, int(word))
+			world_leave(the_app, c)
+		}, c, u64(st))
 		time.sleep(STREAM_RETRY_S * time.Second)
 	}
 	conn_release_post(c)
@@ -774,9 +787,18 @@ Conn_State :: enum u8 {
 	Auth_Refused,   // it says 401: tried again too, a password corrected elsewhere clears it
 	Agent_Ended,    // an agent's process ended: the home page says why, Try again starts it again (acp.odin)
 	Agent_Sign_In,  // an agent asks for a sign-in: the home page shows its command (acp.odin)
+	Off,            // disconnected from its tab's menu: nothing runs until it is connected again (connections.odin)
 }
 
 online :: proc(app: ^App) -> bool { return app.link == .Online }
+
+// A connection's stream is up, the shown one's or a live one's in the background (on the interface's thread).
+conn_stream_up :: proc(c: ^Conn) {
+	app := the_app
+	if !world_enter(app, c) { return }
+	stream_up(app)
+	world_leave(app, c)
+}
 
 // The stream connected: on a reconnection everything is read again (events were missed meanwhile), by answers that replace.
 stream_up :: proc(app: ^App) {
@@ -784,9 +806,11 @@ stream_up :: proc(app: ^App) {
 	app.link = .Online
 	if was == .Online { return }
 	app.cx.waits_unread = true
-	// (.Connecting: a server just chosen, whose generation server_forget already changed)
-	if was != .Connecting { server_files_renew(app) }
-	if was == .Retrying {
+	// (.Connecting: a server just chosen, whose generation server_forget already changed. The files, the shells and the client's
+	// MCP are the shown connection's only: connections.odin)
+	shown := app.visiting == nil
+	if was != .Connecting && shown { server_files_renew(app) }
+	if was == .Retrying && shown {
 		terminals_renew(app)
 		client_mcp_renew(app)
 	}
@@ -799,7 +823,7 @@ stream_up :: proc(app: ^App) {
 	if caps_has(app, .Commands) { request(app, .Slash, "GET", "/api/command") }
 	if caps_has(app, .Info) { request(app, .Info, "GET", "/api/info") }
 	if caps_has(app, .Projects) { request(app, .Projects, "GET", "/api/project") }
-	dialogs_reread(app)
+	if shown { dialogs_reread(app) }
 	if caps_has(app, .Server_Config) { experimental_check(app) }
 }
 
@@ -846,12 +870,14 @@ on_event :: proc(data: rawptr, word: u64) { event_take(the_app, (^Event_Msg)(dat
 event_take :: proc(app: ^App, e: ^Event_Msg) {
 	defer event_free(e)
 	app.cx.events_run += 1
-	if e.conn != app.conn { return }   // a server left
+	if !world_enter(app, e.conn) { return }   // a server left
+	defer world_leave(app, e.conn)
 	if e.unreadable {
 		unreadable_note(app, "event", e.excerpt)
 		return
 	}
-	if apply_event(app, e.value) { app.cx.shared_moved = true }
+	// (a parked world's change moves no window: its tab's marks say themselves, world_marks)
+	if apply_event(app, e.value) && app.visiting == nil { app.cx.shared_moved = true }
 }
 
 // What the queue will never run. It blocks when full and is closed only at the end, with no worker joined and no ui.destroy: a Request or a

@@ -54,7 +54,12 @@ App :: struct {
 	// the server
 	servers:        [dynamic]Server,   // (servers.odin) this computer's first
 	server:         int,               // the one connected
-	conn:           ^Conn,             // its connection
+	conn:           ^Conn,             // its connection (while a parked world visits for one post: that one's; connections.odin)
+	live:           [dynamic]^Conn,    // the live connections, the shown one included (connections.odin)
+	visiting:       ^Conn,             // the connection whose parked world is in the App for one post (nil: the shown one's)
+	visit_depth:    int,               // ... entered again inside that post
+	shown_seq:      u64,               // counts the shows: the least recent live connection goes first
+	tab_menu:       int,               // the server whose tab's menu is open
 	server_edit:    Server_Edit,
 	agent_edit:     Agent_Edit,        // the dialog that adds or edits an agent (agents.odin)
 	activity:       Activity,          // what runs behind the conversation (activity.odin)
@@ -473,7 +478,7 @@ deferred_tick :: proc(app: ^App) {
 	soonest := 0
 	for &d in cx.due { if ms := ui.deferred_in_ms(&d); ms > 0 { soonest = soonest == 0 ? ms : min(soonest, ms) } }
 	for &pane in app.panes { if ms := ui.deferred_in_ms(&pane.view.restore_due); ms > 0 { soonest = soonest == 0 ? ms : min(soonest, ms) } }
-	for ms in ([?]int{activity_in_ms(app), rediscover_in_ms(app), client_mcp_in_ms(app)}) {
+	for ms in ([?]int{activity_in_ms(app), rediscover_in_ms(app), client_mcp_in_ms(app), worlds_tick(app)}) {
 		if ms > 0 { soonest = soonest == 0 ? ms : min(soonest, ms) }
 	}
 	if soonest > 0 { ui.wake_within(&app.state, soonest) }

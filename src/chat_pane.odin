@@ -32,9 +32,6 @@ Chat_Pane :: struct {
 	// the /btw it shows the prompt of (its Outgoing's id, 0: none): with no session yet, the pane waits for its fork (pane_forking);
 	// then the prompt shows until its session has it (btw.odin)
 	aside:        u64,
-	// (atomic) moves when it shows another conversation (pane_marked): what the requests' workers read of it. Not Chat.gen itself:
-	// chat_reset writes it as a whole struct, which a worker cannot read while it is written.
-	mark:         u64,
 }
 
 // Where the conversation shown is read, and how it moves: it starts over with another session.
@@ -71,7 +68,11 @@ pane_index :: proc(app: ^App, pane: ^Chat_Pane) -> int {
 req_pane :: proc(app: ^App, r: ^Request) -> ^Chat_Pane { return &app.panes[r.pane] }
 
 // It shows another conversation: what was asked for the last one is no longer wanted.
-pane_marked :: proc(pane: ^Chat_Pane) { sync.atomic_add(&pane.mark, 1) }
+// It shows another conversation: its slot's mark moves (Conn.marks), what the requests' workers read. Not Chat.gen itself:
+// chat_reset writes it as a whole struct, which a worker cannot read while it is written.
+pane_marked :: proc(app: ^App, pane: ^Chat_Pane) {
+	if app.conn != nil { sync.atomic_add(&app.conn.marks[pane_index(app, pane)], 1) }
+}
 
 // Whether a shown pane shows that session.
 pane_shows :: proc(app: ^App, sid: string) -> bool {
@@ -109,7 +110,7 @@ pane_wait_fork :: proc(app: ^App, pane, from: ^Chat_Pane, out: u64) {
 	if !pane_forking(pane) {
 		if pane.shown { pane_close(app, pane) }
 		chat_reset(&pane.chat)
-		pane_marked(pane)
+		pane_marked(app, pane)
 		chat_view_start(pane, ui.now_ms())
 	}
 	pane.shown, pane.aside = true, out
@@ -133,7 +134,7 @@ pane_close :: proc(app: ^App, pane: ^Chat_Pane) {
 	pane.aside = 0
 	find_pane_closed(app, pane)
 	chat_reset(&pane.chat)
-	pane_marked(pane)
+	pane_marked(app, pane)
 	queue_switch(app, pane)
 	pane.composer.focused, pane.composer.focus_next = false, false
 	pane.composer.slash_pick.open = false

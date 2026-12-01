@@ -346,8 +346,8 @@ Each step ships alone; the first two change nothing for opencode.
    the mirror).
 4. **The rest of ACP v1.** Config options (models, modes, effort, speed), slash commands, elicitation, sub-agents,
    notices, compaction, authentication, the presets for Claude Code and Codex.
-5. **Several connections live.** The roadmap's "sessions of every server in one list": `Server_Known` per
-   connection, `apply_event` given its connection. The one large change, needed by the roadmap anyway.
+5. **Several connections live.** Built: [connections.md](connections.md) says how (a world per connection, swapped
+   in for each post of its connection). The merged list of the roadmap's "sessions of every server" is left.
 6. **The swarm across backends.** Launch N, watch, compare reports.
 7. **Later.** v2 negotiation (a setting while v2 is Preview), SSH presets, delegation through Tower's MCP tools,
    install from the ACP registry.

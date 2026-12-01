@@ -127,9 +127,11 @@ automations_ask :: proc(app: ^App) {
 	request(app, .Automations, "GET", fmt.tprintf("/api/experimental/automation?sessionID=%s", tk_http.component_encode(s.session, context.temp_allocator)), reading = &s.read)
 }
 
+// Its world leaves the screen (servers.odin FEATURE_HIDE): the dialog is the screen's.
+automations_hide :: proc(app: ^App) { ui.view_close(&app.program_views, AUTOMATIONS_VIEW) }
+
 automations_forget :: proc(app: ^App) {
 	s := &app.cx.automations
-	ui.view_close(&app.program_views, AUTOMATIONS_VIEW)
 	set_text(&s.session, ""); set_text(&s.removing, "")
 	automation_form_clear(s)
 	automations_clear(s)
@@ -455,9 +457,10 @@ artifacts_ask :: proc(app: ^App) {
 	request(app, .Artifacts, "GET", fmt.tprintf("/api/experimental/artifacts%s%s", q != "" ? "?" : "", q), reading = &a.read)
 }
 
+artifacts_hide :: proc(app: ^App) { ui.view_close(&app.program_views, ARTIFACTS_VIEW) }
+
 artifacts_forget :: proc(app: ^App) {
 	a := &app.cx.artifacts
-	ui.view_close(&app.program_views, ARTIFACTS_VIEW)
 	artifacts_clear(a)
 	set_text(&a.dir, "")
 	app.cx.no_artifacts = false   // (what the next server offers is for it to say: experimental_check)

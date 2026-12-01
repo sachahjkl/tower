@@ -125,7 +125,7 @@ debug_connection :: proc(app: ^App) {
 		}
 	}
 	if debug.act("Drop the connection") { stream_down(app, 0) }
-	if debug.act("Reconnect") { server_connect(app, app.server) }
+	if debug.act("Reconnect") { server_connect(app, app.server, again = true) }
 }
 
 @(private = "file")

@@ -96,6 +96,14 @@ home :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	// (on a line of its own under the logo: beside it, a narrow window ran the address into the wordmark)
 	if app.conn != nil && app.conn.acp != nil {
 		agent_home_card(app, em)
+	} else if app.link == .Off {
+		info_line(app, "###h_link", i18n.tr("Disconnected"), em, ui.theme_color("weak text"))
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+		if ui.row(.Center, id = "###h_connect") {
+			if ui.button("connect", i18n.tr("Connect"), lucide.PLUG).clicked { server_connect(app, app.server) }
+			ui.spacer(ui.fill())
+		}
 	} else if !online(app) {
 		refused := app.link == .Auth_Refused
 		info_line(app, "###h_link", fmt.tprintf(refused ? i18n.tr("%s refused the password") : i18n.tr("Connecting to %s…"), server_base(app)), em, refused ? ui.hue(.Red) : ui.hue(.Yellow))

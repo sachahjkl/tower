@@ -181,7 +181,7 @@ demo_conn_make :: proc(app: ^App) -> ^Conn {
 demo_start :: proc(app: ^App, c: ^Conn) {
 	pinned := DEMO_PINNED
 	for id in pinned { session_pin(app, id, true) }
-	ui.post(&app.state, proc(data: rawptr, word: u64) { if data == the_app.conn { stream_up(the_app) } }, c)
+	ui.post(&app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, c)
 }
 
 }

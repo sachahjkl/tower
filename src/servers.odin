@@ -1,6 +1,6 @@
 // Several opencode servers: the desktop app's on this computer (service.json, always first), those the user added
-// (config_dir(): %APPDATA%\FromentSoftware\Tower\servers.txt), the one of --url. One is connected at a time; switching drops everything
-// read from the last one and reads the new one.
+// (config_dir(): %APPDATA%\FromentSoftware\Tower\servers.txt), the one of --url. Several stay connected, one shown at a time
+// (connections.odin): switching to a live one shows its world as it is; to another, it connects and reads everything.
 package tower
 
 import "core:fmt"
@@ -133,12 +133,12 @@ rediscover_found :: proc(data: rawptr, word: u64) {
 	delete(s.url); delete(s.password)
 	s.url, s.password = url, strings.clone(cfg.password)
 	reopen_keep(app)
-	server_connect(app, app.server)
+	server_connect(app, app.server, again = true)
 }
 
 @(private = "file")
 rediscovering :: proc(app: ^App) -> bool {
-	return !online(app) && app.server >= 0 && app.server < len(app.servers) && app.servers[app.server].local
+	return !online(app) && app.link != .Off && app.server >= 0 && app.server < len(app.servers) && app.servers[app.server].local
 }
 
 // When the next look is due (deferred_tick). 0: not looking.
@@ -320,12 +320,22 @@ server_base :: proc(app: ^App) -> string {
 
 server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server < len(app.servers) ? app.servers[app.server].name : "" }
 
-// Connects to server `i`: the last connection's threads are told to stop, everything read from it is dropped, the App lets go of it
-// (freed once what still uses it ended), and the new one's event stream loads everything when it connects (stream_up).
+// Shows server `i`: its live connection at once, as it is (connections.odin); else a new connection, whose event stream loads
+// everything when it connects (stream_up), while the one shown stays live in the background.
 // `all`: every saved password is read, not only this server's (the start: those in clear are sealed then).
-server_connect :: proc(app: ^App, i: int, all := false) {
+// `again`: its live connection is dropped first, with its world (Try again, a new address or password).
+server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 	if i < 0 || i >= len(app.servers) { return }
 	app.connect_seq += 1
+	if live := live_find(app, i); live != nil {
+		if !again {
+			if live != app.conn { world_show(app, live); server_shown(app, i) }
+			return
+		}
+		shown := live == app.conn
+		conn_disconnect(app, live)
+		if shown { app.link = .Connecting }   // (it connects again: not Off)
+	}
 	when TOWER_DEMO {   // (no server to look for, no password to read: demo-data.md)
 		server_connect_now(app, i)
 		return
@@ -361,21 +371,24 @@ server_connect_now :: proc(app: ^App, i: int) {
 	} else {
 		c = s.command != "" ? acp_conn_make(app, s) : conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
 	}
-	if old := app.conn; old != nil {
-		conn_stop(old)
-		server_forget(app)   // (app.conn is still that one: what must be undone there is asked of it)
-		conn_release(app, old)
-	}
-	app.conn = c
-	app.server = i
-	if !s.argv { settings_set(app, "server", s.name) }
+	c.server = i
+	world_new(app, c)   // (the one shown stays live, parked: connections.odin)
+	server_shown(app, i)
 	when TOWER_DEMO { demo_start(app, c); return }
 	if c.acp != nil { acp_start(c.acp); return }   // (its process is its event stream: acp.odin)
 	conn_hold(c)   // (the event thread's: conn_release_post at its end)
 	thread.create_and_start_with_data(c, events_thread, self_cleanup = true)
 }
 
-// What holds something of a server. Every one is here: a new one does not compile until it says what it forgets, what it holds and every flag
+// Server `i` is the one shown, and the one the next start shows.
+@(private = "file")
+server_shown :: proc(app: ^App, i: int) {
+	app.server = i
+	if !app.servers[i].argv { settings_set(app, "server", app.servers[i].name) }
+}
+
+// What holds something of a server. Every one is here: a new one does not compile until it says what it forgets and what it hides
+// (FEATURE_HIDE), what it holds and every flag
 // that says something is on its way, since the answer will be dropped (answer) and could not lower it. A Remote is reset there too.
 Feature :: enum u8 {
 	View, Activity, Find, Waits, Permissions, Forms, Busy, Slash, Queue, Outgoing, Dialogs, Known, Facts, Mcp_Events, Stats, Changes, Integrations, Plugins,
@@ -403,26 +416,66 @@ Feature :: enum u8 {
 	.Plugins      = plugins_forget,
 	.Automations  = automations_forget,
 	.Artifacts    = artifacts_forget,
-	.Server_Files = server_files_forget,
+	.Server_Files = nil,   // (the screen's only: FEATURE_HIDE)
 	.Mentions     = mentions_forget,
-	.Terminals    = terminals_forget,
-	.Outputs      = output_views_forget,
-	.Browser      = browser_forget,
-	.Preview      = preview_forget,
+	.Terminals    = nil,
+	.Outputs      = nil,
+	.Browser      = nil,
+	.Preview      = nil,
 	.Free_Limit   = free_limit_forget,
 }
 
-// What was read from the server left, in the order of Feature. `app.conn` is still that server: what must be undone there can be asked of it
-// (changes_forget, integrations_forget).
+// What only the screen has of a server, gone or closed when its world leaves the screen (a switch, a disconnect), while the rest of
+// the world is parked on its connection (connections.odin): the dialogs that hold its ids, and what is not part of a world. A
+// parked world's forget (FEATURE_FORGET) must then touch nothing on the screen: it is another connection's.
+@(rodata) FEATURE_HIDE := [Feature]proc(app: ^App){
+	.View         = btw_close,   // (the panel is a view of the screen; its composer's text waits in the session's draft)
+	.Activity     = nil,
+	.Find         = nil,
+	.Waits        = nil,
+	.Permissions  = nil,
+	.Forms        = nil,
+	.Busy         = nil,
+	.Slash        = nil,
+	.Queue        = nil,
+	.Outgoing     = nil,
+	.Dialogs      = server_dialogs_hide,
+	.Known        = pair_forget,
+	.Facts        = nil,
+	.Mcp_Events   = nil,
+	.Stats        = stats_hide,
+	.Changes      = nil,   // (its view follows the world's state machine: it closes with it, and opens again with it)
+	.Integrations = nil,
+	.Plugins      = nil,
+	.Automations  = automations_hide,
+	.Artifacts    = artifacts_hide,
+	.Server_Files = server_files_forget,
+	.Mentions     = nil,
+	.Terminals    = terminals_forget,   // (a shell lives on its server: it runs on there, and is listed again)
+	.Outputs      = output_views_forget,
+	.Browser      = browser_forget,
+	.Preview      = preview_forget,
+	.Free_Limit   = nil,
+}
+
+// The world shown is dropped: what the screen has of it, then what was read from it. `app.conn` is still that server: what must be
+// undone there can be asked of it (changes_forget, integrations_forget).
 server_forget :: proc(app: ^App) {
+	world_hide(app)
+	world_forget(app)
+}
+
+world_hide :: proc(app: ^App) { for hide in FEATURE_HIDE { if hide != nil { hide(app) } } }
+
+// What was read from the connection whose world is in the App, in the order of Feature.
+world_forget :: proc(app: ^App) {
 	app.link = .Connecting
-	for forget in FEATURE_FORGET { forget(app) }
+	for forget in FEATURE_FORGET { if forget != nil { forget(app) } }
 }
 
 @(private = "file")
 server_view_forget :: proc(app: ^App) {
-	pane := main_pane(app)   // (the main view goes home, the panel closes: its session is the server's left)
-	btw_close(app)
+	pane := main_pane(app)   // (the main view goes home: its session is the server's left)
 	chat_home(app)
 	remote.reset(&pane.read)
 	for id in app.nav.drilled { delete(id) }
@@ -432,15 +485,19 @@ server_view_forget :: proc(app: ^App) {
 	nav_clear(app)
 }
 
+// (Their ids are that server's: nothing acts on one with what came from another.)
 @(private = "file")
-server_dialogs_forget :: proc(app: ^App) {
-	app.cx.due[.Refresh], app.cx.due[.Facts], app.cx.due[.Children], app.cx.due[.Context] = {}, {}, {}, {}
+server_dialogs_hide :: proc(app: ^App) {
 	ui.palette_close(&app.palette.chooser)
-	// (their ids were that server's: nothing acts on one with what came from the other)
 	ui.view_close(&app.program_views, DELETE_VIEW)
 	ui.view_close(&app.program_views, RENAME_VIEW)
 	app.rename.at = .None
 	sidebar_hold_end(app)
+}
+
+@(private = "file")
+server_dialogs_forget :: proc(app: ^App) {
+	for k in WORLD_DUE { app.cx.due[k] = {} }
 	for &pane in app.panes {
 		delete(pane.composer.fork_prompt)
 		pane.composer.fork_prompt = ""
@@ -464,7 +521,6 @@ server_known_end :: proc(app: ^App) {
 	virtual.arena_destroy(&app.proj_arena)
 	app.known = {}
 	app.cx.sessions_ver += 1   // (no list, no busy, no waits: what was made from them goes)
-	pair_forget(app)   // (its code was that server's)
 }
 
 // The window closes. Every connection's threads are told; none is waited for, workers included (one may be blocked in a read: the
@@ -481,6 +537,7 @@ threads_stop :: proc(app: ^App) {
 // The state of the link to the server connected: a pip when it is up (the normal state), a lamp that breathes while it is not.
 link_lamp :: proc(app: ^App, id: string, size: f32) {
 	if online(app) { pip(id, ui.hue(.Green), size); return }
+	if app.link == .Off { lamp(id, link_color(app), 1, size = size); return }   // (nothing is on its way: it does not breathe)
 	lamp(id, link_color(app), 1, pulse = true, size = size)
 	animate(app)
 }
@@ -489,6 +546,7 @@ link_color :: proc(app: ^App) -> Color {
 	switch app.link {
 	case .Online:       return ui.hue(.Green)
 	case .Auth_Refused, .Agent_Ended, .Agent_Sign_In: return ui.hue(.Red)
+	case .Off:          return ui.theme_color("faint text")
 	case .Connecting, .Retrying:
 	}
 	return ui.hue(.Yellow)
@@ -502,14 +560,16 @@ link_word :: proc(app: ^App) -> string {
 	case .Auth_Refused: return i18n.tr("auth refused")
 	case .Agent_Ended:   return i18n.tr("stopped")
 	case .Agent_Sign_In: return i18n.tr("sign-in needed")
+	case .Off:           return i18n.tr("disconnected")
 	}
 	return ""
 }
 
 SERVER_MENU_KEY :: "server_menu"
+SERVER_TAB_MENU_KEY :: "server_tab_menu"
 
 // A tab per server, at the top of the sidebar: the toolkit's Underline tabs (ui.tabs_ex) over the sidebar's ground; a click on
-// another connects to it, and a right click (or Menu / Shift+F10) opens the servers' menu. Even a single server has its tab:
+// another shows it (connections.odin), and a right click (or Menu / Shift+F10) opens that tab's menu (server_tab_menu). Even a single server has its tab:
 // the choice is always in the same place. After the tabs, the state of the link (a pip when it is up, a lamp that breathes
 // while it is not) and the menu of the servers, which adds a server or an agent (no "+" of its own: two servers' names had
 // no room beside it). The names are cut so that every tab fits the sidebar's width (server_tab_names); past that, the
@@ -527,13 +587,17 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 			room := ui.parent_box()
 			names := make([]string, len(app.servers), context.temp_allocator)
 			for s, i in app.servers { names[i] = label_safe(i18n.tr(s.name)) }   // ("This computer" is the program's word)
+			icons := server_tab_icons(app)
 			chosen := app.server
 			if ui.tabs_over(.Underline, {ground = ui.theme_color("bar background")}) {
 				server_tab_names(app, names, room.rect.max.x - room.rect.min.x, fs)
 				if ui.style({font_size = fs}) {
-					res := ui.tabs_ex("###srv_tab", names, nil, &chosen, {style = .Underline})
+					res := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline})
 					if res.changed && chosen != app.server { server_connect(app, chosen) }
-					if res.menu >= 0 { ui.menu_open(SERVER_MENU_KEY, res.menu_at, from_keyboard = res.menu_keyboard) }
+					if res.menu >= 0 {
+						app.tab_menu = res.menu
+						ui.menu_open(SERVER_TAB_MENU_KEY, res.menu_at, from_keyboard = res.menu_keyboard)
+					}
 				}
 			}
 		}
@@ -544,6 +608,38 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 		ui.space(ui.SPACE_3)
 	}
 	server_menu(app, SERVER_MENU_KEY, em)
+	server_tab_menu(app, SERVER_TAB_MENU_KEY, em)
+}
+
+// What a tab of a live connection in the background shows (connections.odin world_marks): a wait, else a run. nil when no tab has
+// a mark: the tabs keep no room for an icon. (Temp.)
+server_tab_icons :: proc(app: ^App) -> []string {
+	icons: []string
+	for c in app.live {
+		if c == app.conn || (!c.waiting && !c.running) || c.server < 0 || c.server >= len(app.servers) { continue }
+		if icons == nil { icons = make([]string, len(app.servers), context.temp_allocator) }
+		icons[c.server] = c.waiting ? lucide.BELL_DOT : lucide.CIRCLE_DOT
+	}
+	return icons
+}
+
+// A tab's own menu (a right click, Menu, Shift+F10): its connection, and its entry.
+server_tab_menu :: proc(app: ^App, key: string, em: f32) {
+	i := app.tab_menu
+	open := ui.menu(key, em * 16)   // (a statement: the menu ends with the procedure, ui.menu)
+	if !open || i < 0 || i >= len(app.servers) { return }
+	if live := live_find(app, i); live != nil {
+		if ui.menu_item(i18n.tr("Disconnect"), icon = lucide.UNPLUG).clicked { conn_disconnect(app, live) }
+	} else {
+		if ui.menu_item(i18n.tr("Connect"), icon = lucide.PLUG).clicked { server_connect(app, i) }
+	}
+	ui.menu_separator()
+	s := app.servers[i]
+	if s.command != "" {
+		if ui.menu_item(i18n.tr("Edit this agent…"), icon = lucide.PENCIL).clicked { agent_edit_open(app, i) }
+	} else {
+		if ui.menu_item(i18n.tr("Edit this server…"), icon = lucide.PENCIL, disabled = s.local || s.argv).clicked { server_edit_open(app, i) }
+	}
 }
 
 // The servers' names cut so that their tabs fit `room` (a tab is its name, an em of the tabs' size on each side and the
@@ -707,7 +803,7 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 			}
 			servers_save(app, forget = forget)
 			ui.view_end(v, ui.VIEW_CANCELLED)
-			server_connect(app, i)
+			server_connect(app, i, again = true)   // (a new address or password: its live connection goes)
 		}
 		ui.space(ui.SPACE_4)
 	}
@@ -759,6 +855,8 @@ server_password_moves :: proc(old, new: Server) -> (field, forget: string) {
 
 server_remove :: proc(app: ^App, i: int) {
 	if i <= 0 || i >= len(app.servers) || app.servers[i].local { return }
+	if live := live_find(app, i); live != nil { conn_disconnect(app, live) }
+	for c in app.live { if c.server > i { c.server -= 1 } }
 	s := app.servers[i]
 	ordered_remove(&app.servers, i)
 	servers_save(app, forget = s.field)

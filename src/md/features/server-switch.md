@@ -24,5 +24,6 @@ one answers over a few hundred milliseconds. The status bar showed what lies bet
 
 - A server whose list never comes (refused, unreachable) keeps the old counts beside its red link: the link's word
   says that the server did not answer, the counts are the last ones read.
-- The rest of the window (the sidebar's sessions, the home page) still empties at the switch; the same rule can follow
-  them.
+- The rest of the window (the sidebar's sessions, the home page) still empties at a switch to a server not connected;
+  the same rule can follow them. A switch to a live connection shows its world at once
+  ([connections.md](../infrastructure/connections.md)).

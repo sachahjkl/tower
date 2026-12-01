@@ -194,6 +194,9 @@ stats_follow :: proc(app: ^App) {
 	if app.stats.session_context.session != pane.chat.id { context_ask(app) }
 }
 
+// Its world leaves the screen (servers.odin FEATURE_HIDE): the panel is the screen's.
+stats_hide :: proc(app: ^App) { if app.stats.open { stats_close(app) } }
+
 stats_forget :: proc(app: ^App) {
 	if app.stats.open { stats_close(app) }
 	ps := &app.stats.project
