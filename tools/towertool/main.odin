@@ -23,7 +23,9 @@ TOWER_PROJECT := toolbox.Project{
 	defines = {"-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false"},
 	linux_defines = {"-define:FONT_NATIVE_LINK=false"},
 	// (no vcruntime140.dll to ship; a Linux release's symbol table is a quarter of the file, and nothing reads it)
-	link = {static_vcruntime = true, strip = true},
+	// (force_multiple: Rust's compiler_builtins and the compiler_rt that Zig bundles into libghostty-vt both define a few
+	// conversions, such as __floatuntidf; on COFF neither is weak)
+	link = {static_vcruntime = true, strip = true, force_multiple = true},
 	// (native/tower_native carries the toolkit's crates: the toolkit builds none of its own library, which nothing links)
 	native_carried = true,
 	systems = {.Windows, .Linux},
@@ -43,8 +45,6 @@ TOWER_PROJECT := toolbox.Project{
 		// (the webview2-com crates' packages ship no licence file: their repository's, github.com/wravery/webview2-rs)
 		{name = "webview2-com", licence = "MIT", file = "assets/licences/webview2-rs-LICENSE.txt", crate = "webview2-com"},
 		{name = "webview2-com-sys", licence = "MIT", file = "assets/licences/webview2-rs-LICENSE.txt", crate = "webview2-com-sys"},
-		// (merman's ELK layout, through gui_toolkit's Mermaid: its licence is in its package's LICENSES folder, not at its root)
-		{name = "merman-elk-layered", licence = "EPL-2.0", file = "assets/licences/merman-elk-layered-EPL-2.0.txt", crate = "merman-elk-layered"},
 	},
 }
 

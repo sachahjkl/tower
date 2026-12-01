@@ -33,7 +33,7 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expect(t, o.tests[0].one_thread)
 	testing.expect_value(t, o.iterate, toolbox.Build_Mode.Dev)
 	testing.expect(t, o.fresh && o.pinned_odin && o.notices)
-	testing.expect_value(t, toolbox.linker_flag(o.project, .Windows, "build", true), "-extra-linker-flags:" + toolbox.WINDOWS_STATIC_VCRUNTIME)
+	testing.expect_value(t, toolbox.linker_flag(o.project, .Windows, "build", true), "-extra-linker-flags:" + toolbox.WINDOWS_STATIC_VCRUNTIME + " /FORCE:MULTIPLE")
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", true), "-extra-linker-flags:" + toolbox.LINUX_LINK + " -s")
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", false), "-extra-linker-flags:" + toolbox.LINUX_LINK)
 	for d in ([]string{"-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false"}) {
