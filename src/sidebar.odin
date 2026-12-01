@@ -15,12 +15,13 @@ import "gt:ui"
 import lucide "gt:lucide"
 import i18n "gt:i18n"
 
-Sidebar_Mode :: enum u8 { Inbox, Projects }
+Sidebar_Mode :: enum u8 { Inbox, Projects, Servers }
 
 // (`word`: the value of sidebar.mode, PREF_DEFS lists the same ones.)
 SIDEBAR_MODES := [Sidebar_Mode]struct { word, label: string }{
 	.Inbox    = {"inbox", i18n.later("Inbox")},
 	.Projects = {"projects", i18n.later("Projects")},
+	.Servers  = {"servers", i18n.later("All servers")},   // (rosters.odin: every server's sessions in one inbox)
 }
 
 sidebar_mode_of :: proc(word: string) -> Sidebar_Mode {
@@ -142,7 +143,7 @@ sidebar_sections :: proc(app: ^App, rows: []int, mode: Sidebar_Mode, allocator :
 		append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)string("pinned")), title = PINNED_TITLE, across = true, items = pinned})
 	}
 	switch mode {
-	case .Inbox:    append(&sections, ..inbox_sections(app, live[:], allocator)[:])
+	case .Inbox, .Servers: append(&sections, ..inbox_sections(app, live[:], allocator)[:])   // (Servers: the rail's, of the server shown)
 	case .Projects: append(&sections, ..project_sections(app, live[:], allocator)[:])
 	}
 	if len(archived) > 0 {
@@ -265,6 +266,7 @@ Sidebar :: struct {
 	sub_open:     map[u64]bool,   // sessions whose sub-agents are listed under them
 	hold:         Side_Hold,      // the order, under the pointer
 	kept:         Side_Kept,      // the rows and sections
+	all:          All_Kept,       // ... of the All servers inbox (rosters.odin)
 	rail:         Side_Rail,      // the keyboard among the marks, while minimised (sidebar_rail.odin)
 	menu_session: string,         // the session the context menu is about (owned)
 	menu_project: string,         // the project the project menu is about (owned)

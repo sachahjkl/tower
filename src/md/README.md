@@ -30,6 +30,8 @@ purpose, the decisions, what was refused.
   that server's machine: translated in `web_navigate`, said in the address bar.
 - [features/free-limit.md](features/free-limit.md): the free limit reached: a panel in the composer's place until it
   resets, unless a provider is paid.
+- [features/all-servers.md](features/all-servers.md): the sidebar's All servers mode: one inbox of every server's
+  sessions; a session named by (server, id); a light roster per server kept past a Disconnect, marked offline.
 - [features/server-switch.md](features/server-switch.md): a server switch without a blink: the status bar holds the
   old server's values until the new one says its own; the changes morph.
 - [features/session-links.md](features/session-links.md): a session's id in a message is a link that opens it, with

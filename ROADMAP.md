@@ -10,11 +10,11 @@
 
 - **The rest of ACP for agents.** An agent's notices, its speed and other settings, its background tasks, and a restart
   after a crash ([agents.md](src/md/infrastructure/agents.md)).
-- **The sessions of every server in one list.** A setting shows the sessions of all live connections in one list sorted
-  by activity, each with the mark of its server, beside today's one tab per server. Each live connection has its world
-  already ([connections.md](src/md/infrastructure/connections.md)); this needs a session identity that carries its
-  server, What you missed and the notifications of a connection in the background, and a way to open another server's
-  session from the list.
+- **Notifications from every server.** A run that ends or a question on a server in the background notifies you and
+  goes to What you missed, and a click opens that server's session. The identity (server, session) exists already
+  ([all-servers.md](src/md/features/all-servers.md), "Next").
+- **Reorder the servers by dragging their tabs.** The order of the tabs is yours and is kept across a restart. It
+  waits for drag reordering in the toolkit's tabs (`ui.tabs_ex`); Tower then saves the order in `servers.txt`.
 
 ## Later
 

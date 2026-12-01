@@ -107,6 +107,11 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 
 sessions_list :: proc(app: ^App, em: f32) {
 	pane := main_pane(app)
+	if app.prefs.sidebar_mode == .Servers {   // (every server's rows, kept past their connections: rosters.odin)
+		all_list(app, em)
+		sidebar_footer(app, em)
+		return
+	}
 	if !app.sessions_loaded {
 		ui.space(ui.SPACE_4)
 		ui.next({width = ui.fill(), height = ui.px(em * 2), text_align = .Center})
@@ -140,6 +145,12 @@ sessions_list :: proc(app: ^App, em: f32) {
 			}
 		}
 	}
+	sidebar_footer(app, em)
+}
+
+// After the rows: the settings, and the menus the rows open.
+@(private = "file")
+sidebar_footer :: proc(app: ^App, em: f32) {
 	ui.space(ui.SPACE_4)
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 	if ui.row(id = "###side_settings") {
@@ -200,11 +211,16 @@ group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 // whatever its title becomes), the colour faint behind, full on the letter.
 session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32) {
 	if logo_of(app, "###badge_logo", project_logo(app, s.project), size) { return }   // (its project's logo, when it has one)
+	letter_badge(app, s.id, s.title, size)
+}
+
+// The first letter of a title on the colour its id picks. (A row of another server: the logos are the server shown's.)
+letter_badge :: proc(app: ^App, id, title: string, size: f32) {
 	letter := "·"
-	for r, i in s.title {
-		if unicode.is_letter(r) || unicode.is_digit(r) { letter = strings.to_upper(s.title[i:i + utf8.rune_size(r)], context.temp_allocator); break }
+	for r, i in title {
+		if unicode.is_letter(r) || unicode.is_digit(r) { letter = strings.to_upper(title[i:i + utf8.rune_size(r)], context.temp_allocator); break }
 	}
-	c := ui.hue(ui.Hue(session_badge_index(s.id)))
+	c := ui.hue(ui.Hue(session_badge_index(id)))
 	ui.next({width = ui.px(size), height = ui.px(size), bg = ui.with_alpha(c, SESSION_BADGE_ALPHA), fg = c, radius = math.round(size * 0.3 * corners()),
 		text_align = .Center, font = ui.styled_face(app.font, true, false), font_size = math.round(size * 0.55), text_pad = 0})
 	ui.build_box({.Draw_Background, .Draw_Text, .No_Text_Trunc}, fmt.tprintf("%s###badge", letter))

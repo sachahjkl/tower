@@ -146,6 +146,7 @@ agent_view :: proc(v: ^ui.View, app: ^App) {
 		s := Server{name = strings.clone(name), command = strings.clone(command), folder = strings.clone(strings.trim_space(ui.line_edit_string(&e.folder)))}
 		i := e.index
 		if i >= 0 {
+			roster_forget(app, app.servers[i].name)   // (another command is another agent: its rows come with its list)
 			server_free(app.servers[i])
 			app.servers[i] = s
 		} else {

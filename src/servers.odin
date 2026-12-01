@@ -374,6 +374,7 @@ server_connect_now :: proc(app: ^App, i: int) {
 	c.server = i
 	world_new(app, c)   // (the one shown stays live, parked: connections.odin)
 	server_shown(app, i)
+	open_next_take(app, i)
 	when TOWER_DEMO { demo_start(app, c); return }
 	if c.acp != nil { acp_start(c.acp); return }   // (its process is its event stream: acp.odin)
 	conn_hold(c)   // (the event thread's: conn_release_post at its end)
@@ -795,6 +796,7 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 				field, drop := server_password_moves(old, s)
 				s.field = strings.clone(field)
 				forget = strings.clone(drop, context.temp_allocator)
+				roster_forget(app, old.name)   // (another address may be another server: its rows come with its list)
 				server_free(old)
 				app.servers[i] = s
 			} else {
@@ -858,6 +860,7 @@ server_remove :: proc(app: ^App, i: int) {
 	if live := live_find(app, i); live != nil { conn_disconnect(app, live) }
 	for c in app.live { if c.server > i { c.server -= 1 } }
 	s := app.servers[i]
+	roster_forget(app, s.name)
 	ordered_remove(&app.servers, i)
 	servers_save(app, forget = s.field)
 	server_free(s)

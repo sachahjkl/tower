@@ -60,6 +60,9 @@ App :: struct {
 	visit_depth:    int,               // ... entered again inside that post
 	shown_seq:      u64,               // counts the shows: the least recent live connection goes first
 	tab_menu:       int,               // the server whose tab's menu is open
+	rosters:        [dynamic]Roster,   // each server's session rows, kept past its connection (rosters.odin)
+	rosters_ver:    u64,               // ... counts their changes
+	open_next:      Session_Ref,       // a row of a server not live: its session opens when its list comes (owned; "": none)
 	server_edit:    Server_Edit,
 	agent_edit:     Agent_Edit,        // the dialog that adds or edits an agent (agents.odin)
 	activity:       Activity,          // what runs behind the conversation (activity.odin)
@@ -213,6 +216,7 @@ App_Context :: struct {
 	sessions_ver:   u64,               // the list of sessions (sessions_changed)
 	marks_ver:      u64,               // what deals a session into a section or lights its row (marks_changed)
 	waiting:        Waiting_Kept,      // the sessions that wait for the person (forms.odin)
+	world_ver:      u64,               // counts the changes of this world's sessions and marks: what its roster follows (rosters.odin)
 	pointer_ms:       f64,    // when the pointer or the wheel last moved (pace)
 }
 
@@ -427,6 +431,7 @@ main_after_frame :: proc(h: ^host.Host) {
 	terms_close_due(app)
 	client_mcp_tick(app)
 	servers_rediscover(app)
+	rosters_follow(app)   // (after what the frame applied: the All servers inbox reads them)
 	activity_tick(app)
 	deferred_tick(app)
 }

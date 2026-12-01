@@ -46,6 +46,7 @@ World :: struct {
 	reopen:       Nav_Place,
 	waiting:      Waiting_Kept,
 	home_lists:   Home_Lists,
+	world_ver:    u64,
 }
 
 @(private = "file")
@@ -64,7 +65,7 @@ world_swap :: proc(app: ^App, w: ^World) {
 	exchange(&cx.no_artifacts, &w.no_artifacts); exchange(&cx.background, &w.background)
 	for k in WORLD_DUE { exchange(&cx.due[k], &w.due[k]) }
 	exchange(&cx.stream_seq, &w.stream_seq); exchange(&cx.effects, &w.effects); exchange(&cx.reopen, &w.reopen)
-	exchange(&cx.waiting, &w.waiting); exchange(&cx.home_lists, &w.home_lists)
+	exchange(&cx.waiting, &w.waiting); exchange(&cx.home_lists, &w.home_lists); exchange(&cx.world_ver, &w.world_ver)
 }
 
 // Connection c's world in the App for one post (an event, an answer, a word of its link): true when c is live, the shown one or a

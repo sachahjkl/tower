@@ -378,11 +378,12 @@ sessions_changed :: proc(app: ^App) {
 		if s.lazy_id == "" { s.lazy_id = fmt.aprintf("###ls_%s", s.id, allocator = a) }
 	}
 	app.cx.sessions_ver += 1
+	app.cx.world_ver += 1
 }
 
 // What deals a session into a section of the sidebar, or lights its row, changed: a run started or ended, a wait came or went, an end
 // was seen, it was archived. (What the list says comes through sessions_changed.)
-marks_changed :: proc(app: ^App) { app.cx.marks_ver += 1 }
+marks_changed :: proc(app: ^App) { app.cx.marks_ver += 1; app.cx.world_ver += 1 }
 
 ////////////////////////////////
 // Loading
