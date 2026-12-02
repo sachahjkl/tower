@@ -74,3 +74,7 @@ list": the merged list is not built here.
 - **`stream_up` of a background connection** reads what its world shows, not the dialogs: those are the shown
   connection's (`App.visiting`).
 - **A server removed or edited** disconnects its live connection; the indices of the others move with the list.
+- **Reordering the tabs** (`Tabs_Options.reorder` on `server_tabs`) moves the entry in `app.servers`, moves `app.server`,
+  every live `Conn.server`, and any open tab menu or edit dialog index with `ui.reorder_index_after`, and saves the new
+  order to `servers.txt`. "This computer" is written as a `local` entry so its slot survives a restart; a file without
+  one puts "This computer" first.

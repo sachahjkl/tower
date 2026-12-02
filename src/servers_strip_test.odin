@@ -2,8 +2,10 @@ package tower
 
 import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import session "gt:testkit/session"
+import store "gt:store"
 import "gt:ui"
 import "gt:testkit/unwatched"
 
@@ -70,5 +72,69 @@ right_click_on_server_tab_opens_its_menu :: proc(t: ^testing.T) {
 		testing.expect(t, session.find_text(s, "Connect") != nil, "a tab not live: Connect")
 		testing.expect(t, session.find_text(s, "Edit this server…") != nil, "its entry")
 		testing.expect_value(t, app.connect_seq, seq)
+	})
+}
+
+// Dragging a server tab reorders app.servers, keeps app.server and live connections on their servers without
+// reconnecting, persists the order (including "This computer") in servers.txt, and lets a server moved to index 0 be removed.
+@(test)
+dragging_a_server_tab_reorders_and_saves :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		append(&app.servers, Server{name = strings.clone("Alpha"), url = strings.clone("http://alpha:4096")})
+		append(&app.servers, Server{name = strings.clone("Beta"), url = strings.clone("http://beta:4096")})
+		c_local := bench_conn(app)
+		c_local.server = 0
+		c_beta := bench_conn(app)
+		c_beta.server = 2
+		c_beta.waiting = true
+		app.conn = c_local
+		append(&app.live, c_local, c_beta)
+		defer {
+			for len(app.live) > 0 { conn_disconnect(app, app.live[0]) }
+			bench_clear(app)
+		}
+		session.frames(s, 3)
+		seq := app.connect_seq
+		from := session.center(session.get(s, "srv_tab_2"))
+		to := session.get(s, "srv_tab_0").rect.min + {4, 8}
+		session.drag(s, from, to)
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			return len(the_app.servers) == 3 && the_app.servers[0].name == "Beta"
+		}, "Beta moved to index 0")
+		testing.expect_value(t, app.servers[0].name, "Beta")
+		testing.expect_value(t, app.servers[1].name, "This computer")
+		testing.expect_value(t, app.servers[2].name, "Alpha")
+		testing.expect_value(t, app.server, 1)
+		testing.expect_value(t, c_local.server, 1)
+		testing.expect_value(t, c_beta.server, 0)
+		testing.expect_value(t, app.connect_seq, seq)
+		// Wait for the save chore to post servers_saved into the in-memory store.
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			return len(store.list(&the_app.stores.servers)) == 3
+		}, "reordered list saved to store")
+		// Reloading into a fresh App restores the exact order, with "This computer" at index 1.
+		fresh := new(App)
+		defer {
+			for srv in fresh.servers { server_free(srv) }
+			delete(fresh.servers)
+			store.close(&fresh.stores.servers)
+			free(fresh)
+		}
+		store.replace(&fresh.stores.servers, store.list(&app.stores.servers))
+		servers_init(fresh)
+		if testing.expect_value(t, len(fresh.servers), 3) {
+			testing.expect_value(t, fresh.servers[0].name, "Beta")
+			testing.expect(t, !fresh.servers[0].local)
+			testing.expect_value(t, fresh.servers[1].name, "This computer")
+			testing.expect(t, fresh.servers[1].local)
+			testing.expect_value(t, fresh.servers[2].name, "Alpha")
+		}
+		// A non-local server moved to index 0 can still be removed.
+		server_remove(app, 0)
+		testing.expect_value(t, len(app.servers), 2)
+		testing.expect_value(t, app.servers[0].name, "This computer")
+		testing.expect_value(t, app.server, 0)
 	})
 }

@@ -13,8 +13,6 @@
 - **Notifications from every server.** A run that ends or a question on a server in the background notifies you and
   goes to What you missed, and a click opens that server's session. The identity (server, session) exists already
   ([all-servers.md](src/md/features/all-servers.md), "Next").
-- **Reorder the servers by dragging their tabs.** The order of the tabs is yours and is kept across a restart. It
-  waits for drag reordering in the toolkit's tabs (`ui.tabs_ex`); Tower then saves the order in `servers.txt`.
 
 ## Later
 

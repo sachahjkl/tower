@@ -32,15 +32,19 @@ Server :: struct {
 
 // The value of an agent's line in servers.txt starts with this word and a tab: no address does.
 AGENT_ENTRY :: "agent"
+// The value of "This computer"'s line in servers.txt, keeping its place in the tab order: no address equals it.
+LOCAL_ENTRY :: "local"
 
 // What servers.txt holds of a server or an agent after its name.
 server_entry_value :: proc(s: Server, allocator := context.allocator) -> string {
+	if s.local { return strings.clone(LOCAL_ENTRY, allocator) }
 	if s.command != "" { return fmt.aprintf("%s	%s	%s", AGENT_ENTRY, s.command, s.folder, allocator = allocator) }
 	return fmt.aprintf("%s	%s", s.url, s.field, allocator = allocator)
 }
 
-// A line's value read back: an agent, or a server's address and password field (all cloned).
+// A line's value read back: this computer's server, an agent, or a server's address and password field (all cloned).
 server_entry_read :: proc(name, value: string) -> Server {
+	if value == LOCAL_ENTRY { return Server{name = strings.clone(i18n.later("This computer")), local = true} }
 	first, _, rest := strings.partition(value, "	")
 	if first == AGENT_ENTRY {
 		command, _, folder := strings.partition(rest, "	")
@@ -80,10 +84,18 @@ password_from_field :: proc(field: string) -> (password: string, clear_text: boo
 // server has its field and no password, as one the keyring would not open.
 servers_init :: proc(app: ^App) {
 	argv := app.cli.url != ""
-	append(&app.servers, Server{name = strings.clone(i18n.later("This computer")), local = true})
+	has_local := false
 	for e in store.list(&app.stores.servers) {   // (read at the start, stores_open: the name, then "url<TAB>field")
 		if strings.trim_space(e.key) == "" { continue }
-		append(&app.servers, server_entry_read(e.key, e.value))
+		s := server_entry_read(e.key, e.value)
+		if s.local {
+			if has_local { server_free(s); continue }
+			has_local = true
+		}
+		append(&app.servers, s)
+	}
+	if !has_local {
+		inject_at(&app.servers, 0, Server{name = strings.clone(i18n.later("This computer")), local = true})
 	}
 	app.server = 0
 	if argv {
@@ -172,8 +184,8 @@ servers_save :: proc(app: ^App, forget := "") {
 	job.app = app
 	job.forget = strings.clone(forget)
 	for s in app.servers {
-		if s.local || s.argv { continue }
-		append(&job.servers, Server{name = strings.clone(s.name), url = strings.clone(s.url), password = strings.clone(s.password), field = strings.clone(s.field), command = strings.clone(s.command), folder = strings.clone(s.folder)})
+		if s.argv { continue }
+		append(&job.servers, Server{name = strings.clone(s.name), url = strings.clone(s.url), password = strings.clone(s.password), field = strings.clone(s.field), local = s.local, command = strings.clone(s.command), folder = strings.clone(s.folder)})
 	}
 	tasks.add(&app.cx.chores, servers_save_work, job)
 }
@@ -593,8 +605,12 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 			if ui.tabs_over(.Underline, {ground = ui.theme_color("bar background")}) {
 				server_tab_names(app, names, room.rect.max.x - room.rect.min.x, fs)
 				if ui.style({font_size = fs}) {
-					res := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline})
-					if res.changed && chosen != app.server { server_connect(app, chosen) }
+					res := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline, reorder = true})
+					if res.moved.from >= 0 {
+						server_move(app, res.moved.from, res.moved.to)
+					} else if res.changed && chosen != app.server {
+						server_connect(app, chosen)
+					}
 					if res.menu >= 0 {
 						app.tab_menu = res.menu
 						ui.menu_open(SERVER_TAB_MENU_KEY, res.menu_at, from_keyboard = res.menu_keyboard)
@@ -855,8 +871,27 @@ server_password_moves :: proc(old, new: Server) -> (field, forget: string) {
 	return "", old.field
 }
 
+// Moves server `from` to `to` (drag or keyboard reorder on the tab strip): updates the shown index, every live
+// connection's index, any open tab menu or edit dialog, and saves the new order to servers.txt.
+server_move :: proc(app: ^App, from, to: int) {
+	if from == to || from < 0 || from >= len(app.servers) || to < 0 || to >= len(app.servers) { return }
+	app.server = ui.list_move(app.servers[:], from, to, app.server)
+	seen_conn := false
+	for c in app.live {
+		if c == app.conn { seen_conn = true }
+		if c.server >= 0 { c.server = ui.reorder_index_after(from, to, c.server) }
+	}
+	if app.conn != nil && !seen_conn && app.conn.server >= 0 {
+		app.conn.server = ui.reorder_index_after(from, to, app.conn.server)
+	}
+	if app.tab_menu >= 0 { app.tab_menu = ui.reorder_index_after(from, to, app.tab_menu) }
+	if app.server_edit.index >= 0 { app.server_edit.index = ui.reorder_index_after(from, to, app.server_edit.index) }
+	if app.agent_edit.index >= 0 { app.agent_edit.index = ui.reorder_index_after(from, to, app.agent_edit.index) }
+	servers_save(app)
+}
+
 server_remove :: proc(app: ^App, i: int) {
-	if i <= 0 || i >= len(app.servers) || app.servers[i].local { return }
+	if i < 0 || i >= len(app.servers) || app.servers[i].local { return }
 	if live := live_find(app, i); live != nil { conn_disconnect(app, live) }
 	for c in app.live { if c.server > i { c.server -= 1 } }
 	s := app.servers[i]
