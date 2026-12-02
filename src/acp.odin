@@ -25,16 +25,20 @@ import tasks "gt:tasks"
 import "gt:ui"
 import i18n "gt:i18n"
 
-ACP_PROTOCOL :: 1                     // v1 first (agents.md, "v1 first")
+ACP_PROTOCOL :: 1                     // v1 default (agents.md, "v1 first")
+ACP_PROTOCOL_V2 :: 2                  // v2 preview, requested when advanced.acp_v2 is enabled
 ACP_CALL_TIMEOUT :: 120 * time.Second  // initialize, a new session, a load, the list; never a prompt: a turn has no bound
 ACP_DRAIN_BUDGET :: 256                // messages per drain: a burst is spread, the wake comes again
 ACP_AUTH_REQUIRED :: -32000            // ACP's auth_required
 ACP_FIND_BOUND :: 20000                // entries an @ search reads at most: a home folder must not hold a worker for long
 ACP_LIST_BOUND :: 500                  // entries of a folder an @ list gives at most
 ACP_DEFAULT :: "default"               // the value of a level that the composer shows as its own "default"
+ACP_CRASHES_TO_SUSPEND :: 3            // unexpected exits before the agent is suspended (gt:plugins CRASHES_TO_SUSPEND)
+ACP_RETRY_MS :: STREAM_RETRY_S * 1000  // wait before restarting a crashed agent (overridden in tests via Acp.retry_ms)
+ACP_SPEED_SEP :: "::speed="            // separates base model id and ACP speed value in Tower's tier model id
 
 @(private = "file")
-Tag :: enum u64 { Initialize = 1, List, New, Load, Prompt, Set }
+Tag :: enum u64 { Initialize = 1, List, New, Load, Prompt, Set, Set_Option }
 
 Acp :: struct {
 	app:          ^App,
@@ -43,9 +47,16 @@ Acp :: struct {
 	env:          []string,   // the child's whole environment (nil: this process's; a test's agent sets it)
 	command_line, folder, name, login: string,   // (owned) login: what a person runs to sign in (agents.md, "Authentication")
 	peer:         ^rpc.Peer,
-	pool:         tasks.Pool, // one thread: the drains, one at a time and in order
+	pool:         tasks.Pool, // one thread: the drains and crash restarts, one at a time and in order
 	lock:         sync.Mutex, // what follows, and closing
 	closing:      bool,
+	stopping:     bool,       // intentionally stopped (acp_stop): never auto-restarts
+	auth_needed:  bool,       // waiting for user sign-in: never auto-restarts
+	restarting:   bool,       // a delayed restart is queued on pool
+	crashes:      int,        // unexpected exits in this run
+	retry_ms:     int,        // restart delay override in ms (0: ACP_RETRY_MS)
+	want_v2:      bool,       // request ACP v2 in initialize (advanced.acp_v2)
+	protocol:     int,        // negotiated protocolVersion (1 or 2)
 	arena:        virtual.Arena,
 	alloc:        mem.Allocator,
 	up:           bool,
@@ -59,10 +70,12 @@ Acp :: struct {
 	sessions:     [dynamic]^Acp_Session,
 	perms:        [dynamic]Acp_Permission,
 	forms:        [dynamic]Acp_Form,
+	jobs:         [dynamic]^Acp_Job,
 	unsupported:  int,        // requests it had no answer for (the caps test reads it)
 	made:         int,        // the ids it made
 	// (the interface's thread only: what the home page says of it, set by posts)
 	end_text:     string,     // (owned) why it ended: its last words on its standard error
+	suspended:    bool,       // stopped after ACP_CRASHES_TO_SUSPEND crashes
 }
 
 // A session as the agent's connection knows it: the agent owns its history, this is what Tower saw of it in this run.
@@ -80,10 +93,11 @@ Acp_Session :: struct {
 	assistant: int,               // the open answer (-1: none)
 	part:      int,               // its open text or thinking (-1: none)
 	choices:   [Acp_Setting]Acp_Choice,
+	extras:    [dynamic]Acp_Extra, // other configOptions (model_config, sandbox, booleans)
 }
 
-// What a session can be set to: its mode (Tower's agent), its model, its level of thought (Tower's variant).
-Acp_Setting :: enum u8 { Mode, Model, Effort }
+// What a session can be set to: its mode (Tower's agent), its model, its level of thought (Tower's variant), its speed.
+Acp_Setting :: enum u8 { Mode, Model, Effort, Speed }
 
 Acp_Choice :: struct {
 	values:  [dynamic]Acp_Value,
@@ -91,15 +105,33 @@ Acp_Choice :: struct {
 	option:  string,   // its config option's id; "": the agent's own method (session/set_mode, session/set_model)
 }
 
-// A value the agent offers: a mode, a model, a level of thought, a command (its name is the id).
+// An extra ACP config option not mapped to mode/model/effort/speed.
+Acp_Extra :: struct {
+	id, name, description, category, current: string,
+	is_bool: bool,
+	values:  [dynamic]Acp_Value,
+}
+
+// A background task or shell reported by the agent (Activity tray and sidebar badge).
+Acp_Job :: struct {
+	id, session, call, command, cwd, status: string,
+	exit_code: int,
+	has_exit:  bool,
+	started, ended: f64,
+	output:    [dynamic]u8,
+}
+
+// A value the agent offers: a mode, a model, a level of thought, a speed, a command (its name is the id).
 Acp_Value :: struct { id, name, description: string }
+
+Acp_Msg_Kind :: enum u8 { Assistant, User, Compaction }
 
 Acp_Message :: struct {
 	id:        string,
-	user:      bool,
+	kind:      Acp_Msg_Kind,
 	text:      [dynamic]u8,       // a user's
 	files:     string,            // a user's files, as the prompt's JSON gave them ("": none)
-	agent, model, variant: string,   // an answer's: what the session was set to when it started
+	agent, model, variant, speed: string,   // an answer's: what the session was set to when it started
 	created, completed: f64,
 	finish:    string,
 	parts:     [dynamic]Acp_Part,
@@ -140,6 +172,9 @@ Acp_Set :: struct { r: ^Request, s: ^Acp_Session, left: int, failure: string }
 @(private = "file")
 Acp_Set_Call :: struct { set: ^Acp_Set, setting: Acp_Setting, value: string }
 
+@(private = "file")
+Acp_Option_Call :: struct { r: ^Request, s: ^Acp_Session, id, value: string }
+
 ACP_TRANSPORT :: Transport{call = acp_call, fetch = acp_fetch, close = acp_close}
 
 // The connection of an agent entry: its process starts with acp_start.
@@ -151,6 +186,8 @@ acp_conn_make :: proc(app: ^App, s: Server, env: []string = nil) -> ^Conn {
 	a.folder = strings.clone(s.folder)
 	a.name = strings.clone(s.name)
 	a.login = acp_login_command(s.command)
+	a.want_v2 = app.prefs.acp_v2
+	a.protocol = ACP_PROTOCOL
 	if env != nil {
 		a.env = make([]string, len(env))
 		for e, i in env { a.env[i] = strings.clone(e) }
@@ -160,6 +197,7 @@ acp_conn_make :: proc(app: ^App, s: Server, env: []string = nil) -> ^Conn {
 	a.sessions = make([dynamic]^Acp_Session)
 	a.perms = make([dynamic]Acp_Permission)
 	a.forms = make([dynamic]Acp_Form, a.alloc)
+	a.jobs = make([dynamic]^Acp_Job)
 	for &list in a.catalog { list = make([dynamic]Acp_Value, a.alloc) }
 	a.commands = make([dynamic]Acp_Value, a.alloc)
 	a.caps_said = AGENT_CAPS
@@ -169,21 +207,39 @@ acp_conn_make :: proc(app: ^App, s: Server, env: []string = nil) -> ^Conn {
 	return c
 }
 
-// (The interface's thread.) The process starts, initialize is asked; the connection is held until its end is drained.
-acp_start :: proc(a: ^Acp) {
-	conn_hold(a.conn)
-	tasks.start(&a.pool, {threads = 1})
+// Starts a fresh child peer and sends initialize (called at acp_start and on crash restart).
+@(private = "file")
+acp_spawn_peer :: proc(a: ^Acp) {
 	dir := a.folder
 	if dir != "" && !os.is_dir(dir) { dir = "" }   // (a folder gone: the agent starts where Tower runs; each session says its cwd)
 	a.peer = rpc.start({command = a.command, dir = dir, env = a.env, wake = acp_wake, wake_user = a})
 	// (sub-agents as sessions, questions as forms, a command's output as text: agents.md, "As built (step 4, what Claude
 	// Code offers)"; the terminal_output keys are the _meta extension of Claude's and Codex's adapters)
-	params := fmt.tprintf(`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false,"subagents":{{}},"elicitation":{{"form":{{}}}},"_meta":{{"terminal_output":true,"terminal_output_delta":true}}}},"clientInfo":{{"name":"Tower","version":%s}}}}`, ACP_PROTOCOL, tk_json.quote(APP_VERSION))
+	proto := a.want_v2 ? ACP_PROTOCOL_V2 : ACP_PROTOCOL
+	params := fmt.tprintf(`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false,"subagents":{{}},"elicitation":{{"form":{{}}}},"_meta":{{"terminal_output":true,"terminal_output_delta":true}}}},"clientInfo":{{"name":"Tower","version":%s}}}}`, proto, tk_json.quote(APP_VERSION))
 	rpc.call(a.peer, "initialize", params, tag = u64(Tag.Initialize), timeout = ACP_CALL_TIMEOUT)
 }
 
-// Its end is asked (a server switch, the window closed): its input closes, then the tree goes. Any thread.
-acp_stop :: proc(a: ^Acp) { if a.peer != nil { rpc.stop(a.peer) } }
+// (The interface's thread.) The process starts, initialize is asked; the connection is held until its end is drained.
+acp_start :: proc(a: ^Acp) {
+	conn_hold(a.conn)
+	tasks.start(&a.pool, {threads = 1})
+	sync.lock(&a.lock)
+	acp_spawn_peer(a)
+	sync.unlock(&a.lock)
+}
+
+// Its end is asked (a server switch, Disconnect, the window closed): cancels any pending restart, closes stdin, then the tree goes. Any thread.
+acp_stop :: proc(a: ^Acp) {
+	sync.lock(&a.lock)
+	a.stopping = true
+	peer := a.peer
+	was_restarting := a.restarting
+	a.restarting = false
+	sync.unlock(&a.lock)
+	if peer != nil { rpc.stop(peer) }
+	if was_restarting { conn_release_post(a.conn) }
+}
 
 // On a chore, once nothing holds the connection: no drain runs after this, the process is gone.
 @(private = "file")
@@ -192,12 +248,15 @@ acp_close :: proc(c: ^Conn) {
 	if a == nil { return }
 	sync.lock(&a.lock)
 	a.closing = true   // (a wake from now on queues nothing)
+	a.stopping = true
+	a.restarting = false
 	sync.unlock(&a.lock)
 	tasks.stop(&a.pool)
 	if a.peer != nil { rpc.destroy(a.peer) }
 	for s in a.sessions { delete(s.waiting) }
 	delete(a.sessions)
 	delete(a.perms)
+	delete(a.jobs)
 	virtual.arena_destroy(&a.arena)
 	for x in a.command { delete(x) }
 	delete(a.command)
@@ -223,7 +282,35 @@ acp_wake :: proc(user: rawptr) {
 @(private = "file")
 acp_drain :: proc(data: rawptr) {
 	a := (^Acp)(data)
-	rpc.drain(a.peer, acp_on_message, a, ACP_DRAIN_BUDGET)
+	sync.lock(&a.lock)
+	peer := a.peer
+	sync.unlock(&a.lock)
+	if peer != nil { rpc.drain(peer, acp_on_message, a, ACP_DRAIN_BUDGET) }
+	free_all(context.temp_allocator)
+}
+
+// Delayed restart after an unexpected crash (runs on a.pool): destroys the old peer outside a.lock, then spawns a new one.
+@(private = "file")
+acp_restart_work :: proc(data: rawptr) {
+	a := (^Acp)(data)
+	sync.lock(&a.lock)
+	if !a.restarting || a.stopping || a.closing {
+		sync.unlock(&a.lock)
+		return
+	}
+	a.restarting = false
+	old := a.peer
+	a.peer = nil
+	sync.unlock(&a.lock)
+	if old != nil { rpc.destroy(old) }
+	sync.lock(&a.lock)
+	if a.stopping || a.closing {
+		sync.unlock(&a.lock)
+		conn_release_post(a.conn)
+		return
+	}
+	acp_spawn_peer(a)
+	sync.unlock(&a.lock)
 	free_all(context.temp_allocator)
 }
 
@@ -323,11 +410,13 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 	switch Tag(m.tag) {
 	case .Initialize:
 		if !m.ok {
-			if m.error.code == ACP_AUTH_REQUIRED { acp_sign_in(a) }
-			acp_down(a, acp_failure(m), false)
+			if m.error.code == ACP_AUTH_REQUIRED { a.auth_needed = true; acp_sign_in(a) }
+			acp_down(a, acp_failure(m), false, false)
 			return
 		}
 		a.up = true
+		proto := int(tk_json.number(m.result, "protocolVersion"))
+		a.protocol = proto >= ACP_PROTOCOL_V2 ? proto : ACP_PROTOCOL
 		caps := tk_json.get(m.result, "agentCapabilities")
 		a.load_session = tk_json.boolean(caps, "loadSession")
 		a.can_list = tk_json.get(caps, "sessionCapabilities", "list") != nil
@@ -351,7 +440,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		n := (^Acp_New)(m.user)
 		defer { delete(n.cwd); free(n) }
 		if !m.ok {
-			if m.error.code == ACP_AUTH_REQUIRED { acp_sign_in(a) }
+			if m.error.code == ACP_AUTH_REQUIRED { a.auth_needed = true; acp_sign_in(a) }
 			acp_finish(n.r, m.error.code == ACP_AUTH_REQUIRED ? 403 : 502, acp_error_body(acp_failure(m)))
 			return
 		}
@@ -363,6 +452,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		acp_catalog_note(a, s)
 		acp_finish(n.r, 200, fmt.tprintf(`{{"data":{{"id":%s}}}}`, tk_json.quote(id)))
 		ev_simple(a, "session.created", id)
+		acp_options_post(a, s)
 	case .Load:
 		s := (^Acp_Session)(m.user)
 		acp_answer_close(a, s, "")
@@ -373,13 +463,17 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 			acp_choices_read(a, s, m.result)
 			acp_catalog_note(a, s)
 			acp_selected(a, s)
+			acp_options_post(a, s)
 		}
 		for r in s.waiting {
 			if m.ok { acp_finish(r, 200, acp_page(a, s)) } else { acp_finish(r, 502, acp_error_body(acp_failure(m))) }
 		}
 		clear(&s.waiting)
 	case .Prompt:
-		acp_turn_end(a, (^Acp_Session)(m.user), m)
+		s := (^Acp_Session)(m.user)
+		// (ACP v2 acknowledges insertion with messageId; state_update drives the turn's end)
+		if a.protocol >= ACP_PROTOCOL_V2 && m.ok && tk_json.text(m.result, "stopReason") == "" { return }
+		acp_turn_end(a, s, m)
 	case .Set:
 		call := (^Acp_Set_Call)(m.user)
 		set := call.set
@@ -400,9 +494,28 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		set.left -= 1
 		if set.left > 0 { return }
 		acp_selected(a, s)   // (before the answer: the composer says the session's own values when it is answered)
+		acp_options_post(a, s)
 		if set.failure != "" { acp_finish(set.r, 502, acp_error_body(set.failure)) } else { acp_finish(set.r, 200, "{}") }
 		delete(set.failure)
 		free(set)
+	case .Set_Option:
+		call := (^Acp_Option_Call)(m.user)
+		s := call.s
+		if m.ok {
+			if options, is := tk_json.get(m.result, "configOptions").(json.Array); is {
+				acp_options_read(a, s, options)
+				acp_catalog_note(a, s)
+				acp_selected(a, s)
+			} else {
+				for &ex in s.extras { if ex.id == call.id { ex.current = strings.clone(call.value, a.alloc); break } }
+			}
+			acp_options_post(a, s)
+			acp_finish(call.r, 200, "{}")
+		} else {
+			acp_finish(call.r, 502, acp_error_body(acp_failure(m)))
+		}
+		delete(call.id); delete(call.value)
+		free(call)
 	}
 }
 
@@ -427,26 +540,61 @@ acp_choices_read :: proc(a: ^Acp, s: ^Acp_Session, v: json.Value) {
 	acp_options_read(a, s, tk_json.array(v, "configOptions"))
 }
 
-// The config options Tower has a control for: a select of category mode, model or thought_level.
+// The config options: mode, model, thought_level, speed map to Tower's pickers; any other select or boolean option is
+// kept on the session (s.extras) for the composer's Agent options menu.
 @(private = "file")
 acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
+	if len(options) == 0 { return }
+	clear(&s.extras)
 	for o in options {
+		kind := tk_json.text(o, "type")
+		cat := tk_json.text(o, "category")
 		setting: Acp_Setting
-		switch tk_json.text(o, "category") {
-		case "mode":          setting = .Mode
-		case "model":         setting = .Model
-		case "thought_level": setting = .Effort
-		case:                 continue
-		}
-		if tk_json.text(o, "type") != "select" { continue }
-		c := &s.choices[setting]
-		acp_choice_reset(a, c, tk_json.text(o, "currentValue"), tk_json.text(o, "id"))
-		for it in tk_json.array(o, "options") {
-			if tk_json.has(it, "group") {
-				for x in tk_json.array(it, "options") { acp_value_add(a, &c.values, tk_json.text(x, "value"), x) }
-			} else {
-				acp_value_add(a, &c.values, tk_json.text(it, "value"), it)
+		mapped := false
+		if kind == "select" {
+			switch cat {
+			case "mode":          setting, mapped = .Mode, true
+			case "model":         setting, mapped = .Model, true
+			case "thought_level": setting, mapped = .Effort, true
+			case "speed":         setting, mapped = .Speed, true
 			}
+		}
+		if mapped {
+			c := &s.choices[setting]
+			acp_choice_reset(a, c, tk_json.text(o, "currentValue"), tk_json.text(o, "id"))
+			acp_select_values_read(a, &c.values, o)
+			continue
+		}
+		id := tk_json.text(o, "id")
+		if id == "" || (kind != "select" && kind != "boolean") { continue }
+		ex := Acp_Extra{
+			id          = strings.clone(id, a.alloc),
+			name        = strings.clone(tk_json.text(o, "name"), a.alloc),
+			description = strings.clone(tk_json.text(o, "description"), a.alloc),
+			category    = strings.clone(cat, a.alloc),
+			is_bool     = kind == "boolean",
+			values      = make([dynamic]Acp_Value, a.alloc),
+		}
+		if ex.is_bool {
+			cur := tk_json.get(o, "currentValue")
+			on := false
+			if b, is_b := cur.(json.Boolean); is_b { on = bool(b) } else if str, is_s := cur.(json.String); is_s { on = string(str) == "true" }
+			ex.current = on ? "true" : "false"
+		} else {
+			ex.current = strings.clone(tk_json.text(o, "currentValue"), a.alloc)
+			acp_select_values_read(a, &ex.values, o)
+		}
+		append(&s.extras, ex)
+	}
+}
+
+@(private = "file")
+acp_select_values_read :: proc(a: ^Acp, out: ^[dynamic]Acp_Value, o: json.Value) {
+	for it in tk_json.array(o, "options") {
+		if tk_json.has(it, "group") {
+			for x in tk_json.array(it, "options") { acp_value_add(a, out, tk_json.text(x, "value"), x) }
+		} else {
+			acp_value_add(a, out, tk_json.text(it, "value"), it)
 		}
 	}
 }
@@ -487,7 +635,7 @@ acp_catalog_note :: proc(a: ^Acp, s: ^Acp_Session) {
 	if len(a.catalog[.Model]) > 0 { grow += {.Models} }
 	acp_caps_grow(a, grow)
 	if changed[.Mode] { ev_simple(a, "agent.updated", "") }
-	if changed[.Model] || changed[.Effort] { ev_simple(a, "model.updated", "") }
+	if changed[.Model] || changed[.Effort] || changed[.Speed] { ev_simple(a, "model.updated", "") }
 }
 
 // What the agent announced, added to the connection's caps on the interface's thread (they never shrink in a run).
@@ -505,6 +653,37 @@ acp_caps_grow :: proc(a: ^Acp, caps: Backend_Caps) {
 	}, g) { free(g) }
 }
 
+// Which speed value represents the standard speed (the base model in Tower's speed picker).
+@(private = "file")
+acp_standard_speed :: proc(values: []Acp_Value) -> string {
+	for v in values {
+		low := strings.to_lower(v.id, context.temp_allocator)
+		if low == "standard" || low == "normal" || low == "default" { return v.id }
+	}
+	return len(values) > 0 ? values[0].id : ""
+}
+
+// Whether an ACP speed value is slower than standard (listed before standard in speeds.odin).
+@(private = "file")
+acp_speed_slower :: proc(id: string) -> bool {
+	low := strings.to_lower(id, context.temp_allocator)
+	return low == "flex" || low == "slow" || low == "batch" || low == "economy"
+}
+
+// Encodes (model, speed) into the tier model id speeds.odin expects (the base id alone for the standard speed). (Temp.)
+@(private = "file")
+acp_model_speed_id :: proc(model, speed, standard: string) -> string {
+	if model == "" || speed == "" || speed == standard { return model }
+	return fmt.tprintf("%s%s%s", model, ACP_SPEED_SEP, speed)
+}
+
+@(private = "file")
+acp_model_speed_split :: proc(raw: string) -> (base, speed: string) {
+	b, sep, sp := strings.partition(raw, ACP_SPEED_SEP)
+	if sep == "" { return raw, "" }
+	return b, sp
+}
+
 // The agent and the model a session is set to, said as opencode says a choice (model.odin reads them).
 @(private = "file")
 acp_selected :: proc(a: ^Acp, s: ^Acp_Session) {
@@ -518,9 +697,44 @@ acp_selected :: proc(a: ^Acp, s: ^Acp_Session) {
 	if len(s.choices[.Model].values) > 0 {
 		e: Ev
 		ev_start(&e, "session.model.selected", s.id)
-		tk_json.key(&e.w, "model"); acp_model_json(&e.w, a, s.choices[.Model].current, s.choices[.Effort].current)
+		std := acp_standard_speed(s.choices[.Speed].values[:])
+		tk_json.key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(s.choices[.Model].current, s.choices[.Speed].current, std), s.choices[.Effort].current)
 		ev_post(a, &e)
 	}
+}
+
+@(private = "file")
+acp_options_json :: proc(w: ^tk_json.Writer, extras: []Acp_Extra) {
+	tk_json.begin_array(w)
+	for ex in extras {
+		tk_json.begin_object(w)
+		tk_json.key(w, "id"); tk_json.write_text(w, ex.id)
+		tk_json.key(w, "name"); tk_json.write_text(w, ex.name != "" ? ex.name : ex.id)
+		tk_json.key(w, "description"); tk_json.write_text(w, ex.description)
+		tk_json.key(w, "category"); tk_json.write_text(w, ex.category)
+		tk_json.key(w, "boolean"); tk_json.write_boolean(w, ex.is_bool)
+		tk_json.key(w, "currentValue"); tk_json.write_text(w, ex.current)
+		tk_json.key(w, "options"); tk_json.begin_array(w)
+		for v in ex.values {
+			tk_json.begin_object(w)
+			tk_json.key(w, "value"); tk_json.write_text(w, v.id)
+			tk_json.key(w, "name"); tk_json.write_text(w, v.name)
+			tk_json.key(w, "description"); tk_json.write_text(w, v.description)
+			tk_json.end_object(w)
+		}
+		tk_json.end_array(w)
+		tk_json.end_object(w)
+	}
+	tk_json.end_array(w)
+}
+
+@(private = "file")
+acp_options_post :: proc(a: ^Acp, s: ^Acp_Session) {
+	if s.loading || len(s.extras) == 0 { return }
+	e: Ev
+	ev_start(&e, "session.options.updated", s.id)
+	tk_json.key(&e.w, "options"); acp_options_json(&e.w, s.extras[:])
+	ev_post(a, &e)
 }
 
 @(private = "file")
@@ -575,6 +789,7 @@ acp_session_add :: proc(a: ^Acp, id, cwd: string) -> ^Acp_Session {
 	s.messages = make([dynamic]Acp_Message, a.alloc)
 	s.waiting = make([dynamic]^Request)
 	for &c in s.choices { c.values = make([dynamic]Acp_Value, a.alloc) }
+	s.extras = make([dynamic]Acp_Extra, a.alloc)
 	append(&a.sessions, s)
 	return s
 }
@@ -635,8 +850,8 @@ acp_answer :: proc(a: ^Acp, s: ^Acp_Session, id: string) -> ^Acp_Message {
 	if s.assistant >= 0 && (id == "" || s.messages[s.assistant].id == id) { return &s.messages[s.assistant] }
 	acp_answer_close(a, s, "")
 	mid := id != "" ? strings.clone(id, a.alloc) : acp_id(a, "msg")
-	append(&s.messages, Acp_Message{id = mid, created = now_epoch_ms(), parts = make([dynamic]Acp_Part, a.alloc),
-		agent = acp_mode(a, s), model = s.choices[.Model].current, variant = s.choices[.Effort].current})
+	append(&s.messages, Acp_Message{id = mid, kind = .Assistant, created = now_epoch_ms(), parts = make([dynamic]Acp_Part, a.alloc),
+		agent = acp_mode(a, s), model = s.choices[.Model].current, variant = s.choices[.Effort].current, speed = s.choices[.Speed].current})
 	s.assistant = len(s.messages) - 1
 	if !s.loading {
 		m := &s.messages[s.assistant]
@@ -644,7 +859,10 @@ acp_answer :: proc(a: ^Acp, s: ^Acp_Session, id: string) -> ^Acp_Message {
 		ev_start(&e, "session.step.started", s.id)
 		ev_text(&e, "assistantMessageID", mid)
 		ev_text(&e, "agent", m.agent)
-		if m.model != "" { tk_json.key(&e.w, "model"); acp_model_json(&e.w, a, m.model, m.variant) }
+		if m.model != "" {
+			std := acp_standard_speed(s.choices[.Speed].values[:])
+			tk_json.key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
+		}
 		tk_json.key(&e.w, "started"); tk_json.write_number(&e.w, now_epoch_ms())
 		ev_post(a, &e)
 	}
@@ -684,12 +902,12 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 @(private = "file")
 acp_user_text :: proc(a: ^Acp, s: ^Acp_Session, text, id: string) {
 	n := len(s.messages)
-	if n > 0 && s.messages[n - 1].user && (id == "" || s.messages[n - 1].id == id) {
+	if n > 0 && s.messages[n - 1].kind == .User && (id == "" || s.messages[n - 1].id == id) {
 		append(&s.messages[n - 1].text, text)
 		return
 	}
 	acp_answer_close(a, s, "")
-	m := Acp_Message{id = id != "" ? strings.clone(id, a.alloc) : acp_id(a, "msg"), user = true, created = now_epoch_ms(), text = make([dynamic]u8, a.alloc)}
+	m := Acp_Message{id = id != "" ? strings.clone(id, a.alloc) : acp_id(a, "msg"), kind = .User, created = now_epoch_ms(), text = make([dynamic]u8, a.alloc)}
 	append(&m.text, text)
 	append(&s.messages, m)
 }
@@ -833,8 +1051,33 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 	if out := acp_tool_output(u); out != "" { p.output = strings.clone(out, a.alloc) }
 	// (a display terminal: its whole output, or what it added; agents.md "A command's output is its terminal's")
 	meta := tk_json.get(u, "_meta")
-	if t := tk_json.get(meta, "terminal_output"); t != nil { p.output = strings.clone(tk_json.text(t, "data"), a.alloc) }
-	if t := tk_json.get(meta, "terminal_output_delta"); t != nil { p.output = strings.concatenate({p.output, tk_json.text(t, "data")}, a.alloc) }
+	if t := tk_json.get(meta, "terminal_output"); t != nil {
+		data := tk_json.text(t, "data")
+		p.output = strings.clone(data, a.alloc)
+		if tid := tk_json.text(t, "terminal_id"); tid != "" { acp_job_output(a, tid, data, true) }
+	}
+	if t := tk_json.get(meta, "terminal_output_delta"); t != nil {
+		data := tk_json.text(t, "data")
+		p.output = strings.concatenate({p.output, data}, a.alloc)
+		if tid := tk_json.text(t, "terminal_id"); tid != "" { acp_job_output(a, tid, data, false) }
+	}
+	if bg := tk_json.get(meta, "background_task"); bg != nil { acp_job_from_meta(a, s, p.tool_id, bg) }
+	if bg := tk_json.get(meta, "claudeCode", "backgroundTask"); bg != nil { acp_job_from_meta(a, s, p.tool_id, bg) }
+	if ti := tk_json.get(meta, "terminal_info"); ti != nil && (tk_json.boolean(ti, "background") || tk_json.boolean(meta, "background")) {
+		tid := tk_json.text(ti, "terminal_id")
+		if tid == "" { tid = p.tool_id }
+		cmd := tk_json.text(u, "rawInput", "command")
+		if cmd == "" { cmd = tk_json.text(u, "title") }
+		acp_job_upsert(a, s, tid, p.tool_id, cmd, "running", 0, false)
+	}
+	if te := tk_json.get(meta, "terminal_exit"); te != nil {
+		if tid := tk_json.text(te, "terminal_id"); tid != "" {
+			if j := acp_job_find(a, tid); j != nil {
+				st := tk_json.text(te, "signal") != "" ? "killed" : "exited"
+				acp_job_upsert(a, s, tid, j.call, j.command, st, int(tk_json.number(te, "exit_code")), true)
+			}
+		}
+	}
 	switch tk_json.text(u, "status") {
 	case "completed": acp_tool_end(a, s, m, p, "completed")
 	case "failed":    acp_tool_end(a, s, m, p, "error")
@@ -912,7 +1155,12 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 	case "user_message_chunk":  if s.loading { acp_user_text(a, s, tk_json.text(u, "content", "text"), mid) }
 	case "tool_call":           acp_tool(a, s, u, true)
 	case "tool_call_update":    acp_tool(a, s, u, false)
-	case "plan":                acp_plan(a, s, u)
+	case "plan", "plan_update": acp_plan(a, s, u)
+	case "plan_removed":        acp_plan(a, s, nil)
+	case "notice":              acp_notice(a, s, u)
+	case "compaction_update":   acp_compaction(a, s, u)
+	case "background_task_update", "task_update": acp_bg_update(a, s, u)
+	case "state_update":        acp_state_update(a, s, u)
 	case "subagent_update":      acp_child(a, s, u)
 	case "session_message", "session_message_chunk": acp_message(a, s, u, mid)
 	case "current_mode_update":
@@ -922,6 +1170,7 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 		acp_options_read(a, s, tk_json.array(u, "configOptions"))
 		acp_catalog_note(a, s)
 		acp_selected(a, s)
+		acp_options_post(a, s)
 	case "session_info_update":
 		if t := tk_json.text(u, "title"); t != "" { s.title = strings.clone(t, a.alloc) }
 		s.updated = now_epoch_ms()
@@ -1050,18 +1299,198 @@ acp_card_end :: proc(a: ^Acp, parent, c: ^Acp_Session, report, status: string) {
 	acp_tool(a, parent, v, false)
 }
 
-// The prompt's answer is the turn's end (v1).
+// The prompt's answer is the turn's end (v1), or a v2 error / state_update idle.
 @(private = "file")
 acp_turn_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^rpc.Message) {
 	reason := m.ok ? tk_json.text(m.result, "stopReason") : "error"
+	if !m.ok { log.warnf("agent %s: the turn failed: %s", a.name, acp_failure(m)) }
+	acp_turn_end_reason(a, s, reason, m.ok)
+}
+
+@(private = "file")
+acp_turn_end_reason :: proc(a: ^Acp, s: ^Acp_Session, reason: string, ok: bool) {
 	acp_answer_close(a, s, reason)
 	s.busy = false
 	s.updated = now_epoch_ms()
-	if !m.ok { log.warnf("agent %s: the turn failed: %s", a.name, acp_failure(m)) }
+	if ok && reason == "max_tokens" && !s.loading {
+		acp_notice_post(a, s.id, "warning", "", i18n.tr("Stopped: maximum tokens reached"))
+	}
+	if s.loading { return }
 	switch {
 	case reason == "cancelled":        ev_simple(a, "session.execution.interrupted", s.id)
-	case !m.ok || reason == "refusal": ev_simple(a, "session.execution.failed", s.id)
+	case !ok || reason == "refusal" || reason == "error": ev_simple(a, "session.execution.failed", s.id)
 	case:                              ev_simple(a, "session.execution.succeeded", s.id)
+	}
+}
+
+////////////////////////////////
+// Notices, compaction, background tasks, and ACP v2 state_update
+
+@(private = "file")
+acp_notice_post :: proc(a: ^Acp, sid, level, title, message: string) {
+	if title == "" && message == "" { return }
+	e: Ev
+	ev_start(&e, "session.notice", sid)
+	ev_text(&e, "level", level != "" ? level : "info")
+	if title != "" { ev_text(&e, "title", title) }
+	if message != "" { ev_text(&e, "message", message) }
+	ev_post(a, &e)
+}
+
+@(private = "file")
+acp_notice :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
+	if s.loading { return }
+	level := tk_json.text(u, "level")
+	if level == "" { level = tk_json.text(u, "severity") }
+	title := tk_json.text(u, "title")
+	msg := tk_json.text(u, "message")
+	if msg == "" { msg = tk_json.text(u, "text") }
+	if msg == "" { msg = tk_json.text(u, "description") }
+	acp_notice_post(a, s.id, level, title, msg)
+}
+
+@(private = "file")
+acp_compaction :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
+	st := tk_json.text(u, "status")
+	if st == "" { st = tk_json.text(u, "state") }
+	if st != "" && st != "completed" && st != "done" { return }
+	acp_answer_close(a, s, "")
+	id := acp_id(a, "cmp")
+	append(&s.messages, Acp_Message{id = id, kind = .Compaction, created = now_epoch_ms()})
+	if s.loading { return }
+	e: Ev
+	ev_start(&e, "session.compaction.ended", s.id)
+	ev_text(&e, "id", id)
+	ev_post(a, &e)
+}
+
+@(private = "file")
+acp_job_find :: proc(a: ^Acp, id: string) -> ^Acp_Job {
+	for j in a.jobs { if j.id == id { return j } }
+	return nil
+}
+
+@(private = "file")
+acp_job_status_norm :: proc(raw: string) -> string {
+	switch raw {
+	case "running", "in_progress", "pending": return "running"
+	case "killed", "cancelled", "canceled":   return "killed"
+	case "timeout", "timed_out":              return "timeout"
+	case:                                     return "exited"
+	}
+}
+
+@(private = "file")
+acp_job_upsert :: proc(a: ^Acp, s: ^Acp_Session, id, call, command, status: string, exit_code: int, has_exit: bool) -> ^Acp_Job {
+	if id == "" { return nil }
+	st := acp_job_status_norm(status)
+	now := now_epoch_ms()
+	j := acp_job_find(a, id)
+	fresh := j == nil
+	was := fresh ? "" : j.status
+	if fresh {
+		j = new(Acp_Job, a.alloc)
+		j^ = {
+			id      = strings.clone(id, a.alloc),
+			session = strings.clone(s != nil ? s.id : "", a.alloc),
+			call    = strings.clone(call, a.alloc),
+			command = strings.clone(command != "" ? command : id, a.alloc),
+			cwd     = strings.clone(s != nil ? s.cwd : a.folder, a.alloc),
+			status  = st,
+			started = now,
+			output  = make([dynamic]u8, a.alloc),
+		}
+		append(&a.jobs, j)
+		acp_caps_grow(a, {.Jobs})
+	} else {
+		if command != "" && j.command == j.id { j.command = strings.clone(command, a.alloc) }
+		if call != "" && j.call == "" { j.call = strings.clone(call, a.alloc) }
+		j.status = st
+	}
+	if st != "running" && j.ended == 0 { j.ended = now }
+	if has_exit { j.exit_code, j.has_exit = exit_code, true }
+	if s == nil || !s.loading {
+		if fresh {
+			ev_simple(a, "shell.created", j.session)
+			ev_simple(a, "experimental.job.updated", j.session)
+		} else if was != st {
+			ev_simple(a, st == "running" ? "shell.created" : "shell.exited", j.session)
+			ev_simple(a, "experimental.job.updated", j.session)
+		}
+	}
+	return j
+}
+
+@(private = "file")
+acp_job_output :: proc(a: ^Acp, id, data: string, replace: bool) {
+	j := acp_job_find(a, id)
+	if j == nil || data == "" { return }
+	if replace { clear(&j.output) }
+	append(&j.output, data)
+}
+
+@(private = "file")
+acp_job_from_meta :: proc(a: ^Acp, s: ^Acp_Session, call: string, v: json.Value) {
+	id := tk_json.text(v, "taskId")
+	if id == "" { id = tk_json.text(v, "id") }
+	if id == "" { id = tk_json.text(v, "terminal_id") }
+	if id == "" { id = call }
+	cmd := tk_json.text(v, "command")
+	if cmd == "" { cmd = tk_json.text(v, "title") }
+	if cmd == "" { cmd = tk_json.text(v, "description") }
+	st := tk_json.text(v, "status")
+	if st == "" { st = "running" }
+	has_exit := tk_json.has(v, "exitCode") || tk_json.has(v, "exit_code")
+	code := tk_json.has(v, "exitCode") ? int(tk_json.number(v, "exitCode")) : int(tk_json.number(v, "exit_code"))
+	j := acp_job_upsert(a, s, id, call, cmd, st, code, has_exit)
+	if j != nil {
+		if out := tk_json.text(v, "output"); out != "" { acp_job_output(a, j.id, out, false) }
+	}
+}
+
+@(private = "file")
+acp_bg_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
+	acp_job_from_meta(a, s, tk_json.text(u, "toolCallId"), u)
+}
+
+// ACP v2 state_update: turn lifecycle (running, requires_action, idle with stopReason) and background task list.
+@(private = "file")
+acp_state_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
+	// Sync background task list if present.
+	if bg_list, has_bg := tk_json.get(u, "background").(json.Array); has_bg {
+		seen := make(map[string]bool, len(bg_list), context.temp_allocator)
+		for it in bg_list {
+			id := tk_json.text(it, "id")
+			if id == "" { id = tk_json.text(it, "taskId") }
+			if id == "" { continue }
+			seen[id] = true
+			cmd := tk_json.text(it, "title")
+			if cmd == "" { cmd = tk_json.text(it, "description") }
+			if cmd == "" { cmd = tk_json.text(it, "command") }
+			st := tk_json.text(it, "status")
+			if st == "" { st = "running" }
+			acp_job_upsert(a, s, id, "", cmd, st, 0, false)
+		}
+		for j in a.jobs {
+			if j.session == s.id && j.status == "running" && !(j.id in seen) {
+				acp_job_upsert(a, s, j.id, j.call, j.command, "exited", 0, false)
+			}
+		}
+	}
+	st := tk_json.text(u, "state")
+	reason := tk_json.text(u, "stopReason")
+	if obj, is_obj := tk_json.get(u, "state").(json.Object); is_obj {
+		st = tk_json.text(obj, "state")
+		if reason == "" { reason = tk_json.text(obj, "stopReason") }
+	}
+	switch st {
+	case "running", "requires_action":
+		if !s.busy {
+			s.busy = true
+			if !s.loading { ev_simple(a, "session.execution.started", s.id) }
+		}
+	case "idle":
+		if s.busy { acp_turn_end_reason(a, s, reason, reason != "error" && reason != "refusal") }
 	}
 }
 
@@ -1231,12 +1660,12 @@ acp_sign_in :: proc(a: ^Acp) {
 
 // It cannot go on: why, for the home page. Not ended yet (initialize failed): it is stopped.
 @(private = "file")
-acp_down :: proc(a: ^Acp, why: string, ended: bool) {
+acp_down :: proc(a: ^Acp, why: string, ended, suspended: bool) {
 	a.up = false
-	if !ended { rpc.stop(a.peer) }
-	Down :: struct { conn: ^Conn, why: string }
+	if !ended && a.peer != nil { rpc.stop(a.peer) }
+	Down :: struct { conn: ^Conn, why: string, suspended: bool }
 	d := new(Down)
-	d^ = {a.conn, strings.clone(why)}
+	d^ = {a.conn, strings.clone(why), suspended}
 	if !ui.post(&a.app.state, proc(data: rawptr, word: u64) {
 		d := (^Down)(data)
 		defer { delete(d.why); free(d) }
@@ -1244,8 +1673,29 @@ acp_down :: proc(a: ^Acp, why: string, ended: bool) {
 		if c.acp == nil { return }
 		delete(c.acp.end_text)
 		c.acp.end_text = strings.clone(d.why)
+		c.acp.suspended = d.suspended
 		if !world_enter(the_app, c) { return }
 		if the_app.link != .Agent_Sign_In { the_app.link = .Agent_Ended }
+		world_leave(the_app, c)
+	}, d) { delete(d.why); free(d) }
+}
+
+// Unexpected exit below ACP_CRASHES_TO_SUSPEND: sets link to Retrying while the restart timer waits.
+@(private = "file")
+acp_retrying :: proc(a: ^Acp, why: string) {
+	a.up = false
+	Retry :: struct { conn: ^Conn, why: string }
+	d := new(Retry)
+	d^ = {a.conn, strings.clone(why)}
+	if !ui.post(&a.app.state, proc(data: rawptr, word: u64) {
+		d := (^Retry)(data)
+		defer { delete(d.why); free(d) }
+		c := d.conn
+		if c.acp == nil { return }
+		delete(c.acp.end_text)
+		c.acp.end_text = strings.clone(d.why)
+		if !world_enter(the_app, c) { return }
+		if the_app.link != .Agent_Sign_In { the_app.link = .Retrying }
 		world_leave(the_app, c)
 	}, d) { delete(d.why); free(d) }
 }
@@ -1259,6 +1709,7 @@ acp_ended :: proc(a: ^Acp, end: rpc.End) {
 		if s.busy { s.busy = false; ev_simple(a, "session.execution.failed", s.id) }
 		for r in s.waiting { acp_finish(r, 502, acp_error_body(i18n.tr("The agent stopped"))) }
 		clear(&s.waiting)
+		if a.load_session { s.loaded, s.loading = false, false }
 	}
 	for perm in a.perms {
 		e: Ev
@@ -1274,8 +1725,25 @@ acp_ended :: proc(a: ^Acp, end: rpc.End) {
 		ev_post(a, &e)
 	}
 	clear(&a.forms)
-	acp_down(a, why, true)
-	conn_release_post(a.conn)   // (acp_start's hold, after every post above: none of them meets a freed connection)
+	if a.stopping || a.closing || a.auth_needed {
+		acp_down(a, why, true, false)
+		conn_release_post(a.conn)   // (acp_start's hold, after every post above: none of them meets a freed connection)
+		return
+	}
+	a.crashes += 1
+	if a.crashes >= ACP_CRASHES_TO_SUSPEND {
+		acp_down(a, why, true, true)
+		conn_release_post(a.conn)
+		return
+	}
+	a.restarting = true
+	acp_retrying(a, why)
+	delay := a.retry_ms > 0 ? a.retry_ms : ACP_RETRY_MS
+	if !tasks.add(&a.pool, acp_restart_work, a, {after_ms = delay}) {
+		a.restarting = false
+		acp_down(a, why, true, false)
+		conn_release_post(a.conn)
+	}
 }
 
 ////////////////////////////////
@@ -1301,6 +1769,16 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		case "/api/agent":   return acp_answer_now(r, 200, acp_agents_json(a))
 		case "/api/model":   return acp_answer_now(r, 200, acp_models_json(a))
 		case "/api/command": return acp_answer_now(r, 200, acp_commands_json(a))
+		case "/api/shell":   return acp_answer_now(r, 200, acp_shells_json(a))
+		case "/api/experimental/job": return acp_answer_now(r, 200, acp_jobs_json(a, query))
+		}
+		if strings.has_prefix(path, "/api/shell/") {
+			rest := strings.trim_prefix(path, "/api/shell/")
+			parts := strings.split(rest, "/", context.temp_allocator)
+			j := len(parts) > 0 ? acp_job_find(a, parts[0]) : nil
+			if j == nil { return acp_answer_now(r, 404, acp_error_body(i18n.tr("No such job"))) }
+			if len(parts) == 1 { return acp_answer_now(r, 200, fmt.tprintf(`{{"data":%s}}`, acp_shell_json(j))) }
+			if len(parts) == 2 && parts[1] == "output" { return acp_answer_now(r, 200, acp_shell_output_json(j, query)) }
 		}
 	}
 	if !strings.has_prefix(path, "/api/session") { return acp_unsupported(a, r) }
@@ -1358,6 +1836,8 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		return acp_prompt(a, s, r, words != "" ? fmt.tprintf("/%s %s", name, words) : fmt.tprintf("/%s", name), nil)
 	case (what == "agent" || what == "model") && len(parts) == 2 && r.method == "POST":
 		return acp_choose(a, s, r, what == "agent")
+	case what == "option" && len(parts) == 2 && r.method == "POST":
+		return acp_choose_option(a, s, r)
 	case what == "interrupt" && r.method == "POST":
 		rpc.notify(a.peer, "session/cancel", fmt.tprintf(`{{"sessionId":%s}}`, tk_json.quote(s.id)))
 		// (v1: the client answers the pending permissions with cancelled, prompt-turn.mdx "Cancellation")
@@ -1476,7 +1956,7 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	}
 	acp_answer_close(a, s, "")
 	id := acp_id(a, "msg")
-	m := Acp_Message{id = id, user = true, created = now_epoch_ms(), text = make([dynamic]u8, a.alloc)}
+	m := Acp_Message{id = id, kind = .User, created = now_epoch_ms(), text = make([dynamic]u8, a.alloc)}
 	append(&m.text, text)
 	if len(files) > 0 { m.files = strings.clone(tk_json.to_text(files), a.alloc) }
 	append(&s.messages, m)
@@ -1513,7 +1993,11 @@ acp_session_json :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 	tk_json.key(&w, "updated"); tk_json.write_number(&w, s.updated)
 	tk_json.end_object(&w)
 	if mode := s.choices[.Mode].current; mode != "" { tk_json.key(&w, "agent"); tk_json.write_text(&w, mode) }
-	if model := s.choices[.Model].current; model != "" { tk_json.key(&w, "model"); acp_model_json(&w, a, model, s.choices[.Effort].current) }
+	if model := s.choices[.Model].current; model != "" {
+		std := acp_standard_speed(s.choices[.Speed].values[:])
+		tk_json.key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(model, s.choices[.Speed].current, std), s.choices[.Effort].current)
+	}
+	if len(s.extras) > 0 { tk_json.key(&w, "options"); acp_options_json(&w, s.extras[:]) }
 	tk_json.end_object(&w)
 	return strings.to_string(b)
 }
@@ -1544,6 +2028,7 @@ acp_models_json :: proc(a: ^Acp) -> string {
 	w := tk_json.writer_make(&b)
 	tk_json.begin_object(&w)
 	tk_json.key(&w, "data"); tk_json.begin_array(&w)
+	std := acp_standard_speed(a.catalog[.Speed][:])
 	for v in a.catalog[.Model] {
 		tk_json.begin_object(&w)
 		tk_json.key(&w, "id"); tk_json.write_text(&w, v.id)
@@ -1556,6 +2041,119 @@ acp_models_json :: proc(a: ^Acp) -> string {
 			tk_json.begin_object(&w); tk_json.key(&w, "id"); tk_json.write_text(&w, e.id); tk_json.end_object(&w)
 		}
 		tk_json.end_array(&w)
+		tk_json.end_object(&w)
+		// (ACP speed tiers exposed as opencode experimental.speed models so speeds.odin drives them with no second control)
+		if len(a.catalog[.Speed]) > 1 {
+			for sp in a.catalog[.Speed] {
+				if sp.id == std { continue }
+				tk_json.begin_object(&w)
+				tk_json.key(&w, "id"); tk_json.write_text(&w, acp_model_speed_id(v.id, sp.id, std))
+				tk_json.key(&w, "providerID"); tk_json.write_text(&w, a.name)
+				tk_json.key(&w, "name"); tk_json.write_text(&w, v.name)
+				tk_json.key(&w, "experimental"); tk_json.begin_object(&w)
+				tk_json.key(&w, "speed"); tk_json.begin_object(&w)
+				tk_json.key(&w, "base"); tk_json.write_text(&w, v.id)
+				tk_json.key(&w, "id"); tk_json.write_text(&w, sp.id)
+				tk_json.key(&w, "faster"); tk_json.write_boolean(&w, !acp_speed_slower(sp.id))
+				tk_json.end_object(&w)
+				tk_json.end_object(&w)
+				tk_json.end_object(&w)
+			}
+		}
+	}
+	tk_json.end_array(&w)
+	tk_json.end_object(&w)
+	return strings.to_string(b)
+}
+
+@(private = "file")
+acp_shell_json :: proc(j: ^Acp_Job) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	w := tk_json.writer_make(&b)
+	tk_json.begin_object(&w)
+	tk_json.key(&w, "id"); tk_json.write_text(&w, j.id)
+	tk_json.key(&w, "command"); tk_json.write_text(&w, j.command)
+	tk_json.key(&w, "cwd"); tk_json.write_text(&w, j.cwd)
+	tk_json.key(&w, "status"); tk_json.write_text(&w, j.status)
+	if j.has_exit { tk_json.key(&w, "exit"); tk_json.write_integer(&w, i64(j.exit_code)) }
+	tk_json.key(&w, "time"); tk_json.begin_object(&w)
+	tk_json.key(&w, "started"); tk_json.write_number(&w, j.started)
+	if j.ended > 0 { tk_json.key(&w, "completed"); tk_json.write_number(&w, j.ended) }
+	tk_json.end_object(&w)
+	tk_json.key(&w, "metadata"); tk_json.begin_object(&w)
+	if j.session != "" { tk_json.key(&w, "sessionID"); tk_json.write_text(&w, j.session) }
+	if j.call != "" { tk_json.key(&w, "callID"); tk_json.write_text(&w, j.call) }
+	tk_json.end_object(&w)
+	tk_json.end_object(&w)
+	return strings.to_string(b)
+}
+
+@(private = "file")
+acp_shells_json :: proc(a: ^Acp) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"data":[`)
+	n := 0
+	for j in a.jobs {
+		if j.status != "running" { continue }
+		if n > 0 { strings.write_byte(&b, ',') }
+		strings.write_string(&b, acp_shell_json(j))
+		n += 1
+	}
+	strings.write_string(&b, "]}")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+acp_shell_output_json :: proc(j: ^Acp_Job, query: string) -> string {
+	cursor := 0
+	for pair in strings.split(query, "&", context.temp_allocator) {
+		k, _, v := strings.partition(pair, "=")
+		if k == "cursor" { if n, ok := strconv.parse_int(v); ok && n > 0 { cursor = n } }
+	}
+	total := len(j.output)
+	from := min(cursor, total)
+	chunk := string(j.output[from:total])
+	b := strings.builder_make(context.temp_allocator)
+	w := tk_json.writer_make(&b)
+	tk_json.begin_object(&w)
+	tk_json.key(&w, "data"); tk_json.begin_object(&w)
+	tk_json.key(&w, "output"); tk_json.write_text(&w, chunk)
+	tk_json.key(&w, "cursor"); tk_json.write_integer(&w, i64(total))
+	tk_json.end_object(&w)
+	tk_json.end_object(&w)
+	return strings.to_string(b)
+}
+
+@(private = "file")
+acp_jobs_json :: proc(a: ^Acp, query: string) -> string {
+	want_sid, want_status := "", ""
+	for pair in strings.split(query, "&", context.temp_allocator) {
+		k, _, v := strings.partition(pair, "=")
+		switch k {
+		case "sessionID": want_sid = v
+		case "status":    want_status = v
+		}
+	}
+	b := strings.builder_make(context.temp_allocator)
+	w := tk_json.writer_make(&b)
+	tk_json.begin_object(&w)
+	tk_json.key(&w, "data"); tk_json.begin_array(&w)
+	for j in a.jobs {
+		if want_status != "" && j.status != want_status { continue }
+		if want_sid != "" && j.session != want_sid {
+			c := acp_session(a, j.session)
+			if c == nil || c.parent != want_sid { continue }
+		}
+		tk_json.begin_object(&w)
+		tk_json.key(&w, "id"); tk_json.write_text(&w, j.id)
+		tk_json.key(&w, "shellID"); tk_json.write_text(&w, j.id)
+		tk_json.key(&w, "sessionID"); tk_json.write_text(&w, j.session)
+		tk_json.key(&w, "kind"); tk_json.write_text(&w, "shell")
+		tk_json.key(&w, "title"); tk_json.write_text(&w, j.command)
+		tk_json.key(&w, "status"); tk_json.write_text(&w, j.status)
+		tk_json.key(&w, "time"); tk_json.begin_object(&w)
+		tk_json.key(&w, "started"); tk_json.write_number(&w, j.started)
+		tk_json.end_object(&w)
 		tk_json.end_object(&w)
 	}
 	tk_json.end_array(&w)
@@ -1600,9 +2198,13 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 	if agent {
 		wanted[.Mode] = tk_json.text(v, "agent")
 	} else {
-		wanted[.Model], wanted[.Effort] = tk_json.text(v, "model", "id"), variant_of(v)
+		base, sp := acp_model_speed_split(tk_json.text(v, "model", "id"))
+		wanted[.Model], wanted[.Effort] = base, variant_of(v)
 		// (no variant is the model's default level: Claude's adapter names it "default")
 		if wanted[.Effort] == "" { wanted[.Effort] = ACP_DEFAULT }
+		if len(s.choices[.Speed].values) > 0 {
+			wanted[.Speed] = sp != "" ? sp : acp_standard_speed(s.choices[.Speed].values[:])
+		}
 	}
 	set := new(Acp_Set)
 	set^ = {r = r, s = s}
@@ -1639,6 +2241,25 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 	if set.left == 0 {
 		free(set)
 		return acp_answer_now(r, 200, "{}")
+	}
+	return false
+}
+
+// An extra ACP config option changed from the composer's Agent options menu (POST /api/session/:id/option).
+@(private = "file")
+acp_choose_option :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request) -> bool {
+	v, _ := json.parse_string(r.body, allocator = context.temp_allocator)
+	id := tk_json.text(v, "id")
+	if id == "" { return acp_answer_now(r, 400, acp_error_body(i18n.tr("Missing option id"))) }
+	is_bool := tk_json.boolean(v, "boolean")
+	val_str := is_bool ? (tk_json.boolean(v, "value") ? "true" : "false") : tk_json.text(v, "value")
+	val_json := is_bool ? val_str : tk_json.quote(val_str)
+	params := fmt.tprintf(`{{"sessionId":%s,"configId":%s,"value":%s}}`, tk_json.quote(s.id), tk_json.quote(id), val_json)
+	call := new(Acp_Option_Call)
+	call^ = {r = r, s = s, id = strings.clone(id), value = strings.clone(val_str)}
+	if _, err := rpc.call(a.peer, "session/set_config_option", params, tag = u64(Tag.Set_Option), user = call, timeout = ACP_CALL_TIMEOUT); err != .None {
+		delete(call.id); delete(call.value); free(call)
+		return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running")))
 	}
 	return false
 }
@@ -1727,18 +2348,23 @@ acp_page :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 	#reverse for &m in s.messages {
 		tk_json.begin_object(&w)
 		tk_json.key(&w, "id"); tk_json.write_text(&w, m.id)
-		tk_json.key(&w, "type"); tk_json.write_text(&w, m.user ? "user" : "assistant")
+		tk_json.key(&w, "type"); tk_json.write_text(&w, m.kind == .User ? "user" : m.kind == .Compaction ? "compaction" : "assistant")
 		tk_json.key(&w, "time"); tk_json.begin_object(&w)
 		tk_json.key(&w, "created"); tk_json.write_number(&w, m.created)
 		if m.completed > 0 { tk_json.key(&w, "completed"); tk_json.write_number(&w, m.completed) }
 		tk_json.end_object(&w)
-		if m.user {
+		switch m.kind {
+		case .User:
 			tk_json.key(&w, "text"); tk_json.write_text(&w, string(m.text[:]))
 			if m.files != "" { tk_json.key(&w, "files"); tk_json.write_raw(&w, m.files) }
-		} else {
+		case .Compaction:
+		case .Assistant:
 			tk_json.key(&w, "finish"); tk_json.write_text(&w, m.finish)
 			if m.agent != "" { tk_json.key(&w, "agent"); tk_json.write_text(&w, m.agent) }
-			if m.model != "" { tk_json.key(&w, "model"); acp_model_json(&w, a, m.model, m.variant) }
+			if m.model != "" {
+				std := acp_standard_speed(s.choices[.Speed].values[:])
+				tk_json.key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
+			}
 			tk_json.key(&w, "content"); tk_json.begin_array(&w)
 			for &p in m.parts { acp_part_json(&w, &p) }
 			tk_json.end_array(&w)

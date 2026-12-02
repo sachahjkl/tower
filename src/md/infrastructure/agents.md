@@ -296,8 +296,39 @@ first part reads all of these. This part adds what the adapter sends only to a c
 - **A command's output is its terminal's.** `_meta.terminal_output` replaces the call's output and
   `terminal_output_delta` adds to it; the `terminal` content itself shows nothing. Tower has no live output for a
   call: the output shows at the call's end.
-- **What is left:** the `speed` and `model_config` options, the inter-session message that a child hands back to its
-  parent (the call's result carries the report), and the adapter's `_meta` extensions for background tasks.
+- **What is left:** nothing in ACP v1 core; the remaining items below are now built ("As built (step 4, rest of ACP and v2 preview)").
+
+## As built (step 4, rest of ACP and v2 preview)
+
+- **Notices and compaction.** A `notice` update posts `session.notice` (`level`, `title`, `message`), which `apply_event`
+  turns into an `Effect_Session_Toast` (`.Bad` for `error`, `.Warn` for `warning`, `.Info` otherwise). A turn ending
+  with `max_tokens` posts a warning notice too. A `compaction_update` (status `completed`, or no status) closes any open
+  answer, appends a compaction message to the session mirror, and posts `session.compaction.ended` so the conversation
+  shows the compaction divider immediately. `plan_update` updates the todo list as `plan` does, and `plan_removed`
+  clears it.
+- **Speed and other config options.** A select config option of category `speed` (`Acp_Setting.Speed`) is exposed through
+  `GET /api/model` as `experimental.speed` tiers (`<base>::speed=<id>`) for every non-standard value, so Tower's existing
+  speed button and menu (`src/speeds.odin`) drive `session/set_config_option` with no second speed control. Any other
+  `select` or `boolean` config option (`model_config`, sandbox, custom agent settings) is kept per session, served in
+  `GET /api/session/:id` (`options`) and `session.options.updated`, and shown in a compact composer toolbar menu
+  (`Options`, absent when a session has none) that sends `POST /api/session/:id/option` -> `session/set_config_option`.
+- **Background tasks.** Background tasks reported via `background_task_update` / `task_update`, `_meta` background
+  markers (`_meta.background_task`, `_meta.claudeCode.backgroundTask`, or a background terminal), or ACP v2
+  `state_update.background` are tracked in `Acp.jobs`, grow `.Jobs`, emit `shell.created` / `shell.exited` /
+  `experimental.job.updated`, and answer `GET /api/shell`, `GET /api/shell/:id`, `GET /api/shell/:id/output`, and
+  `GET /api/experimental/job`, so the Activity tray and sidebar badge show them live.
+- **Crash restart and suspension.** When an agent process exits unexpectedly (not stopped intentionally and not waiting
+  for sign-in), `Acp` increments its crash count. Below `ACP_CRASHES_TO_SUSPEND` (3), the connection enters `.Retrying`,
+  marks sessions for replay if `loadSession` is supported, and schedules a restart on `Acp.pool` after `STREAM_RETRY_S`
+  (`Acp.retry_ms` override for tests); when the fresh process answers `initialize`, `conn_stream_up` refreshes the
+  session list and reloads the open conversation. At the third crash, the entry is suspended (`Agent_Ended`,
+  `Acp.suspended = true`) until the person starts it again with Try again. Stopping the connection while a restart is
+  pending cancels the restart and releases the connection hold once.
+- **ACP v2 (preview option).** The `advanced.acp_v2` preference (off by default) asks for `protocolVersion: 2` in
+  `initialize`. The agent's returned `protocolVersion` selects v2 decoding: `session/prompt` replies without a
+  `stopReason` acknowledge insertion while `state_update` (`running`, `requires_action`, `idle` with `stopReason`, and
+  `background`) drives turn lifecycle and background tasks. A v1 agent answering `protocolVersion: 1` runs in v1 mode
+  unchanged.
 
 ## Refused
 

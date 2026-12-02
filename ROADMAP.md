@@ -8,8 +8,6 @@
 
 ## Next
 
-- **The rest of ACP for agents.** An agent's notices, its speed and other settings, its background tasks, and a restart
-  after a crash ([agents.md](src/md/infrastructure/agents.md)).
 - **Notifications from every server.** A run that ends or a question on a server in the background notifies you and
   goes to What you missed, and a click opens that server's session. The identity (server, session) exists already
   ([all-servers.md](src/md/features/all-servers.md), "Next").
@@ -18,8 +16,6 @@
 
 - **The swarm across agents.** One task sent to several agents and opencode at once, watched in the swarm, their reports
   side by side. This waits for several connections live at once ([agents.md](src/md/infrastructure/agents.md)).
-- **ACP v2, as an option.** A setting asks an agent for ACP v2 while v2 is in Preview
-  ([agents.md](src/md/infrastructure/agents.md)).
 
 - **Old pinned sessions.** A pinned session older than the 200 sessions the list reads is read by its id, so it still
   leads the sidebar ([pinned-sessions.md](src/md/features/pinned-sessions.md)).

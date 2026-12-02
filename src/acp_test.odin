@@ -59,6 +59,8 @@ fake_agent_serve :: proc(script: string) -> int {
 	chunk: [4096]u8
 	prompt_id := ""   // the turn waiting for its permission's answer (the JSON text of its id)
 	mode, model, effort := "default", "gemini-pro", "medium"   // (pro: what its session is set to)
+	speed, model_cfg := "normal", "standard"
+	web_search := false
 	subagents, questions, terminals := false, false, false     // (claude: what the client advertised)
 	for {
 		nl := strings.index_byte(string(buf[:]), '\n')
@@ -82,6 +84,13 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_reply(id, CLAUDE_INITIALIZE)
 			} else if script == "pro" {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}},"agentInfo":{"name":"fake","version":"1.0"}}`)
+			} else if script == "rest" {
+				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"}}`)
+			} else if script == "v2" {
+				asked := int(tk_json.number(v, "params", "protocolVersion"))
+				fake_reply(id, fmt.tprintf(`{{"protocolVersion":%d,"agentCapabilities":{{"loadSession":false}},"agentInfo":{{"name":"fake-v2","version":"2.0"}}}}`, asked >= 2 ? 2 : 1))
+			} else if script == "crash" {
+				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"fake","version":"1.0"}}`)
 			} else {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"},"authMethods":[{"id":"login","name":"Log in"}]}`)
 			}
@@ -91,11 +100,18 @@ fake_agent_serve :: proc(script: string) -> int {
 			} else if script == "pro" {
 				fake_reply(id, fmt.tprintf(`{{"sessionId":"ses_fake","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan","description":"Plans first"}}]}},"models":{{"currentModelId":"gemini-pro","availableModels":[{{"modelId":"gemini-pro","name":"Gemini Pro"}},{{"modelId":"gemini-flash","name":"Gemini Flash"}}]}},"configOptions":%s}}`, fake_effort(effort)))
 				fake_update("ses_fake", `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review the changes","input":{"hint":"what to review"}}]}`)
+			} else if script == "rest" {
+				fake_reply(id, fmt.tprintf(`{{"sessionId":"ses_fake","configOptions":%s}}`, fake_rest_options(model, speed, model_cfg, web_search)))
 			} else if script == "auth" {
 				fake_send(fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"Authentication required"}}}}`, id))
 			} else {
 				fake_reply(id, `{"sessionId":"ses_fake"}`)
 			}
+		case "session/load":
+			sid := tk_json.text(v, "params", "sessionId")
+			fake_update(sid, `{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"replayed prompt"}}`)
+			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replayed answer"}}`)
+			fake_reply(id, "{}")
 		case "session/set_mode":
 			mode = strings.clone(tk_json.text(v, "params", "modeId"))
 			fake_reply(id, "{}")
@@ -103,11 +119,22 @@ fake_agent_serve :: proc(script: string) -> int {
 			model = strings.clone(tk_json.text(v, "params", "modelId"))
 			fake_reply(id, "{}")
 		case "session/set_config_option":
-			effort = strings.clone(tk_json.text(v, "params", "value"))
-			if script == "claude" {
-				fake_reply(id, fmt.tprintf(`{{"configOptions":[%s]}}`, fake_claude_effort(effort)))
+			cid := tk_json.text(v, "params", "configId")
+			if script == "rest" {
+				switch cid {
+				case "model":        model = strings.clone(tk_json.text(v, "params", "value"))
+				case "speed":        speed = strings.clone(tk_json.text(v, "params", "value"))
+				case "model_config": model_cfg = strings.clone(tk_json.text(v, "params", "value"))
+				case "web_search":   web_search = tk_json.boolean(v, "params", "value")
+				}
+				fake_reply(id, fmt.tprintf(`{{"configOptions":%s}}`, fake_rest_options(model, speed, model_cfg, web_search)))
 			} else {
-				fake_reply(id, fmt.tprintf(`{{"configOptions":%s}}`, fake_effort(effort)))
+				effort = strings.clone(tk_json.text(v, "params", "value"))
+				if script == "claude" {
+					fake_reply(id, fmt.tprintf(`{{"configOptions":[%s]}}`, fake_claude_effort(effort)))
+				} else {
+					fake_reply(id, fmt.tprintf(`{{"configOptions":%s}}`, fake_effort(effort)))
+				}
 			}
 		case "session/prompt":
 			if script == "claude" {
@@ -164,6 +191,27 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_reply(id, `{"stopReason":"end_turn"}`)
 				continue
 			}
+			if script == "rest" {
+				sid := tk_json.text(v, "params", "sessionId")
+				fake_update(sid, `{"sessionUpdate":"notice","level":"warning","title":"Rate limit","message":"Slowing down"}`)
+				fake_update(sid, `{"sessionUpdate":"notice","level":"error","message":"Tool quota hit"}`)
+				fake_update(sid, `{"sessionUpdate":"plan_update","entries":[{"content":"Step 1","status":"in_progress","priority":"high"}]}`)
+				fake_update(sid, `{"sessionUpdate":"plan_removed"}`)
+				fake_update(sid, `{"sessionUpdate":"background_task_update","taskId":"bg_1","command":"cargo test","status":"running","output":"running 4 tests\n"}`)
+				fake_update(sid, `{"sessionUpdate":"background_task_update","taskId":"bg_1","status":"completed","exitCode":0,"output":"ok\n"}`)
+				fake_update(sid, `{"sessionUpdate":"compaction_update","status":"completed"}`)
+				fake_update(sid, fmt.tprintf(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"speed=%s cfg=%s web=%v"}}}}`, speed, model_cfg, web_search))
+				fake_reply(id, `{"stopReason":"max_tokens"}`)
+				continue
+			}
+			if script == "v2" {
+				sid := tk_json.text(v, "params", "sessionId")
+				fake_reply(id, `{"messageId":"m_v2"}`)
+				fake_update(sid, `{"sessionUpdate":"state_update","state":"running","background":[{"id":"bg_v2","title":"watch build","status":"running"}]}`)
+				fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from v2"}}`)
+				fake_update(sid, `{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[]}`)
+				continue
+			}
 			if script == "crash" {
 				_, _ = os.write_string(os.stderr, "panic: the model went away\n")
 				return 3
@@ -217,6 +265,17 @@ fake_claude_effort :: proc(current: string) -> string {
 @(private = "file")
 fake_effort :: proc(current: string) -> string {
 	return fmt.tprintf(`[{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":%s,"options":[{{"value":"low","name":"Low"}},{{"value":"medium","name":"Medium"}},{{"value":"high","name":"High"}}]}}]`, tk_json.quote(current))
+}
+
+@(private = "file")
+fake_rest_options :: proc(model, speed, model_cfg: string, web_search: bool) -> string {
+	return fmt.tprintf(
+		`[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":%s,"options":[{{"value":"gemini-pro","name":"Gemini Pro"}}]}},` +
+		`{{"id":"speed","name":"Speed","category":"speed","type":"select","currentValue":%s,"options":[{{"value":"flex","name":"Flex"}},{{"value":"normal","name":"Normal"}},{{"value":"fast","name":"Fast"}}]}},` +
+		`{{"id":"model_config","name":"Context window","category":"model_config","type":"select","currentValue":%s,"options":[{{"value":"standard","name":"200K"}},{{"value":"1m","name":"1M"}}]}},` +
+		`{{"id":"web_search","name":"Web search","category":"tools","type":"boolean","currentValue":%v}}]`,
+		tk_json.quote(model), tk_json.quote(speed), tk_json.quote(model_cfg), web_search,
+	)
 }
 
 // An App of the bench (no window) connected to the fake agent running a script.
@@ -595,21 +654,131 @@ a_sign_in_shows_its_command :: proc(t: ^testing.T) {
 	fake_agent_end(t, app)
 }
 
-// The agent ends mid-turn: the run ends, the link says it stopped, and its last words on its standard error are kept
-// for the home page.
+// The agent crashes mid-turn: below 3 crashes it enters Retrying, restarts automatically, comes back Online and reloads
+// the open session (session/load); on the 3rd crash it suspends (Agent_Ended, suspended = true) with stderr preserved.
 @(test)
 an_agent_that_ends_says_why :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	app := fake_agent_app("crash")
+	app.conn.acp.retry_ms = 20
 	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	// Crash #1: restarts automatically and replays the open session via session/load.
 	outgoing_composer(app, main_pane(app), "hi", "")
-	settle(t, app, proc(app: ^App) -> bool { return app.link == .Agent_Ended }, "the end")
+	settle(t, app, proc(app: ^App) -> bool { return app.link == .Retrying }, "crash 1 retrying")
+	testing.expect(t, !main_pane(app).chat.busy, "no run goes on after crash 1")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) && strings.contains(shown_text(app), "replayed answer") }, "restart 1 online and reloaded")
+	// Crash #2: restarts automatically again.
+	outgoing_composer(app, main_pane(app), "hi 2", "")
+	settle(t, app, proc(app: ^App) -> bool { return app.link == .Retrying }, "crash 2 retrying")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) && app.pending == 0 }, "restart 2 online")
+	// Crash #3: suspended until the user clicks Try again.
+	outgoing_composer(app, main_pane(app), "hi 3", "")
+	settle(t, app, proc(app: ^App) -> bool { return app.link == .Agent_Ended }, "crash 3 suspended")
+	testing.expect(t, app.conn.acp.suspended, "suspended after 3 crashes")
 	testing.expectf(t, strings.contains(app.conn.acp.end_text, "the model went away"), "its words: %q", app.conn.acp.end_text)
 	testing.expect(t, !main_pane(app).chat.busy, "no run goes on")
 	c := app.conn
 	settle(t, app, proc(app: ^App) -> bool { return app.conn.holders == 1 }, "its hold let go")
 	app.conn = nil
 	conn_release(app, c)
+}
+
+// Notices, compaction, speed config options, extra select/boolean config options, background tasks, and max_tokens warning.
+@(test)
+an_agent_s_notices_compaction_speeds_options_and_background_tasks :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("rest")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	pane := main_pane(app)
+	// Create a session so its config options (model, speed, model_config, web_search) load.
+	outgoing_composer(app, pane, "first", "")
+	settle(t, app, proc(app: ^App) -> bool {
+		return main_pane(app).chat.id != "" && !main_pane(app).chat.busy && app.pending == 0 && len(app.speeds) == 2
+	}, "first turn and speeds loaded")
+	// Verify speed tiers (flex = slower, fast = faster) and extra options loaded on the session.
+	speeds := model_speeds(app, "gemini-pro", "Fake")
+	if testing.expect_value(t, len(speeds), 3) {
+		testing.expect(t, speeds[0] != nil && speeds[0].name == "flex" && !speeds[0].faster, "slower speed before standard")
+		testing.expect(t, speeds[1] == nil, "standard speed in the middle")
+		testing.expect(t, speeds[2] != nil && speeds[2].name == "fast" && speeds[2].faster, "faster speed after standard")
+	}
+	if testing.expect_value(t, len(pane.chat.options), 2) {
+		testing.expect_value(t, pane.chat.options[0].id, "model_config")
+		testing.expect_value(t, pane.chat.options[0].current, "standard")
+		testing.expect_value(t, pane.chat.options[1].id, "web_search")
+		testing.expect(t, pane.chat.options[1].is_bool && pane.chat.options[1].current == "false", "boolean option starts false")
+	}
+	// Verify notices (warning, error, and max_tokens), compaction message, and background job.
+	has_warn, has_err, has_max := false, false, false
+	for e in app.cx.effects {
+		if st, is := e.(Effect_Session_Toast); is {
+			if st.kind == .Warn && st.what == "Rate limit" && st.detail == "Slowing down" { has_warn = true }
+			if st.kind == .Bad && st.what == "Tool quota hit" { has_err = true }
+			if st.kind == .Warn && strings.contains(st.what, "maximum tokens") { has_max = true }
+		}
+	}
+	testing.expect(t, has_warn, "warning notice recorded as session toast")
+	testing.expect(t, has_err, "error notice recorded as bad session toast")
+	testing.expect(t, has_max, "max_tokens stop reason posts a warning notice")
+	has_compaction := false
+	for &m in pane.chat.messages { if m.kind == .Compaction { has_compaction = true } }
+	testing.expect(t, has_compaction, "compaction_update appended a compaction message")
+	testing.expect(t, caps_has(app, .Jobs), "background task grew Jobs cap")
+	if testing.expect_value(t, len(app.conn.acp.jobs), 1) {
+		j := app.conn.acp.jobs[0]
+		testing.expect_value(t, j.id, "bg_1")
+		testing.expect_value(t, j.status, "exited")
+		testing.expect(t, j.has_exit && j.exit_code == 0, "exit code recorded")
+		testing.expect_value(t, string(j.output[:]), "running 4 tests\nok\n")
+	}
+	// Switch speed to fast, context window to 1m, and toggle web_search to true, then send a second prompt.
+	choose_model(app, pane, Model_Info{id = speeds[2].id, provider = "Fake"})
+	choose_session_option(app, pane, "model_config", "1m", false)
+	choose_session_option(app, pane, "web_search", "true", true)
+	settle(t, app, proc(app: ^App) -> bool {
+		c := &main_pane(app).chat
+		_, sp := model_speed_of(app, c.model, c.provider)
+		return app.pending == 0 && sp == "fast" && len(c.options) == 2 && c.options[0].current == "1m" && c.options[1].current == "true"
+	}, "speed and extra options updated")
+	outgoing_composer(app, pane, "second", "")
+	settle(t, app, proc(app: ^App) -> bool {
+		return !main_pane(app).chat.busy && app.pending == 0 && strings.contains(last_answer(app), "speed=fast cfg=1m web=true")
+	}, "second turn confirms speed and extra options")
+	testing.expect_value(t, app.conn.acp.unsupported, 0)
+	testing.expect_value(t, app.cx.refused, 0)
+	fake_agent_end(t, app)
+}
+
+// ACP v2 preview option: negotiates protocolVersion 2, keeps turn busy past prompt insertion ack until state_update
+// idle, syncs state_update.background into Jobs, and falls back to v1 cleanly when an agent answers 1.
+@(test)
+acp_v2_negotiates_and_drives_turns_with_state_update :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	the_app = app
+	app.prefs.acp_v2 = true
+	fake_agent_connect(app, "v2")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "v2 initialize")
+	testing.expect_value(t, app.conn.acp.protocol, 2)
+	pane := main_pane(app)
+	outgoing_composer(app, pane, "hello v2", "")
+	settle(t, app, proc(app: ^App) -> bool {
+		return !main_pane(app).chat.busy && app.pending == 0 && strings.contains(last_answer(app), "from v2")
+	}, "v2 turn ended by state_update idle")
+	testing.expect(t, caps_has(app, .Jobs), "state_update.background grew Jobs cap")
+	if testing.expect_value(t, len(app.conn.acp.jobs), 1) {
+		testing.expect_value(t, app.conn.acp.jobs[0].id, "bg_v2")
+		testing.expect_value(t, app.conn.acp.jobs[0].status, "exited")
+	}
+	fake_agent_end(t, app)
+	// Fallback: requesting v2 against a v1 agent negotiates protocolVersion 1.
+	app2 := bench_new()
+	the_app = app2
+	app2.prefs.acp_v2 = true
+	fake_agent_connect(app2, "chat")
+	settle(t, app2, proc(app: ^App) -> bool { return online(app) }, "v1 fallback initialize")
+	testing.expect_value(t, app2.conn.acp.protocol, 1)
+	fake_agent_end(t, app2)
 }
 
 // The views a command can open, closed between two commands.

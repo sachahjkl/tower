@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "gt:platform"
 import "gt:ui"
+import tk_json "gt:json"
 import lucide "gt:lucide"
 import i18n "gt:i18n"
 
@@ -234,6 +235,7 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 				ui.toolbar_tool("variant", {label = fmt.tprintf(i18n.tr("Thinking: %s"), word), bar_label = word, icon = lucide.GAUGE, words = set, priority = set ? 2 : 0, menu = VARIANT_MENU, tip = fmt.tprintf(i18n.tr("How hard the model thinks: %s"), word)})
 			}
 			if caps_has(app, .Models) { speed_tool(app, pane, speeds) }
+			if len(pane.chat.options) > 0 { session_options_tool(pane) }
 			if pane.chat.id != "" && caps_has(app, .Approval) { approval_tool(app, mode) }   // (a session's: a new one has none yet)
 		}
 		if hint.shown {
@@ -266,8 +268,45 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 	// (the tools' menus, built where they always are: a tool opens its own under itself, or as its row's submenu in "…")
 	if len(variants) > 0 { variant_menu(app, pane, em, variants, variant) }
 	speed_menu(app, pane, em, speeds)
+	if len(pane.chat.options) > 0 { session_options_menu(app, pane, em) }
 	if pane.chat.id != "" { approval_menu(app, pane, mode) }
 	return
+}
+
+@(private = "file")
+SESSION_OPTIONS_MENU :: "session_options_menu"
+
+// Extra ACP session config options (model_config, sandbox, booleans): shown only when the session announces them.
+@(private = "file")
+session_options_tool :: proc(pane: ^Chat_Pane) {
+	ui.toolbar_tool("agent_opts", {label = i18n.tr("Agent options"), icon = lucide.SLIDERS_HORIZONTAL, priority = 0, menu = SESSION_OPTIONS_MENU, tip = i18n.tr("Agent session options")})
+}
+
+@(private = "file")
+session_options_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
+	if ui.menu(SESSION_OPTIONS_MENU, em * 18) {
+		for opt, i in pane.chat.options {
+			if opt.is_bool {
+				on := opt.current == "true"
+				if ui.menu_item(fmt.tprintf("%s###opt_%d", label_safe(opt.name), i), "", on).clicked {
+					choose_session_option(app, pane, opt.id, on ? "false" : "true", true)
+				}
+			} else if ui.menu_submenu(fmt.tprintf("%s###opt_%d", label_safe(opt.name), i)) {
+				for val, j in opt.values {
+					lbl := val.name != "" ? val.name : val.id
+					if ui.menu_item(fmt.tprintf("%s###opt_%d_%d", label_safe(lbl), i, j), "", val.id == opt.current).clicked {
+						choose_session_option(app, pane, opt.id, val.id, false)
+					}
+				}
+			}
+		}
+	}
+}
+
+choose_session_option :: proc(app: ^App, pane: ^Chat_Pane, id, value: string, is_bool: bool) {
+	if pane.chat.id == "" { return }
+	body := is_bool ? fmt.tprintf(`{{"id":%s,"value":%s,"boolean":true}}`, tk_json.quote(id), value == "true" ? "true" : "false") : fmt.tprintf(`{{"id":%s,"value":%s}}`, tk_json.quote(id), tk_json.quote(value))
+	request(app, .Action, "POST", fmt.tprintf("/api/session/%s/option", pane.chat.id), body, tag = pane.chat.id, pane = pane)
 }
 
 // The agent a session has when none is chosen: its tool says it as a glyph (features/bars.md).

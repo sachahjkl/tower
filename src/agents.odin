@@ -191,6 +191,12 @@ agent_home_card :: proc(app: ^App, em: f32) {
 	case .Connecting:
 		info_line(app, "###h_link", i18n.tr("Starting the agent…"), em, ui.hue(.Yellow))
 		return
+	case .Retrying:
+		info_line(app, "###h_link", i18n.tr("The agent stopped; restarting…"), em, ui.hue(.Yellow))
+		if a.end_text != "" {
+			ui.next({width = ui.fill(), font = app.mono, font_size = math.round(em * FS_SMALL), flags = {.Text_Wrap}, fg = ui.theme_color("weak text"), text_pad = 0})
+			ui.paragraph(fmt.tprintf("%s###h_why", label_safe(last_lines(a.end_text, AGENT_END_LINES))))
+		}
 	case .Agent_Sign_In:
 		info_line(app, "###h_link", i18n.tr("Sign in first: run this command in a terminal, then try again."), em, ui.hue(.Yellow))
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
@@ -201,7 +207,8 @@ agent_home_card :: proc(app: ^App, em: f32) {
 			ui.spacer(ui.fill())
 		}
 	case .Agent_Ended:
-		info_line(app, "###h_link", i18n.tr("The agent stopped."), em, ui.hue(.Red))
+		heading := a.suspended ? i18n.tr("The agent crashed 3 times and was suspended.") : i18n.tr("The agent stopped.")
+		info_line(app, "###h_link", heading, em, ui.hue(.Red))
 		if a.end_text != "" {
 			ui.next({width = ui.fill(), font = app.mono, font_size = math.round(em * FS_SMALL), flags = {.Text_Wrap}, fg = ui.theme_color("weak text"), text_pad = 0})
 			ui.paragraph(fmt.tprintf("%s###h_why", label_safe(last_lines(a.end_text, AGENT_END_LINES))))

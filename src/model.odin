@@ -177,6 +177,7 @@ Chat :: struct {
 	live_ver:     u64,                     // an activity line or a count of `live` changed (not a delta of text: swarm.md)
 	goal:         Goal,                    // its /goal (goal.odin; strings in the arena)
 	has_goal:     bool,
+	options:      [dynamic]Session_Option, // extra ACP config options of this session (in the arena)
 	markdown:     map[string]^markdown.Doc, // the blocks of each Markdown text shown, by the id it is built under (md_doc; in the arena)
 	// What is made from the messages is kept until one of these moves.
 	changes:      u64,                     // any change of the messages or of their parts (chat_changed)
@@ -199,6 +200,15 @@ subs_changed :: proc(c: ^Chat) {
 }
 
 Agent_Info :: struct { id, name, description, mode: string }
+
+// An extra ACP config option of a session (not mode, model, effort, or speed: e.g. model_config, sandbox, booleans).
+Session_Option_Value :: struct { id, name, description: string }
+Session_Option :: struct {
+	id, name, description, category: string,
+	is_bool: bool,
+	current: string,
+	values:  []Session_Option_Value,
+}
 // (Prices in dollars per million tokens; `priced`: the server gave them, a price of 0 then being free.)
 Model_Info :: struct {
 	id, provider, name, family: string,
@@ -445,6 +455,7 @@ self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
 	c := &pane.chat
 	c.self = session_from_json(tk_json.get(v, "data"), c.alloc)
 	c.have_self = true
+	if opts := tk_json.array(v, "data", "options"); opts != nil { session_options_load(c, opts) }
 	if revert := tk_json.get(v, "data", "revert"); revert != nil { revert_found(app, c.id, revert, asked_at) }
 	if c.self.parent != "" {
 		if p := find_session(app, c.self.parent); p != nil {
@@ -452,6 +463,35 @@ self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
 		} else {
 			request(app, .Parent, "GET", strings.concatenate({"/api/session/", c.self.parent}, context.temp_allocator), tag = c.id, pane = pane)
 		}
+	}
+}
+
+// Replaces the session's extra config options (ACP) from JSON into the chat's arena.
+session_options_load :: proc(c: ^Chat, list: json.Array) {
+	a := c.alloc
+	c.options = make([dynamic]Session_Option, 0, len(list), a)
+	for o in list {
+		id := tk_json.text(o, "id")
+		if id == "" { continue }
+		vals := tk_json.array(o, "options")
+		items := make([]Session_Option_Value, len(vals), a)
+		for it, i in vals {
+			items[i] = {
+				id          = strings.clone(tk_json.text(it, "value"), a),
+				name        = strings.clone(tk_json.text(it, "name"), a),
+				description = strings.clone(tk_json.text(it, "description"), a),
+			}
+		}
+		name := tk_json.text(o, "name")
+		append(&c.options, Session_Option{
+			id          = strings.clone(id, a),
+			name        = strings.clone(name != "" ? name : id, a),
+			description = strings.clone(tk_json.text(o, "description"), a),
+			category    = strings.clone(tk_json.text(o, "category"), a),
+			is_bool     = tk_json.boolean(o, "boolean"),
+			current     = strings.clone(tk_json.text(o, "currentValue"), a),
+			values      = items,
+		})
 	}
 }
 
@@ -1321,6 +1361,23 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			}
 		}
 		refresh_soon(app)
+	case "session.options.updated":
+		if !shown { return false }
+		for &pane, i in app.panes {
+			if !pane_is_shown(app, i) || pane.chat.id != sid { continue }
+			session_options_load(&pane.chat, tk_json.array(d, "options"))
+		}
+	case "session.notice":
+		level := tk_json.text(d, "level")
+		tk := ui.Toast_Kind.Info
+		switch level {
+		case "error":   tk = .Bad
+		case "warning": tk = .Warn
+		}
+		title, msg := tk_json.text(d, "title"), tk_json.text(d, "message")
+		what := title != "" ? title : msg
+		detail := title != "" ? msg : ""
+		if what != "" { effect_session_toast(app, tk, sid, what, detail) }
 	case "experimental.mcp.event":   // (of a server, not of a session: the MCP servers page)
 		mcp_event_add(app, d, tk_json.number(ev, "created"))
 	case "artifact.updated":
@@ -1525,6 +1582,10 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		step_speed_set(m)
 		stats_context_soon(app)
 	case "session.compaction.ended":
+		if id := tk_json.text(d, "id"); id != "" && find_message(c, id) == nil {
+			append(&c.messages, Message{id = strings.clone(id, a), kind = .Compaction, created = tk_json.number(ev, "created"), touched = c.seq})
+			chat_changed(c)
+		}
 		stats_context_soon(app)
 	case "session.usage.updated":
 		c.cost = tk_json.number(d, "cost")

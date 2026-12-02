@@ -89,6 +89,7 @@ PREF_DEFS := [?]config.Def{
 	{name = "browser.tools", title = i18n.later("Tools"), description = i18n.later("Let the agents drive the Preview panel (open pages, read them, click, run scripts): the browser tools, while this window is open."), kind = .Bool, default = {b = true}},
 	{name = "general.start", title = i18n.later("Start"), description = i18n.later("What the window opens on: the home page, or the session it showed when it closed (the latest one if it showed none yet)."), kind = .String, default = {s = "last"}, choices = {"home", "last"}, choice_labels = {i18n.later("Home"), i18n.later("Last")}},
 	{name = "advanced.experimental", title = i18n.later("Experimental"), description = i18n.later("Turn on the experimental options of a server on this computer, in its configuration file. What you set there yourself stays."), kind = .Bool, default = {b = true}},
+	{name = "advanced.acp_v2", title = i18n.later("ACP v2 (preview)"), description = i18n.later("Ask coding agents for ACP v2 when starting them. Agents that only speak v1 fall back to v1."), kind = .Bool, default = {b = false}},
 	{name = "advanced.fps", title = i18n.later("FPS"), description = i18n.later("The frame rate and what a frame costs, in the status bar."), kind = .Bool, default = {b = false}},
 }
 
@@ -134,6 +135,7 @@ Prefs :: struct {
 	tower_tools:  bool,
 	browser_tools: bool,
 	experimental: bool,
+	acp_v2:       bool,    // advanced.acp_v2: request ACP v2 in initialize (falls back to v1)
 	system_title: bool,    // window.system_title (title_apply)
 	new_sessions: Approval,   // permission.new_sessions: the preset a session made here starts with
 }
@@ -243,6 +245,7 @@ prefs_refresh :: proc(app: ^App) {
 	s.tower_tools = config.bool_of(p, "tower.tools")
 	s.browser_tools = config.bool_of(p, "browser.tools")
 	s.experimental = config.bool_of(p, "advanced.experimental")
+	s.acp_v2 = config.bool_of(p, "advanced.acp_v2")
 	s.system_title = config.bool_of(p, "window.system_title")
 	app.announcer.mode = prefs_page.announce_mode(p)
 	s.new_sessions = approval_of_pref(config.string_of(p, "permission.new_sessions"))
@@ -710,7 +713,7 @@ SETTINGS_PAGES := [?]prefs_page.Page_Info{
 	{category = "timing", title = i18n.later("Delays and menus"), icon = lucide.TIMER},
 	{category = "update", title = i18n.later("Updates"), icon = lucide.REFRESH_CW},
 	{category = "rendering", title = i18n.later("Rendering"), icon = lucide.MONITOR},
-	{category = "advanced", title = i18n.later("Advanced"), icon = lucide.WRENCH, names = {"tower.tools", "browser.tools", "advanced.experimental", "advanced.fps"}},
+	{category = "advanced", title = i18n.later("Advanced"), icon = lucide.WRENCH, names = {"tower.tools", "browser.tools", "advanced.experimental", "advanced.acp_v2", "advanced.fps"}},
 	{category = "server", title = i18n.later("Server & shell"), icon = lucide.SQUARE_TERMINAL, heading = "OPENCODE", build = proc(user: rawptr, em: f32) { page_server((^App)(user), em) }},
 	{category = "connections", title = i18n.later("Connections"), icon = lucide.USER, build = proc(user: rawptr, em: f32) { page_connections((^App)(user), em) }},
 	{category = "mcp", title = i18n.later("MCP servers"), icon = lucide.PLUG, build = proc(user: rawptr, em: f32) { page_mcp((^App)(user), em) }},
