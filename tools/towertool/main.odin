@@ -23,9 +23,7 @@ TOWER_PROJECT := toolbox.Project{
 	defines = {"-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false"},
 	linux_defines = {"-define:FONT_NATIVE_LINK=false"},
 	// (no vcruntime140.dll to ship; a Linux release's symbol table is a quarter of the file, and nothing reads it)
-	// (force_multiple: Rust's compiler_builtins and the compiler_rt that Zig bundles into libghostty-vt both define a few
-	// conversions, such as __floatuntidf; on COFF neither is weak)
-	link = {static_vcruntime = true, strip = true, force_multiple = true},
+	link = {static_vcruntime = true, strip = true},
 	// (native/tower_native carries the toolkit's crates: the toolkit builds none of its own library, which nothing links)
 	native_carried = true,
 	systems = {.Windows, .Linux},

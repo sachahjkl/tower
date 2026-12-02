@@ -107,11 +107,13 @@ files_under :: proc(dir: string, out: ^[dynamic]string) {
 }
 
 // What every odin command of the program links of its own: the Rust library, then Ghostty's emulation.
-// On Windows, also places WARP 1.0.22 beside the build/test executables in build/ so software offscreen tests run Shader Model 6.9.
+// On Windows, strips overlapping compiler_builtins members from tower_native.lib (see coff_dedup.odin) and
+// places WARP 1.0.22 beside the build/test executables in build/ so software offscreen tests run Shader Model 6.9.
 @(private = "file")
 prepare_native :: proc(p: toolbox.Project) -> bool {
 	if !build_native(force_native) || !build_vt(force_native) { return false }
 	when ODIN_OS == .Windows {
+		if !dedup_compiler_builtins(NATIVE_LIB, VT_LIB) { return false }
 		warp_src := fmt.tprintf("%s/build/d3d10warp.dll", toolbox.toolkit_dir(p))
 		warp_dst := toolbox.BUILD_DIR + "/d3d10warp.dll"
 		if os.exists(warp_src) && !os.exists(warp_dst) {
