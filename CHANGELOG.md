@@ -4,6 +4,23 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.95.0] - 2026-12-02 15:33
+
+### Added
+- **Complete ACP agent support and ACP v2 preview**: ACP agents now surface notices as session toasts, show compaction dividers, expose model speeds in the speed picker and extra select/boolean config options in an Agent options menu, report background tasks in the Activity tray, restart automatically after a crash (suspending after 3 crashes), and support an opt-in Advanced › ACP v2 (preview) protocol setting with automatic fallback to v1.
+- **Reorder server and agent tabs**: drag any server or agent tab (or press Ctrl+Shift+Left and Ctrl+Shift+Right on a focused tab) to reorder the strip. The order is saved in servers.txt and kept across restarts.
+- **All servers in one inbox**: a third mode of the sidebar, All servers, lists the sessions of every server and agent you connected to, what waits for you first, each row with the name of its server. A click on a row of another server shows that server and opens the session. A server you disconnect keeps its rows in place, marked offline, until it answers again.
+- **Server and agent tabs stay connected**: switching to another tab no longer reloads everything. Each connection keeps running in the background (up to 8) and shows at once, up to date, when its tab is chosen again; a background tab shows a bell when something waits for you and a dot while a session runs. A right click on a tab offers Disconnect (or Connect) and its Edit.
+
+### Changed
+- **Direct3D 12 and Vulkan rendering (gui_toolkit 0.373.0)**: Windows draws with Direct3D 12 and falls back to Vulkan automatically when a driver lacks Shader Model 6.9, Linux uses Vulkan directly without wgpu-native, docked views share one unified header, and European AltGr keys, window occlusion pausing, and Windows updates work reliably.
+- **The session's panels open under its header**: the media, the Preview, the Statistics, the Swarm and the aside now dock below the session's title bar, which runs across the whole window; the Swarm in place of the conversation keeps the header too.
+- **A caret that glides, and deeper zoom**: the text caret slides to its new place (Appearance › Caret), the conversation zooms from x0.25 to x8, and the file picker opens smb:// and sftp:// addresses typed in its path bar (gui_toolkit 0.372.0).
+- **Diagrams laid out as Mermaid lays them out, in a theme of their own**: Mermaid diagrams use Mermaid's own layouts (gui_toolkit 0.371.0), so every kind of diagram is drawn and nested groups no longer overlap. Appearance › Diagrams draws them as the program or in a light, dark, neutral or forest theme on that theme's background, and the diagram viewer has the same choice in its bar. The renderer does less work on the graphics card.
+
+### Fixed
+- **The session ID in the header no longer blinks**: at a width where it only just fitted, the session ID beside the title appeared and disappeared on each frame and could cover the end of the title. It now stays shown or hidden, and never covers the title.
+
 ## [0.94.0] - 2026-11-30 13:42
 
 ### Added
@@ -2159,6 +2176,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.95.0]: https://github.com/sachahjkl/tower/releases/tag/v0.95.0
 [0.94.0]: https://github.com/sachahjkl/tower/releases/tag/v0.94.0
 [0.93.1]: https://github.com/sachahjkl/tower/releases/tag/v0.93.1
 [0.93.0]: https://github.com/sachahjkl/tower/releases/tag/v0.93.0
