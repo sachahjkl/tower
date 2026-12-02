@@ -11,7 +11,7 @@
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
     # (gui_toolkit docs/toolbox.md, "The flake's toolkit").
     gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/acd458a615b2c585435281a755cfda3b1ad334e1";
+      url = "github:sachahjkl/gui_toolkit/5414a6dbf836cf42ea39a485f7d6142fcbcf96cf";
       flake = false;
     };
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
@@ -31,12 +31,6 @@
     inherit (nixpkgs) lib;
     pkgs = nixpkgs.legacyPackages.${system};
 
-    # Odin's Linux archive has no wgpu-native: it goes where vendor:wgpu looks for it (ext/gui_toolkit/tools/tk fetch_wgpu).
-    wgpu = pkgs.fetchurl {
-      url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip";
-      sha256 = "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a";
-    };
-
     # The compiler of odin.version (statically linked: nothing to patch).
     odin = pkgs.stdenv.mkDerivation {
       pname = "odin";
@@ -45,17 +39,13 @@
         url = "https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-linux-amd64-dev-2026-11.tar.gz";
         sha256 = "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618";
       };
-      nativeBuildInputs = [pkgs.makeWrapper pkgs.unzip];
+      nativeBuildInputs = [pkgs.makeWrapper];
       dontBuild = true;
       dontStrip = true;
       dontPatchELF = true;
       installPhase = ''
         mkdir -p $out/lib/odin $out/bin
         cp -r . $out/lib/odin
-        dest=$out/lib/odin/vendor/wgpu/lib/wgpu-linux-x86_64-release
-        mkdir -p $dest
-        unzip -qo ${wgpu} -d $dest
-        echo 29.0.1.1 > $dest/VERSION
         makeWrapper $out/lib/odin/odin $out/bin/odin --set-default ODIN_ROOT $out/lib/odin/ \
           --prefix PATH : ${lib.makeBinPath [pkgs.clang pkgs.lld]}
       '';

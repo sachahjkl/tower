@@ -193,10 +193,9 @@ since a program on this computer can then type into a session.
 **Windows**: the Odin compiler named in `odin.version` (`dev-2026-11a`), MSVC (Visual Studio or its Build Tools:
 `link.exe`, `rc.exe`) and Rust (stable, `x86_64-pc-windows-msvc`), then `build.bat`.
 
-**Linux with Nix**: `nix develop -c ./build.sh` (`flake.nix`: the Odin, wgpu-native and libraries the CI uses).
+**Linux with Nix**: `nix develop -c ./build.sh` (`flake.nix`: the Odin and libraries the CI uses).
 
-**Linux**: the same Odin, wgpu-native's static library in its vendor folder (`odin run ext/gui_toolkit/tools/tk -- fetch_wgpu`),
-clang, fontconfig's headers and Rust (stable), then `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig, libcurl, and
+**Linux**: the same Odin, clang, fontconfig's headers and Rust (stable), then `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig, libcurl, and
 Wayland or X11; libxcb-cursor for the theme's cursors on X11, an emoji font for color emoji.
 
 Both are shortcuts of `odin run tools/towertool -collection:gt=ext/gui_toolkit/src -out:build/towertool -keep-executable -- build`:

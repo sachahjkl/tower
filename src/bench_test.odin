@@ -163,9 +163,9 @@ bench_app :: proc(t: ^testing.T) -> (app: ^App, s: ^session.Session) {
 	chat_reset(&pane.chat)
 	app.win = platform.open_window_offscreen("opencode", BENCH_SIZE)
 	testing.expect(t, app.win != nil)
-	// (the bench on the GPU, as the program; the checks on WARP: no GPU needed)
+	// (the bench on the GPU, as the program; the checks on the software renderer: no GPU needed)
 	testing.expect(t, fonts_init(app))
-	testing.expect(t, render.init_offscreen(&app.r, app.win.size, warp = !TOWER_BENCH))
+	testing.expect(t, render.init_offscreen(&app.r, app.win.size, software = !TOWER_BENCH))
 	app_init(app, "")
 	main_window_adopt(app)
 	app.opened_first = true
