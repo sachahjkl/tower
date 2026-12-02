@@ -4,6 +4,14 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.95.1] - 2026-12-02 20:36
+
+### Changed
+- **Smaller release binaries.** Release builds now compile the embedded native Rust crates for size (`opt-level = "s"` with `opt-level = "z"` for Mermaid crates) instead of unrolling with `opt-level = 3`.
+
+### Fixed
+- **Windows startup on GPUs without Direct3D 12 Shader Model 6.9.** Tower now chooses between Direct3D 12 and Vulkan before creating the main window so laptops with Vulkan 1.3 (such as AMD Vega 7) fall back to Vulkan cleanly, and shows a native Windows error dialog if startup fails without a console.
+
 ## [0.95.0] - 2026-12-02 15:33
 
 ### Added
@@ -2176,6 +2184,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.95.1]: https://github.com/sachahjkl/tower/releases/tag/v0.95.1
 [0.95.0]: https://github.com/sachahjkl/tower/releases/tag/v0.95.0
 [0.94.0]: https://github.com/sachahjkl/tower/releases/tag/v0.94.0
 [0.93.1]: https://github.com/sachahjkl/tower/releases/tag/v0.93.1
