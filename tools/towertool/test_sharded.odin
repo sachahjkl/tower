@@ -7,7 +7,6 @@ package towertool
 
 import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -176,8 +175,8 @@ test_src_sharded :: proc(o: toolbox.Build_Options, opts: Shard_Options = {}) -> 
 	}
 
 	_ = os.make_directory_all("build")
-	abs_build, _ := os.get_absolute_path("build", context.temp_allocator)
 	when ODIN_OS == .Linux {
+		abs_build, _ := os.get_absolute_path("build", context.temp_allocator)
 		lvp := ""
 		given, _ := os.lookup_env("VK_DRIVER_FILES", context.temp_allocator)
 		if !strings.contains(given, "lvp_icd") {
@@ -196,48 +195,18 @@ test_src_sharded :: proc(o: toolbox.Build_Options, opts: Shard_Options = {}) -> 
 			fmt.eprintfln("%s: %v", log_path, ferr)
 			return false
 		}
-		sandbox, _ := filepath.join({abs_build, fmt.tprintf("test_worker_%d", i + 1)}, context.temp_allocator)
-		_ = os.remove_all(sandbox)
+		sandbox := ""
 		env: []string
 		when ODIN_OS == .Linux {
-			cache_dir, _ := filepath.join({sandbox, "cache"}, context.temp_allocator)
-			config_dir, _ := filepath.join({sandbox, "config"}, context.temp_allocator)
-			data_dir, _ := filepath.join({sandbox, "data"}, context.temp_allocator)
-			state_dir, _ := filepath.join({sandbox, "state"}, context.temp_allocator)
-			tmp_dir, _ := filepath.join({sandbox, "tmp"}, context.temp_allocator)
-			for d in ([]string{cache_dir, config_dir, data_dir, state_dir, tmp_dir}) { _ = os.make_directory_all(d) }
+			sandbox = fmt.tprintf("%s/test_worker_%d", abs_build, i + 1)
+			_ = os.remove_all(sandbox)
+			cache_dir := fmt.tprintf("%s/cache", sandbox)
+			_ = os.make_directory_all(cache_dir)
 			if lvp != "" {
-				env = toolbox.env_with(
-					{"VK_ICD_FILENAMES", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR"},
-					fmt.tprintf("VK_DRIVER_FILES=%s", lvp),
-					fmt.tprintf("XDG_CACHE_HOME=%s", cache_dir),
-					fmt.tprintf("XDG_CONFIG_HOME=%s", config_dir),
-					fmt.tprintf("XDG_DATA_HOME=%s", data_dir),
-					fmt.tprintf("XDG_STATE_HOME=%s", state_dir),
-					fmt.tprintf("TMPDIR=%s", tmp_dir),
-				)
+				env = toolbox.env_with({"VK_ICD_FILENAMES", "XDG_CACHE_HOME"}, fmt.tprintf("VK_DRIVER_FILES=%s", lvp), fmt.tprintf("XDG_CACHE_HOME=%s", cache_dir))
 			} else {
-				env = toolbox.env_with(
-					{"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR"},
-					fmt.tprintf("XDG_CACHE_HOME=%s", cache_dir),
-					fmt.tprintf("XDG_CONFIG_HOME=%s", config_dir),
-					fmt.tprintf("XDG_DATA_HOME=%s", data_dir),
-					fmt.tprintf("XDG_STATE_HOME=%s", state_dir),
-					fmt.tprintf("TMPDIR=%s", tmp_dir),
-				)
+				env = toolbox.env_with({"XDG_CACHE_HOME"}, fmt.tprintf("XDG_CACHE_HOME=%s", cache_dir))
 			}
-		} else when ODIN_OS == .Windows {
-			roaming_dir, _ := filepath.join({sandbox, "roaming"}, context.temp_allocator)
-			local_dir, _ := filepath.join({sandbox, "local"}, context.temp_allocator)
-			tmp_dir, _ := filepath.join({sandbox, "tmp"}, context.temp_allocator)
-			for d in ([]string{roaming_dir, local_dir, tmp_dir}) { _ = os.make_directory_all(d) }
-			env = toolbox.env_with(
-				{"APPDATA", "LOCALAPPDATA", "TEMP", "TMP"},
-				fmt.tprintf("APPDATA=%s", roaming_dir),
-				fmt.tprintf("LOCALAPPDATA=%s", local_dir),
-				fmt.tprintf("TEMP=%s", tmp_dir),
-				fmt.tprintf("TMP=%s", tmp_dir),
-			)
 		}
 		cmd := []string{exe, fmt.tprintf("-tests:%s", strings.join(mine[:], ",", context.temp_allocator))}
 		desc := os.Process_Desc{command = cmd, env = env, stdout = f, stderr = f}
@@ -263,7 +232,7 @@ test_src_sharded :: proc(o: toolbox.Build_Options, opts: Shard_Options = {}) -> 
 		if ok {
 			fmt.printfln("  worker %d/%d (%d tests): ok", i + 1, jobs, r.count)
 			_ = os.remove(r.log_path)
-			_ = os.remove_all(r.sandbox_dir)
+			if r.sandbox_dir != "" { _ = os.remove_all(r.sandbox_dir) }
 		} else {
 			all_ok = false
 			fmt.eprintfln("  worker %d/%d (%d tests): FAILED (exit %d)\n%s", i + 1, jobs, r.count, toolbox.exit_code(state), text)
