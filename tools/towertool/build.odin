@@ -32,25 +32,27 @@ GHOSTTY_REMOTE :: "https://github.com/ghostty-org/ghostty.git"
 ZIG_VERSION    :: "0.17.0"
 
 when ODIN_OS == .Windows {
-	NATIVE_LIB      :: NATIVE_OUT + "/tower_native.lib"
-	NATIVE_TARGET   :: "x86_64-pc-windows-msvc"
-	NATIVE_BUILT    :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/release/tower_native.lib"
-	VT_LIB          :: VT_OUT + "/ghostty-vt-static.lib"
-	VT_BUILT_SUFFIX :: "ghostty-vt-static.lib"
-	VT_TARGET       :: "x86_64-windows-msvc"
-	ZIG_SYSTEM      :: "windows"
-	ZIG_ARCHIVE     :: ".zip"
-	ZIG_SHA256      :: "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"
+	NATIVE_LIB           :: NATIVE_OUT + "/tower_native.lib"
+	NATIVE_TARGET        :: "x86_64-pc-windows-msvc"
+	NATIVE_BUILT_RELEASE :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/release/tower_native.lib"
+	NATIVE_BUILT_DIST    :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/dist/tower_native.lib"
+	VT_LIB               :: VT_OUT + "/ghostty-vt-static.lib"
+	VT_BUILT_SUFFIX      :: "ghostty-vt-static.lib"
+	VT_TARGET            :: "x86_64-windows-msvc"
+	ZIG_SYSTEM           :: "windows"
+	ZIG_ARCHIVE          :: ".zip"
+	ZIG_SHA256           :: "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"
 } else {
-	NATIVE_LIB      :: NATIVE_OUT + "/libtower_native.a"
-	NATIVE_TARGET   :: ""
-	NATIVE_BUILT    :: NATIVE_OUT + "/target/release/libtower_native.a"
-	VT_LIB          :: VT_OUT + "/libghostty-vt.a"
-	VT_BUILT_SUFFIX :: ".a"
-	VT_TARGET       :: "x86_64-linux-gnu"
-	ZIG_SYSTEM      :: "linux"
-	ZIG_ARCHIVE     :: ".tar.xz"
-	ZIG_SHA256      :: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
+	NATIVE_LIB           :: NATIVE_OUT + "/libtower_native.a"
+	NATIVE_TARGET        :: ""
+	NATIVE_BUILT_RELEASE :: NATIVE_OUT + "/target/release/libtower_native.a"
+	NATIVE_BUILT_DIST    :: NATIVE_OUT + "/target/dist/libtower_native.a"
+	VT_LIB               :: VT_OUT + "/libghostty-vt.a"
+	VT_BUILT_SUFFIX      :: ".a"
+	VT_TARGET            :: "x86_64-linux-gnu"
+	ZIG_SYSTEM           :: "linux"
+	ZIG_ARCHIVE          :: ".tar.xz"
+	ZIG_SHA256           :: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
 }
 ZIG_NAME :: "zig-x86_64-" + ZIG_SYSTEM + "-" + ZIG_VERSION
 
@@ -75,8 +77,11 @@ build_options :: proc() -> toolbox.Build_Options {
 }
 
 // build --force: the Rust library and Ghostty's emulation built again, whatever their stamps say.
+// build release: uses Cargo's [profile.dist] (fat LTO, codegen-units=1); dev/debug/tests use fast [profile.release].
 @(private = "file")
 force_native: bool
+@(private = "file")
+dist_native: bool
 
 // The toolkit's build with --force, which is this program's alone.
 run_build :: proc(args: []string) -> cli.Exit {
@@ -93,6 +98,7 @@ run_build :: proc(args: []string) -> cli.Exit {
 		}
 	}
 	if release && debug { fmt.eprintln("build: release or debug, not both"); return .Usage }
+	dist_native = release
 	return toolbox.ended(toolbox.program_build(build_options(), release, debug))
 }
 
@@ -111,7 +117,7 @@ files_under :: proc(dir: string, out: ^[dynamic]string) {
 // places WARP 1.0.22 beside the build/test executables in build/ so software offscreen tests run Shader Model 6.9.
 @(private = "file")
 prepare_native :: proc(p: toolbox.Project) -> bool {
-	if !build_native(force_native) || !build_vt(force_native) { return false }
+	if !build_native(force_native, dist_native) || !build_vt(force_native) { return false }
 	when ODIN_OS == .Windows {
 		if !dedup_compiler_builtins(NATIVE_LIB, VT_LIB) { return false }
 		warp_src := fmt.tprintf("%s/build/d3d10warp.dll", toolbox.toolkit_dir(p))
@@ -128,9 +134,10 @@ prepare_native :: proc(p: toolbox.Project) -> bool {
 @(private = "file")
 check_vt_headers :: proc(p: toolbox.Project) -> bool { return !os.exists(VT_HEADERS) || vt_run(VT_HEADERS, true) == .Done }
 
+// Fast debug cargo test (no fat LTO): keeps `towertool check` fast.
 @(private = "file")
 check_rust :: proc(p: toolbox.Project) -> bool {
-	return toolbox.run({"cargo", "test", "--release", "--locked", "--target-dir", RUST_TEST_DIR}, {dir = "native/tower_native", echo = true})
+	return toolbox.run({"cargo", "test", "--locked", "--target-dir", RUST_TEST_DIR}, {dir = "native/tower_native", echo = true})
 }
 
 // What the Rust library is made of. (Not native/target, which cargo test may leave there: only the crates' own folders.)
@@ -166,26 +173,44 @@ write_text :: proc(path, text: string) -> bool {
 	return false
 }
 
+// Whether `got` (from build/native/STAMP) satisfies `hash` for the requested profile: a `dist` library
+// already satisfies `release` (dev/tests), so switching from release to dev does not rebuild Cargo.
+native_stamp_ok :: proc(got, hash: string, dist: bool) -> bool {
+	trimmed := strings.trim_space(got)
+	if dist { return trimmed == fmt.tprintf("%s dist", hash) }
+	return trimmed == fmt.tprintf("%s release", hash) || trimmed == fmt.tprintf("%s dist", hash) || trimmed == hash
+}
+
 @(private = "file")
-build_native :: proc(force: bool) -> bool {
+build_native :: proc(force, dist: bool) -> bool {
+	// Nix builds towerNative in its own cached derivation and copies libtower_native.a into build/native/.
+	if !force && os.get_env("TOWER_PREBUILT_NATIVE", context.temp_allocator) != "" && os.exists(NATIVE_LIB) {
+		fmt.printfln("tower_native prebuilt in %s", NATIVE_OUT)
+		return true
+	}
 	stamp_file := NATIVE_OUT + "/STAMP"
-	stamp := native_stamp()
-	if !force && stamped(NATIVE_LIB, stamp_file, stamp) { fmt.printfln("tower_native up to date in %s", NATIVE_OUT); return true }
+	hash := native_stamp()
+	if !force && os.exists(NATIVE_LIB) && native_stamp_ok(read_text(stamp_file), hash, dist) {
+		fmt.printfln("tower_native up to date in %s", NATIVE_OUT)
+		return true
+	}
 	if !make_folder(NATIVE_OUT) { return false }
 	target_dir := "../" + NATIVE_OUT + "/target"
+	profile := dist ? "dist" : "release"
+	built_path := dist ? NATIVE_BUILT_DIST : NATIVE_BUILT_RELEASE
 	built := false
 	when ODIN_OS == .Windows {
 		// (the static C runtime, as Odin's programs link it: libwebp's C, compiled by the cc crate, otherwise asks for the
 		// DLL's __imp_malloc and the like, which no Odin program links; the toolkit's tk build_native does the same)
 		crt := "target." + NATIVE_TARGET + ".rustflags=['-C','target-feature=+crt-static']"
-		built = toolbox.run({"cargo", "build", "--release", "--locked", "--target", NATIVE_TARGET, "--target-dir", target_dir, "--config", crt}, {dir = NATIVE_DIR, echo = true})
+		built = toolbox.run({"cargo", "build", "--profile", profile, "--locked", "--target", NATIVE_TARGET, "--target-dir", target_dir, "--config", crt}, {dir = NATIVE_DIR, echo = true})
 	} else {
-		built = toolbox.run({"cargo", "build", "--release", "--locked", "--target-dir", target_dir}, {dir = NATIVE_DIR, echo = true})
+		built = toolbox.run({"cargo", "build", "--profile", profile, "--locked", "--target-dir", target_dir}, {dir = NATIVE_DIR, echo = true})
 	}
 	if !built { return false }
-	if os.copy_file(NATIVE_LIB, NATIVE_BUILT) != nil { fmt.eprintfln("build: no %s", NATIVE_BUILT); return false }
-	if !write_text(stamp_file, stamp) { return false }
-	fmt.printfln("built %s", NATIVE_LIB)
+	if os.copy_file(NATIVE_LIB, built_path) != nil { fmt.eprintfln("build: no %s", built_path); return false }
+	if !write_text(stamp_file, fmt.tprintf("%s %s", hash, profile)) { return false }
+	fmt.printfln("built %s (%s)", NATIVE_LIB, profile)
 	return true
 }
 

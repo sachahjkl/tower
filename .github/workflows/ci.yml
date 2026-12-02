@@ -29,26 +29,27 @@ jobs:
 
       - uses: ./.github/actions/setup-odin
 
-      # Cargo's target directory: a change of the crates or of Cargo.lock builds again, else only the stamp is compared
-      - uses: actions/cache@v6
+      # Cargo's target directory: keyed only on Rust sources and Cargo manifests (not towertool/build.odin)
+      - id: cache-native
+        uses: actions/cache/restore@v6
         with:
           path: build/native
-          key: native-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/**/Cargo.toml', 'native/**/src/**', 'ext/gui_toolkit/native/mermaid/**', 'tools/towertool/build.odin') }}
+          key: native-windows-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/**/Cargo.toml', 'native/**/src/**', 'ext/gui_toolkit/native/mermaid/**', 'ext/gui_toolkit/native/webp/**') }}
           restore-keys: |
-            native-
+            native-windows-
 
-      # (Ghostty and Zig, pinned in the script: nothing to do unless it changes)
-      - uses: actions/cache@v6
+      # Ghostty and Zig, pinned by commit and version: stays cached across tool edits
+      - id: cache-vt
+        uses: actions/cache/restore@v6
         with:
           path: |
             build/vt/ghostty-vt-static.lib
             build/vt/STAMP
-          key: vt-windows-${{ hashFiles('tools/towertool/build.odin') }}
-          restore-keys: |
-            vt-windows-
+          key: vt-windows-0fa3d577-zig0.17.0
 
-      # (the Direct3D 12 Agility SDK runtime and WARP 1.0.22 for Windows builds and tests: fetched by tk fetch_d3d12)
-      - uses: actions/cache@v6
+      # Direct3D 12 Agility SDK runtime and WARP 1.0.22 for Windows builds and tests: fetched by tk fetch_d3d12
+      - id: cache-d3d12
+        uses: actions/cache/restore@v6
         with:
           path: |
             ext/gui_toolkit/build/D3D12
@@ -58,6 +59,29 @@ jobs:
       - name: Build (build.bat)
         shell: cmd
         run: call build.bat
+
+      # Save caches immediately after build succeeds so a later test failure never discards compiled Rust/Zig artifacts
+      - if: steps.cache-native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/native
+          key: ${{ steps.cache-native.outputs.cache-primary-key }}
+
+      - if: steps.cache-vt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/vt/ghostty-vt-static.lib
+            build/vt/STAMP
+          key: ${{ steps.cache-vt.outputs.cache-primary-key }}
+
+      - if: steps.cache-d3d12.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ext/gui_toolkit/build/D3D12
+            ext/gui_toolkit/build/d3d10warp.dll
+          key: ${{ steps.cache-d3d12.outputs.cache-primary-key }}
 
       # (a program that Windows refuses to start, a broken manifest, once shipped unseen: the built one must answer)
       - name: Starts (its icon, its console launcher's version)
@@ -91,26 +115,42 @@ jobs:
       - uses: ./.github/actions/setup-odin-linux
 
       # (the toolkit's text backend is built into the Rust library on Linux: its sources count too)
-      - uses: actions/cache@v6
+      - id: cache-native
+        uses: actions/cache/restore@v6
         with:
           path: |
             build/native
             ~/.cargo/registry
-          key: native-linux-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/**/Cargo.toml', 'native/**/src/**', 'ext/gui_toolkit/native/text/**', 'tools/towertool/build.odin') }}
+          key: native-linux-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/**/Cargo.toml', 'native/**/src/**', 'ext/gui_toolkit/native/mermaid/**', 'ext/gui_toolkit/native/webp/**', 'ext/gui_toolkit/native/text/**') }}
           restore-keys: |
             native-linux-
 
-      - uses: actions/cache@v6
+      - id: cache-vt
+        uses: actions/cache/restore@v6
         with:
           path: |
             build/vt/libghostty-vt.a
             build/vt/STAMP
-          key: vt-linux-${{ hashFiles('tools/towertool/build.odin') }}
-          restore-keys: |
-            vt-linux-
+          key: vt-linux-0fa3d577-zig0.17.0
 
       - name: Build (build.sh)
         run: ./build.sh
+
+      - if: steps.cache-native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/native
+            ~/.cargo/registry
+          key: ${{ steps.cache-native.outputs.cache-primary-key }}
+
+      - if: steps.cache-vt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/vt/libghostty-vt.a
+            build/vt/STAMP
+          key: ${{ steps.cache-vt.outputs.cache-primary-key }}
 
       - name: The libraries it needs
         run: ldd build/tower
@@ -122,9 +162,10 @@ jobs:
           if-no-files-found: error
 
   # The flake's package, as a person's `nix profile upgrade` builds it: its filtered sources caught nothing a plain
-  # build sees (0.63.0 #loaded a file the filter left out).
+  # build sees (0.63.0 #loaded a file the filter left out). On push to master, nix-cache.yml builds and caches it.
   nix:
     name: Nix package
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

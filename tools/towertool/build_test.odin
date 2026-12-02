@@ -40,6 +40,11 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 		testing.expectf(t, slice.contains(o.defines, d), "%s on every system", d)
 	}
 	testing.expect(t, slice.contains(o.linux_defines, "-define:FONT_NATIVE_LINK=false"))
+	testing.expect(t, native_stamp_ok("abc release", "abc", false))
+	testing.expect(t, native_stamp_ok("abc dist", "abc", false))
+	testing.expect(t, !native_stamp_ok("abc release", "abc", true))
+	testing.expect(t, native_stamp_ok("abc dist", "abc", true))
+	testing.expect(t, !native_stamp_ok("def dist", "abc", false))
 }
 
 CHANGELOG_SAMPLE :: "# Changelog\r\n\r\n## [0.2.0] - 2026-01-02\r\n\r\n### Added\r\n- **Two**\r\n\r\n## [0.1.0] - 2026-01-01\r\n\r\n### Added\r\n- **One**\r\n\r\n[0.2.0]: https://x\r\n"

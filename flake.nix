@@ -92,6 +92,52 @@
       '';
     };
 
+    # The client's Rust library (tower_native + gui_toolkit's mermaid, webp, text crates), built in its own
+    # cached derivation so Odin-only commits skip Cargo completely.
+    towerNative = pkgs.stdenv.mkDerivation {
+      pname = "tower-native";
+      version = "0.1.0";
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = ./native;
+      };
+      postUnpack = ''
+        mkdir -p $sourceRoot/ext/gui_toolkit
+        cp -r ${gui_toolkit}/native $sourceRoot/ext/gui_toolkit/native
+        chmod -R u+w $sourceRoot/ext/gui_toolkit
+      '';
+      cargoDeps = pkgs.rustPlatform.importCargoLock {lockFile = ./native/Cargo.lock;};
+      nativeBuildInputs = [
+        pkgs.cargo
+        pkgs.rustc
+      ];
+      buildInputs = [pkgs.fontconfig pkgs.freetype];
+      configurePhase = ''
+        runHook preConfigure
+        export HOME="$TMPDIR"
+        # the crates of native/Cargo.lock, vendored: cargo makes no request
+        mkdir -p "$HOME/.cargo"
+        cat > "$HOME/.cargo/config.toml" <<EOF
+        [source.crates-io]
+        replace-with = "vendored-sources"
+        [source.vendored-sources]
+        directory = "$cargoDeps"
+        EOF
+        export CARGO_NET_OFFLINE=true
+        runHook postConfigure
+      '';
+      buildPhase = ''
+        runHook preBuild
+        cargo build --manifest-path native/Cargo.toml --profile dist --locked --target-dir build/native/target
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        install -Dm644 build/native/target/dist/libtower_native.a "$out/lib/libtower_native.a"
+        runHook postInstall
+      '';
+    };
+
     # What the client opens at run time (dlopen): nothing is in a standard path on NixOS. (curl: libcurl.so.4, gt:http's
     # client for every call to the server.)
     runtime = with pkgs; [
@@ -127,19 +173,15 @@
         # (the site stays out, but the vendor's mark the setup screen #loads from it comes along)
         fileset = lib.fileset.union ./site/img/froment-software-64.png (lib.fileset.difference ./. (lib.fileset.unions (map lib.fileset.maybeMissing [./site ./docs ./build ./ext/gui_toolkit])));
       };
-      # (the toolkit from its input, where the submodule goes; writable: its build writes the native library there,
-      # and native/Cargo.toml reaches its crates by path)
+      # (the toolkit from its input, where the submodule goes)
       postUnpack = ''
         mkdir -p $sourceRoot/ext
         cp -r ${gui_toolkit} $sourceRoot/ext/gui_toolkit
         chmod -R u+w $sourceRoot/ext/gui_toolkit
       '';
-      cargoDeps = pkgs.rustPlatform.importCargoLock {lockFile = ./native/Cargo.lock;};
 
       nativeBuildInputs = [
         odin
-        pkgs.cargo
-        pkgs.rustc
         pkgs.clang
         pkgs.lld
         pkgs.autoPatchelfHook
@@ -164,15 +206,10 @@
       configurePhase = ''
         runHook preConfigure
         export HOME="$TMPDIR"
-        # the crates of native/Cargo.lock, vendored: cargo makes no request
-        mkdir -p "$HOME/.cargo"
-        cat > "$HOME/.cargo/config.toml" <<EOF
-        [source.crates-io]
-        replace-with = "vendored-sources"
-        [source.vendored-sources]
-        directory = "$cargoDeps"
-        EOF
-        export CARGO_NET_OFFLINE=true
+        # tower_native, built above in its own cached derivation: towertool skips Cargo
+        mkdir -p build/native
+        cp ${towerNative}/lib/libtower_native.a build/native/libtower_native.a
+        export TOWER_PREBUILT_NATIVE=1
         # libghostty-vt, built above: the stamp towertool writes when it builds it, so it does not fetch Zig and Ghostty
         mkdir -p build/vt
         cp ${libghosttyVt}/lib/libghostty-vt.a build/vt/libghostty-vt.a
@@ -229,7 +266,7 @@
     };
   in {
     packages.${system} = {
-      inherit odin tower libghosttyVt;
+      inherit odin tower towerNative libghosttyVt;
       default = tower;
     };
 
