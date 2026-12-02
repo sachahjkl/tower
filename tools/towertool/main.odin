@@ -55,6 +55,8 @@ TOWER_LICENCE_TOOL :: toolbox.Licence_Tool{
 
 COMMANDS :: [?]toolbox.Command{
 	{name = "build", usage = "[dev|release|debug] [--force]: the Rust library, Ghostty's emulation, then the program: dev (-o:minimal, also with no word), release (what ships), debug (GT=<folder>, OUT=<file>; --force: the Rust library and the emulation again)", run = run_build},
+	{name = "test", usage = "[names]: the tests of the program (sharded across parallel processes), of src/update and of the tool", run = run_test},
+	{name = "check", usage = ": changelog, scopes, checks, catalogues, notices, odin check (Linux and Windows), tool, sharded tests, release build, launcher", run = run_check},
 	{name = "package", usage = "[version]: the release files of a finished build, in build/dist", run = run_package},
 	{name = "update", usage = "keygen | pubkey | manifest | verify: the signed manifests of a release", run = run_update},
 	{name = "shots", usage = "[--only name,name] [--out folder] [--exe file] ...: the pictures of the documentation and the site, from the demo's build (its server is fixtures)", run = run_shots},
@@ -80,9 +82,7 @@ main :: proc() {
 	commands := make([dynamic]toolbox.Command)
 	own := COMMANDS
 	append(&commands, ..own[:])
-	// (the toolkit's test and check; its build is run_build's, which adds --force)
-	b := toolbox.build_commands(build_options())
-	append(&commands, b[1], b[2], tk_changelog.command(TOWER_PROJECT), lic[0], lic[1], toolbox.i18n_command(TOWER_I18N), toolbox.notices_command(TOWER_PROJECT))
+	append(&commands, tk_changelog.command(TOWER_PROJECT), lic[0], lic[1], toolbox.i18n_command(TOWER_I18N), toolbox.notices_command(TOWER_PROJECT))
 	// (a copy of the tree with no .git has the mark too: the root is found by it)
 	toolbox.tool_main("towertool", commands[:], toolbox.ROOT_MARK_DEFAULT)
 }

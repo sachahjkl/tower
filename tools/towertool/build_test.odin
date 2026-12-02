@@ -45,6 +45,8 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expect(t, !native_stamp_ok("abc release", "abc", true))
 	testing.expect(t, native_stamp_ok("abc dist", "abc", true))
 	testing.expect(t, !native_stamp_ok("def dist", "abc", false))
+	tests := discover_src_tests("src")
+	testing.expectf(t, len(tests) >= 700, "discovers all src @(test) procedures (got %d)", len(tests))
 }
 
 CHANGELOG_SAMPLE :: "# Changelog\r\n\r\n## [0.2.0] - 2026-01-02\r\n\r\n### Added\r\n- **Two**\r\n\r\n## [0.1.0] - 2026-01-01\r\n\r\n### Added\r\n- **One**\r\n\r\n[0.2.0]: https://x\r\n"

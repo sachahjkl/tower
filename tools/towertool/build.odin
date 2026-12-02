@@ -9,6 +9,7 @@ package towertool
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import cli "gt:cli"
 import tk_changelog "gt:changelog"
@@ -56,8 +57,10 @@ when ODIN_OS == .Windows {
 }
 ZIG_NAME :: "zig-x86_64-" + ZIG_SYSTEM + "-" + ZIG_VERSION
 
-// The tests: the program's take the toolkit's one test session (one at a time); the tool's link nothing of the program.
+// The tests: the program's take the toolkit's one test session (one at a time, sharded across processes by test_src_sharded);
+// the tool's link nothing of the program.
 @(rodata) TOWER_TESTS := [?]toolbox.Test_Package{{path = "src", one_thread = true}, {path = "src/update"}, {path = TOWER_TOOL}}
+@(rodata) TOWER_FAST_TESTS := [?]toolbox.Test_Package{{path = "src/update"}, {path = TOWER_TOOL}}
 @(rodata) TOWER_CHECKS := [?]toolbox.Build_Check{check_vt_headers, check_rust}
 TOWER_TOOL :: "tools/towertool"
 // (a variable, as TOWER_PROJECT is: a constant's slice would live on the stack of build_options)
@@ -74,6 +77,52 @@ build_options :: proc() -> toolbox.Build_Options {
 		catalogues = TOWER_I18N, notices = true, prepare = prepare_native, checks = TOWER_CHECKS[:],
 		iterate = .Dev, fresh = true, pinned_odin = true,
 	}
+}
+
+fast_test_options :: proc() -> toolbox.Build_Options {
+	o := build_options()
+	o.tests = TOWER_FAST_TESTS[:]
+	return o
+}
+
+run_test :: proc(args: []string) -> cli.Exit {
+	opts: Shard_Options
+	build_only := false
+	names := ""
+	for a in args {
+		if strings.has_prefix(a, "--shard=") {
+			idx, total, ok := parse_shard_spec(a[len("--shard="):])
+			if !ok { fmt.eprintfln("test: invalid shard %q (expected K/N)", a); return .Usage }
+			opts.shard_index, opts.shard_total = idx, total
+		} else if strings.has_prefix(a, "--exe=") {
+			opts.exe = a[len("--exe="):]
+		} else if strings.has_prefix(a, "--jobs=") {
+			j, ok := strconv.parse_int(a[len("--jobs="):])
+			if !ok || j < 1 { fmt.eprintfln("test: invalid jobs %q", a); return .Usage }
+			opts.jobs = j
+		} else if a == "--build-only" {
+			build_only = true
+		} else if !strings.has_prefix(a, "-") && names == "" {
+			names = a
+		} else {
+			fmt.eprintfln("test: what is %s?", a)
+			return .Usage
+		}
+	}
+	if build_only {
+		if _, ok := build_src_test_exe(build_options()); !ok { return .Failed }
+		return toolbox.ended(toolbox.program_test(fast_test_options()))
+	}
+	if names != "" { return toolbox.ended(toolbox.program_test(build_options(), names)) }
+	if opts.shard_total > 1 { return toolbox.ended(test_src_sharded(build_options(), opts)) }
+	if !test_src_sharded(build_options(), opts) { return .Failed }
+	return toolbox.ended(toolbox.program_test(fast_test_options()))
+}
+
+run_check :: proc(args: []string) -> cli.Exit {
+	if len(args) > 0 { fmt.eprintln("check"); return .Usage }
+	if !toolbox.program_check(fast_test_options()) { return .Failed }
+	return toolbox.ended(test_src_sharded(build_options()))
 }
 
 // build --force: the Rust library and Ghostty's emulation built again, whatever their stamps say.

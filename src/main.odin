@@ -6,6 +6,7 @@ package tower
 
 import "base:runtime"
 import "core:fmt"
+import "core:log"
 import tasks "gt:tasks"
 import "core:mem/virtual"
 import "core:math"
@@ -676,17 +677,33 @@ main :: proc() {
 	stores_open(app)   // (before the window and its loop: the servers and the last session decide the first frame)
 	servers_init(app)
 
+	// On Windows with both Direct3D 12 and Vulkan compiled in, choose the backend before opening the window so
+	// platform.gdi_presents() is set before CreateWindowExW decides WS_EX_NOREDIRECTIONBITMAP.
+	if _, why := render.backend_choose(software = false); why != "" { log.info(why) }
+
 	// a composition swap chain whose buffers keep the monitor's size while the window is resized: the window shows their
 	// top-left part 1:1, clipped by its client area, so a frame of the old size is never stretched over the new one (as
 	// Wren's browser.window.fixed_surface). Where DirectComposition is missing it is an ordinary swap chain.
 	app.win = platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, transparent = true, integrated_title = true)
-	if app.win == nil { fmt.eprintln("tower: no window"); os.exit(1) }
+	if app.win == nil {
+		render.release_preloaded_device()
+		startup_fail(APP_TITLE, "no window")
+		os.exit(1)
+	}
 	title_apply(app)   // (the preferences were read before the window was there)
-	if !fonts_init(app) { fmt.eprintln("tower: no UI font"); os.exit(1) }
+	if !fonts_init(app) {
+		render.release_preloaded_device()
+		startup_fail(APP_TITLE, "no UI font")
+		os.exit(1)
+	}
 	if wh, ok := opts.size.?; ok {   // --size=<w>x<h>: the window's size in pixels, whichever screen it opens on (towertool shots)
 		platform.set_size(app.win, {int(math.round(wh.x / app.win.dpi_scale)), int(math.round(wh.y / app.win.dpi_scale))})
 	}
-	if !render.init_window(&app.r, app.win, app.win.size, transparent = true) { fmt.eprintln("tower: no renderer"); os.exit(1) }
+	if !render.init_window(&app.r, app.win, app.win.size, transparent = true) {
+		why := render.init_failure_text(&app.r, context.temp_allocator)
+		startup_fail(APP_TITLE, why != "" ? why : "no renderer")
+		os.exit(1)
+	}
 	if !opts.no_fixed_surface { render.set_fixed_surface(&app.r, platform.monitor_size(app.win)) }
 	_ = platform.drop_target_enable(app.win, true)   // (files dropped on the window are attached: attach_drop)
 	app_init(app, prefs_path())
