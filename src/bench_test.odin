@@ -2122,6 +2122,8 @@ a_diagram_is_zoomed_moved_and_laid_out_in_the_viewer :: proc(t: ^testing.T) {
 		session.frames(s, 2)
 		testing.expect(t, dv.preview.zoom == 1 && dv.preview.pan == {}, "0: back to what fits")
 
+		wide := diagram_laid_out(app, dv.code, dv.theme, .Text)
+		if !testing.expect(t, wide != nil && wide.why == "", "left to right laid out") { return }
 		dv.direction = .Top_Down
 		session.wait_until(s, proc(s: ^session.Session) -> bool {
 			app := the_app
@@ -2129,7 +2131,8 @@ a_diagram_is_zoomed_moved_and_laid_out_in_the_viewer :: proc(t: ^testing.T) {
 		}, "the layout from top to bottom")
 		tall := diagram_laid_out(app, dv.code, dv.theme, .Top_Down)
 		if !testing.expect(t, tall != nil && tall.why == "", "laid out") { return }
-		testing.expectf(t, tall.doc.view[3] > tall.doc.view[2], "from top to bottom, taller than wide: %v", tall.doc.view)
+		testing.expectf(t, tall.doc.view[3] > wide.doc.view[3] && tall.doc.view[2] < wide.doc.view[2],
+			"from top to bottom, taller and narrower than left to right: %v vs %v", tall.doc.view, wide.doc.view)
 		session.save_png(s, "diagram_viewer_top_down.png")
 
 		session.click_at(s, session.center(view), .Right)
