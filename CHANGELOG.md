@@ -4,6 +4,12 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.95.2] - 2026-12-02 22:52
+
+### Changed
+- **Compact settings with hover descriptions (`gui_toolkit` 0.375.0).** Setting descriptions now appear in a 500 ms delayed hover tooltip on each setting name instead of taking up inline paragraphs, keeping settings pages compact.
+- **Smaller release binaries (`gui_toolkit` 0.374.0–0.375.0).** Trimmed Mermaid support to the 11 core diagram types (flowchart, sequence, class, state, ER, Gantt, pie, mindmap, timeline, git graph, XY chart) and enabled `--gc-sections` on Linux release builds.
+
 ## [0.95.1] - 2026-12-02 20:36
 
 ### Changed
@@ -2184,6 +2190,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.95.2]: https://github.com/sachahjkl/tower/releases/tag/v0.95.2
 [0.95.1]: https://github.com/sachahjkl/tower/releases/tag/v0.95.1
 [0.95.0]: https://github.com/sachahjkl/tower/releases/tag/v0.95.0
 [0.94.0]: https://github.com/sachahjkl/tower/releases/tag/v0.94.0
