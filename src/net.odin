@@ -659,6 +659,7 @@ interrupt_session :: proc(app: ^App, id: string) {
 // One answer to it: the second click of a double click finds it on its way.
 reply_permission :: proc(app: ^App, p: ^Permission, decision: string) {
 	if p.replying { return }
+	if decision == "always" && !p.savable { return }   // (the server's policy keeps no rule for it: permission-always.md)
 	p.replying = true
 	request(app, .Permission_Reply, "POST", fmt.tprintf("/api/session/%s/permission/%s/reply", p.session, p.id), fmt.tprintf(`{{"decision":%s}}`, tk_json.quote(decision)), p.id)
 }

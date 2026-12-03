@@ -1627,6 +1627,12 @@ acp_permission_ask :: proc(a: ^Acp, m: ^rpc.Message) {
 	for l in tk_json.array(call, "locations") { tk_json.write_text(&e.w, tk_json.text(l, "path")) }
 	if c := tk_json.text(call, "rawInput", "command"); c != "" { tk_json.write_text(&e.w, c) }
 	tk_json.end_array(&e.w)
+	// (the agent keeps the rule itself: the list only says that an "Always" exists, as opencode's save does)
+	for o in perm.options {
+		if o.kind != "allow_always" { continue }
+		tk_json.key(&e.w, "save"); tk_json.begin_array(&e.w); tk_json.write_text(&e.w, o.id); tk_json.end_array(&e.w)
+		break
+	}
 	tk_json.end_object(&e.w)
 	ev_post(a, &e)
 }

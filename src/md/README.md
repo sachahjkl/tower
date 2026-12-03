@@ -54,6 +54,8 @@ purpose, the decisions, what was refused.
   2.4.1, `experimental.model_speeds`); the pickers list the model once.
 - [features/take-back.md](features/take-back.md): a stop before the model wrote or called anything takes the prompt
   back into the empty composer, images included (opencode 2.4.2): interrupt, wait, revert without files, commit.
+- [features/permission-always.md](features/permission-always.md): "Always" on a permission only when its `save` list is not
+  empty (opencode 2.4.4's `experimental.permission.save` policy); an ACP agent's `allow_always` as that list.
 - [features/sidebar-rail.md](features/sidebar-rail.md): the sidebar minimised to a rail of the sessions' marks, their
   details in a rich tooltip; the toolkit's minimise of a side zone, no fold of Tower's own.
 - [features/pinned-sessions.md](features/pinned-sessions.md): pinned sessions lead the sidebar in a section of their

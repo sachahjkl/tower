@@ -382,6 +382,7 @@ an_agent_answers_a_prompt_with_its_calls_and_a_permission :: proc(t: ^testing.T)
 	p := app.permissions[0]
 	testing.expect_value(t, p.session, pane.chat.id)
 	testing.expect_value(t, p.message, "Write b.txt")
+	testing.expect(t, !p.savable, "it offers no allow_always: no Always")
 	reply_permission(app, &app.permissions[0], "once")
 	settle(t, app, proc(app: ^App) -> bool { return !main_pane(app).chat.busy && strings.contains(shown_text(app), "done: yes") }, "the turn's end")
 	testing.expect_value(t, len(app.permissions), 0)

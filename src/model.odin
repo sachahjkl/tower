@@ -225,6 +225,7 @@ Permission :: struct {
 	id, session, action, message: string,
 	resources: []string,
 	replying:  bool,   // the answer is on its way
+	savable:   bool,   // the server can keep an "Always": its save list is not empty (permission-always.md)
 	born:      Seq,    // the stream's clock when it came (a list asked before that does not know it: permissions_replace)
 }
 
@@ -679,6 +680,7 @@ permission_add :: proc(app: ^App, v: json.Value) {
 	append(&app.permissions, Permission{
 		id = strings.clone(id), session = strings.clone(tk_json.text(v, "sessionID")), action = strings.clone(tk_json.text(v, "action")),
 		message = strings.clone(tk_json.text(v, "message")), resources = list, born = app.cx.stream_seq,
+		savable = len(tk_json.array(v, "save")) > 0,
 	})
 	marks_changed(app)
 }

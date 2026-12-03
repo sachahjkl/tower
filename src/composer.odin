@@ -80,8 +80,10 @@ permission_card :: proc(app: ^App, p: ^Permission, em: f32) {
 			}
 			ui.space(ui.CONTROL_GAP)
 			if ui.button("once", i18n.tr("Allow once"), lucide.CHECK, {intent = .Success, disabled = p.replying}).clicked { reply_permission(app, p, "once") }
-			ui.space(ui.CONTROL_GAP)
-			if ui.button("always", i18n.tr("Always"), o = {intent = .Success, disabled = p.replying}).clicked { reply_permission(app, p, "always") }
+			if p.savable {
+				ui.space(ui.CONTROL_GAP)
+				if ui.button("always", i18n.tr("Always"), o = {intent = .Success, disabled = p.replying}).clicked { reply_permission(app, p, "always") }
+			}
 			ui.space(ui.CONTROL_GAP)
 			if ui.button("reject", i18n.tr("Reject"), lucide.X, {intent = .Danger, disabled = p.replying}).clicked { reply_permission(app, p, "reject") }
 		}
