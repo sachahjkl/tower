@@ -175,3 +175,80 @@ server_tabs_keep_full_text_and_scroll_without_truncating :: proc(t: ^testing.T) 
 		}
 	})
 }
+
+// The names of the servers that servers.txt holds, in its order, as the next start reads them (temp memory).
+@(private = "file")
+servers_reloaded :: proc(app: ^App) -> []string {
+	fresh := new(App)
+	defer {
+		for srv in fresh.servers { server_free(srv) }
+		delete(fresh.servers)
+		store.close(&fresh.stores.servers)
+		free(fresh)
+	}
+	store.replace(&fresh.stores.servers, store.list(&app.stores.servers))
+	servers_init(fresh)
+	names := make([]string, len(fresh.servers), context.temp_allocator)
+	for srv, i in fresh.servers { names[i] = strings.clone(srv.name, context.temp_allocator) }
+	return names
+}
+
+// The keyboard path of the reorder (Ctrl+Shift+Right / Left on the focused tab): the same move as a drag, saved, and the
+// shown server and the live connections still on their servers.
+@(test)
+ctrl_shift_arrows_move_a_server_tab_and_save :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		append(&app.servers, Server{name = strings.clone("Alpha"), url = strings.clone("http://alpha:4096")})
+		append(&app.servers, Server{name = strings.clone("Beta"), url = strings.clone("http://beta:4096")})
+		c_local := bench_conn(app)
+		c_local.server = 0
+		c_beta := bench_conn(app)
+		c_beta.server = 2
+		app.conn = c_local
+		append(&app.live, c_local, c_beta)
+		defer {
+			for len(app.live) > 0 { conn_disconnect(app, app.live[0]) }
+			bench_clear(app)
+		}
+		session.frames(s, 3)
+		seq := app.connect_seq
+		session.click(s, "srv_tab_0")   // (the tab shown: the keyboard goes to it, nothing connects)
+		session.frames(s, 2)
+		session.key(s, .Right, {.Ctrl, .Shift})
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return the_app.servers[1].name == "This computer" }, "moved one place right")
+		testing.expect_value(t, app.servers[0].name, "Alpha")
+		testing.expect_value(t, app.servers[2].name, "Beta")
+		testing.expect_value(t, app.server, 1)
+		testing.expect_value(t, c_local.server, 1)
+		testing.expect_value(t, c_beta.server, 2)
+		testing.expect_value(t, app.connect_seq, seq)
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			l := store.list(&the_app.stores.servers)
+			return len(l) == 3 && l[0].key == "Alpha"
+		}, "the new order saved")
+		names := servers_reloaded(app)
+		if testing.expect_value(t, len(names), 3) {
+			testing.expect_value(t, names[0], "Alpha")
+			testing.expect_value(t, names[1], "This computer")
+			testing.expect_value(t, names[2], "Beta")
+		}
+		// back: the focus followed the tab, Ctrl+Shift+Left moves it to its place again
+		session.key(s, .Left, {.Ctrl, .Shift})
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return the_app.servers[0].name == "This computer" }, "moved back")
+		testing.expect_value(t, app.servers[1].name, "Alpha")
+		testing.expect_value(t, app.server, 0)
+		testing.expect_value(t, c_local.server, 0)
+		testing.expect_value(t, c_beta.server, 2)
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			l := store.list(&the_app.stores.servers)
+			return len(l) == 3 && l[0].key == "This computer"
+		}, "the order saved again")
+		names = servers_reloaded(app)
+		if testing.expect_value(t, len(names), 3) {
+			testing.expect_value(t, names[0], "This computer")
+			testing.expect_value(t, names[1], "Alpha")
+		}
+	})
+}
