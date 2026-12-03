@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "gt:ui"
+import store "gt:store"
 import session "gt:testkit/session"
 import "gt:testkit/unwatched"
 
@@ -208,5 +209,67 @@ the_session_menu_regenerates_the_title :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.method, "PATCH")
 		testing.expect_value(t, r.path, fmt.tprintf("/api/session/%s", id))
 		testing.expect_value(t, r.body, `{"title":""}`)
+	})
+}
+
+// A hidden server's line in servers.txt keeps what it was, behind its mark; each kind reads back hidden.
+@(test)
+a_hidden_servers_line_reads_back_hidden :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for s in ([]Server{{name = "Work", url = "http://host:4096", field = "sealed", hidden = true}, {name = "Agy", command = "agy acp", folder = "/code", hidden = true}, {name = "This computer", local = true, hidden = true}, {name = "Lab", url = "http://lab:4096"}}) {
+		value := server_entry_value(s, context.temp_allocator)
+		testing.expect_value(t, strings.has_prefix(value, "hidden\t"), s.hidden)
+		back := server_entry_read(s.name, value)
+		defer server_free(back)
+		testing.expect_value(t, back.hidden, s.hidden)
+		testing.expect_value(t, back.url, s.url)
+		testing.expect_value(t, back.field, s.field)
+		testing.expect_value(t, back.command, s.command)
+		testing.expect_value(t, back.local, s.local)
+	}
+}
+
+// Hide in a tab's menu: the tab goes, the server is kept in servers.txt, hidden; the last server that shows cannot be
+// hidden. The chevron menu's Hidden servers shows it again, connected.
+@(test)
+a_hidden_server_leaves_the_tabs_and_comes_back_from_the_menu :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		append(&app.servers, Server{name = strings.clone("Work"), url = strings.clone("http://work:4096")}, Server{name = strings.clone("Lab"), url = strings.clone("http://lab:4096")})
+		session.frames(s, 3)
+		session.click(s, "srv_tab_1", .Right)
+		session.frames(s, 2)
+		hide := session.find_text(s, "Hide")
+		if !testing.expect(t, hide != nil, "Hide in the tab's menu") { return }
+		session.click_at(s, session.center(hide))
+		session.frames(s, 3)
+		testing.expect(t, app.servers[1].hidden, "Work hidden")
+		testing.expect(t, session.find(s, "srv_tab_2") == nil, "two tabs left")
+		testing.expect(t, session.find_text(s, "Work") == nil, "no tab says Work")
+		vis := servers_visible(app)
+		testing.expect(t, len(vis) == 2 && vis[1] == 2, "Lab's tab is the second")
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			for e in store.list(&(^App)(s.user).stores.servers) { if e.key == "Work" { return strings.has_prefix(e.value, "hidden\t") } }
+			return false
+		}, "servers.txt keeps it, hidden")
+		session.save_png(s, "server_hidden_tabs.png")
+		// (Lab hidden too: This computer is the last that shows)
+		server_hide(app, 2, true)
+		testing.expect(t, !server_hideable(app, 0), "the last tab stays")
+		session.click(s, "srv_menu")
+		session.frames(s, 2)
+		sub := session.find_text(s, "Hidden servers")
+		if !testing.expect(t, sub != nil, "the submenu") { return }
+		session.click_at(s, session.center(sub))
+		session.frames(s, 3)
+		session.save_png(s, "server_hidden_menu.png")
+		work := session.find_text(s, "Work")
+		if !testing.expect(t, work != nil, "Work under it") { return }
+		session.click_at(s, session.center(work))
+		session.frames(s, 3)
+		testing.expect(t, !app.servers[1].hidden, "shown again")
+		testing.expect_value(t, app.server, 1)
+		testing.expect(t, session.find(s, "srv_tab_1") != nil, "its tab back")
 	})
 }

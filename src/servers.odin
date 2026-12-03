@@ -28,6 +28,7 @@ Server :: struct {
 	// an ACP agent (agents.md): the command line that starts it ("": an opencode server), the folder its new sessions start in
 	command:  string,
 	folder:   string,
+	hidden:   bool,     // out of the tabs, the All servers inbox and the notifications; kept (hidden-servers.md)
 }
 
 // The value of an agent's line in servers.txt starts with this word and a tab: no address does.
@@ -35,15 +36,24 @@ AGENT_ENTRY :: "agent"
 // The value of "This computer"'s line in servers.txt, keeping its place in the tab order: no address equals it.
 LOCAL_ENTRY :: "local"
 
+// The value of a hidden server's line starts with this word and a tab, then the line as it would be: no address does.
+HIDDEN_ENTRY :: "hidden"
+
 // What servers.txt holds of a server or an agent after its name.
 server_entry_value :: proc(s: Server, allocator := context.allocator) -> string {
-	if s.local { return strings.clone(LOCAL_ENTRY, allocator) }
-	if s.command != "" { return fmt.aprintf("%s	%s	%s", AGENT_ENTRY, s.command, s.folder, allocator = allocator) }
-	return fmt.aprintf("%s	%s", s.url, s.field, allocator = allocator)
+	mark := s.hidden ? HIDDEN_ENTRY + "\t" : ""
+	if s.local { return strings.concatenate({mark, LOCAL_ENTRY}, allocator) }
+	if s.command != "" { return fmt.aprintf("%s%s	%s	%s", mark, AGENT_ENTRY, s.command, s.folder, allocator = allocator) }
+	return fmt.aprintf("%s%s	%s", mark, s.url, s.field, allocator = allocator)
 }
 
 // A line's value read back: this computer's server, an agent, or a server's address and password field (all cloned).
 server_entry_read :: proc(name, value: string) -> Server {
+	if strings.has_prefix(value, HIDDEN_ENTRY + "\t") {
+		s := server_entry_read(name, value[len(HIDDEN_ENTRY) + 1:])
+		s.hidden = true
+		return s
+	}
 	if value == LOCAL_ENTRY { return Server{name = strings.clone(i18n.later("This computer")), local = true} }
 	first, _, rest := strings.partition(value, "	")
 	if first == AGENT_ENTRY {
@@ -104,8 +114,43 @@ servers_init :: proc(app: ^App) {
 	} else if last := settings_get(app, "server"); last != "" {
 		for s, i in app.servers { if s.name == last { app.server = i } }
 	}
-	if name := app.cli.server; name != "" {   // --server=<name>: that one at start
-		for s, i in app.servers { if s.name == name { app.server = i } }
+	if app.servers[app.server].hidden { app.server = server_first_visible(app) }
+	if name := app.cli.server; name != "" {   // --server=<name>: that one at start, shown again if it was hidden
+		for &s, i in app.servers { if s.name == name { app.server = i; s.hidden = false } }
+	}
+}
+
+// The servers that are not hidden, by their index in app.servers: the tabs, in order (temp).
+servers_visible :: proc(app: ^App) -> []int {
+	out := make([dynamic]int, 0, len(app.servers), context.temp_allocator)
+	for s, i in app.servers { if !s.hidden { append(&out, i) } }
+	return out[:]
+}
+
+server_first_visible :: proc(app: ^App) -> int {
+	for s, i in app.servers { if !s.hidden { return i } }
+	return 0
+}
+
+// Whether server `i` can be hidden: a saved one, not the last that shows.
+server_hideable :: proc(app: ^App, i: int) -> bool {
+	if i < 0 || i >= len(app.servers) || app.servers[i].argv || app.servers[i].hidden { return false }
+	return len(servers_visible(app)) > 1
+}
+
+// Server `i` hidden (hidden-servers.md): disconnected, its rows out of the All servers inbox, the first server that shows
+// shown in its place when it was the one shown. Shown again (`hide` false): connected and shown.
+server_hide :: proc(app: ^App, i: int, hide: bool) {
+	if i < 0 || i >= len(app.servers) || app.servers[i].hidden == hide { return }
+	if hide {
+		if !server_hideable(app, i) { return }
+		app.servers[i].hidden = true
+		if live := live_find(app, i); live != nil { conn_disconnect(app, live) }
+		roster_forget(app, app.servers[i].name)
+		if app.server == i { server_connect(app, server_first_visible(app)) }
+		servers_save(app)
+	} else {
+		server_connect(app, i)   // (it shows it again, and saves)
 	}
 }
 
@@ -185,7 +230,7 @@ servers_save :: proc(app: ^App, forget := "") {
 	job.forget = strings.clone(forget)
 	for s in app.servers {
 		if s.argv { continue }
-		append(&job.servers, Server{name = strings.clone(s.name), url = strings.clone(s.url), password = strings.clone(s.password), field = strings.clone(s.field), local = s.local, command = strings.clone(s.command), folder = strings.clone(s.folder)})
+		append(&job.servers, Server{name = strings.clone(s.name), url = strings.clone(s.url), password = strings.clone(s.password), field = strings.clone(s.field), local = s.local, command = strings.clone(s.command), folder = strings.clone(s.folder), hidden = s.hidden})
 	}
 	tasks.add(&app.cx.chores, servers_save_work, job)
 }
@@ -338,6 +383,8 @@ server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server 
 // `again`: its live connection is dropped first, with its world (Try again, a new address or password).
 server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 	if i < 0 || i >= len(app.servers) { return }
+	// (a server shown has its tab: a hidden one asked for comes back, hidden-servers.md)
+	if app.servers[i].hidden { app.servers[i].hidden = false; servers_save(app) }
 	app.connect_seq += 1
 	if live := live_find(app, i); live != nil {
 		if !again {
@@ -598,10 +645,17 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 		if ui.row(.Start, id = "###srv_tab_room") {
 			room := ui.parent_box()
 			room_w := room.rect.max.x - room.rect.min.x
-			names := make([]string, len(app.servers), context.temp_allocator)
-			for s, i in app.servers { names[i] = label_safe(i18n.tr(s.name)) }   // ("This computer" is the program's word)
-			icons := server_tab_icons(app)
-			chosen := app.server
+			// (a tab per server that is not hidden: a tab's index is a position in `shown`, mapped to app.servers here)
+			shown := servers_visible(app)
+			names := make([]string, len(shown), context.temp_allocator)
+			for i, k in shown { names[k] = label_safe(i18n.tr(app.servers[i].name)) }   // ("This computer" is the program's word)
+			icons: []string
+			if all := server_tab_icons(app); all != nil {
+				icons = make([]string, len(shown), context.temp_allocator)
+				for i, k in shown { icons[k] = all[i] }
+			}
+			chosen := -1
+			for i, k in shown { if i == app.server { chosen = k } }
 			if ui.tabs_over(.Underline, {ground = ui.theme_color("bar background")}) {
 				if ui.style({font_size = fs}) {
 					// (strictness 0 px width keeps the strip from inflating past ###srv_tab_room when a single tab is wider than the sidebar)
@@ -609,12 +663,12 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 					tab_ctx := Server_Tab_Ctx{icons = icons, fs = fs}
 					res := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline, reorder = true, content = server_tab_content, user = &tab_ctx})
 					if res.moved.from >= 0 {
-						server_move(app, res.moved.from, res.moved.to)
-					} else if res.changed && chosen != app.server {
-						server_connect(app, chosen)
+						server_move(app, shown[res.moved.from], shown[res.moved.to])
+					} else if res.changed && chosen >= 0 && shown[chosen] != app.server {
+						server_connect(app, shown[chosen])
 					}
 					if res.menu >= 0 {
-						app.tab_menu = res.menu
+						app.tab_menu = shown[res.menu]
 						ui.menu_open(SERVER_TAB_MENU_KEY, res.menu_at, from_keyboard = res.menu_keyboard)
 					}
 				}
@@ -659,6 +713,7 @@ server_tab_menu :: proc(app: ^App, key: string, em: f32) {
 	} else {
 		if ui.menu_item(i18n.tr("Edit this server…"), icon = lucide.PENCIL, disabled = s.local || s.argv).clicked { server_edit_open(app, i) }
 	}
+	if ui.menu_item(i18n.tr("Hide"), icon = lucide.EYE_OFF, disabled = !server_hideable(app, i)).clicked { server_hide(app, i, true) }
 }
 
 @(private = "file")
@@ -716,9 +771,21 @@ server_menu :: proc(app: ^App, key: string, em: f32) {
 			app.facts.shell_menu_read = true
 			shell_menu_read(app)
 		}
+		hidden := 0
 		for s, i in app.servers {
+			if s.hidden { hidden += 1; continue }
 			label := fmt.tprintf("%s   %s###srv%d", label_safe(i18n.tr(s.name)), label_safe(s.command != "" ? s.command : s.url), i)
 			if ui.menu_item(label, "", i == app.server, icon = s.command != "" ? lucide.BOT : lucide.SERVER).clicked && i != app.server { server_connect(app, i) }
+		}
+		// (a hidden server shown again: chosen here, it comes back to the tabs and connects)
+		if hidden > 0 {
+			if ui.menu_submenu(i18n.tr("Hidden servers"), lucide.EYE_OFF, icon_font = ui.lucide_icons()) {
+				for s, i in app.servers {
+					if !s.hidden { continue }
+					label := fmt.tprintf("%s   %s###srvh%d", label_safe(i18n.tr(s.name)), label_safe(s.command != "" ? s.command : s.url), i)
+					if ui.menu_item(label, icon = lucide.EYE).clicked { server_hide(app, i, false) }
+				}
+			}
 		}
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }

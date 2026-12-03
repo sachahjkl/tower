@@ -84,6 +84,8 @@ purpose, the decisions, what was refused.
   the viewer's four directions, remembered per diagram for the program's run; why not a preference.
 - [features/palette.md](features/palette.md): the toolkit's palette with Tower's sources; the shared prefixes; what was
   lost and why.
+- [features/hidden-servers.md](features/hidden-servers.md): Hide in a server tab's menu: out of the tabs, the All servers
+  inbox and the notifications (disconnected); kept in `servers.txt`; shown again from the chevron menu (opencode 2.4.4).
 - [features/server-passwords.md](features/server-passwords.md): the servers' passwords sealed with `gt:secrets`; the
   field kept per server, the one forget after the seals, a password in clear where no store answers.
 - [features/spacing.md](features/spacing.md): the toolkit's spacing scale in the cards, lists and wells; what keeps
