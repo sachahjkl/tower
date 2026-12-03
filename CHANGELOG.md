@@ -4,6 +4,12 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.95.3] - 2026-12-03 10:42
+
+### Fixed
+- **Toolkit 0.375.1**: floor text_reveal bubble padding and fix Windows hide/show and device-rest blank window.
+- **ACP follow-up messages and server tabs**: follow-up prompts to ACP agents (such as `agy acp` over SSH) now send while an earlier prompt stays open on background tasks instead of failing with a 409 error, reconnecting no longer duplicates replayed history, and server tabs keep their full names and scroll horizontally with `<` and `>` instead of compressing and truncating.
+
 ## [0.95.2] - 2026-12-02 22:52
 
 ### Changed
@@ -2190,6 +2196,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.95.3]: https://github.com/sachahjkl/tower/releases/tag/v0.95.3
 [0.95.2]: https://github.com/sachahjkl/tower/releases/tag/v0.95.2
 [0.95.1]: https://github.com/sachahjkl/tower/releases/tag/v0.95.1
 [0.95.0]: https://github.com/sachahjkl/tower/releases/tag/v0.95.0
