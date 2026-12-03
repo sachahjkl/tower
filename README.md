@@ -5,7 +5,7 @@
 <p align="center"><b>Coding agent client: <a href="https://opencode.ai">opencode</a>, Antigravity and other ACP agents</b></p>
 
 <p align="center">
-<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.95.3-fab283" alt="version 0.95.3"></a>
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.95.4-fab283" alt="version 0.95.4"></a>
 <a href="https://tower.froment.software/"><img src="https://img.shields.io/badge/site-tower.froment.software-56b6c2" alt="site"></a>
 </p>
 

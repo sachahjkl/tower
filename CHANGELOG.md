@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.95.4] - 2026-12-03 19:18
+
+### Fixed
+- **A terminal resized fast stays still**: while a terminal panel is resized or zoomed, its text stays in place and its lines no longer rewrap at each step; the shell gets its new size once, as soon as the panel rests (gui_toolkit 0.377.0).
+
 ## [0.95.3] - 2026-12-03 10:42
 
 ### Fixed
@@ -2196,6 +2201,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.95.4]: https://github.com/sachahjkl/tower/releases/tag/v0.95.4
 [0.95.3]: https://github.com/sachahjkl/tower/releases/tag/v0.95.3
 [0.95.2]: https://github.com/sachahjkl/tower/releases/tag/v0.95.2
 [0.95.1]: https://github.com/sachahjkl/tower/releases/tag/v0.95.1
