@@ -143,15 +143,15 @@ link_allowed :: proc(url: string) -> bool {
 @(init)
 session_links_init :: proc "contextless" () {
 	context = runtime.default_context()
-	ui.link_words_set({SESSION_ID_PREFIX})
+	ui.link_words_set({SESSION_ID_PREFIX, SESSION_LINK_PREFIX})
 }
 
 SESSION_ID_PREFIX :: "ses_"
 
 // `system`: a middle click, the system's browser even for what the Preview is for (session-links.md).
 link_open :: proc(url: string, system := false) {
-	// (a session's id in a message: that session opens, and Back comes here again, as a sub-agent's does)
-	if strings.has_prefix(url, SESSION_ID_PREFIX) { drill_down(the_app, url); return }
+	// (a session's id or its opencode:// link in a message: that session opens, on its server; Back comes here again)
+	if id := session_id_of(url); id != "" { session_jump(the_app, id, back = true); return }
 	if link_allowed(url) {
 		// (what an agent serves here is what the panel is for)
 		local := strings.contains(url, "://localhost") || strings.contains(url, "://127.0.0.1")

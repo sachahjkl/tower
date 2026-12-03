@@ -296,6 +296,8 @@ a_session_id_in_a_message_opens_it :: proc(t: ^testing.T) {
 	found := false
 	for r in md { if r.link == "ses_xyz" { found = true } }
 	testing.expect(t, found, "in Markdown's inline code too")
+	append(&app.sessions, Session_Info{id = "ses_01HZabc"})   // (one the server lists; another is searched: session-jump.md)
+	sessions_changed(app)
 	link_open("ses_01HZabc")
 	testing.expect(t, len(app.nav.steps) == 1 && app.nav.steps[0].kind == .Drill && app.nav.steps[0].id == "ses_01HZabc", "that session asked for")
 	nav_apply(app)

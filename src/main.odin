@@ -64,6 +64,7 @@ App :: struct {
 	rosters:        [dynamic]Roster,   // each server's session rows, kept past its connection (rosters.odin)
 	rosters_ver:    u64,               // ... counts their changes
 	open_next:      Session_Ref,       // a row of a server not live: its session opens when its list comes (owned; "": none)
+	jump:           Session_Jump,      // a session's id looked for on every server (session_jump.odin)
 	server_edit:    Server_Edit,
 	agent_edit:     Agent_Edit,        // the dialog that adds or edits an agent (agents.odin)
 	activity:       Activity,          // what runs behind the conversation (activity.odin)
@@ -433,6 +434,7 @@ main_after_frame :: proc(h: ^host.Host) {
 	client_mcp_tick(app)
 	servers_rediscover(app)
 	rosters_follow(app)   // (after what the frame applied: the All servers inbox reads them)
+	session_jump_follow(app)
 	activity_tick(app)
 	deferred_tick(app)
 }

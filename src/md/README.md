@@ -36,6 +36,9 @@ purpose, the decisions, what was refused.
   old server's values until the new one says its own; the changes morph.
 - [features/session-links.md](features/session-links.md): a session's id in a message is a link that opens it, with
   Back.
+- [features/session-jump.md](features/session-jump.md): a session's id pasted in the palette, or an
+  `opencode://session/<id>` link, opens it on whichever server has it: the list, the rosters, then a read on each live
+  connection (opencode 2.4.4).
 - [features/chat-panes.md](features/chat-panes.md): conversation panes, the main view one of them; /btw forks the
   session into a panel on the right with the same composer; its menus in its window of its own; one draft for a
   session in both panes.

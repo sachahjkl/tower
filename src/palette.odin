@@ -22,6 +22,7 @@ Palette :: struct {
 	settings: prefs_page.Palette_Settings,  // `:`
 	server:   ui.Palette_Source,            // `>` the server's commands (slash_load bumps its version)
 	sessions: ui.Palette_Source,            // `@`
+	jump:     ui.Palette_Source,            // the plain search: a session's id pasted, on any server (session-jump.md)
 	agents:   ui.Palette_Source,            // `#`
 
 	// the commands source's table: COMMANDS one for one (a choice's index is a COMMANDS index), in table_arena, made
@@ -98,6 +99,11 @@ palette_start :: proc(app: ^App) {
 		poll = proc(_: ^ui.Command_Palette, src: ^ui.Palette_Source) { app := (^App)(src.user); src.version = app.cx.sessions_ver + app.pins.ver + 1 },
 		user = app,
 	}
+	p.jump = {
+		// (the plain search only: under `@` it would rename that prefix's hint from "Sessions" to "Go to")
+		name = "session_jump", title = i18n.later("Session by its id"), prefix = .None, plain = true, searches = true,
+		enter = i18n.later("Open"), read = jump_read, user = app,
+	}
 	p.agents = agents_source(app, .Choose)
 	// (the chooser's: no prefix, listed with nothing typed; added to the chooser when it opens)
 	p.chooser_agents = agents_source(app, .None)
@@ -107,6 +113,7 @@ palette_start :: proc(app: ^App) {
 	}
 	ui.palette_add(&p.pal, &p.server)
 	ui.palette_add(&p.pal, &p.sessions)
+	ui.palette_add(&p.pal, &p.jump)
 	ui.palette_add(&p.pal, &p.agents)
 	swarm_templates_source_add(app)
 }
@@ -410,6 +417,8 @@ palette_run :: proc(app: ^App, c: ui.Palette_Choice) {
 		pane.composer.focus_next = true
 	} else if c.source == &p.sessions {
 		if .Alt in c.mods { session_pin_toggle(app, c.id) } else { open_root(app, c.id) }
+	} else if c.source == &p.jump {
+		session_jump(app, c.id)
 	} else {
 		choice_take(app, pane, c)
 	}
@@ -505,6 +514,20 @@ sessions_lost :: proc(data: rawptr) {
 	ui.palette_answer_free(&job.answer)
 	ui.palette_question_drop(job.q)
 	free(job)
+}
+
+// A query that is a session's id (or its opencode:// link): one item, which opens it on whichever server has it. Any other
+// query: none, at once.
+@(private = "file")
+jump_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palette_Question) {
+	a: ui.Palette_Answer
+	if id := session_id_of(q.query); id != "" {
+		al := ui.palette_answer_allocator(&a)
+		a.items = make([]ui.Palette_Item, 1, al)
+		// (the query as a tag: a pasted link is found though the title says the id alone)
+		a.items[0] = ui.palette_item_clone({id = id, title = id, detail = i18n.tr("Open on the server that has it"), icon = lucide.MESSAGE_SQUARE, tags = {strings.trim_space(q.query)}}, al)
+	}
+	ui.palette_answer(q, &a)
 }
 
 // The session shown.

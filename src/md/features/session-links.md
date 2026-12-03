@@ -26,5 +26,6 @@ Markdown, inline code alone too.
 
 ## Subtle points
 
-- An id of another server's session, or one deleted, opens a session that cannot be read: its page says so, and Back
-  comes back.
+- An id that the shown server does not list is searched on every server Tower knows (session-jump.md): the session
+  opens on its server. An id that no server has opens nothing; a toast says so.
+- `opencode://session/<id>` is a link too, the same jump.

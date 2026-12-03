@@ -136,6 +136,7 @@ Req_Kind :: enum u8 {
 	Active,         // GET /api/session/active: the sessions running now
 	Self,           // GET /api/session/:id: the session shown
 	Parent,         // GET /api/session/:parent: the title of the session shown's parent
+	Session_Find,   // GET /api/session/:id on each live connection: where a session is (session_jump.odin; the tag: its id)
 	Children,       // GET /api/session?parentID=: the sub-agents of the session shown
 	// the settings' pages (settings.odin server_facts_answer)
 	Cfg, Shells, Mcp, Saved, Usage, Providers, Skills, Commands,
@@ -420,6 +421,7 @@ quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 	.Active           = {json = true, on_ok = active_on_ok},
 	.Self             = {json = true, life = .Chat, on_ok = self_on_ok},
 	.Parent           = {json = true, life = .Chat, on_ok = parent_on_ok},
+	.Session_Find     = {json = true, on_ok = session_find_on_ok, on_fail = session_find_on_fail, on_left = session_find_on_left},
 	.Children         = {json = true, life = .Chat, on_ok = children_on_ok},
 	.Cfg              = {json = true, on_ok = server_facts_on_ok, on_fail = quiet_on_fail},
 	.Shells           = {json = true, on_ok = server_facts_on_ok, on_fail = quiet_on_fail},

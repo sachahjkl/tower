@@ -62,7 +62,7 @@ caps_have :: proc(app: ^App, caps: Backend_Caps) -> bool { return app.conn == ni
 // The cap each request needs. (Every kind is here: a new one does not compile until it says.)
 @(rodata) REQ_CAP := [Req_Kind]Backend_Cap{
 	.Sessions = .Sessions, .Messages = .Sessions, .Older = .Sessions, .Todo_Scan = .Sessions, .Active = .Sessions,
-	.Self = .Sessions, .Created = .Sessions, .Missed_Report = .Sessions,
+	.Self = .Sessions, .Created = .Sessions, .Missed_Report = .Sessions, .Session_Find = .Sessions,
 	// (one kind, many paths: the agent's transport answers the paths it knows, agents.md "As built")
 	.Action = .Sessions,
 	.Prompt = .Prompt,
