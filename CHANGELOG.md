@@ -4,6 +4,16 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.96.0] - 2026-12-03 20:56
+
+### Added
+- **Hide a server**: Hide in a server tab menu takes the server out of the tabs, the All servers inbox and the notifications, and disconnects it; it stays in servers.txt, and Hidden servers in the servers menu shows it again (as in the opencode 2.4.4 desktop).
+- **Regenerate the title**: the session menu has Regenerate the title under Rename, and the palette command takes that name: the server writes the title again from the conversation.
+- **Open a session by its id, on any server**: paste a session id (`ses_…`) or an `opencode://session/<id>` link in the palette, or click one in a message, and the session opens on whichever server has it (opencode 2.4.4).
+
+### Fixed
+- **"Always" only where the server keeps it**: a permission request that the server cannot save (opencode 2.4.4, the `experimental.permission.save` policy) shows only Allow once and Reject, as in the opencode desktop.
+
 ## [0.95.4] - 2026-12-03 19:18
 
 ### Fixed
@@ -2201,6 +2211,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.96.0]: https://github.com/sachahjkl/tower/releases/tag/v0.96.0
 [0.95.4]: https://github.com/sachahjkl/tower/releases/tag/v0.95.4
 [0.95.3]: https://github.com/sachahjkl/tower/releases/tag/v0.95.3
 [0.95.2]: https://github.com/sachahjkl/tower/releases/tag/v0.95.2
