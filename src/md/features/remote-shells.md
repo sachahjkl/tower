@@ -24,7 +24,7 @@ toolkit's. A local terminal is the toolkit's `gt:terminal` (its src/md/features/
   does not: a grid under a floating window or a scrim gets no pointer (`ui.pointer_on_at`); Ctrl+Shift+T comes through to
   hide the shells; a press inside a shell shown as a dialog survives the dialog; the main window's overlays count as
   covering. The group can take Tower's grids once it holds a `term.View` with these rules, in the toolkit.
-- **Dropping `coff_dedup` (Windows).** Feature.Vt passes `/FORCE:MULTIPLE`, which takes strong duplicate symbols once.
-  The builtins of Rust's `compiler_builtins` and Zig's `compiler_rt` are weak externals in COFF: radlink (Error 024) and
-  link.exe (LNK1227) refuse them even with the flag. Tower still strips them from its own `tower_native.lib`, now
-  against the toolkit's `build/native/ghostty-vt-static.lib`.
+- **A strip of Tower's own (Windows).** The builtins of Rust's `compiler_builtins` and Zig's `compiler_rt` are weak
+  externals in COFF: radlink (Error 024) and link.exe (LNK1227) refuse them, even with `/FORCE:MULTIPLE`. Tower found it
+  and stripped them from `tower_native.lib` itself; since gui_toolkit 0.380.1 the toolbox does it (`vt_dedup`, from
+  `Link.rust_libs`) for every program with Feature.Vt and a Rust library.

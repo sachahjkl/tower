@@ -23,7 +23,8 @@ TOWER_PROJECT := toolbox.Project{
 	defines = {"-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false"},
 	linux_defines = {"-define:FONT_NATIVE_LINK=false"},
 	// (no vcruntime140.dll to ship; a Linux release's symbol table is a quarter of the file, and nothing reads it)
-	link = {static_vcruntime = true, strip = true},
+	// (rust_libs: on Windows the toolbox strips from it the builtins that libghostty-vt's compiler_rt also defines)
+	link = {static_vcruntime = true, strip = true, rust_libs = {"build/native/tower_native.lib"}},
 	// (native/tower_native carries the toolkit's crates: the toolkit builds none of its own library, which nothing links)
 	native_carried = true,
 	systems = {.Windows, .Linux},

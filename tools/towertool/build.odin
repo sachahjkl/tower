@@ -30,8 +30,6 @@ when ODIN_OS == .Windows {
 	NATIVE_TARGET        :: "x86_64-pc-windows-msvc"
 	NATIVE_BUILT_RELEASE :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/release/tower_native.lib"
 	NATIVE_BUILT_DIST    :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/dist/tower_native.lib"
-	// (the toolkit's build_native puts it there, Feature.Vt)
-	VT_LIB               :: "build/native/ghostty-vt-static.lib"
 } else {
 	NATIVE_LIB           :: NATIVE_OUT + "/libtower_native.a"
 	NATIVE_TARGET        :: ""
@@ -143,15 +141,13 @@ files_under :: proc(dir: string, out: ^[dynamic]string) {
 	}
 }
 
-// What every odin command of the program links of its own: the Rust library. The toolkit's build_native ran before it and
-// put libghostty-vt in the toolkit's build/native. On Windows, strips the compiler_builtins members of tower_native.lib that
-// libghostty-vt's compiler_rt also defines (coff_dedup.odin: /FORCE:MULTIPLE, which Feature.Vt adds, does not cover them)
-// and places WARP 1.0.22 beside the build/test executables in build/ so software offscreen tests run Shader Model 6.9.
+// What every odin command of the program links of its own: the Rust library. On Windows, places WARP 1.0.22 beside the
+// build/test executables in build/ so software offscreen tests run Shader Model 6.9. (The toolbox strips the builtins that
+// libghostty-vt also defines from tower_native.lib after this: Link.rust_libs, vt_dedup.)
 @(private = "file")
 prepare_native :: proc(p: toolbox.Project) -> bool {
 	if !build_native(force_native, dist_native) { return false }
 	when ODIN_OS == .Windows {
-		if !dedup_compiler_builtins(NATIVE_LIB, fmt.tprintf("%s/%s", toolbox.toolkit_dir(p), VT_LIB)) { return false }
 		warp_src := fmt.tprintf("%s/build/d3d10warp.dll", toolbox.toolkit_dir(p))
 		warp_dst := toolbox.BUILD_DIR + "/d3d10warp.dll"
 		if os.exists(warp_src) && !os.exists(warp_dst) {

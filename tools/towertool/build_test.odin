@@ -33,9 +33,10 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expect(t, o.tests[0].one_thread)
 	testing.expect_value(t, o.iterate, toolbox.Build_Mode.Dev)
 	testing.expect(t, o.fresh && o.pinned_odin && o.notices)
-	// (the toolkit's libghostty-vt beside the Rust library: Feature.Vt adds /FORCE:MULTIPLE)
+	// (the toolkit's libghostty-vt beside the Rust library: the toolbox strips the shared builtins from it, no /FORCE:MULTIPLE)
 	testing.expect(t, .Vt in o.project.features)
-	testing.expect_value(t, toolbox.linker_flag(o.project, .Windows, "build", true), "-extra-linker-flags:" + toolbox.WINDOWS_STATIC_VCRUNTIME + " " + toolbox.WINDOWS_FORCE_MULTIPLE)
+	testing.expect_value(t, len(o.project.link.rust_libs), 1)
+	testing.expect_value(t, toolbox.linker_flag(o.project, .Windows, "build", true), "-extra-linker-flags:" + toolbox.WINDOWS_LOAD_SYSTEM32 + " " + toolbox.WINDOWS_STATIC_VCRUNTIME)
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", true), "-extra-linker-flags:" + toolbox.LINUX_LINK + " -s")
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", false), "-extra-linker-flags:" + toolbox.LINUX_LINK)
 	for d in ([]string{"-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false"}) {
