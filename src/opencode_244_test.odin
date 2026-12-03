@@ -1,6 +1,7 @@
 package tower
 
-// What opencode 2.4.3 and 2.4.4 changed and Tower follows: "Always" only when the server can keep it (permission-always.md).
+// What opencode 2.4.3 and 2.4.4 changed and Tower follows: "Always" only when the server can keep it (permission-always.md);
+// an archived session stays archived when a prompt goes to it (pinned-sessions.md).
 
 import "base:runtime"
 import "core:testing"
@@ -37,4 +38,24 @@ always_shows_only_when_the_request_can_be_saved :: proc(t: ^testing.T) {
 		session.frames(s, 2)
 		testing.expect(t, app.permissions[0].replying, "its answer is on its way")
 	})
+}
+
+// A prompt sent to an archived session: the prompt goes, the session stays in Archived. Nothing brings it back but the
+// server's session.unarchived (a person's act).
+@(test)
+a_prompt_to_an_archived_session_leaves_it_archived :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := bench_new()
+	append(&app.sessions, Session_Info{id = "s1", title = "One", archived = 3})
+	sessions_changed(app)
+	open_chat(app, "s1")
+	bench_clear(app)
+	outgoing_composer(app, main_pane(app), "go on", "")
+	testing.expect_value(t, bench_count(.Prompt), 1)
+	testing.expect_value(t, bench_count(.Action), 0)
+	testing.expect(t, session_is_archived(app, "s1"), "still archived")
+	bench_event(app, `{"type":"session.unarchived","created":9,"data":{"sessionID":"s1"}}`)
+	testing.expect(t, !session_is_archived(app, "s1"), "the server's word brings it back")
+	clear(&app.sessions)
+	sessions_changed(app)
 }

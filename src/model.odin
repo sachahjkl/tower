@@ -1331,7 +1331,8 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	case "project.updated", "project.created":
 		request(app, .Projects, "GET", "/api/project")   // (a new logo)
 	case "session.created", "session.renamed", "session.deleted", "session.updated", "session.archived", "session.unarchived", "session.moved", "session.metadata.updated":
-		// (2.4.2: a prompt, a command or a shell sent to an archived session brings it back; here or elsewhere, it moves at once)
+		// (here or elsewhere, it moves at once. Since 2.4.4 a prompt, a command or a shell keeps an archived session archived:
+		// only an act of a person brings it back, and its event says so)
 		if kind == "session.archived" || kind == "session.unarchived" { session_archived_seen(app, sid, kind == "session.archived" ? max(tk_json.number(ev, "created"), 1) : 0) }
 		if kind == "session.deleted" && sid != "" {
 			nav_forget(app, sid)

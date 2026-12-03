@@ -1587,7 +1587,7 @@ archiving_asks_the_server_and_shows_at_once :: proc(t: ^testing.T) {
 	testing.expect(t, !session_is_archived(app, "s1"))
 }
 
-// The server archives a session, or brings it back (2.4.2: a prompt sent to an archived session does): the sidebar moves
+// The server archives a session, or brings it back (a person's act, here or in another client): the sidebar moves
 // it at once, before its list is read again. Ctrl+Shift+S does either for the session shown.
 @(test)
 the_servers_archive_and_unarchive_move_the_session_at_once :: proc(t: ^testing.T) {

@@ -30,6 +30,9 @@ their state, as in opencode 2.4.2's desktop. The server has no pins: the client 
 
 - **Archived wins over pinned.** An archived session stays in Archived, folded: archiving says "out of the way", a
   stronger wish than the older pin. Its pin comes back with it when it is brought back.
+- **Only a person brings a session back.** Since opencode 2.4.4 a prompt, a command, a skill or a shell sent to an archived
+  session leaves it archived (2.4.2 brought it back). Tower follows the server's events `session.archived` and
+  `session.unarchived`; it never unarchives on its own when it sends.
 - **Root sessions only.** A sub-agent has no row of its own in the nested list: its pin would show nowhere. The menu
   and the command offer no pin for it.
 - **Not a preference** (`config.Def`): a preference is one value of the program; pins are a set per server that grows
