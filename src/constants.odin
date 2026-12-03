@@ -209,7 +209,6 @@ TERM_SCROLLBACK_LINES :: 10000
 TERM_PAD             :: 6      // between the panel and the grid
 TERM_TAB_CHARS       :: 24
 TERM_READ_MS         :: 5      // what a key may wait for its shell's thread
-TERM_SIZE_QUIET_MS   :: 150.0  // a shell is told its size once the grid has rested this long: each size it takes, it paints again
 TERM_PAINT_QUIET_MS  :: 60.0   // told, it has painted once nothing came for this long
 TERM_PAINT_MOST_MS   :: 400.0  // and at the latest: a shell that says nothing is shown as it is
 OUTPUT_POLL_MS       :: 200    // between two readings of a command that prints nothing

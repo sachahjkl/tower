@@ -994,7 +994,7 @@ a_shell_keeps_its_columns_across_colours :: proc(t: ^testing.T) {
 			}
 			return last
 		}
-		// (each row where it is drawn: the grid is centered in its box, term.grid_origin)
+		// (each row where it is drawn: the grid is anchored at its box's top left, term.grid_origin)
 		plain := end_of(img, sh.view.rect, sh.view.origin.y, sh.view.metrics.cell_h)
 		coloured := end_of(img, sh.view.rect, sh.view.origin.y + sh.view.metrics.cell_h, sh.view.metrics.cell_h)
 		testing.expect(t, plain > int(sh.view.rect.min.x), "the first line is drawn")
@@ -2286,11 +2286,11 @@ a_shells_zoom_rewraps_once_at_rest :: proc(t: ^testing.T) {
 		for _ in 0 ..< 3 {
 			session.event(s, {kind = .Scroll, pos = at, delta = {0, -1}, mods = {.Ctrl}})
 			session.frames(s, 1)
-			session.advance(s, term.ZOOM_REST_MS * 0.5)
+			session.advance(s, term.REST_MS * 0.5)
 		}
 		testing.expectf(t, sh.view.zoom > 1.3, "zoomed in: %v", sh.view.zoom)
 		testing.expect_value(t, sh.view.cols, cols)
-		session.advance(s, term.ZOOM_REST_MS * 2)
+		session.advance(s, term.REST_MS * 2)
 		session.wait_idle(s)
 		testing.expectf(t, sh.view.cols < cols, "at rest, fewer columns of bigger cells: %d, then %d", cols, sh.view.cols)
 	})

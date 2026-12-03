@@ -82,7 +82,6 @@ Term :: struct {
 	conn:   ^Term_Conn,
 	size_sent, size_asked: [2]u16,   // what the server was last told, what is on its way
 	size_flying: bool,         // one at a time: the size that goes next is the last one
-	grid_ms:  f64,             // when the grid last changed
 	told_ms:  f64,             // when the shell took a size: what it paints then comes in pieces (0: nothing is awaited)
 	fed_ms:   f64,             // when it last wrote
 	asked_ms: f64,             // when the size on its way left (0: none is)
@@ -803,22 +802,15 @@ term_scroll :: proc(data: rawptr, delta: int, bottom: bool) {
 	ghostty_terminal_scroll_viewport(t.vt, bottom ? Vt_Scroll{tag = .Bottom} : Vt_Scroll{tag = .Delta, value = i64(delta)})
 }
 
-// The grid follows the panel at once. The shell is told the last size, one request at a time, once the grid has rested. A window being
-// dragged would otherwise send one for each step, on as many threads, in no order, and the last to arrive would be any of them; and a
-// shell paints its whole screen again for each size it takes, in pieces, which the grid would show: its text a few rows off, for a frame.
+// The grid takes a new size only once its box has rested (term.REST_MS, the toolkit's), so the shell is told at once: the last size, one
+// request at a time. A window being dragged would otherwise send one for each step, on as many threads, in no order, and the last to
+// arrive would be any of them. (A second rest here only doubled the wait: gui_toolkit 0.377.0, term-resize.md.)
 @(private = "file")
 term_grid_resized :: proc(data: rawptr, cols, rows: int, cell: [2]int, changed: bool) {
 	t := (^Term)(data)
 	app := t.app
 	if t.vt == nil { return }
-	if changed {
-		ghostty_terminal_resize(t.vt, u16(cols), u16(rows), u32(cell.x), u32(cell.y))
-		t.grid_ms = ui.now_ms()
-		if app != nil {
-			app.cx.due[.Term_Size] = {}   // (from this step, the last so far: an earlier wake would find the grid not rested, and nothing would come after it)
-			ui.deferred_ask(&app.cx.due[.Term_Size], TERM_SIZE_QUIET_MS)
-		}
-	}
+	if changed { ghostty_terminal_resize(t.vt, u16(cols), u16(rows), u32(cell.x), u32(cell.y)) }
 	if app != nil { term_size_send(app, t) }
 }
 
@@ -1262,11 +1254,6 @@ term_label :: proc(t: ^Term) -> string {
 	return ellipsize(shown, TERM_TAB_CHARS)
 }
 
-// Has the grid rested? (The first size goes at once: a shell starts at the size it will have.)
-term_size_rested :: proc(now, grid_ms: f64, told_once: bool) -> bool {
-	return !told_once || now - grid_ms >= TERM_SIZE_QUIET_MS
-}
-
 // Is what the shell paints after a new size still coming? The picture before it stays until then: never one of its pieces.
 term_painting :: proc(now, told_ms, fed_ms, asked_ms: f64) -> bool {
 	if asked_ms != 0 && now - asked_ms < TERM_PAINT_MOST_MS { return true }   // (an answer that never comes holds nothing for long)
@@ -1278,7 +1265,6 @@ term_painting :: proc(now, told_ms, fed_ms, asked_ms: f64) -> bool {
 term_size_send :: proc(app: ^App, t: ^Term) {
 	size := [2]u16{u16(t.view.cols), u16(t.view.rows)}
 	if t.link != .Attached || !t.view.fitted || t.size_flying || size == t.size_sent { return }
-	if !term_size_rested(ui.now_ms(), t.grid_ms, t.size_sent != {}) { return }
 	t.size_flying, t.size_asked, t.asked_ms = true, size, ui.now_ms()
 	request(app, .Pty_Size, "PUT", term_path(t), fmt.tprintf(`{{"size":{{"rows":%d,"cols":%d}}}}`, size[1], size[0]), t.id, conn = t.server)
 }
