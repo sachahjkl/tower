@@ -11,7 +11,7 @@
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
     # (gui_toolkit docs/toolbox.md, "The flake's toolkit"). A flake: its package vt is the terminal's emulation.
     gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/84d54069e3e021d61fcc00b64823e987d6602699";
+      url = "github:sachahjkl/gui_toolkit/dd58196ac214345f55a46973ed0523b0a326ad6c";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
