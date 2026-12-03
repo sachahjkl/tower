@@ -9,10 +9,11 @@
 
   inputs = {
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
-    # (gui_toolkit docs/toolbox.md, "The flake's toolkit").
+    # (gui_toolkit docs/toolbox.md, "The flake's toolkit"). A flake: its package vt is the terminal's emulation.
     gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/3338549b29a417a27b38b028047c5923e9046de7";
-      flake = false;
+      url = "github:sachahjkl/gui_toolkit/6bf644df26b317642373fedab818b8ed4039d8a6";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.git-hooks.follows = "git-hooks";
     };
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
     git-hooks = {
@@ -51,46 +52,9 @@
       '';
     };
 
-    # Ghostty's terminal emulation (libghostty-vt), as tools/towertool/build.odin builds it: the commit of its tag vt-1.0.0.
-    ghosttyCommit = "0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec";
-    ghosttySrc = pkgs.fetchFromGitHub {
-      owner = "ghostty-org";
-      repo = "ghostty";
-      rev = ghosttyCommit;
-      hash = "sha256-XHatB+PU7Os1/inapleBdUThGCAGhRnqT0o0EWpNa3s=";
-    };
-    zig = pkgs.zig_0_17;
-    # the packages of its build.zig.zon, fetched once: the build makes no request
-    ghosttyDeps = zig.fetchDeps {
-      pname = "ghostty";
-      version = "vt-1.0.0";
-      src = ghosttySrc;
-      fetchAll = true;
-      hash = "sha256-FCYhIMDe9KNa1Qz2iZ5cfK1U+QwDGt6DdP1Wa3DpiEI=";
-    };
-    libghosttyVt = pkgs.stdenvNoCC.mkDerivation {
-      pname = "libghostty-vt";
-      version = "1.0.0";
-      src = ghosttySrc;
-      nativeBuildInputs = [zig];
-      dontConfigure = true;
-      buildPhase = ''
-        runHook preBuild
-        # the fetched packages as Zig's own cache has them (archives it unpacks itself)
-        export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
-        mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
-        cp -r ${ghosttyDeps} "$ZIG_GLOBAL_CACHE_DIR/p"
-        chmod -R u+w "$ZIG_GLOBAL_CACHE_DIR"
-        # (ReleaseFast: a debug build of it is very slow. The target: the ABI of the linker Odin uses)
-        zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dtarget=x86_64-linux-gnu
-        runHook postBuild
-      '';
-      installPhase = ''
-        runHook preInstall
-        install -Dm644 "$(find zig-out/lib -name '*.a' | head -1)" "$out/lib/libghostty-vt.a"
-        runHook postInstall
-      '';
-    };
+    # Ghostty's terminal emulation (libghostty-vt, gt:vt), as the toolkit builds it: its stamp beside it, which the
+    # toolkit's build_native finds through GT_NATIVE_PREBUILT (gui_toolkit docs/vt.md, "The build"), so it fetches no Zig.
+    gtVt = gui_toolkit.packages.${system}.vt;
 
     # The client's Rust library (tower_native + gui_toolkit's mermaid, webp, text crates), built in its own
     # cached derivation so Odin-only commits skip Cargo completely.
@@ -210,10 +174,8 @@
         mkdir -p build/native
         cp ${towerNative}/lib/libtower_native.a build/native/libtower_native.a
         export TOWER_PREBUILT_NATIVE=1
-        # libghostty-vt, built above: the stamp towertool writes when it builds it, so it does not fetch Zig and Ghostty
-        mkdir -p build/vt
-        cp ${libghosttyVt}/lib/libghostty-vt.a build/vt/libghostty-vt.a
-        echo "${ghosttyCommit} 0.17.0 linux" > build/vt/STAMP
+        # libghostty-vt, the toolkit's: its build_native copies it from there
+        export GT_NATIVE_PREBUILT=${gtVt}
         runHook postConfigure
       '';
 
@@ -266,7 +228,7 @@
     };
   in {
     packages.${system} = {
-      inherit odin tower towerNative libghosttyVt;
+      inherit odin tower towerNative;
       default = tower;
     };
 
@@ -286,7 +248,7 @@
     # nix develop: the compilers of ./build.sh and the libraries the client opens at run time.
     devShells.${system}.default = pkgs.mkShell {
       # (sway: towertool live and shots start the program on a headless desktop of its own, never on the person's)
-      packages = [odin zig] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
+      packages = [odin] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       # (nix develop clears LD_LIBRARY_PATH if set as an attribute)
       # (the hooks' setup first: it runs the system's nix-store, which must not load this nixpkgs' libraries through
@@ -295,6 +257,8 @@
         preCommit.shellHook
         + ''
           export LD_LIBRARY_PATH=${lib.makeLibraryPath (runtime ++ [pkgs.mesa])}
+          # the toolkit's libghostty-vt, prebuilt: the toolkit's build_native copies it, and fetches nothing
+          export GT_NATIVE_PREBUILT=${gtVt}
           # Mesa's lavapipe, where towertool's live tests and pictures draw (toolbox.program_session_start finds it by
           # XDG_DATA_DIRS's vulkan/icd.d): on the CPU, never on the machine's graphics card, NixOS or not
           export XDG_DATA_DIRS=${pkgs.mesa}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}

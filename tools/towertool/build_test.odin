@@ -10,7 +10,7 @@ import "core:testing"
 import toolbox "gt:toolbox"
 
 // What the toolkit's check and build must keep of what Tower's own did: every step on each system, the Rust
-// tests and the emulation's headers, every test package, the build that never overwrites the running program, the
+// tests, every test package, the build that never overwrites the running program, the
 // pinned Odin, and the linker flags of each system.
 @(test)
 the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
@@ -25,7 +25,7 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expect(t, .Check_Darwin not_in toolbox.check_steps(o, .Linux))
 	testing.expect(t, o.native_carried)
 	testing.expect(t, .Launcher in toolbox.check_steps(o, .Windows))
-	testing.expect_value(t, len(o.checks), 2)
+	testing.expect_value(t, len(o.checks), 1)
 	testing.expect(t, o.prepare != nil)
 	paths := make([dynamic]string, context.temp_allocator)
 	for p in o.tests { append(&paths, p.path) }
@@ -33,7 +33,9 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expect(t, o.tests[0].one_thread)
 	testing.expect_value(t, o.iterate, toolbox.Build_Mode.Dev)
 	testing.expect(t, o.fresh && o.pinned_odin && o.notices)
-	testing.expect_value(t, toolbox.linker_flag(o.project, .Windows, "build", true), "-extra-linker-flags:" + toolbox.WINDOWS_STATIC_VCRUNTIME)
+	// (the toolkit's libghostty-vt beside the Rust library: Feature.Vt adds /FORCE:MULTIPLE)
+	testing.expect(t, .Vt in o.project.features)
+	testing.expect_value(t, toolbox.linker_flag(o.project, .Windows, "build", true), "-extra-linker-flags:" + toolbox.WINDOWS_STATIC_VCRUNTIME + " " + toolbox.WINDOWS_FORCE_MULTIPLE)
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", true), "-extra-linker-flags:" + toolbox.LINUX_LINK + " -s")
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", false), "-extra-linker-flags:" + toolbox.LINUX_LINK)
 	for d in ([]string{"-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false"}) {

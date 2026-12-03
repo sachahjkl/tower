@@ -3,7 +3,7 @@
 Tower runs and follows a person's opencode sessions, on their computer or on a server: a desktop client for the
 opencode v2 server, in Odin, for Windows and Linux (Opencode Native until 0.88.0). The UI comes from the `ext/gui_toolkit`
 submodule (its packages are in `ext/gui_toolkit/src`, the collection `gt`); a small Rust library (`native/tower_native`) does HTTP
-and images, and libghostty-vt the terminal's emulation.
+and images; the terminal's emulation is the toolkit's `gt:vt` (libghostty-vt, prebuilt by the toolkit).
 
 Read first: [README.md](README.md) (what it does, the command line, the files), [docs/updates.md](docs/updates.md),
 [docs/performance.md](docs/performance.md).

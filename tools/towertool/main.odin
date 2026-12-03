@@ -10,14 +10,14 @@ import product "../../src/product"
 
 // What Tower is to the toolkit's tools: its name, its repository, where it keeps its version, what it takes of
 // the toolkit (Mermaid; the CDP endpoint in a release build too, which shots, live and measure drive; only the Lucide icons
-// it names), what Windows shows of it, and the rules of its console launcher (tower.com: what prints waits, the
+// it names; the terminal's emulation, libghostty-vt, prebuilt by the toolkit), what Windows shows of it, and the rules of its console launcher (tower.com: what prints waits, the
 // rest opens a window). A variable, not a constant: a constant's slices are made anew on the stack of each procedure that
 // copies it, and the toolkit's commands keep the copy of build_options after it returns.
 TOWER_PROJECT := toolbox.Project{
 	name = "tower", repository = "https://github.com/sachahjkl/tower",
 	version_file = SETUP_FILE, version_line = "APP_VERSION :: ",
 	program = OUT_DEFAULT,
-	features = {.Mermaid, .Devtools, .Lucide_Subset},
+	features = {.Mermaid, .Devtools, .Lucide_Subset, .Vt},
 	// (the toolkit's Mermaid diagrams, its WebP and, on Linux, its text backend are built into native/tower_native, not
 	// linked on their own; gt:image decodes every picture, WebP included)
 	defines = {"-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false"},
@@ -32,10 +32,9 @@ TOWER_PROJECT := toolbox.Project{
 	description = "Coding agent client",
 	copyright = "Copyright (c) 2026 Sacha Froment (Froment Software)",
 	// (THIRD-PARTY-NOTICES: the program's own Rust library, which links the toolkit's webp and mermaid crates and, on
-	// Windows, WebView2's; the terminal's emulation and the fonts it embeds)
+	// Windows, WebView2's; the fonts it embeds. The terminal's emulation is Feature.Vt's: the toolkit names it)
 	crates = {"native/tower_native/Cargo.toml"},
 	works = {
-		{name = "libghostty-vt (the terminal's emulation)", licence = "MIT", file = "assets/GHOSTTY-LICENSE.txt"},
 		{name = "Hanken Grotesk (the interface font)", licence = "OFL-1.1", file = "assets/fonts/HANKEN-GROTESK-LICENSE.txt"},
 		{name = "Newsreader (the reading font)", licence = "OFL-1.1", file = "assets/fonts/NEWSREADER-LICENSE.txt"},
 		{name = "DM Mono (a monospace font)", licence = "OFL-1.1", file = "assets/fonts/DM-MONO-LICENSE.txt"},
@@ -54,14 +53,13 @@ TOWER_LICENCE_TOOL :: toolbox.Licence_Tool{
 }
 
 COMMANDS :: [?]toolbox.Command{
-	{name = "build", usage = "[dev|release|debug] [--force]: the Rust library, Ghostty's emulation, then the program: dev (-o:minimal, also with no word), release (what ships), debug (GT=<folder>, OUT=<file>; --force: the Rust library and the emulation again)", run = run_build},
+	{name = "build", usage = "[dev|release|debug] [--force]: the Rust library, then the program: dev (-o:minimal, also with no word), release (what ships), debug (GT=<folder>, OUT=<file>; --force: the Rust library again)", run = run_build},
 	{name = "test", usage = "[names]: the tests of the program (sharded across parallel processes), of src/update and of the tool", run = run_test},
 	{name = "check", usage = ": changelog, scopes, checks, catalogues, notices, odin check (Linux and Windows), tool, sharded tests, release build, launcher", run = run_check},
 	{name = "package", usage = "[version]: the release files of a finished build, in build/dist", run = run_package},
 	{name = "update", usage = "keygen | pubkey | manifest | verify: the signed manifests of a release", run = run_update},
 	{name = "shots", usage = "[--only name,name] [--out folder] [--exe file] ...: the pictures of the documentation and the site, from the demo's build (its server is fixtures)", run = run_shots},
 	{name = "logo", usage = "[--out folder] [--design A|B|C]: the logo (assets/logo*.png) and the icon (tower.ico), drawn by the toolkit's paint package; --design: one of the three designs alone, in build/logo", run = run_logo},
-	{name = "vt", usage = "[--check] [--headers folder]: src/vt_gen.odin, the numbers and calls of libghostty-vt, from its headers", run = run_vt},
 	{name = "launcher", usage = "(Windows) the built program starts: its icon, and its console launcher answers its version", run = run_launcher},
 	{name = "live", usage = "[link|password|prompt|diff|browser|folders] [--exe file]: the real program on the real server, failures made to happen; what it made is removed", run = run_live},
 	{name = "clean", usage = "what a live run that did not end left in the demo folder, and only that", run = run_clean},

@@ -106,6 +106,9 @@ purpose, the decisions, what was refused.
   with Tower's panels (connection, sessions, swarm, caches, updates, feature flags); cheap, kept by version.
 - [api/tower-tools.md](api/tower-tools.md): structured MCP / Code Mode tools under `tools.tower.*` (sessions, Swarm,
   views and tabs), shared `client-mcp` WebSocket host, typed contracts, security invariants and phased plan.
+- [features/remote-shells.md](features/remote-shells.md): the server's shells on the toolkit's emulation (`gt:vt`,
+  Feature.Vt): what stays Tower's (the socket, the size at every rest); why not `terminal.Group` yet; why Windows keeps
+  `coff_dedup`.
 - [infrastructure/agents.md](infrastructure/agents.md): opencode first, other agents through ACP: opencode v2's wire as
   the model's language, an ACP connection as a translating transport; capabilities that make a view absent, never
   degraded; the swarm across backends; what is lost, the order of work, the fake agent of the tests.

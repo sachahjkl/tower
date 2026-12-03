@@ -1,7 +1,7 @@
 // The Terminal panel: shells of the server (its PTYs), wherever the server runs, shown and typed in here. Emulation is libghostty-vt's
-// (vt.odin): the bytes of a PTY go in, the grid comes out, and the keys go through its encoders, so that what programs ask of a terminal
-// is answered as Ghostty answers it. The grid on the screen is the toolkit's widget (gt:term): this file is its source, the emulation
-// read and told through term.Source.
+// (gt:vt): the bytes of a PTY go in, the grid comes out, and the keys go through its encoders, so that what programs ask of a terminal
+// is answered as Ghostty answers it. The grid on the screen is the toolkit's widget (gt:term), its source the emulation's
+// (vt.source), with the size it rests at told to the server from here.
 //
 // A shell is a view (TERMINAL_VIEW, an instance per shell, named by the server's id): at first a tab along the bottom of the
 // conversation, moved, stacked, split, floated, put in a window of its own and closed like any view. The instance "" is what
@@ -18,7 +18,6 @@ package tower
 
 import host "gt:host"
 import tk_json "gt:json"
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import tk_http "gt:http"
@@ -27,11 +26,11 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "core:unicode/utf8"
 import "gt:draw"
 import "gt:platform"
 import "gt:term"
 import "gt:ui"
+import vt "gt:vt"
 import lucide "gt:lucide"
 import remote "gt:remote"
 import i18n "gt:i18n"
@@ -65,20 +64,8 @@ Term :: struct {
 	// The grid on the screen: what is drawn, selected, typed, scrolled and zoomed (gt:term). Its source is the emulation
 	// below (term_source); its read_only is a command's output (output_view.odin): the keys that are not for reading are
 	// the program's.
-	view:   term.View,
-	vt:     Vt_Terminal,
-	state:  Vt_State,
-	rows_it: Vt_Rows,
-	cells:  Vt_Cells,
-	colors: Vt_Colors,         // of the state read last (term_picture): a cell without its own takes them
-	key_enc: Vt_Key_Encoder,
-	key_ev:  Vt_Key_Event,
-	mouse_enc: Vt_Mouse_Encoder,
-	mouse_ev:  Vt_Mouse_Event,
-	// The selection is the emulation's own (VT_OPT_SELECTION): its ends follow their text as rows come, the view moves, the
-	// scrollback drops its oldest rows or the grid is wrapped again.
-	sel_anchor: Vt_Tracked_Ref, // the cell a drag began on (nil: none)
-	formatter:  Vt_Formatter,  // what a copy reads the text through
+	view:      term.View,
+	emulation: ^vt.Terminal,   // (nil: the library refused)
 	conn:   ^Term_Conn,
 	size_sent, size_asked: [2]u16,   // what the server was last told, what is on its way
 	size_flying: bool,         // one at a time: the size that goes next is the last one
@@ -121,68 +108,41 @@ term_path :: proc(t: ^Term, tail := "") -> string {
 term_new :: proc(id, title, dir: string, cols: u16 = TERM_COLS, rows: u16 = TERM_ROWS) -> ^Term {
 	t := new(Term)
 	t.id, t.title, t.dir = strings.clone(id), strings.clone(title), strings.clone(dir)
+	heard := vt.Callbacks{
+		user  = t,
+		// (what a program asks of the terminal is answered to it, device status, modes: it would wait for ever otherwise)
+		send  = proc(user: rawptr, bytes: string) { term_send((^Term)(user), bytes) },
+		title = term_title_changed,
+	}
+	t.emulation = vt.create(int(cols), int(rows), heard, term_colours(), TERM_SCROLLBACK_LINES)
 	term.init(&t.view, term_source(t), int(cols), int(rows))
-	if ghostty_terminal_new(nil, &t.vt, cols, rows) != VT_OK { return t }
-	ghostty_render_state_new(nil, &t.state)
-	ghostty_render_state_row_iterator_new(nil, &t.rows_it)
-	ghostty_render_state_row_cells_new(nil, &t.cells)
-	ghostty_key_encoder_new(nil, &t.key_enc)
-	ghostty_key_event_new(nil, &t.key_ev)
-	ghostty_mouse_encoder_new(nil, &t.mouse_enc)
-	ghostty_mouse_event_new(nil, &t.mouse_ev)
-	ghostty_formatter_terminal_new(nil, &t.formatter, t.vt)
-	unwrap := true   // (a line the grid wrapped is copied as the program wrote it, as Ghostty copies)
-	ghostty_formatter_set(t.formatter, VT_FORMAT_UNWRAP, &unwrap)
-	lines: uint = TERM_SCROLLBACK_LINES
-	ghostty_terminal_set(t.vt, VT_OPT_SCROLLBACK_MAX_LINES, &lines)
-	ghostty_terminal_set(t.vt, VT_OPT_USERDATA, t)
-	ghostty_terminal_set(t.vt, VT_OPT_WRITE_PTY, rawptr(term_answers))
-	ghostty_terminal_set(t.vt, VT_OPT_TITLE_CHANGED, rawptr(term_title_changed))
-	term_recolour(t)
-	track := true
-	ghostty_mouse_encoder_set(t.mouse_enc, VT_MOUSE_OPT_TRACK_LAST_CELL, &track)
 	return t
 }
 
-rgb_of :: proc(x: u32) -> Vt_Rgb { return {u8(x >> 24), u8(x >> 16), u8(x >> 8)} }   // (0xRRGGBBAA)
-
-// A colour the grid has: the program's own, as it asked for it (a theme moves only what the terminal chose: term_recolour).
-@(private = "file")
-color_of :: proc(c: Vt_Rgb) -> Color { return draw.hex(u32(c.r) << 24 | u32(c.g) << 16 | u32(c.b) << 8 | 0xff) }
-
-// The grid's own background and text, the theme's.
-term_recolour :: proc(t: ^Term) {
-	if t.vt == nil { return }
-	c := theme_colors()
-	bg, fg := rgb_of(c.steps[1]), rgb_of(c.texts[2])
-	ghostty_terminal_set(t.vt, VT_OPT_COLOR_BACKGROUND, &bg)
-	ghostty_terminal_set(t.vt, VT_OPT_COLOR_FOREGROUND, &fg)
-	palette := term_palette(bg, fg)
-	ghostty_terminal_set(t.vt, VT_OPT_COLOR_PALETTE, &palette)
-	term.recolour(&t.view)   // (the rows hold the colours they were built with)
-}
-
-// The 256 colours a program asks for by number, in the theme shown: the 16 named ones are the theme's hues (as the code's and
-// the diffs' are), the cube and the greys after them made between its background and its text (libghostty-vt's
-// palette_generate). Ghostty's own were a console's, the same in every theme.
-term_palette :: proc(bg, fg: Vt_Rgb) -> (palette: [256]Vt_Rgb) {
+// The grid's own background and text, the theme's, and the 16 colours a program asks for by number: the theme's hues (as
+// the code's and the diffs' are). The cube and the greys after them are made between the background and the text
+// (vt.palette_of): Ghostty's own were a console's, the same in every theme.
+term_colours :: proc() -> vt.Colours {
 	c := theme_colors()
 	h := c.hues   // (accent, blue, purple, green, yellow, red, cyan, rose)
 	named := [16]u32{
 		c.steps[4], h[5], h[3], h[4], h[1], h[2], h[6], c.texts[2],
 		c.texts[0], h[5], h[3], h[4], h[1], h[2], h[6], c.texts[3],
 	}
-	for x0, i in named {
-		x := x0
+	out := vt.Colours{background = c.steps[1] | 0xff, foreground = c.texts[2] | 0xff}
+	for x, i in named {
+		y := x | 0xff   // (alpha 0 would leave Ghostty's own)
 		// (the bright eight: a step toward white, as terminals draw them)
-		if i >= 9 && i <= 14 { l := ui.lighten(draw.hex(x), 0.25); x = u32(l.r * 255) << 24 | u32(l.g * 255) << 16 | u32(l.b * 255) << 8 | 0xff }
-		palette[i] = rgb_of(x)
+		if i >= 9 && i <= 14 { l := ui.lighten(draw.hex(y), 0.25); y = u32(l.r * 255) << 24 | u32(l.g * 255) << 16 | u32(l.b * 255) << 8 | 0xff }
+		out.named[i] = y
 	}
-	keep: Vt_Palette_Mask
-	keep.bits[0] = 0xffff   // (the 16 named: kept, the rest made from them)
-	b, f := bg, fg
-	ghostty_color_palette_generate(&palette[0], &keep, &b, &f, false, &palette[0])
-	return
+	return out
+}
+
+term_recolour :: proc(t: ^Term) {
+	if t.emulation == nil { return }
+	vt.recolour(t.emulation, term_colours())
+	term.recolour(&t.view)   // (the rows hold the colours they were built with)
 }
 
 // Another theme: every grid's own colours follow it.
@@ -193,38 +153,18 @@ terms_recolour :: proc(app: ^App) {
 
 term_free :: proc(t: ^Term) {
 	if t.conn != nil { sync.atomic_store(&t.conn.stop, true) }
-	if t.vt != nil {
-		ghostty_tracked_grid_ref_free(t.sel_anchor)
-		ghostty_formatter_free(t.formatter)
-		ghostty_mouse_event_free(t.mouse_ev)
-		ghostty_mouse_encoder_free(t.mouse_enc)
-		ghostty_key_event_free(t.key_ev)
-		ghostty_key_encoder_free(t.key_enc)
-		ghostty_render_state_row_cells_free(t.cells)
-		ghostty_render_state_row_iterator_free(t.rows_it)
-		ghostty_render_state_free(t.state)
-		ghostty_terminal_free(t.vt)
-	}
+	vt.destroy(t.emulation)
 	term.destroy(&t.view)
 	delete(t.id); delete(t.title); delete(t.dir)
 	free(t)
 }
 
-// What a program asks of the terminal is answered to it (device status, modes): it would wait for ever otherwise.
 @(private = "file")
-term_answers :: proc "c" (vt: Vt_Terminal, user: rawptr, data: [^]u8, n: uint) {
-	context = runtime.default_context()
-	term_send((^Term)(user), string(data[:n]))
-}
-
-@(private = "file")
-term_title_changed :: proc "c" (vt: Vt_Terminal, user: rawptr) {
-	context = runtime.default_context()
+term_title_changed :: proc(user: rawptr, title: string) {
 	t := (^Term)(user)
-	s: Vt_String
-	if ghostty_terminal_get(vt, VT_DATA_TITLE, &s) != VT_OK || s.len == 0 { return }
+	if title == "" { return }
 	delete(t.title)
-	t.title = strings.clone(string(s.ptr[:s.len]))
+	t.title = strings.clone(title)
 }
 
 // (Nothing reads the outbox of a shell without a socket: keys typed then are dropped, and they would run later, unseen.)
@@ -382,9 +322,9 @@ term_link_set :: proc(app: ^App, t: ^Term, link: Term_Link, given_up := false) {
 }
 
 term_feed :: proc(t: ^Term, s: string) {
-	if t.vt == nil || len(s) == 0 { return }
+	if t.emulation == nil || len(s) == 0 { return }
 	t.fed_ms = ui.now_ms()
-	ghostty_terminal_vt_write(t.vt, raw_data(s), len(s))
+	vt.feed(t.emulation, s)
 }
 
 term_find :: proc(app: ^App, id: string) -> ^Term {
@@ -696,110 +636,13 @@ terminals_stop :: proc(app: ^App) {
 ////////////////////////////////
 // The emulation as the grid's source (term.Source)
 
+// vt.source, but the size the grid rests at goes to the server here, even one the emulation has already: a shell found
+// again, a server back, is told the size of a grid that did not move (term_size_send says when, one request at a time).
 @(private = "file")
 term_source :: proc(t: ^Term) -> term.Source {
-	return {
-		data           = t,
-		picture        = term_picture,
-		rows           = term_rows,
-		scrollbar      = term_scrollbar,
-		scroll         = term_scroll,
-		resize         = term_grid_resized,
-		write          = proc(data: rawptr, bytes: string) { term_send((^Term)(data), bytes) },
-		modes          = term_modes,
-		encode_key     = term_encode,
-		encode_mouse   = term_encode_mouse,
-		select         = term_select,
-		selection_text = term_selection_text,
-	}
-}
-
-// The state of the emulation, read again. Its colours are kept for the cells read after it (term_rows).
-@(private = "file")
-term_picture :: proc(data: rawptr) -> (p: term.Picture, ok: bool) {
-	t := (^Term)(data)
-	if t.vt == nil || ghostty_render_state_update(t.state, t.vt) != VT_OK { return }
-	t.colors = Vt_Colors{size = size_of(Vt_Colors)}
-	if ghostty_render_state_get(t.state, VT_STATE_COLORS, &t.colors) != VT_OK { return }
-	dirty: i32 = VT_DIRTY_FULL
-	ghostty_render_state_get(t.state, VT_STATE_DIRTY, &dirty)
-	p.dirty = dirty == VT_DIRTY_FULL ? .All : dirty == VT_DIRTY_FALSE ? .None : .Rows
-	p.foreground, p.background = color_of(t.colors.foreground), color_of(t.colors.background)
-	visible, in_view: bool
-	ghostty_render_state_get(t.state, VT_STATE_CURSOR_VISIBLE, &visible)
-	ghostty_render_state_get(t.state, VT_STATE_CURSOR_IN_VIEW, &in_view)
-	cx, cy: u16
-	ghostty_render_state_get(t.state, VT_STATE_CURSOR_X, &cx)
-	ghostty_render_state_get(t.state, VT_STATE_CURSOR_Y, &cy)
-	look: i32 = VT_CURSOR_BLOCK
-	ghostty_render_state_get(t.state, VT_STATE_CURSOR_STYLE, &look)
-	p.cursor = {
-		shown = visible && in_view, x = int(cx), y = int(cy),
-		shape = look == VT_CURSOR_BAR ? .Bar : look == VT_CURSOR_UNDERLINE ? .Underline : .Block,
-		color = color_of(t.colors.cursor_has_value ? t.colors.cursor : t.colors.foreground),
-	}
-	return p, true
-}
-
-// The rows of the state, by its dirty flags: a row it says did not change gives none of its cells. Its flags are then taken
-// as read (ghostty_render_state_clean): the next update says only what changed after.
-@(private = "file")
-term_rows :: proc(data: rawptr, sink: ^term.Sink) {
-	t := (^Term)(data)
-	if ghostty_render_state_get(t.state, VT_STATE_ROW_ITERATOR, &t.rows_it) != VT_OK { return }
-	for ghostty_render_state_row_iterator_next(t.rows_it) {
-		changed := true
-		ghostty_render_state_row_get(t.rows_it, VT_ROW_DIRTY, &changed)
-		if !term.sink_row(sink, changed) { continue }
-		if ghostty_render_state_row_get(t.rows_it, VT_ROW_CELLS, &t.cells) != VT_OK { continue }
-		picked := Vt_Row_Selection{size = size_of(Vt_Row_Selection)}
-		has_picked := ghostty_render_state_row_get(t.rows_it, VT_ROW_SELECTION, &picked) == VT_OK
-		x: u16 = 0
-		for ghostty_render_state_row_cells_next(t.cells) {
-			defer x += 1
-			style: Vt_Style
-			ghostty_render_state_row_cells_get(t.cells, VT_CELL_STYLE, &style)
-			fg := t.colors.foreground
-			ghostty_render_state_row_cells_get(t.cells, VT_CELL_FG, &fg)
-			bg := t.colors.background
-			has_bg := ghostty_render_state_row_cells_get(t.cells, VT_CELL_BG, &bg) == VT_OK
-			glyphs: [8]u32
-			read := Vt_Codepoints{ptr = &glyphs[0], cap = len(glyphs)}
-			ghostty_render_state_row_cells_get(t.cells, VT_CELL_GRAPHEMES_BUF, &read)   // (more than it holds: the first of them)
-			utf: [8 * 4]u8
-			n := 0
-			for g in glyphs[:min(read.len, len(glyphs))] {
-				bytes, w := utf8.encode_rune(rune(g))
-				copy(utf[n:], bytes[:w])
-				n += w
-			}
-			flags: term.Cell_Flags
-			if style.flags & VT_STYLE_BOLD != 0 { flags += {.Bold} }
-			if style.flags & VT_STYLE_FAINT != 0 { flags += {.Faint} }
-			if style.flags & VT_STYLE_INVERSE != 0 { flags += {.Inverse} }
-			if style.flags & VT_STYLE_INVISIBLE != 0 { flags += {.Invisible} }
-			if style.flags & VT_STYLE_UNDERLINE != 0 { flags += {.Underline} }
-			if style.flags & VT_STYLE_STRIKETHROUGH != 0 { flags += {.Strike} }
-			if has_picked && x >= picked.start_x && x <= picked.end_x { flags += {.Selected} }
-			term.sink_cell(sink, {text = string(utf[:n]), fg = color_of(fg), bg = color_of(bg), has_bg = has_bg, flags = flags})
-		}
-	}
-	ghostty_render_state_clean(t.state)
-}
-
-@(private = "file")
-term_scrollbar :: proc(data: rawptr) -> (bar: term.Scrollbar, ok: bool) {
-	t := (^Term)(data)
-	b: Vt_Scrollbar
-	if t.vt == nil || ghostty_terminal_get(t.vt, VT_DATA_SCROLLBAR, &b) != VT_OK { return }
-	return {int(b.total), int(b.offset), int(b.len)}, true
-}
-
-@(private = "file")
-term_scroll :: proc(data: rawptr, delta: int, bottom: bool) {
-	t := (^Term)(data)
-	if t.vt == nil { return }
-	ghostty_terminal_scroll_viewport(t.vt, bottom ? Vt_Scroll{tag = .Bottom} : Vt_Scroll{tag = .Delta, value = i64(delta)})
+	src := vt.source(t.emulation)
+	src.resize = term_grid_resized
+	return src
 }
 
 // The grid takes a new size only once its box has rested (term.REST_MS, the toolkit's), so the shell is told at once: the last size, one
@@ -807,205 +650,15 @@ term_scroll :: proc(data: rawptr, delta: int, bottom: bool) {
 // arrive would be any of them. (A second rest here only doubled the wait: gui_toolkit 0.377.0, term-resize.md.)
 @(private = "file")
 term_grid_resized :: proc(data: rawptr, cols, rows: int, cell: [2]int, changed: bool) {
-	t := (^Term)(data)
-	app := t.app
-	if t.vt == nil { return }
-	if changed { ghostty_terminal_resize(t.vt, u16(cols), u16(rows), u32(cell.x), u32(cell.y)) }
-	if app != nil { term_size_send(app, t) }
-}
-
-@(private = "file")
-term_mode :: proc(t: ^Term, mode: u16) -> bool {
-	m := Vt_Mode{mode = mode & 0x7FFF}
-	return ghostty_terminal_get(t.vt, VT_DATA_MODE, &m) == VT_OK && m.value
-}
-
-@(private = "file")
-term_modes :: proc(data: rawptr) -> term.Modes {
-	t := (^Term)(data)
-	m: term.Modes
-	if t.vt == nil { return m }
-	if term_mode(t, VT_MODE_BRACKETED_PASTE) { m += {.Bracketed_Paste} }
-	on: bool
-	if ghostty_terminal_get(t.vt, VT_DATA_MOUSE_TRACKING, &on) == VT_OK && on { m += {.Mouse_Tracking} }
-	return m
-}
-
-// The encoder's key of one of ours (0: none), and the character it types without Shift.
-term_key :: proc(k: platform.Key) -> (key: i32, unshifted: u32) {
-	#partial switch k {
-	case .A ..= .Z:    return VT_KEY_A + i32(k) - i32(platform.Key.A), 'a' + u32(k) - u32(platform.Key.A)
-	case .N0 ..= .N9:  return VT_KEY_DIGIT_0 + i32(k) - i32(platform.Key.N0), '0' + u32(k) - u32(platform.Key.N0)
-	case .F1 ..= .F12: return VT_KEY_F1 + i32(k) - i32(platform.Key.F1), 0
-	case .Space:     return VT_KEY_SPACE, ' '
-	case .Comma:     return VT_KEY_COMMA, ','
-	case .Period:    return VT_KEY_PERIOD, '.'
-	case .Slash:     return VT_KEY_SLASH, '/'
-	case .Minus:     return VT_KEY_MINUS, '-'
-	case .Equal:     return VT_KEY_EQUAL, '='
-	case .Num_Add:   return VT_KEY_NUMPAD_ADD, '+'
-	case .Num_Subtract: return VT_KEY_NUMPAD_SUBTRACT, '-'
-	case .Escape:    return VT_KEY_ESCAPE, 0
-	case .Return:    return VT_KEY_ENTER, 0
-	case .Tab:       return VT_KEY_TAB, 0
-	case .Backspace: return VT_KEY_BACKSPACE, 0
-	case .Delete:    return VT_KEY_DELETE, 0
-	case .Insert:    return VT_KEY_INSERT, 0
-	case .Left:      return VT_KEY_ARROW_LEFT, 0
-	case .Right:     return VT_KEY_ARROW_RIGHT, 0
-	case .Up:        return VT_KEY_ARROW_UP, 0
-	case .Down:      return VT_KEY_ARROW_DOWN, 0
-	case .Home:      return VT_KEY_HOME, 0
-	case .End:       return VT_KEY_END, 0
-	case .Page_Up:   return VT_KEY_PAGE_UP, 0
-	case .Page_Down: return VT_KEY_PAGE_DOWN, 0
-	case .Menu:      return VT_KEY_CONTEXT_MENU, 0
-	}
-	return 0, 0
-}
-
-@(private = "file")
-mods_of :: proc(m: platform.Modifiers) -> u16 {
-	v: u16
-	if .Shift in m { v |= VT_MODS_SHIFT }
-	if .Ctrl in m { v |= VT_MODS_CTRL }
-	if .Alt in m { v |= VT_MODS_ALT }
-	return v
-}
-
-// A key as Ghostty says it, with the modes the program set (application cursor keys, the kitty protocol).
-@(private = "file")
-term_encode :: proc(data: rawptr, k: term.Key_Input, buf: []u8) -> int {
-	t := (^Term)(data)
-	key, unshifted := term_key(k.key)
-	if key == 0 || t.vt == nil { return 0 }
-	ghostty_key_encoder_set_from_terminal(t.key_enc, t.vt)
-	ghostty_key_event_set_key(t.key_ev, key)
-	ghostty_key_event_set_action(t.key_ev, k.repeat ? VT_ACTION_REPEAT : VT_ACTION_PRESS)
-	ghostty_key_event_set_mods(t.key_ev, mods_of(k.mods))
-	ghostty_key_event_set_consumed_mods(t.key_ev, 0)
-	ghostty_key_event_set_unshifted_codepoint(t.key_ev, unshifted)
-	ghostty_key_event_set_utf8(t.key_ev, {})
-	n: uint
-	if ghostty_key_encoder_encode(t.key_enc, t.key_ev, raw_data(buf), len(buf), &n) != VT_OK { return 0 }
-	return int(n)
-}
-
-@(private = "file")
-term_encode_mouse :: proc(data: rawptr, m: term.Mouse_Input, buf: []u8) -> int {
-	t := (^Term)(data)
-	if t.vt == nil { return 0 }
-	ghostty_mouse_encoder_set_from_terminal(t.mouse_enc, t.vt)
-	size := Vt_Mouse_Size{
-		size = size_of(Vt_Mouse_Size), screen_width = u32(m.size.x), screen_height = u32(m.size.y),
-		cell_width = u32(m.cell.x), cell_height = u32(m.cell.y),
-		// (the grid is centered in its box: its margins are not alike)
-		padding_left = u32(m.pad_lo.x), padding_top = u32(m.pad_lo.y), padding_right = u32(m.pad_hi.x), padding_bottom = u32(m.pad_hi.y),
-	}
-	ghostty_mouse_encoder_set(t.mouse_enc, VT_MOUSE_OPT_SIZE, &size)
-	any := m.held
-	ghostty_mouse_encoder_set(t.mouse_enc, VT_MOUSE_OPT_ANY_PRESSED, &any)
-	action: i32
-	switch m.action {
-	case .Press:   action = VT_MOUSE_PRESS
-	case .Release: action = VT_MOUSE_RELEASE
-	case .Motion:  action = VT_MOUSE_MOTION
-	}
-	ghostty_mouse_event_set_action(t.mouse_ev, action)
-	button: i32
-	switch m.button {
-	case .None:
-	case .Left:       button = VT_MOUSE_LEFT
-	case .Right:      button = VT_MOUSE_RIGHT
-	case .Middle:     button = VT_MOUSE_MIDDLE
-	case .Wheel_Up:   button = VT_MOUSE_FOUR
-	case .Wheel_Down: button = VT_MOUSE_FIVE
-	}
-	if button != 0 { ghostty_mouse_event_set_button(t.mouse_ev, button) } else { ghostty_mouse_event_clear_button(t.mouse_ev) }
-	ghostty_mouse_event_set_mods(t.mouse_ev, mods_of(m.mods))
-	ghostty_mouse_event_set_position(t.mouse_ev, {m.pos.x, m.pos.y})
-	n: uint
-	if ghostty_mouse_encoder_encode(t.mouse_enc, t.mouse_ev, raw_data(buf), len(buf), &n) != VT_OK { return 0 }
-	return int(n)
-}
-
-@(private = "file")
-vt_point :: proc(tag: i32, cell: [2]int) -> Vt_Point {
-	p := Vt_Point{tag = tag}
-	p.value.coord = {u16(max(cell.x, 0)), u32(max(cell.y, 0))}
-	return p
-}
-
-@(private = "file")
-term_anchor_free :: proc(t: ^Term) {
-	ghostty_tracked_grid_ref_free(t.sel_anchor)
-	t.sel_anchor = nil
-}
-
-// The selection, the emulation's: the cell a drag began on is followed (a tracked reference), whatever comes before the
-// pointer moves.
-@(private = "file")
-term_select :: proc(data: rawptr, op: term.Select_Op, cell: [2]int) -> bool {
-	t := (^Term)(data)
-	if t.vt == nil { return false }
-	switch op {
-	case .Has:
-		sel: Vt_Selection
-		return ghostty_terminal_get(t.vt, VT_DATA_SELECTION, &sel) == VT_OK
-	case .Begin:
-		term_anchor_free(t)
-		ghostty_terminal_set(t.vt, VT_OPT_SELECTION, nil)
-		ghostty_terminal_grid_ref_track(t.vt, vt_point(VT_POINT_VIEWPORT, cell), &t.sel_anchor)
-	case .Extend:
-		if t.sel_anchor == nil { return false }
-		sel: Vt_Selection
-		if ghostty_tracked_grid_ref_snapshot(t.sel_anchor, &sel.start) != VT_OK { return false }
-		if ghostty_terminal_grid_ref(t.vt, vt_point(VT_POINT_VIEWPORT, cell), &sel.end) != VT_OK { return false }
-		ghostty_terminal_set(t.vt, VT_OPT_SELECTION, &sel)
-	case .End:
-		term_anchor_free(t)
-	case .Drop:
-		term_anchor_free(t)
-		ghostty_terminal_set(t.vt, VT_OPT_SELECTION, nil)
-	case .All:
-		bar: Vt_Scrollbar
-		if ghostty_terminal_get(t.vt, VT_DATA_SCROLLBAR, &bar) != VT_OK || bar.total == 0 { return false }
-		term_anchor_free(t)
-		ghostty_terminal_set(t.vt, VT_OPT_SELECTION, nil)
-		sel: Vt_Selection
-		if ghostty_terminal_grid_ref(t.vt, vt_point(VT_POINT_SCREEN, {0, 0}), &sel.start) != VT_OK { return false }
-		if ghostty_terminal_grid_ref(t.vt, vt_point(VT_POINT_SCREEN, {max(t.view.cols - 1, 0), int(bar.total) - 1}), &sel.end) != VT_OK { return false }
-		ghostty_terminal_set(t.vt, VT_OPT_SELECTION, &sel)
-	}
-	return true
-}
-
-// The text selected, wherever it is now (scrolled out of the view too), as the program wrote it.
-@(private = "file")
-term_selection_text :: proc(data: rawptr, allocator: runtime.Allocator) -> string {
-	t := (^Term)(data)
-	sel: Vt_Selection
-	if t.vt == nil || ghostty_terminal_get(t.vt, VT_DATA_SELECTION, &sel) != VT_OK { return "" }
-	ghostty_formatter_set(t.formatter, VT_FORMAT_SELECTION, &sel)
-	defer ghostty_formatter_set(t.formatter, VT_FORMAT_SELECTION, nil)
-	return term_format(t, allocator)
+	e := (^vt.Terminal)(data)
+	if e == nil { return }
+	if changed { vt.resize(e, cols, rows, cell) }
+	t := (^Term)(e.callbacks.user)
+	if t.app != nil { term_size_send(t.app, t) }
 }
 
 // The text of the screen, its scrollback with it.
-term_text :: proc(t: ^Term) -> string {
-	if t.vt == nil { return "" }
-	return term_format(t, context.temp_allocator)
-}
-
-@(private = "file")
-term_format :: proc(t: ^Term, allocator: runtime.Allocator) -> string {
-	need: uint
-	if ghostty_formatter_format_buf(t.formatter, nil, 0, &need) != VT_OUT_OF_SPACE || need == 0 { return "" }
-	buf := make([]u8, need, allocator)
-	got: uint
-	if ghostty_formatter_format_buf(t.formatter, raw_data(buf), need, &got) != VT_OK { delete(buf, allocator); return "" }
-	return string(buf[:got])
-}
+term_text :: proc(t: ^Term) -> string { return vt.text(t.emulation, context.temp_allocator) }
 
 ////////////////////////////////
 // Input
@@ -1014,7 +667,7 @@ term_format :: proc(t: ^Term, allocator: runtime.Allocator) -> string {
 // scrim): by that window's last layout, at the event's own position. (No box of the last layout: nothing over it.)
 @(private = "file")
 term_under :: proc(st: ^ui.State, t: ^Term, p: [2]f32) -> bool {
-	if t == nil || t.vt == nil || !t.shown || t.built_in != st || !term.contains(&t.view, p) { return false }
+	if t == nil || t.emulation == nil || !t.shown || t.built_in != st || !term.contains(&t.view, p) { return false }
 	b := ui.box_of(st, t.view.box)
 	return b == nil || ui.pointer_on_at(b, p)
 }
@@ -1057,7 +710,7 @@ term_events :: proc(app: ^App, st: ^ui.State, events: []platform.Event) -> []pla
 		#partial switch e.kind {
 		case .Key_Press, .Key_Release, .Text:
 			t = keyboard
-			if t == nil || t.vt == nil { t = nil; break }
+			if t == nil || t.emulation == nil { t = nil; break }
 			if e.kind == .Key_Press && e.key == .T && e.mods == {.Ctrl, .Shift} { break }   // (the key that hides the shells works from inside them)
 			out = term.event(&t.view, e)
 		case .Scroll, .Mouse_Press:
@@ -1071,7 +724,7 @@ term_events :: proc(app: ^App, st: ^ui.State, events: []platform.Event) -> []pla
 		case .Mouse_Release, .Mouse_Move:
 			t = pressed
 			if t == nil { t = term_at(app, st, e.pos) }
-			if t == nil || t.vt == nil { t = nil; break }
+			if t == nil || t.emulation == nil { t = nil; break }
 			out = term.event(&t.view, e)
 			if s.pressed == t && t.view.press == .None { s.pressed, pressed = nil, nil }
 		}
@@ -1217,7 +870,7 @@ term_menu :: proc(app: ^App, t: ^Term) {
 		clip_set(term.selection_text(v))
 	}
 	if !v.read_only && ui.menu_item(i18n.tr("Paste"), platform.key_text("Ctrl+Shift+V"), icon = lucide.CLIPBOARD_PASTE).clicked { term_paste(app, t) }
-	if ui.menu_item(i18n.tr("Select all"), icon = lucide.TEXT_CURSOR_INPUT, disabled = t.vt == nil).clicked { term.select_all(v) }
+	if ui.menu_item(i18n.tr("Select all"), icon = lucide.TEXT_CURSOR_INPUT, disabled = t.emulation == nil).clicked { term.select_all(v) }
 	ui.menu_separator()
 	step := ui.feel(&app.state).zoom_step
 	if ui.menu_item(i18n.tr("Zoom in"), "Ctrl+=", icon = lucide.PLUS).clicked { ui.zoom_zone_by(&v.zone, step) }

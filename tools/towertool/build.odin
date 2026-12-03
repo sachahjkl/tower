@@ -1,10 +1,9 @@
 package towertool
 
 // The program's build, test and check are the toolkit's (toolbox.build_commands, src/md/infrastructure/build-commands.md
-// of the toolkit); this file gives what is Tower's own: the Rust library and Ghostty's emulation, built before
-// any odin command of the program (prepare), and the checks of that Rust and of the emulation's headers. What is pinned
-// is here: Ghostty by the commit of its tag vt-1.0.0, libghostty-vt's first stable version, Zig by version and SHA-256,
-// the crates by native/Cargo.lock (--locked). Ghostty's source and Zig are fetched into build/vt, and nowhere else.
+// of the toolkit); this file gives what is Tower's own: the Rust library, built before any odin command of the program
+// (prepare), and the check of that Rust. The crates are pinned by native/Cargo.lock (--locked). The terminal's emulation,
+// libghostty-vt, is the toolkit's (Feature.Vt): its build_native fetches it prebuilt into the toolkit's build/native.
 
 import "core:fmt"
 import "core:os"
@@ -22,46 +21,29 @@ OUT_DEFAULT :: "build/tower" + EXE
 NATIVE_DIR :: "native"
 GT_NATIVE_DIR :: GT_DEFAULT + "/native"   // the toolkit's crates tower_native takes by path (gt_mermaid)
 NATIVE_OUT :: "build/native"
-VT_OUT     :: "build/vt"
-VT_SOURCE  :: VT_OUT + "/ghostty"
 SETUP_FILE :: "src/setup.odin"
 // (not native/target: that one is cargo's own default, and a stale copy of the library has no place beside the crates)
 RUST_TEST_DIR :: "../../build/native/test"
-
-GHOSTTY_COMMIT :: "0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec"
-GHOSTTY_REMOTE :: "https://github.com/ghostty-org/ghostty.git"
-ZIG_VERSION    :: "0.17.0"
 
 when ODIN_OS == .Windows {
 	NATIVE_LIB           :: NATIVE_OUT + "/tower_native.lib"
 	NATIVE_TARGET        :: "x86_64-pc-windows-msvc"
 	NATIVE_BUILT_RELEASE :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/release/tower_native.lib"
 	NATIVE_BUILT_DIST    :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/dist/tower_native.lib"
-	VT_LIB               :: VT_OUT + "/ghostty-vt-static.lib"
-	VT_BUILT_SUFFIX      :: "ghostty-vt-static.lib"
-	VT_TARGET            :: "x86_64-windows-msvc"
-	ZIG_SYSTEM           :: "windows"
-	ZIG_ARCHIVE          :: ".zip"
-	ZIG_SHA256           :: "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"
+	// (the toolkit's build_native puts it there, Feature.Vt)
+	VT_LIB               :: "build/native/ghostty-vt-static.lib"
 } else {
 	NATIVE_LIB           :: NATIVE_OUT + "/libtower_native.a"
 	NATIVE_TARGET        :: ""
 	NATIVE_BUILT_RELEASE :: NATIVE_OUT + "/target/release/libtower_native.a"
 	NATIVE_BUILT_DIST    :: NATIVE_OUT + "/target/dist/libtower_native.a"
-	VT_LIB               :: VT_OUT + "/libghostty-vt.a"
-	VT_BUILT_SUFFIX      :: ".a"
-	VT_TARGET            :: "x86_64-linux-gnu"
-	ZIG_SYSTEM           :: "linux"
-	ZIG_ARCHIVE          :: ".tar.xz"
-	ZIG_SHA256           :: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
 }
-ZIG_NAME :: "zig-x86_64-" + ZIG_SYSTEM + "-" + ZIG_VERSION
 
 // The tests: the program's take the toolkit's one test session (one at a time, sharded across processes by test_src_sharded);
 // the tool's link nothing of the program.
 @(rodata) TOWER_TESTS := [?]toolbox.Test_Package{{path = "src", one_thread = true}, {path = "src/update"}, {path = TOWER_TOOL}}
 @(rodata) TOWER_FAST_TESTS := [?]toolbox.Test_Package{{path = "src/update"}, {path = TOWER_TOOL}}
-@(rodata) TOWER_CHECKS := [?]toolbox.Build_Check{check_vt_headers, check_rust}
+@(rodata) TOWER_CHECKS := [?]toolbox.Build_Check{check_rust}
 TOWER_TOOL :: "tools/towertool"
 // (a variable, as TOWER_PROJECT is: a constant's slice would live on the stack of build_options)
 TOWER_I18N := toolbox.I18n_Catalogues{dirs = {"src"}, folder = "i18n"}
@@ -125,7 +107,7 @@ run_check :: proc(args: []string) -> cli.Exit {
 	return toolbox.ended(test_src_sharded(build_options()))
 }
 
-// build --force: the Rust library and Ghostty's emulation built again, whatever their stamps say.
+// build --force: the Rust library built again, whatever its stamp says.
 // build release: uses Cargo's [profile.dist] (fat LTO, codegen-units=1); dev/debug/tests use fast [profile.release].
 @(private = "file")
 force_native: bool
@@ -161,14 +143,15 @@ files_under :: proc(dir: string, out: ^[dynamic]string) {
 	}
 }
 
-// What every odin command of the program links of its own: the Rust library, then Ghostty's emulation.
-// On Windows, strips overlapping compiler_builtins members from tower_native.lib (see coff_dedup.odin) and
-// places WARP 1.0.22 beside the build/test executables in build/ so software offscreen tests run Shader Model 6.9.
+// What every odin command of the program links of its own: the Rust library. The toolkit's build_native ran before it and
+// put libghostty-vt in the toolkit's build/native. On Windows, strips the compiler_builtins members of tower_native.lib that
+// libghostty-vt's compiler_rt also defines (coff_dedup.odin: /FORCE:MULTIPLE, which Feature.Vt adds, does not cover them)
+// and places WARP 1.0.22 beside the build/test executables in build/ so software offscreen tests run Shader Model 6.9.
 @(private = "file")
 prepare_native :: proc(p: toolbox.Project) -> bool {
-	if !build_native(force_native, dist_native) || !build_vt(force_native) { return false }
+	if !build_native(force_native, dist_native) { return false }
 	when ODIN_OS == .Windows {
-		if !dedup_compiler_builtins(NATIVE_LIB, VT_LIB) { return false }
+		if !dedup_compiler_builtins(NATIVE_LIB, fmt.tprintf("%s/%s", toolbox.toolkit_dir(p), VT_LIB)) { return false }
 		warp_src := fmt.tprintf("%s/build/d3d10warp.dll", toolbox.toolkit_dir(p))
 		warp_dst := toolbox.BUILD_DIR + "/d3d10warp.dll"
 		if os.exists(warp_src) && !os.exists(warp_dst) {
@@ -178,10 +161,6 @@ prepare_native :: proc(p: toolbox.Project) -> bool {
 	}
 	return true
 }
-
-// (where the headers are: a build of the emulation is what brings them, and the CI keeps only its library)
-@(private = "file")
-check_vt_headers :: proc(p: toolbox.Project) -> bool { return !os.exists(VT_HEADERS) || vt_run(VT_HEADERS, true) == .Done }
 
 // Fast debug cargo test (no fat LTO): keeps `towertool check` fast.
 @(private = "file")
@@ -208,11 +187,6 @@ native_stamp :: proc() -> string {
 	all := strings.builder_make(context.temp_allocator)
 	for f in files { strings.write_string(&all, read_text(f)) }
 	return toolbox.sha256_hex(transmute([]byte)strings.to_string(all), context.temp_allocator)
-}
-
-@(private = "file")
-stamped :: proc(lib, stamp_file, stamp: string) -> bool {
-	return os.exists(lib) && strings.trim_space(read_text(stamp_file)) == stamp
 }
 
 @(private = "file")
@@ -261,70 +235,6 @@ build_native :: proc(force, dist: bool) -> bool {
 	if !write_text(stamp_file, fmt.tprintf("%s %s", hash, profile)) { return false }
 	fmt.printfln("built %s (%s)", NATIVE_LIB, profile)
 	return true
-}
-
-// Zig, checked against its SHA-256 before anything of it runs.
-@(private = "file")
-fetch_zig :: proc() -> (zig: string, ok: bool) {
-	relative := fmt.tprintf("%s/%s/zig%s", VT_OUT, ZIG_NAME, EXE)
-	// (not os.get_absolute_path: on Linux it fails for what is not there yet, and the first time Zig is not)
-	here, err := os.get_working_directory(context.temp_allocator)
-	if err != nil { fmt.eprintfln("build: no working directory: %v", err); return }
-	absolute := fmt.tprintf("%s/%s", here, relative)
-	if os.exists(relative) { return absolute, true }
-	archive := VT_OUT + "/zig" + ZIG_ARCHIVE
-	url := fmt.tprintf("https://ziglang.org/download/%s/%s%s", ZIG_VERSION, ZIG_NAME, ZIG_ARCHIVE)
-	if why := toolbox.download_pinned(url, archive, ZIG_SHA256); why != "" { fmt.eprintfln("build: Zig: %s", why); return }
-	if !run("tar", "-xf", archive, "-C", VT_OUT) { return }
-	_ = os.remove(archive)
-	return absolute, true
-}
-
-// The fetch of every package libghostty-vt's build may need, before the build. Zig 0.17.0's build runner crashes at random
-// while it fetches lazy packages during a build on a cold cache (a general protection fault on Linux, a segmentation
-// fault on Windows: 0.75.0's release failed on both, three times, -j1 too); with every package fetched first, the build
-// fetches nothing and went through every time on a cold cache.
-vt_fetch_command :: proc(zig: string) -> []string {
-	args := make([]string, 3, context.temp_allocator)
-	args[0], args[1], args[2] = zig, "build", "--fetch=all"
-	return args
-}
-
-// The build of libghostty-vt. ReleaseFast: a debug build of it is very slow. The target: the ABI of the linker Odin uses.
-vt_build_command :: proc(zig: string) -> []string {
-	args := make([]string, 5, context.temp_allocator)
-	args[0], args[1], args[2], args[3], args[4] = zig, "build", "-Demit-lib-vt=true", "-Doptimize=ReleaseFast", "-Dtarget=" + VT_TARGET
-	return args
-}
-
-@(private = "file")
-build_vt :: proc(force: bool) -> bool {
-	stamp_file := VT_OUT + "/STAMP"
-	stamp := GHOSTTY_COMMIT + " " + ZIG_VERSION + " " + ZIG_SYSTEM
-	if !force && stamped(VT_LIB, stamp_file, stamp) { fmt.printfln("libghostty-vt up to date in %s", VT_OUT); return true }
-	if !make_folder(VT_OUT) { return false }
-	zig, has_zig := fetch_zig()
-	if !has_zig { return false }
-	if !os.exists(VT_SOURCE + "/.git") {
-		if !make_folder(VT_SOURCE) { return false }
-		if !run("git", "-C", VT_SOURCE, "init", "-q") { return false }
-		if !run("git", "-C", VT_SOURCE, "remote", "add", "origin", GHOSTTY_REMOTE) { return false }
-	}
-	if !run("git", "-C", VT_SOURCE, "fetch", "-q", "--depth", "1", "origin", GHOSTTY_COMMIT) { return false }
-	if !run("git", "-C", VT_SOURCE, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", GHOSTTY_COMMIT) { return false }
-	if !toolbox.run(vt_fetch_command(zig), {dir = VT_SOURCE, echo = true}) { return false }
-	if !toolbox.run(vt_build_command(zig), {dir = VT_SOURCE, echo = true}) { return false }
-	made := make([dynamic]string, context.temp_allocator)
-	files_under(VT_SOURCE + "/zig-out/lib", &made)
-	for f in made {
-		if !strings.has_suffix(f, VT_BUILT_SUFFIX) { continue }
-		if os.copy_file(VT_LIB, f) != nil { return false }
-		if !write_text(stamp_file, stamp) { return false }
-		fmt.printfln("built %s", VT_LIB)
-		return true
-	}
-	fmt.eprintfln("build: Zig made no %s", VT_BUILT_SUFFIX)
-	return false
 }
 
 // The collection of the toolkit at `gt` (its packages are in its src folder).
