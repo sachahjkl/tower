@@ -1702,8 +1702,13 @@ a_connection_let_go_is_freed_when_its_requests_ended :: proc(t: ^testing.T) {
 	listed := false
 	for x in app.cx.conns { if x == c { listed = true } }
 	testing.expect(t, listed, "still there while its request is on its way")
-	testing.expect(t, wait_for(proc(data: rawptr) -> bool { return ui.posts_pending(&(^App)(data).state) }, app), "its answer came")
-	bench_drain(app)
+	// (the answer, then the request's release, each a post; under load another post can come first: wait for this request's end
+	// and for the connection's close, not for any post)
+	testing.expect(t, wait_for(proc(data: rawptr) -> bool {
+		app := (^App)(data)
+		bench_drain(app)
+		return app.pending == 0 && held_joined != -1
+	}, app), "its answer came and it was freed")
 	testing.expect_value(t, held_joined, 0)   // (every worker joined)
 	for x in app.cx.conns { testing.expect(t, x != c, "no longer listed") }
 	testing.expect_value(t, app.pending, 0)
