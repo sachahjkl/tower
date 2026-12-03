@@ -473,7 +473,7 @@ submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := fals
 	empty := t == "" && len(pane.composer.attachments) == 0
 	// (the other way, nothing written, while a run works: the first queued prompt is steered into it, as opencode 2.3.0's
 	// desktop does)
-	if empty && other && !first && pane.chat.busy && !queue_editing(app, pane) { queue_steer_first(app, pane); return }
+	if empty && other && !first && pane.chat.busy && caps_has(app, .Queue) && !queue_editing(app, pane) { queue_steer_first(app, pane); return }
 	if empty || !online(app) || composer_held(app, pane) { return }
 	history_leave(app, pane, false)
 	if queue_editing(app, pane) { queue_edit_commit(app, pane, t); return }

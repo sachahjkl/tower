@@ -85,8 +85,9 @@ Acp_Session :: struct {
 	agent:     string,            // a sub-agent's type (the subagent_update's description)
 	card:      string,            // a sub-agent's card in its parent: the id of the task's message
 	created, updated: f64,
-	busy:      bool,
-	loaded:    bool,              // its messages are known (made here, or replayed by session/load)
+	busy:              bool,
+	prompts_in_flight: int,       // session/prompt calls awaiting their reply (v1: turn ends when the last one answers)
+	loaded:            bool,      // its messages are known (made here, or replayed by session/load)
 	loading:   bool,              // a replay runs: what comes is history, no run is said
 	waiting:   [dynamic]^Request, // pages asked during the replay
 	messages:  [dynamic]Acp_Message,
@@ -471,8 +472,18 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		clear(&s.waiting)
 	case .Prompt:
 		s := (^Acp_Session)(m.user)
+		if s.prompts_in_flight > 0 { s.prompts_in_flight -= 1 }
 		// (ACP v2 acknowledges insertion with messageId; state_update drives the turn's end)
 		if a.protocol >= ACP_PROTOCOL_V2 && m.ok && tk_json.text(m.result, "stopReason") == "" { return }
+		if s.prompts_in_flight > 0 {
+			// (an earlier prompt resolved while a follow-up prompt is still running: keep the turn active;
+			// if an agent rejected a follow-up prompt with an error, show it without ending the active turn)
+			if !m.ok && m.local != .Ended {
+				log.warnf("agent %s: prompt failed while another runs: %s", a.name, acp_failure(m))
+				acp_notice_post(a, s.id, "error", "", acp_failure(m))
+			}
+			return
+		}
 		acp_turn_end(a, s, m)
 	case .Set:
 		call := (^Acp_Set_Call)(m.user)
@@ -1706,6 +1717,7 @@ acp_ended :: proc(a: ^Acp, end: rpc.End) {
 	if why == "" { why = end.why }
 	if why == "" { why = fmt.tprintf(i18n.tr("It ended (code %d)."), end.code) }
 	for s in a.sessions {
+		s.prompts_in_flight = 0
 		if s.busy { s.busy = false; ev_simple(a, "session.execution.failed", s.id) }
 		for r in s.waiting { acp_finish(r, 502, acp_error_body(i18n.tr("The agent stopped"))) }
 		clear(&s.waiting)
@@ -1816,9 +1828,18 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 			append(&s.waiting, r)
 			if !s.loading {
 				s.loading = true
+				clear(&s.messages)
+				s.assistant, s.part = -1, -1
+				for c in a.sessions {
+					if c.parent != s.id { continue }
+					clear(&c.messages)
+					c.assistant, c.part = -1, -1
+					c.loading = true
+				}
 				params := fmt.tprintf(`{{"sessionId":%s,"cwd":%s,"mcpServers":[]}}`, tk_json.quote(s.id), tk_json.quote(acp_cwd(a, s.cwd)))
 				if _, err := rpc.call(a.peer, "session/load", params, tag = u64(Tag.Load), user = s, timeout = ACP_CALL_TIMEOUT); err != .None {
 					s.loading = false
+					for c in a.sessions { if c.parent == s.id { c.loading = false } }
 					pop(&s.waiting)
 					return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running")))
 				}
@@ -1927,8 +1948,7 @@ acp_new :: proc(a: ^Acp, r: ^Request) -> bool {
 acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: json.Array) -> bool {
 	// (the parent runs a sub-agent: the adapter refuses a prompt to it, agents.md "A child session is a sub-agent")
 	if s.parent != "" { return acp_answer_now(r, 409, acp_error_body(i18n.tr("A sub-agent takes its work from its parent"))) }
-	// (v1: one prompt at a time; Tower's own queue sends the next at the turn's end)
-	if s.busy { return acp_answer_now(r, 409, acp_error_body(i18n.tr("The agent is still answering"))) }
+	if s.loading { return acp_answer_now(r, 409, acp_error_body(i18n.tr("The session is still loading"))) }
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"sessionId":%s,"prompt":[{{"type":"text","text":%s}}`, tk_json.quote(s.id), tk_json.quote(text))
 	for f in files {
@@ -1954,6 +1974,7 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	if _, err := rpc.call(a.peer, "session/prompt", strings.to_string(b), tag = u64(Tag.Prompt), user = s); err != .None {
 		return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running")))
 	}
+	s.prompts_in_flight += 1
 	acp_answer_close(a, s, "")
 	id := acp_id(a, "msg")
 	m := Acp_Message{id = id, kind = .User, created = now_epoch_ms(), text = make([dynamic]u8, a.alloc)}
@@ -1961,6 +1982,7 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	if len(files) > 0 { m.files = strings.clone(tk_json.to_text(files), a.alloc) }
 	append(&s.messages, m)
 	if s.title == "" { s.title = strings.clone(first_line(text), a.alloc) }
+	was_busy := s.busy
 	s.busy = true
 	s.updated = now_epoch_ms()
 	e: Ev
@@ -1974,7 +1996,7 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	tk_json.end_object(&e.w)
 	tk_json.end_object(&e.w)
 	ev_post(a, &e)
-	ev_simple(a, "session.execution.started", s.id)
+	if !was_busy { ev_simple(a, "session.execution.started", s.id) }
 	ev_simple(a, "session.updated", s.id)
 	return acp_answer_now(r, 200, `{"data":{}}`)
 }

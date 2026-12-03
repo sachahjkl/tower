@@ -585,7 +585,7 @@ SERVER_TAB_MENU_KEY :: "server_tab_menu"
 // another shows it (connections.odin), and a right click (or Menu / Shift+F10) opens that tab's menu (server_tab_menu). Even a single server has its tab:
 // the choice is always in the same place. After the tabs, the state of the link (a pip when it is up, a lamp that breathes
 // while it is not) and the menu of the servers, which adds a server or an agent (no "+" of its own: two servers' names had
-// no room beside it). The names are cut so that every tab fits the sidebar's width (server_tab_names); past that, the
+// no room beside it). Each tab keeps its full natural text width (server_tab_content); when the tabs exceed the row, the
 // toolkit's strip scrolls with arrows and faded edges. The row starts with the sidebar's fold button (`v`: the sidebar's
 // view), where the rail has it too (sidebar-rail.md).
 server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
@@ -594,18 +594,20 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 	if ui.row(.Center, id = "###srv_tabs") {
 		if sidebar_fold(v, em) { ui.space(ui.SPACE_1) } else { ui.space(ui.SPACE_3) }
 		fs := math.round(em * FS_SMALL)
-		// (the tabs' room: what the row leaves after the rest, as the last layout gave it; the names are cut to fit it)
 		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
 		if ui.row(.Start, id = "###srv_tab_room") {
 			room := ui.parent_box()
+			room_w := room.rect.max.x - room.rect.min.x
 			names := make([]string, len(app.servers), context.temp_allocator)
 			for s, i in app.servers { names[i] = label_safe(i18n.tr(s.name)) }   // ("This computer" is the program's word)
 			icons := server_tab_icons(app)
 			chosen := app.server
 			if ui.tabs_over(.Underline, {ground = ui.theme_color("bar background")}) {
-				server_tab_names(app, names, room.rect.max.x - room.rect.min.x, fs)
 				if ui.style({font_size = fs}) {
-					res := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline, reorder = true})
+					// (strictness 0 px width keeps the strip from inflating past ###srv_tab_room when a single tab is wider than the sidebar)
+					if room_w > 0 { ui.next({width = ui.px(room_w, 0), height = ui.pct(1)}) }
+					tab_ctx := Server_Tab_Ctx{icons = icons, fs = fs}
+					res := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline, reorder = true, content = server_tab_content, user = &tab_ctx})
 					if res.moved.from >= 0 {
 						server_move(app, res.moved.from, res.moved.to)
 					} else if res.changed && chosen != app.server {
@@ -659,26 +661,26 @@ server_tab_menu :: proc(app: ^App, key: string, em: f32) {
 	}
 }
 
-// The servers' names cut so that their tabs fit `room` (a tab is its name, an em of the tabs' size on each side and the
-// text's own padding, SERVER_TAB_PAD_EM in all; the strip's lead before the first): a name shorter than its share keeps all its letters and leaves the rest to the longer ones, which
-// share it; a share never goes under SERVER_TAB_MIN_EM, past which the strip scrolls. No room known yet (the first
-// frame): the names as they are. (Temp.)
-server_tab_names :: proc(app: ^App, names: []string, room: f32, fs: f32) {
-	if room <= 0 || len(names) == 0 { return }
-	words := room - ui.dock_content_inset() - f32(len(names)) * SERVER_TAB_PAD_EM * fs
-	widths := make([]f32, len(names), context.temp_allocator)
-	for n, i in names { widths[i] = ui.text_width(app.font, fs, n) }
-	// (the share of the names that do not fit, the short ones' room given back, until no other name fits in it)
-	long := len(names)
-	share := words / f32(long)
-	for {
-		left, n := words, 0
-		for w in widths { if w <= share { left -= w } else { n += 1 } }
-		if n == 0 || n == long { break }
-		long, share = n, left / f32(n)
+@(private = "file")
+Server_Tab_Ctx :: struct {
+	icons: []string,
+	fs:    f32,
+}
+
+// Each server tab keeps its full natural text width (strictness 1, no truncation) so the strip scrolls via < / > arrows
+// instead of compressing or eliding server names.
+@(private = "file")
+server_tab_content :: proc(user: rawptr, t: ui.Tab_Content) {
+	ctx := (^Server_Tab_Ctx)(user)
+	pad := math.round(ctx.fs * 0.7)
+	ui.spacer(ui.px(pad))
+	if t.index < len(ctx.icons) && ctx.icons[t.index] != "" {
+		ui.icon(ctx.icons[t.index], ctx.fs * 1.3)
+		ui.spacer(ui.px(math.round(ctx.fs * 0.25)))
 	}
-	share = max(share, fs * SERVER_TAB_MIN_EM)
-	for &n, i in names { if widths[i] > share { n = ui.elide(app.font, fs, n, share) } }
+	ui.next({width = ui.text_size(0), height = ui.pct(1), text_pad = 0, font_size = ctx.fs})
+	ui.build_box({.Draw_Text, .No_Text_Trunc}, t.label)
+	ui.spacer(ui.px(pad))
 }
 
 Server_Edit :: struct {

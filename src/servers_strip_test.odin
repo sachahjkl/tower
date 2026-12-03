@@ -138,3 +138,40 @@ dragging_a_server_tab_reorders_and_saves :: proc(t: ^testing.T) {
 		testing.expect_value(t, app.server, 0)
 	})
 }
+
+// Server tabs never compress or elide their names: each keeps its full natural width, overflowing into < / > scrolling
+// while keeping the servers menu button inside the sidebar row.
+@(test)
+server_tabs_keep_full_text_and_scroll_without_truncating :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		append(&app.servers, Server{name = "Antigravity SSH", command = "ssh host agy acp"})
+		append(&app.servers, Server{name = "Workhorse Production", url = "http://workhorse:4096"})
+		append(&app.servers, Server{name = "Very Long Remote Antigravity Server Name Over SSH", command = "ssh remote agy acp"})
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			return session.find(s, "strip_right", within = session.find(s, "srv_tabs")) != nil
+		}, "the strip's right arrow shows when full-width tabs overflow")
+		tabs := session.get(s, "srv_tabs")
+		menu := session.get(s, "srv_menu")
+		testing.expectf(t, menu.rect.max.x <= tabs.rect.max.x + 1, "menu stays inside sidebar row (%v vs %v)", menu.rect, tabs.rect)
+		find_label :: proc(b: ^ui.Box, want: string) -> ^ui.Box {
+			if b == nil { return nil }
+			if b.text == want { return b }
+			for c := b.first; c != nil; c = c.next {
+				if hit := find_label(c, want); hit != nil { return hit }
+			}
+			return nil
+		}
+		for srv, i in app.servers {
+			tab := session.find(s, fmt.tprintf("srv_tab_%d", i))
+			if !testing.expectf(t, tab != nil, "tab %d exists", i) { continue }
+			lbl := find_label(tab, srv.name)
+			if testing.expectf(t, lbl != nil, "tab %d keeps full untruncated label %q", i, srv.name) {
+				testing.expect_value(t, lbl.text, srv.name)
+				testing.expect(t, lbl.ellipsis == {}, "tab label is not ellipsized")
+				testing.expect(t, !strings.contains(lbl.text, "…"), "tab label has no pre-elision")
+			}
+		}
+	})
+}

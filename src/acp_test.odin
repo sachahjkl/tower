@@ -212,6 +212,27 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_update(sid, `{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[]}`)
 				continue
 			}
+			if script == "bg_turn" {
+				sid := tk_json.text(v, "params", "sessionId")
+				text := ""
+				for block in tk_json.array(v, "params", "prompt") {
+					if tk_json.text(block, "type") == "text" { text = tk_json.text(block, "text"); break }
+				}
+				if prompt_id == "" {
+					// Prompt 1: stream a response and hold session/prompt open (as agy acp does while timers/subagents run).
+					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"bg_sched","name":"schedule","status":"running","rawInput":{"DurationSeconds":30}}`)
+					fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"waiting on background"}}`)
+					prompt_id = strings.clone(id)
+				} else {
+					// Prompt 2 arrives while Prompt 1 is still pending: agy acp resolves Prompt 1 immediately, then runs Prompt 2.
+					fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
+					prompt_id = ""
+					fake_update(sid, fmt.tprintf(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"follow-up got: %s"}}}}`, text))
+					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"bg_sched","status":"completed","rawOutput":"timer_done"}`)
+					fake_reply(id, `{"stopReason":"end_turn"}`)
+				}
+				continue
+			}
 			if script == "crash" {
 				_, _ = os.write_string(os.stderr, "panic: the model went away\n")
 				return 3
@@ -667,10 +688,13 @@ an_agent_that_ends_says_why :: proc(t: ^testing.T) {
 	settle(t, app, proc(app: ^App) -> bool { return app.link == .Retrying }, "crash 1 retrying")
 	testing.expect(t, !main_pane(app).chat.busy, "no run goes on after crash 1")
 	settle(t, app, proc(app: ^App) -> bool { return online(app) && strings.contains(shown_text(app), "replayed answer") }, "restart 1 online and reloaded")
+	// session/load replay must replace stale mirror messages instead of duplicating history.
+	testing.expect_value(t, len(main_pane(app).chat.messages), 2)
 	// Crash #2: restarts automatically again.
 	outgoing_composer(app, main_pane(app), "hi 2", "")
 	settle(t, app, proc(app: ^App) -> bool { return app.link == .Retrying }, "crash 2 retrying")
 	settle(t, app, proc(app: ^App) -> bool { return online(app) && app.pending == 0 }, "restart 2 online")
+	testing.expect_value(t, len(main_pane(app).chat.messages), 2)
 	// Crash #3: suspended until the user clicks Try again.
 	outgoing_composer(app, main_pane(app), "hi 3", "")
 	settle(t, app, proc(app: ^App) -> bool { return app.link == .Agent_Ended }, "crash 3 suspended")
@@ -851,6 +875,38 @@ nothing_unanswerable :: proc(t: ^testing.T, script: string) {
 	session.wait_until(s, proc(s: ^session.Session) -> bool { return (^App)(s.user).conn.holders == 1 }, "the agent ended")
 	app.conn = nil
 	conn_release(app, c)
+}
+
+// A follow-up prompt sent while the agent still holds an earlier session/prompt open (e.g. agy acp waiting on a
+// background timer or subagent) must go through immediately without 409, show in the conversation, keep the session
+// busy across the first prompt's reply, and finish cleanly when the second prompt resolves.
+@(test)
+a_follow_up_prompt_works_while_an_earlier_prompt_is_open :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	app := fake_agent_app("bg_turn")
+	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
+	pane := main_pane(app)
+	outgoing_composer(app, pane, "start background", "")
+	settle(t, app, proc(app: ^App) -> bool {
+		return main_pane(app).chat.busy && strings.contains(shown_text(app), "waiting on background") && app.pending == 0
+	}, "prompt 1 answered while staying open")
+	// ACP has no server-side inbox queue: composer_send_as stays .Idle while busy.
+	testing.expect_value(t, composer_send_as(app, pane), Send_As.Idle)
+	// Sending a second message while s.busy is true must succeed (no 409 lockout) and resolve both prompts cleanly.
+	outgoing_composer(app, pane, "second message", "")
+	settle(t, app, proc(app: ^App) -> bool {
+		return !main_pane(app).chat.busy && strings.contains(shown_text(app), "follow-up got: second message") && app.pending == 0
+	}, "prompt 2 resolved and turn ended")
+	text := shown_text(app)
+	testing.expectf(t, strings.contains(text, "[user start background]"), "prompt 1 shown: %s", text)
+	testing.expectf(t, strings.contains(text, "[user second message]"), "prompt 2 shown: %s", text)
+	testing.expectf(t, strings.contains(text, "waiting on background"), "answer 1 shown: %s", text)
+	testing.expectf(t, strings.contains(text, "follow-up got: second message"), "answer 2 shown: %s", text)
+	testing.expectf(t, strings.contains(text, "[schedule Done timer_done]"), "background tool finished: %s", text)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	testing.expect_value(t, app.conn.acp.unsupported, 0)
+	testing.expect_value(t, app.cx.refused, 0)
+	fake_agent_end(t, app)
 }
 
 // A line of servers.txt says an agent or a server, and reads back as it was written; a command line splits as a

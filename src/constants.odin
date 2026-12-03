@@ -126,8 +126,6 @@ SIDE_MODES_H_EM  :: 1.9    // the switch of the modes, in its own smaller size
 SIDE_INBOX_ROW_EM :: 2.9   // a row that also says its project
 SIDE_PROJECT_CHARS :: 40   // of that word
 SERVER_TABS_H_EM :: 2.2    // the row of the servers' tabs, at the top
-SERVER_TAB_MIN_EM :: 4     // a server's name in its tab is cut to fit the row, never under this (then the strip scrolls)
-SERVER_TAB_PAD_EM :: 3     // a server's tab beside its name: an em each side and the text's padding (ems of the tabs' size)
 
 ////////////////////////////////
 // The dialogs of automations and artifacts (automations.odin)

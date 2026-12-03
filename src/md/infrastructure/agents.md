@@ -207,7 +207,11 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
 - **A turn**: the prompt's request is answered at once (200); the connection posts the user's message
   (`session.inbox.enqueued`, delivery steer), `session.execution.started`, then the translated updates; the
   `session/prompt` answer ends it (`succeeded`, `interrupted` for `cancelled`, `failed` for an error). Stop is
-  `session/cancel` and the pending permissions answered `cancelled`.
+  `session/cancel` and the pending permissions answered `cancelled`. Follow-up prompts are sent while an earlier
+  `session/prompt` is still open (for example when `agy acp` holds the prompt call open while background timers or
+  sub-agents run, and resolves the earlier call upon receiving the next prompt): `Acp_Session.prompts_in_flight` tracks
+  open `session/prompt` calls so the turn ends only when the last in-flight prompt resolves, and a replay via
+  `session/load` clears stale mirror messages first so crash restarts never duplicate history.
 - **Agent entries in `servers.txt`**: the value is `agent<TAB>command line<TAB>folder`; a server's is
   `url<TAB>field`. A URL never starts with `agent` followed by a tab, so one file holds both. The command line is split
   on spaces, quotes kept together.

@@ -1468,8 +1468,8 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		item := tk_json.get(d, "item")
 		id := tk_json.text(d, "inboxID")
 		if tk_json.text(item, "type") == "user" {
-			if !c.busy && delivery_of(tk_json.text(item, "delivery")) == .Steer {
-				// (nothing runs: it does not wait, it goes. The bottom is followed if it was: this does not fetch a reader who went up. Sending it did, submit_prompt)
+			if (!c.busy || !caps_has(app, .Queue)) && delivery_of(tk_json.text(item, "delivery")) == .Steer {
+				// (nothing runs, or this backend has no inbox queue: it goes straight to the conversation)
 				if find_message(c, id) == nil { user_message_add(c, id, tk_json.text(item, "payload", "text"), tk_json.array(item, "payload", "files"), tk_json.number(ev, "created")) }
 			} else {
 				queue_add(app, pane, id, item, c.seq)

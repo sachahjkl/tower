@@ -94,7 +94,7 @@ Send_As :: enum u8 { Idle, Queue, Steer }
 
 // `alt`: the other key (Ctrl+Enter). conversation.while_running says which one is Enter.
 composer_send_as :: proc(app: ^App, pane: ^Chat_Pane, alt := false) -> Send_As {
-	if pane.chat.id == "" || !pane.chat.busy { return .Idle }
+	if pane.chat.id == "" || !pane.chat.busy || !caps_has(app, .Queue) { return .Idle }
 	return app.prefs.steer_first != alt ? .Steer : .Queue
 }
 
