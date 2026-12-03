@@ -2318,8 +2318,7 @@ a_shells_scroll_bar_can_be_dragged :: proc(t: ^testing.T) {
 		box := session.get(s, "term_box")
 		_, thumb, ok := ui.scrollbar_rects(box)
 		if !testing.expect(t, ok, "a scroll bar") { return }
-		bar: Vt_Scrollbar
-		ghostty_terminal_get(sh.vt, VT_DATA_SCROLLBAR, &bar)
+		bar, _ := term.scrollbar(&sh.view)
 		at_bottom := bar.offset
 		from := (thumb.min + thumb.max) * 0.5
 		session.move(s, from)
@@ -2330,7 +2329,7 @@ a_shells_scroll_bar_can_be_dragged :: proc(t: ^testing.T) {
 		session.frames(s, 2)
 		session.event(s, {kind = .Mouse_Release, button = .Left, pos = to})
 		session.wait_idle(s)
-		ghostty_terminal_get(sh.vt, VT_DATA_SCROLLBAR, &bar)
+		bar, _ = term.scrollbar(&sh.view)
 		testing.expectf(t, bar.offset < at_bottom / 2, "the view went up the scrollback: %d, then %d", at_bottom, bar.offset)
 		testing.expect(t, !term.has_selection(&sh.view), "no selection made by that press")
 	})

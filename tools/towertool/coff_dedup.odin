@@ -1,7 +1,7 @@
 package towertool
 
-// Windows static-library deduplication: both native/tower_native (Rust's compiler_builtins) and
-// build/vt/ghostty-vt-static.lib (Zig's bundled compiler_rt.obj) export weak LLVM compiler runtime
+// Windows static-library deduplication: both native/tower_native (Rust's compiler_builtins) and the
+// toolkit's build/native/ghostty-vt-static.lib (Zig's bundled compiler_rt.obj) export weak LLVM compiler runtime
 // builtins such as __floatuntidf. COFF has no ELF-style weak symbol merging (LLVM emulates weak
 // linkage with .weak.<sym>.default.<alias> records), so radlink rejects the duplicate (Error 024)
 // and MSVC link.exe aborts with fatal LNK1227 even under /FORCE:MULTIPLE.
@@ -10,7 +10,7 @@ package towertool
 // (for __extendxftf2), while Rust splits compiler_builtins into per-builtin .rcgu.o members.
 // Removing the compiler_builtins-* members from tower_native.lib whose exported builtin symbols
 // already exist in ghostty-vt-static.lib leaves one clean compiler runtime for both radlink and
-// MSVC link.exe with no /FORCE:MULTIPLE override.
+// MSVC link.exe. (Feature.Vt passes /FORCE:MULTIPLE too: it covers the strong duplicates, not these weak ones.)
 
 import "core:encoding/endian"
 import "core:fmt"
