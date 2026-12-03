@@ -12,6 +12,13 @@
   goes to What you missed, and a click opens that server's session. The identity (server, session) exists already
   ([all-servers.md](src/md/features/all-servers.md), "Next").
 
+- **Automations of every server in one view** (opencode 2.4.3's desktop). One list of the scheduled and event
+  automations of every live server, with the session each wakes, paused, resumed or deleted from there. Today each
+  session's dialog lists its own ([automations.md](src/md/features/automations.md)).
+- **/fork with a choice of where** (opencode 2.4.4's desktop). `/fork` lists "Full session" first, then the prompts to fork
+  before. Today the session menu forks the whole session and a message's menu forks from it; the fork route has no new
+  option in 2.4.4 (no `before`: the whole history).
+
 ## Later
 
 - **The swarm across agents.** One task sent to several agents and opencode at once, watched in the swarm, their reports
@@ -24,6 +31,13 @@
 - **Preview a remote file outside the session's folder.** Today the Files dialog previews and searches a remote server
   only inside the session's folder, because /api/fs/read reads only inside a location; reopen this if the server reads an
   absolute path or offers a read without a location.
+- **Usage in the composer** (opencode 2.4.4's desktop). A usage badge on the model button, the Go plan's meter, and a
+  Free section in the model picker. This waits for a read of the account's usage that Tower can show without the
+  desktop's account flow.
+- **The model that writes titles** (opencode 2.4.4, `agents.title.model` in the configuration). A setting on the server's
+  page picks the model that Regenerate the title and new sessions use.
+- **The full output of a long shell call** (opencode 2.4.4, `fullOutputPath`). A shell call whose output was cut keeps
+  its start and end; its card opens the whole file, downloaded first from a remote server.
 - **Sizes and dates of a remote server's files.** /api/fs/list gives only a path and a type, so the file browser hides
   these columns for a server; show them when the server gives them.
 

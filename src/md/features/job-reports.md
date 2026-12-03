@@ -30,6 +30,7 @@ read. One or several in a row. Each report is one card (`src/job_reports.odin`).
   it. An image is not added: it comes back with its bytes in the call that made it inside a script, or that read it.
 - **A blob is never named in a message.** The server inlines a message's stored media when it reads it, and a blob
   deleted after its week reads as the text "[media unavailable: <name> (<mime>)]". A client meets
-  `/api/experimental/blob/:id` only through `experimental.generate.video.get`, which Tower does not use: the saved file
+  `/api/experimental/blob/:blobID/content` (2.4.4; `/api/experimental/blob/:id` before) only through
+  `experimental.generate.video.get`, which Tower does not use: the saved file
   outlives the blob.
 - **The term is "sub-agent"**, as everywhere else in Tower.
