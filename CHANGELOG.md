@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.96.1] - 2026-12-03 23:11
+
+### Changed
+- **Tabs and panels**: in a strip too short for its tabs, the widest tab gives way first; Ctrl+Page Down and Ctrl+Page Up show the next or the previous tab of a stack of panels; a choice made while the settings file was still being read is no longer lost (gui_toolkit 0.380.1).
+
 ## [0.96.0] - 2026-12-03 20:56
 
 ### Added
@@ -2211,6 +2216,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.96.1]: https://github.com/sachahjkl/tower/releases/tag/v0.96.1
 [0.96.0]: https://github.com/sachahjkl/tower/releases/tag/v0.96.0
 [0.95.4]: https://github.com/sachahjkl/tower/releases/tag/v0.95.4
 [0.95.3]: https://github.com/sachahjkl/tower/releases/tag/v0.95.3
