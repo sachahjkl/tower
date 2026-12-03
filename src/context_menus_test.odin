@@ -45,7 +45,10 @@ session_context_menu_copy_submenu :: proc(t: ^testing.T) {
 		testing.expect(t, session.find_text(s, "Folder path") != nil, "Folder path item in Copy submenu")
 		session.save_png(s, "session-submenu.png")
 
-		session.click_text(s, "Title")
+		// (the second box that says "title": the first is the menu's "Regenerate the title")
+		title := session.find_text(s, "Title", 1)
+		if !testing.expect(t, title != nil, "Title in the Copy submenu") { return }
+		session.click_at(s, session.center(session.acts_on(title)))
 		session.frames(s, 2)
 		testing.expect_value(t, session.clipboard(s), target.title)
 

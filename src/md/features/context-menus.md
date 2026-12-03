@@ -4,7 +4,7 @@ Right-click menus use gui_toolkit's `ui.menu` and `ui.menu_submenu`. Primary act
 
 ## Rules
 
-- **Primary actions stay flat.** Open, Pin or Unpin, Rename, Fork, Archive or Unarchive, and Delete stay at the top level of a session's menu. Go to message, Inspect the output, Show in the folder, Download, Open in the viewer, and Draw stay at the top level of their menus.
+- **Primary actions stay flat.** Open, Pin or Unpin, Rename, Regenerate the title, Fork, Archive or Unarchive, and Delete stay at the top level of a session's menu. Go to message, Inspect the output, Show in the folder, Download, Open in the viewer, and Draw stay at the top level of their menus.
 - **Repeated Copy variants group into a Copy submenu.** When a menu has three or more Copy items, place them in a `Copy` submenu (`ui.menu_submenu` with `lucide.COPY` and `icon_font = ui.lucide_icons()`). Single and pair Copy items stay flat.
 - **Secondary export variants group into an Export submenu.** When a session supports export, `Export…` and `Export without the text…` sit under an `Export` submenu (`lucide.DOWNLOAD`).
 - **Type-to-filter still reaches submenu items.** gui_toolkit lifts submenu items into the parent menu's fuzzy search, so keyboard users reach nested items without opening the submenu first.
@@ -16,6 +16,9 @@ Right-click menus use gui_toolkit's `ui.menu` and `ui.menu_submenu`. Primary act
   - `Copy` submenu: `Title` (session title, disabled when empty), `Session ID` (`ses_…`), `Project name` (folder base name, when the session has a folder), and `Folder path` (full folder path, when present). Each copies the string to the clipboard and announces it.
   - `Export` submenu: `Export…` and `Export without the text…`.
   - Folder actions (`Show the folder`, `Open a terminal here`) appear when the session has a folder.
+  - `Regenerate the title` follows `Rename…` (opencode 2.4.4's desktop has it there). The server writes the title from the
+    conversation when it receives an empty one (`PATCH /api/session/:id` `{"title":""}`); 2.4.4 has no route of its own for
+    it. The palette's command `session.title_generate` and `/rename` with no title do the same.
 - **Tool call menu (`tool_menu`, `src/context_menus.odin`)**:
   - A tool call always offers Output and Input, plus optional Diff, Command, and Path. When three or more Copy variants are present, they group into a `Copy` submenu (`Output`, `Diff`, `Command`, `Path`, `Input`). With only Output and Input, both stay flat.
 - **Message, media, image, diagram, and folder menus (`src/context_menus.odin`)**:

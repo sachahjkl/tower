@@ -2,9 +2,10 @@ package tower
 
 // What opencode 2.4.3 and 2.4.4 changed and Tower follows: "Always" only when the server can keep it (permission-always.md);
 // an archived session stays archived when a prompt goes to it (pinned-sessions.md); a session's id opens it on whichever
-// server has it (session-jump.md).
+// server has it (session-jump.md); Regenerate the title in the session's menu (context-menus.md).
 
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "gt:ui"
@@ -179,5 +180,33 @@ a_session_id_pasted_in_the_palette_opens_it :: proc(t: ^testing.T) {
 		session.key(s, .Return)
 		session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).chat.id == "ses_7" }, "the session open")
 		testing.expect(t, !palette_shown(app), "the palette closed")
+	})
+}
+
+// The session's menu offers Regenerate the title under Rename: an empty title, which the server writes from the
+// conversation.
+@(test)
+the_session_menu_regenerates_the_title :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		app, s := bench_app(t)
+		c := bench_conn(app)
+		app.conn = c
+		append(&app.live, c)
+		session.frames(s, 3)
+		id := app.sessions[0].id
+		row := session.find(s, fmt.tprintf("r_%s", id))
+		if !testing.expect(t, row != nil, "the row") { return }
+		session.click_at(s, session.center(row), .Right)
+		session.frames(s, 3)
+		item := session.find_text(s, "Regenerate the title")
+		if !testing.expect(t, item != nil, "the item") { return }
+		session.save_png(s, "session_menu_regenerate_title.png")
+		session.click_at(s, session.center(item))
+		session.frames(s, 2)
+		r := bench_take(t, .Action)
+		testing.expect_value(t, r.method, "PATCH")
+		testing.expect_value(t, r.path, fmt.tprintf("/api/session/%s", id))
+		testing.expect_value(t, r.body, `{"title":""}`)
 	})
 }

@@ -373,6 +373,7 @@ session_menu :: proc(app: ^App, em: f32) {
 			if ui.menu_item(pinned ? i18n.tr("Unpin") : i18n.tr("Pin"), icon = pinned ? lucide.PIN_OFF : lucide.PIN).clicked { session_pin(app, id, !pinned) }
 		}
 		if caps_has(app, .Rename) && ui.menu_item(i18n.tr("Rename…"), command_shortcut(app, "session.rename"), icon = lucide.PENCIL).clicked { rename_open(app, id) }
+		if caps_has(app, .Rename) && ui.menu_item(i18n.tr("Regenerate the title"), icon = lucide.SPARKLES).clicked { title_generate(app, id) }
 		if caps_has(app, .Fork) && ui.menu_item(i18n.tr("Fork"), icon = lucide.GIT_FORK).clicked { fork_session(app, id, "") }
 		archived := session_is_archived(app, id)
 		if caps_has(app, .Archive) && ui.menu_item(archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), icon = archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE).clicked { session_archive(app, id, !archived) }
