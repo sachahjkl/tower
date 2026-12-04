@@ -126,6 +126,5 @@ purpose, the decisions, what was refused.
   answers from fixtures in memory, a fixed clock, the state in the answers; no server, no disk of the person's.
 - [infrastructure/transport.md](infrastructure/transport.md): requests, the event stream and the sockets over the
   toolkit's gt:http; the limits, the stream up at its first event, why sockets send from their own thread.
-- [infrastructure/formula-port.md](infrastructure/formula-port.md): the pure-Formula Tower client (`src_fm/`, `build.fm`,
   `tests_fm/`) over `gui_toolkit/src_fm` and Formula stdlib: arena-backed model, non-blocking HTTP/SSE workers, and
   O(visible) virtualized timeline.
