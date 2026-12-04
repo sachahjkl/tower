@@ -1,21 +1,27 @@
 module build
 
-// Pure-Formula Tower builder:
-// - Linux (default): emits zero-dependency static x86-64 ELF64 binary `tower_fm`.
-// - Windows (`--define TARGET_OS=Windows`): emits native PE32+ executable
-//   `tower_fm.exe` importing `kernel32.dll`, `user32.dll`, `gdi32.dll`, and
-//   `ws2_32.dll` with zero external linker.
+// Builds the Formula Tower binary (`tower_fm` on Linux, `tower_fm.exe`
+// on Windows) linked directly against `libgt_native.so` / `gt_native.dll`
+// (`gt:mermaid` diagram renderer) with zero external C linker.
 
 import "base:compiler"
 import "base:target"
 import "formula:elf"
+import "formula:memory"
 import "formula:pe"
 import "formula:socket"
+import "formula:strings"
 import "formula:windows"
+
+ELF_INTERPRETER   :: #config(ELF_INTERPRETER, "/lib64/ld-linux-x86-64.so.2")
+GT_NATIVE_LIB_DIR :: #config(GT_NATIVE_LIB_DIR, "")
 
 #run build()
 
 build :: proc() {
+	backing := compiler.bytes_new(1024 * 1024)
+	arena := memory.arena_make(backing)
+
 	workspace := compiler.workspace_create()
 	assert(compiler.workspace_compile(workspace, "src_fm"))
 	when target.OS == .Windows {
@@ -23,14 +29,30 @@ build :: proc() {
 		user32_names := windows.USER32_PROCEDURES
 		gdi32_names := windows.GDI32_PROCEDURES
 		ws2_32_names := socket.WS2_32_PROCEDURES
-		imports := [4]pe.Import_Library{
-			{library_name = "kernel32.dll", procedures = kernel32_names[:]},
-			{library_name = "user32.dll",   procedures = user32_names[:]},
-			{library_name = "gdi32.dll",    procedures = gdi32_names[:]},
-			{library_name = "ws2_32.dll",   procedures = ws2_32_names[:]},
+		imports := [5]pe.Import_Library{
+			{library_name = "kernel32.dll",  procedures = kernel32_names[:]},
+			{library_name = "user32.dll",    procedures = user32_names[:]},
+			{library_name = "gdi32.dll",     procedures = gdi32_names[:]},
+			{library_name = "ws2_32.dll",    procedures = ws2_32_names[:]},
+			{library_name = "gt_native.dll", procedures = nil},
 		}
 		assert(pe.write_windows(workspace, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "tower_fm.exe"))
 	} else {
-		assert(elf.write(workspace, "main", "tower_fm"))
+		assert(compiler.foreign_count(workspace) > 0)
+
+		rpath := "$ORIGIN:$ORIGIN/../native:$ORIGIN/../ext/gui_toolkit/build/native"
+		if len(GT_NATIVE_LIB_DIR) > 0 {
+			rb := strings.builder_make(&arena)
+			assert(strings.builder_append_string(&rb, rpath))
+			assert(strings.builder_append_byte(&rb, ':'))
+			assert(strings.builder_append_string(&rb, GT_NATIVE_LIB_DIR))
+			rpath = strings.builder_to_string(&rb)
+		}
+
+		libraries := [1]elf.Import_Library{{
+			library_name = "libgt_native.so",
+			procedures   = nil,
+		}}
+		assert(elf.write_dynamic(workspace, "main", "tower_fm", libraries[:], ELF_INTERPRETER, rpath))
 	}
 }

@@ -16,9 +16,11 @@ import "formula:http"
 import "formula:memory"
 import "formula:os"
 import "formula:strings"
+import "formula:sync"
 import "gt:base"
 import "gt:config"
 import "gt:diff"
+import "gt:file_browser"
 import "gt:font"
 import "gt:host"
 import "gt:markdown"
@@ -111,10 +113,13 @@ Tower_App :: struct {
 	timeline_items:      [MAX_TIMELINE_ITEMS]Timeline_Item,
 	timeline_len:        int,
 
-	// Cached Markdown document for the currently expanded assistant message.
+	// Cached Markdown document and Layer 3 `gt:mermaid` diagrams for expanded response.
 	md_cached_part_idx:  int,
 	md_cached_version:   u64,
 	md_doc:              markdown.Document,
+	use_native_mermaid:  bool,
+	native_ffi_lock:     sync.Spin_Lock,
+	mermaid_cache:       Mermaid_Cache,
 	detail_content_h:    f32,
 
 	// Pre-built subagent tree for right inspector.
@@ -138,7 +143,7 @@ Tower_App :: struct {
 	composer:            ui.Text_Area,
 
 	// Right inspector: Async File Browser + Settings + Config.
-	file_browser:        ui.File_Browser,
+	file_browser:        file_browser.File_Browser,
 	fb_arena_buf:        [32768]u8,
 	fb_started:          bool,
 	config_store:        config.Store,
@@ -295,6 +300,7 @@ app_init_in_arena :: proc "contextless" (
 		selected_diff_idx   = 0,
 		derived_session_idx = -2,
 		md_cached_part_idx  = -1,
+		mermaid_cache       = Mermaid_Cache{part_index = -1},
 		left_split          = ui.dock_split_make(true, 0.22, 0.14, 0.38),
 		right_split         = ui.dock_split_make(true, 0.63, 0.35, 0.82),
 	}
@@ -316,7 +322,7 @@ app_init_in_arena :: proc "contextless" (
 	ui.text_area_init(&a.composer, a.composer_buf[:], .Markdown, &a.composer_undo, false)
 
 	// Async File Browser (uses CHANNEL_FILES on `gt:tasks`).
-	ui.file_browser_init(&a.file_browser, a.fb_arena_buf[:], ".", CHANNEL_FILES)
+	file_browser.init(&a.file_browser, a.fb_arena_buf[:], ".", CHANNEL_FILES)
 
 	// Typed config store & reusable prefs page.
 	config.store_init(&a.config_store)
@@ -342,7 +348,7 @@ app_init_in_arena :: proc "contextless" (
 	return a, true
 }
 
-app_create :: proc() -> (app: ^Tower_App, ok: bool) {
+app_create :: proc(use_native_mermaid: bool = false) -> (app: ^Tower_App, ok: bool) {
 	backing, mem_ok := os.memory_allocate(app_total_backing_bytes())
 	if !mem_ok do return nil, false
 	arena := memory.arena_make(backing)
@@ -353,6 +359,7 @@ app_create :: proc() -> (app: ^Tower_App, ok: bool) {
 	}
 	a.owns_memory = true
 	a.backing = backing
+	a.use_native_mermaid = use_native_mermaid
 	return a, true
 }
 
@@ -405,7 +412,7 @@ app_poll_async :: proc(app: ^Tower_App, pool: ^tasks.Task_Pool) -> int {
 		events += 1
 
 		if res.channel == CHANNEL_FILES {
-			_ = ui.file_browser_on_task_result(&app.file_browser, res)
+			_ = file_browser.on_task_result(&app.file_browser, res)
 			continue
 		}
 		if res.channel == CHANNEL_CONFIG_SAVE {
@@ -414,6 +421,9 @@ app_poll_async :: proc(app: ^Tower_App, pool: ^tasks.Task_Pool) -> int {
 			} else {
 				ui.toast_push(&app.toasts, "Failed to save settings", .Warn, 3.0)
 			}
+			continue
+		}
+		if mermaid_cache_on_result(&app.mermaid_cache, res) {
 			continue
 		}
 
@@ -1358,7 +1368,7 @@ app_build :: proc(h: ^host.Host, size: host.Vec2) {
 	// Start initial async file listing as soon as the Files tab becomes active.
 	if app.inspector_tab == INSPECTOR_TAB_FILES && !app.fb_started && pool != nil {
 		app.fb_started = true
-		_ = ui.file_browser_navigate(&app.file_browser, pool, ".")
+		_ = file_browser.navigate(&app.file_browser, pool, ".")
 	}
 
 	// ------------------------------------------------------------------------
@@ -1633,7 +1643,10 @@ app_build :: proc(h: ^host.Host, size: host.Vec2) {
 								app.md_cached_part_idx = det_item.part_index
 								app.md_cached_version = app.store.version
 							}
-							_ = markdown.render_blocks(s, &app.md_doc)
+							if app.use_native_mermaid && pool != nil {
+								mermaid_cache_request(&app.mermaid_cache, pool, det_item.part_index, app.store.version, &app.md_doc, s.theme.dark, &app.native_ffi_lock)
+							}
+							_ = tower_render_markdown_blocks(s, &app.md_doc, &app.mermaid_cache, app.use_native_mermaid)
 						} else if p.kind == .Tool_Call {
 							parent_w := s.containers[s.container_len - 1].content_rect.width
 							row_in := ui.layout_alloc(s, parent_w, lh + 8.0)
@@ -1690,7 +1703,7 @@ app_build :: proc(h: ^host.Host, size: host.Vec2) {
 			case INSPECTOR_TAB_SUBAGENTS:
 				draw_subagents_inspector(app, s, pool, insp_avail_h)
 			case INSPECTOR_TAB_FILES:
-				_ = ui.file_browser(s, "workspace_files", &app.file_browser, pool, insp_avail_h)
+				_ = file_browser.draw(s, "workspace_files", &app.file_browser, pool, insp_avail_h)
 			case INSPECTOR_TAB_SETTINGS:
 				draw_settings_inspector(app, s, pool)
 			}
