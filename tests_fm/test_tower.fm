@@ -1,0 +1,544 @@
+// host: linux
+module test_tower
+
+// Comprehensive strictly headless test suite for pure-Formula Tower (debug + release):
+// 1. OpenCode JSON session/message/part/diff parsing.
+// 2. Incremental chunked SSE (`text/event-stream`) parsing & store mutations.
+// 3. Live loopback mock OpenCode HTTP/1.1 + SSE server round-trip via `gt:tasks`.
+// 4. Multi-hunk Myers `gt:diff` computation & subagent hierarchy navigation.
+// 5. Full headless UI interaction (clicks, keys, composer undo, tabs, command palette).
+// 6. 2,000-message virtualized timeline O(visible) headless frame test.
+// ZERO OS windows open during any test (`headless = true`).
+
+import "formula:http"
+import "formula:memory"
+import "formula:net"
+import "formula:os"
+import "formula:socket"
+import "formula:strings"
+import "formula:threads"
+import "gt:base"
+import "gt:host"
+import "gt:platform"
+import "gt:tasks"
+import "gt:ui"
+import tower "../src_fm"
+
+// ============================================================================
+// Test 1: OpenCode JSON Session / Message / Part / Diff Parsing
+// ============================================================================
+
+// run: test_opencode_json_sessions_messages_and_diffs() == 1
+test_opencode_json_sessions_messages_and_diffs :: proc() -> int {
+	app, ok := tower.app_create()
+	if !ok do return 0
+	defer tower.app_destroy(app)
+
+	sessions_json := `[
+		{"id":"ses_root","title":"Refactor Compiler","status":{"type":"busy"},"modelID":"claude-opus-4-6","token_count":12500,"time":{"updated":1733270400}},
+		{"id":"ses_child","title":"Subagent: Lexer","parentID":"ses_root","status":"idle","model":"deepseek-v4.1-flash","tokens":3200,"updated_at":1733270390},
+		{"id":"ses_err","title":"Failed Build","status":"error","model":"claude-sonnet-4-5"}
+	]`
+	n_sess, ok_s := tower.parse_sessions_json(&app.store, &app.scratch_arena, sessions_json)
+	if !ok_s || n_sess != 3 || app.store.session_count != 3 do return 10
+	if app.store.sessions[0].status != .Busy || app.store.sessions[0].token_count != 12500 do return 11
+	if app.store.sessions[1].parent_id != "ses_root" || app.store.sessions[1].status != .Idle do return 12
+	if app.store.sessions[2].status != .Error do return 13
+
+	messages_json := `[
+		{
+			"info": {"id":"m_1","sessionID":"ses_root","role":"user","tokens":{"input":45,"output":0},"time":{"created":100}},
+			"parts": [{"id":"p_1","type":"text","text":"Inspect src_fm/client.fm"}]
+		},
+		{
+			"info": {"id":"m_2","sessionID":"ses_root","role":"assistant","tokens":{"input":120,"output":240},"time":{"created":110}},
+			"parts": [
+				{"id":"p_2","type":"reasoning","text":"Checking HTTP framing and SSE chunk boundaries."},
+				{"id":"p_3","type":"tool","tool":"read_file","state":{"status":"completed","input":{"path":"src_fm/client.fm"},"output":"module tower","time":{"start":1000,"end":1025}}},
+				{"id":"p_4","type":"diff","path":"src_fm/client.fm","before":"a\nb\nc\n","after":"a\nB\nc\nd\n"},
+				{"id":"p_5","type":"text","text":"All checks **passed** with zero allocations."}
+			]
+		}
+	]`
+	n_msg, ok_m := tower.parse_messages_json(&app.store, &app.scratch_arena, "ses_root", messages_json)
+	if !ok_m || n_msg != 2 || app.store.message_count != 2 do return 20
+	if app.store.messages[0].role != .User || app.store.messages[0].part_count != 1 do return 21
+	if app.store.messages[1].role != .Assistant || app.store.messages[1].part_count != 4 do return 22
+
+	first_p := app.store.messages[1].first_part
+	if app.store.parts[first_p + 0].kind != .Reasoning || !app.store.parts[first_p + 0].collapsed do return 23
+	tool_p := app.store.parts[first_p + 1]
+	if tool_p.kind != .Tool_Call || tool_p.tool_name != "read_file" || tool_p.tool_status != .Done || tool_p.duration_ms != 25 do return 24
+	if !strings.contains(tool_p.input, "client.fm") || tool_p.output != "module tower" do return 25
+	diff_p := app.store.parts[first_p + 2]
+	if diff_p.kind != .Diff || diff_p.diff_index < 0 do return 26
+	df := &app.store.diffs[diff_p.diff_index]
+	if !df.diff_computed || df.diff_result.added != 2 || df.diff_result.deleted != 1 || len(df.diff_result.hunks) < 1 do return 27
+
+	return 1
+}
+
+// ============================================================================
+// Test 2: Incremental SSE (`text/event-stream`) Parser Across 1-Byte Chunks
+// ============================================================================
+
+@(private)
+Sse_Test_Ctx :: struct {
+	app:           ^tower.Tower_App,
+	frames_seen:   int,
+	status_events: int,
+	msg_events:    int,
+	part_events:   int,
+	diff_events:   int,
+}
+
+@(private)
+sse_test_cb :: proc "contextless" (event_name: string, data: string, user_data: rawptr) {
+	ctx := context_default()
+	push_context ctx {
+		tc := (^Sse_Test_Ctx)(user_data)
+		tc.frames_seen += 1
+		kind := tower.apply_sse_event_json(&tc.app.store, &tc.app.scratch_arena, event_name, data)
+		switch kind {
+		case .Session_Status:       tc.status_events += 1
+		case .Message_Updated:      tc.msg_events += 1
+		case .Message_Part_Updated: tc.part_events += 1
+		case .Session_Diff:         tc.diff_events += 1
+		case .Heartbeat, .Unknown:
+		}
+	}
+}
+
+// run: test_sse_incremental_chunked_parsing() == 1
+test_sse_incremental_chunked_parsing :: proc() -> int {
+	app, ok := tower.app_create()
+	if !ok do return 0
+	defer tower.app_destroy(app)
+
+	_ = tower.store_upsert_session(&app.store, tower.Session{id = "ses_s", title = "Stream Test", status = .Idle})
+
+	stream_text := ": heartbeat comment\r\n\r\n" +
+		"event: session.status\r\n" +
+		"data: {\"type\":\"session.status\",\"properties\":{\"sessionID\":\"ses_s\",\"status\":{\"type\":\"busy\"}}}\r\n\r\n" +
+		"event: message.updated\n" +
+		"data: {\"type\":\"message.updated\",\"properties\":{\"info\":{\"id\":\"m_sse\",\"sessionID\":\"ses_s\",\"role\":\"assistant\"}}}\n\n" +
+		"event: message.part.updated\n" +
+		"data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"p_txt\",\"messageID\":\"m_sse\",\"sessionID\":\"ses_s\",\"type\":\"text\",\"text\":\"Hello \"}}}\n\n" +
+		"event: message.part.updated\n" +
+		"data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"p_txt\",\"messageID\":\"m_sse\",\"sessionID\":\"ses_s\",\"type\":\"text\"},\"delta\":\"Formula!\"}}\n\n" +
+		"event: session.diff\n" +
+		"data: {\"type\":\"session.diff\",\"properties\":{\"diff\":[{\"file\":\"main.fm\",\"before\":\"old\\n\",\"after\":\"new\\nline2\\n\"}]}}\n\n"
+
+	parser: tower.Sse_Parser
+	tc := Sse_Test_Ctx{app = app}
+	raw := transmute([]u8)stream_text
+
+	// Feed 1 byte at a time to stress CRLF / LF / line-buffer split boundaries.
+	for i in 0 ..< len(raw) {
+		_ = tower.sse_parser_feed(&parser, raw[i : i + 1], sse_test_cb, rawptr(&tc))
+	}
+
+	if tc.frames_seen != 5 do return 10
+	if tc.status_events != 1 || tc.msg_events != 1 || tc.part_events != 2 || tc.diff_events != 1 do return 11
+	if app.store.sessions[0].status != .Busy do return 12
+	if app.store.message_count != 1 do return 13
+	m := app.store.messages[0]
+	if m.part_count != 1 do return 14
+	if app.store.parts[m.first_part].text != "Hello Formula!" do return 15
+	if app.store.diff_count != 1 || app.store.diffs[0].path != "main.fm" || app.store.diffs[0].diff_result.added != 2 do return 16
+
+	return 1
+}
+
+// ============================================================================
+// Test 3: Live Loopback Mock OpenCode HTTP/1.1 + SSE Server Round-Trip
+// ============================================================================
+
+@(private)
+Mock_OpenCode_Server :: struct {
+	listener:        socket.Tcp_Listener,
+	stop:            Atomic(u32),
+	prompts_got:     Atomic(u32),
+	aborts_got:      Atomic(u32),
+	sse_clients_got: Atomic(u32),
+}
+
+@(private)
+mock_server_main :: proc "contextless" (raw: rawptr) {
+	srv := (^Mock_OpenCode_Server)(raw)
+	if srv == nil do return
+
+	for srv.stop.load(.Acquire) == 0 {
+		ready, p_err := socket.poll_readable(srv.listener, 30)
+		if p_err != .None do break
+		if !ready do continue
+
+		conn, _, a_err := socket.tcp_accept(srv.listener)
+		if a_err != .None do continue
+		_ = socket.tcp_set_timeout_ms(conn, 500)
+
+		req_buf: [4096]u8
+		req_len := 0
+		for req_len < len(req_buf) {
+			n, r_err := socket.tcp_read(conn, req_buf[req_len:])
+			if n <= 0 || r_err != .None do break
+			req_len += n
+			hdrs: [16]http.Header
+			if _, parse_err := http.parse_request(req_buf[:req_len], hdrs[:]); parse_err == .None {
+				break
+			}
+		}
+
+		hdrs: [16]http.Header
+		req, parse_err := http.parse_request(req_buf[:req_len], hdrs[:])
+		if parse_err != .None {
+			socket.tcp_close(&conn)
+			continue
+		}
+
+		if req.method == .Get && req.target == "/api/event" {
+			_ = srv.sse_clients_got.add(1, .Acq_Rel)
+			hdr := "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n"
+			_ = socket.tcp_write_all(conn, transmute([]u8)hdr)
+
+			ev1_buf: [512]u8
+			if w1, e1 := http.write_sse_event(
+				ev1_buf[:],
+				`{"type":"session.status","properties":{"sessionID":"ses_live","status":{"type":"busy"}}}`,
+				"session.status",
+			); e1 == .None {
+				_ = socket.tcp_write_all(conn, w1)
+			}
+			ev2_buf: [512]u8
+			if w2, e2 := http.write_sse_event(
+				ev2_buf[:],
+				`{"type":"message.part.updated","properties":{"part":{"id":"p_sse_1","messageID":"m_live_1","sessionID":"ses_live","type":"text","text":"Streamed over loopback!"}}}`,
+				"message.part.updated",
+			); e2 == .None {
+				_ = socket.tcp_write_all(conn, w2)
+			}
+			socket.tcp_close(&conn)
+			continue
+		}
+
+		resp_body := "{}"
+		if req.method == .Get && req.target == "/api/session" {
+			resp_body = `[{"id":"ses_live","title":"Loopback Live Session","status":"idle","model":"claude-opus-4-6","token_count":512}]`
+		} else if req.method == .Get && req.target == "/api/session/ses_live/message" {
+			resp_body = `[{"info":{"id":"m_live_1","sessionID":"ses_live","role":"assistant","tokens":{"input":30,"output":70}},"parts":[{"id":"p_live_0","type":"tool","tool":"grep","state":{"status":"completed","input":{"q":"tower"},"output":"ok","time":{"start":10,"end":22}}}]}]`
+		} else if req.method == .Get && req.target == "/api/session/ses_live/diff" {
+			resp_body = `[{"path":"live.fm","before":"x := 1\n","after":"x := 2\ny := 3\n"}]`
+		} else if req.method == .Post && req.target == "/api/session/ses_live/prompt" {
+			_ = srv.prompts_got.add(1, .Acq_Rel)
+			resp_body = `{"ok":true}`
+		} else if req.method == .Post && req.target == "/api/session/ses_live/abort" {
+			_ = srv.aborts_got.add(1, .Acq_Rel)
+			resp_body = `{"aborted":true}`
+		}
+
+		out_buf: [4096]u8
+		resp_hdrs := [2]http.Header{
+			{name = "Content-Type", value = "application/json"},
+			{name = "Connection", value = "close"},
+		}
+		if wire, w_err := http.write_response(out_buf[:], .Ok, resp_hdrs[:], transmute([]u8)resp_body); w_err == .None {
+			_ = socket.tcp_write_all(conn, wire)
+		}
+		socket.tcp_close(&conn)
+	}
+}
+
+// run: test_live_loopback_http_and_sse_roundtrip() == 1
+test_live_loopback_http_and_sse_roundtrip :: proc() -> int {
+	listener, l_err := socket.tcp_listen(net.socket_address(net.IP4_LOOPBACK, 0), 16)
+	if l_err != .None do return 0
+	local_addr, addr_err := socket.tcp_local_address(listener)
+	if addr_err != .None {
+		socket.tcp_close(&listener)
+		return 10
+	}
+
+	srv := Mock_OpenCode_Server{listener = listener}
+	srv_thread, spawned := threads.thread_spawn(mock_server_main, rawptr(&srv))
+	if !spawned {
+		socket.tcp_close(&srv.listener)
+		return 11
+	}
+	defer {
+		srv.stop.store(1, .Release)
+		_ = threads.thread_join(&srv_thread)
+		socket.tcp_close(&srv.listener)
+	}
+
+	app, ok := tower.app_create()
+	if !ok do return 12
+	defer tower.app_destroy(app)
+
+	pool: tasks.Task_Pool
+	if !tasks.pool_start(&pool, 2) do return 13
+	defer tasks.pool_stop(&pool)
+
+	url_buf: [64]u8
+	ua := memory.arena_make(url_buf[:])
+	usb := strings.builder_make(&ua)
+	_ = strings.builder_append_string(&usb, "http://127.0.0.1:")
+	_ = strings.builder_append_uint(&usb, u64(local_addr.port))
+	url := strings.builder_to_string(&usb)
+
+	if !tower.app_connect_server(app, &pool, url) do return 14
+
+	// Bounded wait until sessions, messages, diff, and SSE events arrive (never a fixed sleep).
+	deadline := os.monotonic_nanoseconds() + 3_000_000_000
+	for os.monotonic_nanoseconds() < deadline {
+		_ = tower.app_poll_async(app, &pool)
+		if app.store.session_count >= 1 && app.store.message_count >= 1 && app.store.diff_count >= 1 && app.sse.frames_received.load(.Acquire) >= 2 {
+			break
+		}
+		threads.sleep_milliseconds(5)
+	}
+	// One final drain after SSE frames arrive.
+	_ = tower.app_poll_async(app, &pool)
+
+	if !app.server_connected do return 20
+	if app.store.session_count != 1 || app.store.sessions[0].id != "ses_live" do return 21
+	if app.store.sessions[0].status != .Busy do return 22 // updated by live SSE!
+	if app.store.message_count != 1 || app.store.messages[0].part_count < 2 do return 23
+	if app.store.diff_count != 1 || app.store.diffs[0].path != "live.fm" do return 24
+
+	// Test async POST prompt and POST abort through `gt:tasks`!
+	ui.text_area_set(&app.composer, "Run unit tests")
+	if !tower.app_submit_prompt(app, &pool) do return 30
+	tower.app_abort_active(app, &pool)
+
+	deadline2 := os.monotonic_nanoseconds() + 2_000_000_000
+	for os.monotonic_nanoseconds() < deadline2 {
+		_ = tower.app_poll_async(app, &pool)
+		if srv.prompts_got.load(.Acquire) >= 1 && srv.aborts_got.load(.Acquire) >= 1 {
+			break
+		}
+		threads.sleep_milliseconds(5)
+	}
+	if srv.prompts_got.load(.Acquire) != 1 || srv.aborts_got.load(.Acquire) != 1 do return 31
+
+	tower.sse_stream_stop(&app.sse)
+	return 1
+}
+
+// ============================================================================
+// Test 4: Multi-Hunk Myers `gt:diff` & Subagent Tree Hierarchy
+// ============================================================================
+
+// run: test_diff_hunks_and_subagent_hierarchy() == 1
+test_diff_hunks_and_subagent_hierarchy :: proc() -> int {
+	app, ok := tower.app_create()
+	if !ok do return 0
+	defer tower.app_destroy(app)
+
+	old_txt := "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nline11\nline12\nline13\n"
+	new_txt := "line1\nLINE2_MOD\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nline11\nLINE12_MOD\nline13\n"
+	di := tower.store_upsert_diff(&app.store, "multi.fm", old_txt, new_txt)
+	if di < 0 do return 10
+	df := &app.store.diffs[di]
+	if !df.diff_computed || df.diff_result.added != 2 || df.diff_result.deleted != 2 do return 11
+	if len(df.diff_result.hunks) != 2 do return 12
+
+	// Seed parent + subagents and verify tree hierarchy and parent navigation.
+	tower.app_seed(app, 8)
+	if app.session_tree_len < 6 do return 20
+	// Row 0 is root `ses_main` (depth 0), row 1 is child `ses_sub_client` (depth 1).
+	if app.session_tree_rows[0].depth != 0 || !app.session_tree_rows[0].has_children do return 21
+	if app.session_tree_rows[1].depth != 1 || app.session_tree_index.parents[1] != 0 do return 22
+
+	// Switch to subagent and navigate back to parent.
+	sub_idx := app.session_tree_map[1]
+	tower.app_select_session(app, nil, sub_idx)
+	if app.store.sessions[app.active_session_idx].id != "ses_sub_client" do return 23
+	if !tower.app_navigate_parent(app, nil) do return 24
+	if app.store.sessions[app.active_session_idx].id != "ses_main" do return 25
+
+	return 1
+}
+
+// ============================================================================
+// Test 5: Full Headless UI Interactions (Clicks, Keys, Tabs, Composer, Palette)
+// ============================================================================
+
+@(private)
+inject_click :: proc(h: ^host.Host, r: base.Rect) {
+	cx := r.x + r.width * 0.5
+	cy := r.y + r.height * 0.5
+	_ = platform.window_inject_event(&h.win, base.Input_Event{kind = .Mouse_Down, position = base.vec2(cx, cy), button = .Left})
+	_ = host.host_frame(h)
+	_ = platform.window_inject_event(&h.win, base.Input_Event{kind = .Mouse_Up, position = base.vec2(cx, cy), button = .Left})
+	_ = host.host_frame(h)
+}
+
+// run: test_headless_ui_interactions_and_overlays() == 1
+test_headless_ui_interactions_and_overlays :: proc() -> int {
+	app, ok := tower.app_create()
+	if !ok do return 0
+	defer tower.app_destroy(app)
+
+	tower.app_seed(app, 12)
+
+	shared: host.Shared
+	if !host.shared_init(&shared, .Dark) do return 10
+	defer host.shared_destroy(&shared)
+
+	main_host: host.Host
+	opts := host.Window_Options{
+		title    = "Tower Headless Test",
+		size     = base.vec2(1280.0, 720.0),
+		headless = true, // NEVER open a real OS window!
+		preset   = .Dark,
+	}
+	if !host.host_open(&main_host, &shared, opts, tower.app_build, rawptr(app)) do return 11
+	defer host.host_close(&main_host)
+	if main_host.win.backend != .Headless do return 12
+
+	// 1. Two identical frames -> deterministic identical checksum.
+	if !host.host_frame(&main_host) do return 13
+	sum1 := host.host_checksum(&main_host)
+	platform.window_advance_clock(&main_host.win, 16_666_667)
+	if !host.host_frame(&main_host) do return 14
+	sum2 := host.host_checksum(&main_host)
+	if sum1 == 0 || sum1 != sum2 do return 15
+
+	// 2. Click on 2nd row in sidebar tree -> switches to subagent `ses_sub_client`.
+	sub_row_rect := base.rect(app.rect_sidebar_tree.x + 12.0, app.rect_sidebar_tree.y + 34.0, 120.0, 20.0)
+	inject_click(&main_host, sub_row_rect)
+	if app.store.sessions[app.active_session_idx].id != "ses_sub_client" do return 20
+
+	// 3. Click Back to Parent button -> returns to `ses_main`, then render 1 settle frame.
+	if app.rect_parent_btn.width <= 0.0 do return 21
+	inject_click(&main_host, app.rect_parent_btn)
+	if app.store.sessions[app.active_session_idx].id != "ses_main" do return 22
+	if !host.host_frame(&main_host) do return 22
+
+	// 4. Click a timeline card (Reasoning card at row 1) -> expands detail inspector & toggles collapsed!
+	reasoning_card := base.rect(app.rect_timeline.x + 20.0, app.rect_timeline.y + 78.0 + 18.0, 200.0, 40.0)
+	inject_click(&main_host, reasoning_card)
+	if app.selected_timeline_i != 1 do return 23
+	p_idx := app.timeline_items[1].part_index
+	if app.store.parts[p_idx].collapsed do return 24
+
+	// 4b. Click Tool Call card (row 2) -> selects tool call and renders syntax-highlighted detail!
+	tool_card := base.rect(app.rect_timeline.x + 20.0, app.rect_timeline.y + 78.0 * 2.0 + 18.0, 200.0, 40.0)
+	inject_click(&main_host, tool_card)
+	if app.selected_timeline_i != 2 do return 25
+
+	// 5. Switch inspector tabs via Ctrl+2 (Subagents), Ctrl+3 (Files async), Ctrl+4 (Settings).
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Key_Down, key = .Digit_2, modifiers = base.Modifiers{ctrl = true}})
+	if !host.host_frame(&main_host) do return 30
+	if app.inspector_tab != tower.INSPECTOR_TAB_SUBAGENTS do return 31
+
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Key_Down, key = .Digit_3, modifiers = base.Modifiers{ctrl = true}})
+	if !host.host_frame(&main_host) do return 34
+	if app.inspector_tab != tower.INSPECTOR_TAB_FILES do return 35
+	_ = tasks.pool_step_inline(shared.pool)
+	if !host.host_frame(&main_host) do return 36
+	if len(app.file_browser.entries) == 0 do return 37
+
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Key_Down, key = .Digit_4, modifiers = base.Modifiers{ctrl = true}})
+	if !host.host_frame(&main_host) do return 32
+	if app.inspector_tab != tower.INSPECTOR_TAB_SETTINGS do return 33
+
+	// 6. Focus multiline composer, type "Go!", test Ctrl+Z undo ("Go") + Ctrl+Y redo ("Go!"), then click Send.
+	before_msgs := app.store.message_count
+	cx := app.rect_composer.x + 24.0
+	cy := app.rect_composer.y + 18.0
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Mouse_Down, position = base.vec2(cx, cy), button = .Left})
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Text_Input, codepoint = 'G'})
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Text_Input, codepoint = 'o'})
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Text_Input, codepoint = '!'})
+	if !host.host_frame(&main_host) do return 40
+	if ui.text_area_string(&app.composer) != "Go!" do return 41
+
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Key_Down, key = .Z, modifiers = base.Modifiers{ctrl = true}})
+	if !host.host_frame(&main_host) do return 42
+	if ui.text_area_string(&app.composer) != "Go" do return 43
+
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Key_Down, key = .Y, modifiers = base.Modifiers{ctrl = true}})
+	if !host.host_frame(&main_host) do return 44
+	if ui.text_area_string(&app.composer) != "Go!" do return 45
+
+	inject_click(&main_host, app.rect_send_btn)
+	if app.prompts_sent != 1 || app.store.message_count != before_msgs + 1 do return 46
+	if len(ui.text_area_string(&app.composer)) != 0 do return 47
+
+	// 7. Click Abort button -> transitions session back to Idle.
+	inject_click(&main_host, app.rect_abort_btn)
+	if app.aborts_triggered != 1 || app.store.sessions[app.active_session_idx].status != .Idle do return 48
+
+	// 8. Open Command Palette with Ctrl+K, fuzzy filter "diff", press Enter -> switches back to Diff tab!
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Key_Down, key = .K, modifiers = base.Modifiers{ctrl = true}})
+	if !host.host_frame(&main_host) do return 50
+	if !app.palette.open do return 51
+
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Text_Input, codepoint = 'd'})
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Text_Input, codepoint = 'i'})
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Text_Input, codepoint = 'f'})
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Text_Input, codepoint = 'f'})
+	_ = platform.window_inject_event(&main_host.win, base.Input_Event{kind = .Key_Down, key = .Enter})
+	if !host.host_frame(&main_host) do return 52
+	if app.palette.open || app.inspector_tab != tower.INSPECTOR_TAB_DIFF do return 53
+
+	// 9. Click + New Session button -> creates a new local session and selects it.
+	before_sessions := app.store.session_count
+	inject_click(&main_host, app.rect_new_session)
+	if app.store.session_count != before_sessions + 1 do return 54
+
+	return 1
+}
+
+// ============================================================================
+// Test 6: 2,000-Message Virtualized Timeline Headless Frame Test
+// ============================================================================
+
+// run: test_virtualized_timeline_2000_messages_headless() == 1
+test_virtualized_timeline_2000_messages_headless :: proc() -> int {
+	app, ok := tower.app_create()
+	if !ok do return 0
+	defer tower.app_destroy(app)
+
+	tower.app_seed(app, 2000)
+	if app.store.message_count < 2000 || app.timeline_len < 2000 do return 10
+
+	shared: host.Shared
+	if !host.shared_init(&shared, .Dark) do return 11
+	defer host.shared_destroy(&shared)
+
+	main_host: host.Host
+	opts := host.Window_Options{
+		title    = "Tower 2000-Msg Headless Bench",
+		size     = base.vec2(1280.0, 720.0),
+		headless = true, // NEVER open a real OS window!
+		preset   = .Dark,
+	}
+	if !host.host_open(&main_host, &shared, opts, tower.app_build, rawptr(app)) do return 12
+	defer host.host_close(&main_host)
+
+	if !host.host_frame(&main_host) do return 13
+	sum_top := host.host_checksum(&main_host)
+	// Draw commands MUST remain strictly O(visible), never proportional to 2,000 messages!
+	if app.last_draw_commands <= 20 || app.last_draw_commands > 600 do return 14
+
+	// Scroll timeline down via synthetic mouse wheel and render 4 more frames.
+	mx := app.rect_timeline.x + app.rect_timeline.width * 0.5
+	my := app.rect_timeline.y + app.rect_timeline.height * 0.5
+	for _ in 0 ..< 4 {
+		_ = platform.window_inject_event(&main_host.win, base.Input_Event{
+			kind     = .Mouse_Wheel,
+			position = base.vec2(mx, my),
+			wheel    = base.vec2(0.0, -5.0),
+		})
+		platform.window_advance_clock(&main_host.win, 16_666_667)
+		if !host.host_frame(&main_host) do return 15
+		if app.last_draw_commands > 600 do return 16
+	}
+
+	sum_scrolled := host.host_checksum(&main_host)
+	if sum_scrolled == 0 || sum_scrolled == sum_top do return 17
+
+	return 1
+}
