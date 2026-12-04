@@ -79,35 +79,8 @@ test_opencode_json_sessions_messages_and_diffs :: proc() -> int {
 }
 
 // ============================================================================
-// Test 2: Incremental SSE (`text/event-stream`) Parser Across 1-Byte Chunks
+// Test 2: Incremental `formula:http.Sse_Parser` Across 1-Byte Chunks
 // ============================================================================
-
-@(private)
-Sse_Test_Ctx :: struct {
-	app:           ^tower.Tower_App,
-	frames_seen:   int,
-	status_events: int,
-	msg_events:    int,
-	part_events:   int,
-	diff_events:   int,
-}
-
-@(private)
-sse_test_cb :: proc "contextless" (event_name: string, data: string, user_data: rawptr) {
-	ctx := context_default()
-	push_context ctx {
-		tc := (^Sse_Test_Ctx)(user_data)
-		tc.frames_seen += 1
-		kind := tower.apply_sse_event_json(&tc.app.store, &tc.app.scratch_arena, event_name, data)
-		switch kind {
-		case .Session_Status:       tc.status_events += 1
-		case .Message_Updated:      tc.msg_events += 1
-		case .Message_Part_Updated: tc.part_events += 1
-		case .Session_Diff:         tc.diff_events += 1
-		case .Heartbeat, .Unknown:
-		}
-	}
-}
 
 // run: test_sse_incremental_chunked_parsing() == 1
 test_sse_incremental_chunked_parsing :: proc() -> int {
@@ -129,17 +102,38 @@ test_sse_incremental_chunked_parsing :: proc() -> int {
 		"event: session.diff\n" +
 		"data: {\"type\":\"session.diff\",\"properties\":{\"diff\":[{\"file\":\"main.fm\",\"before\":\"old\\n\",\"after\":\"new\\nline2\\n\"}]}}\n\n"
 
-	parser: tower.Sse_Parser
-	tc := Sse_Test_Ctx{app = app}
-	raw := transmute([]u8)stream_text
+	sse_slab: [32768]u8
+	sse_arena := memory.arena_make(sse_slab[:])
+	parser: http.Sse_Parser
+	http.sse_parser_init(&parser, &sse_arena)
 
+	frames_seen := 0
+	status_events := 0
+	msg_events := 0
+	part_events := 0
+	diff_events := 0
+
+	raw := transmute([]u8)stream_text
 	// Feed 1 byte at a time to stress CRLF / LF / line-buffer split boundaries.
 	for i in 0 ..< len(raw) {
-		_ = tower.sse_parser_feed(&parser, raw[i : i + 1], sse_test_cb, rawptr(&tc))
+		if http.sse_parser_feed(&parser, raw[i : i + 1]) != .None do return 9
+		for {
+			ev, has := http.sse_parser_next_event(&parser)
+			if !has do break
+			frames_seen += 1
+			kind := tower.apply_sse_event_json(&app.store, &app.scratch_arena, ev.event, ev.data)
+			switch kind {
+			case .Session_Status:       status_events += 1
+			case .Message_Updated:      msg_events += 1
+			case .Message_Part_Updated: part_events += 1
+			case .Session_Diff:         diff_events += 1
+			case .Heartbeat, .Unknown:
+			}
+		}
 	}
 
-	if tc.frames_seen != 5 do return 10
-	if tc.status_events != 1 || tc.msg_events != 1 || tc.part_events != 2 || tc.diff_events != 1 do return 11
+	if frames_seen != 5 do return 10
+	if status_events != 1 || msg_events != 1 || part_events != 2 || diff_events != 1 do return 11
 	if app.store.sessions[0].status != .Busy do return 12
 	if app.store.message_count != 1 do return 13
 	m := app.store.messages[0]
@@ -345,8 +339,10 @@ test_diff_hunks_and_subagent_hierarchy :: proc() -> int {
 	// Seed parent + subagents and verify tree hierarchy and parent navigation.
 	tower.app_seed(app, 8)
 	if app.session_tree_len < 6 do return 20
-	// Row 0 is root `ses_main` (depth 0), row 1 is child `ses_sub_client` (depth 1).
+	// Row 0 is root `ses_main` (depth 0, Busy lamp + badge), row 1 is child `ses_sub_client` (depth 1).
 	if app.session_tree_rows[0].depth != 0 || !app.session_tree_rows[0].has_children do return 21
+	if app.session_tree_rows[0].status_color.a == 0 || app.session_tree_rows[0].badge_text != "busy" do return 26
+	if app.sub_tree_len < 2 || app.sub_tree_rows[0].status_color.a == 0 do return 27
 	if app.session_tree_rows[1].depth != 1 || app.session_tree_index.parents[1] != 0 do return 22
 
 	// Switch to subagent and navigate back to parent.
@@ -415,14 +411,26 @@ test_headless_ui_interactions_and_overlays :: proc() -> int {
 	if app.store.sessions[app.active_session_idx].id != "ses_main" do return 22
 	if !host.host_frame(&main_host) do return 22
 
-	// 4. Click a timeline card (Reasoning card at row 1) -> expands detail inspector & toggles collapsed!
+	// 4. Click a timeline card (Reasoning card at row 1) -> expands detail inspector (`render_blocks`) & toggles collapsed!
 	reasoning_card := base.rect(app.rect_timeline.x + 20.0, app.rect_timeline.y + 78.0 + 18.0, 200.0, 40.0)
 	inject_click(&main_host, reasoning_card)
 	if app.selected_timeline_i != 1 do return 23
 	p_idx := app.timeline_items[1].part_index
 	if app.store.parts[p_idx].collapsed do return 24
 
-	// 4b. Click Tool Call card (row 2) -> selects tool call and renders syntax-highlighted detail!
+	// 4a. Click Copy button in detail inspector -> copies text via `gt:platform` clipboard!
+	if app.rect_copy_btn.width <= 0.0 do return 26
+	inject_click(&main_host, app.rect_copy_btn)
+	clip_buf: [512]u8
+	clip_txt, clip_ok := platform.clipboard_get_text(&main_host.win, clip_buf[:])
+	if !clip_ok || !strings.contains(clip_txt, "virtual_list") do return 27
+
+	// 4b. Click User Text card (row 0) -> renders inline Markdown via `gt:markdown.render_blocks`!
+	text_card := base.rect(app.rect_timeline.x + 20.0, app.rect_timeline.y + 18.0, 200.0, 40.0)
+	inject_click(&main_host, text_card)
+	if app.selected_timeline_i != 0 || !app.md_doc.ok do return 28
+
+	// 4c. Click Tool Call card (row 2) -> selects tool call and renders syntax-highlighted detail!
 	tool_card := base.rect(app.rect_timeline.x + 20.0, app.rect_timeline.y + 78.0 * 2.0 + 18.0, 200.0, 40.0)
 	inject_click(&main_host, tool_card)
 	if app.selected_timeline_i != 2 do return 25

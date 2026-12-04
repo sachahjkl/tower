@@ -1,9 +1,10 @@
 module tower
 
-// Pure-Formula OpenCode HTTP/1.1 + SSE (`text/event-stream`) client and
-// workspace data model built directly on `formula:http`, `formula:json`,
-// `formula:socket`, `formula:net`, `formula:encoding`, `gt:diff`, and
-// `gt:tasks`. Zero libc, zero C/Rust/Zig/Odin, zero UI-thread blocking.
+// Pure-Formula OpenCode HTTP/1.1 + HTTPS + SSE (`text/event-stream`) client
+// and workspace data model built directly on `formula:http` (`http_stream_open`,
+// `http_stream_read`, `Sse_Parser`), `formula:json`, `formula:net`,
+// `formula:encoding`, `gt:diff`, and `gt:tasks`. Zero libc, zero C/Rust/Zig/Odin,
+// zero UI-thread blocking.
 
 import "formula:encoding"
 import "formula:http"
@@ -27,11 +28,8 @@ MAX_MESSAGES   :: 2560
 MAX_PARTS      :: 4096
 MAX_DIFF_FILES :: 64
 
-HTTP_REQUEST_CAPACITY  :: 8192
 HTTP_RESPONSE_CAPACITY :: 65536
 
-SSE_LINE_CAPACITY  :: 4096
-SSE_DATA_CAPACITY  :: 8192
 SSE_EVENT_CAPACITY :: 64
 SSE_RING_CAPACITY  :: 32
 SSE_RING_MASK      :: SSE_RING_CAPACITY - 1
@@ -296,7 +294,7 @@ store_upsert_diff :: proc "contextless" (store: ^Workspace_Store, file_path: str
 }
 
 // ============================================================================
-// Server Endpoint Parsing and HTTP/1.1 Transport over `formula:socket`
+// Server Endpoint Parsing and HTTP/1.1 / HTTPS Transport over `formula:http`
 // ============================================================================
 
 Server_Endpoint :: struct {
@@ -308,7 +306,6 @@ Server_Endpoint :: struct {
 	password_len: int,
 	port:         u16,
 	use_tls:      bool,
-	address:      net.Socket_Address,
 	valid:        bool,
 }
 
@@ -335,8 +332,8 @@ copy_into_fixed :: proc "contextless" (dst: []u8, src: string) -> int {
 	return n
 }
 
-// Parses an OpenCode server URL (e.g. `http://127.0.0.1:4096` or `http://localhost:4096`)
-// into a ready-to-connect `Server_Endpoint` with zero heap allocation.
+// Parses an OpenCode server URL (HTTP or HTTPS, IPv4/IPv6/localhost/DNS host)
+// into a normalized `Server_Endpoint` with zero heap allocation.
 endpoint_parse :: proc "contextless" (url_text: string, password: string = "") -> (ep: Server_Endpoint, ok: bool) {
 	trimmed := strings.trim_space(url_text)
 	if len(trimmed) == 0 do return {}, false
@@ -345,42 +342,85 @@ endpoint_parse :: proc "contextless" (url_text: string, password: string = "") -
 	normalized_buf: [192]u8
 	url_to_parse := trimmed
 	if !strings.has_prefix(trimmed, "http://") && !strings.has_prefix(trimmed, "https://") {
-		pos := 0
+		if strings.contains(trimmed, "://") do return {}, false
 		prefix := "http://"
 		if len(prefix) + len(trimmed) > len(normalized_buf) do return {}, false
 		_ = memory.bytes_copy(normalized_buf[:len(prefix)], transmute([]u8)prefix)
-		pos = len(prefix)
-		_ = memory.bytes_copy(normalized_buf[pos : pos + len(trimmed)], transmute([]u8)trimmed)
-		pos += len(trimmed)
-		url_to_parse = transmute(string)(normalized_buf[:pos])
+		_ = memory.bytes_copy(normalized_buf[len(prefix) : len(prefix) + len(trimmed)], transmute([]u8)trimmed)
+		url_to_parse = transmute(string)(normalized_buf[:len(prefix) + len(trimmed)])
 	}
 
 	parsed, err := net.parse_url(url_to_parse)
 	if err != .None || len(parsed.host) == 0 do return {}, false
+	is_http := strings.ascii_equal_fold(parsed.scheme, "http")
+	is_https := strings.ascii_equal_fold(parsed.scheme, "https")
+	if !is_http && !is_https do return {}, false
 
-	ep.use_tls = strings.ascii_equal_fold(parsed.scheme, "https")
+	ep.use_tls = is_https
 	if parsed.has_port {
 		ep.port = parsed.port
 	} else {
 		ep.port = u16(443) if ep.use_tls else u16(4096)
 	}
 
-	ep.raw_url_len = copy_into_fixed(ep.raw_url_buf[:], url_to_parse)
-	ep.host_len = copy_into_fixed(ep.host_buf[:], parsed.host)
+	host := parsed.host
+	if host == "0.0.0.0" do host = "127.0.0.1"
+	ep.host_len = copy_into_fixed(ep.host_buf[:], host)
 	ep.password_len = copy_into_fixed(ep.password_buf[:], password)
 
-	// Resolve IPv4/IPv6 literals or loopback hostname directly without libc DNS.
-	if strings.ascii_equal_fold(parsed.host, "localhost") || parsed.host == "0.0.0.0" {
-		ep.address = net.socket_address(net.IP4_LOOPBACK, ep.port)
-		ep.valid = true
-		return ep, true
+	// Store canonical base URL (`scheme://host[:port]`) without trailing slash.
+	url_arena := memory.arena_make(ep.raw_url_buf[:])
+	url_sb := strings.builder_make(&url_arena)
+	_ = strings.builder_append_string(&url_sb, "https://" if ep.use_tls else "http://")
+	if parsed.is_ip6_host {
+		_ = strings.builder_append_byte(&url_sb, '[')
+		_ = strings.builder_append_string(&url_sb, host)
+		_ = strings.builder_append_byte(&url_sb, ']')
+	} else {
+		_ = strings.builder_append_string(&url_sb, host)
 	}
-	if ip_addr, ip_err := net.parse_ip(parsed.host); ip_err == .None {
-		ep.address = net.Socket_Address{address = ip_addr, port = ep.port}
-		ep.valid = true
-		return ep, true
+	default_port := u16(443) if ep.use_tls else u16(80)
+	if ep.port != default_port {
+		_ = strings.builder_append_byte(&url_sb, ':')
+		_ = strings.builder_append_uint(&url_sb, u64(ep.port))
 	}
-	return ep, false
+	ep.raw_url_len = len(strings.builder_to_string(&url_sb))
+	ep.valid = ep.raw_url_len > 0
+	return ep, ep.valid
+}
+
+@(private)
+endpoint_build_url :: proc "contextless" (ep: ^Server_Endpoint, target: string, dst: []u8) -> (full_url: string, ok: bool) {
+	if ep == nil || !ep.valid || len(dst) == 0 do return "", false
+	base_url := endpoint_url(ep)
+	a := memory.arena_make(dst)
+	sb := strings.builder_make(&a)
+	if !strings.builder_append_string(&sb, base_url) do return "", false
+	if len(target) == 0 || target[0] != '/' {
+		if !strings.builder_append_byte(&sb, '/') do return "", false
+	}
+	if !strings.builder_append_string(&sb, target) do return "", false
+	return strings.builder_to_string(&sb), true
+}
+
+@(private)
+build_auth_header :: proc "contextless" (ep: ^Server_Endpoint, dst: []u8) -> (hdr: http.Header, ok: bool) {
+	pw := endpoint_password(ep)
+	if len(pw) == 0 do return {}, false
+	creds_buf: [160]u8
+	c_arena := memory.arena_make(creds_buf[:])
+	c_sb := strings.builder_make(&c_arena)
+	_ = strings.builder_append_string(&c_sb, "opencode:")
+	_ = strings.builder_append_string(&c_sb, pw)
+	creds := strings.builder_to_string(&c_sb)
+	b64_buf: [224]u8
+	b64, b_err := encoding.base64_encode(b64_buf[:], transmute([]u8)creds)
+	if b_err != .None do return {}, false
+	a_arena := memory.arena_make(dst)
+	a_sb := strings.builder_make(&a_arena)
+	_ = strings.builder_append_string(&a_sb, "Basic ")
+	_ = strings.builder_append_bytes(&a_sb, b64)
+	return http.Header{name = "Authorization", value = strings.builder_to_string(&a_sb)}, true
 }
 
 Http_Exchange_Result :: struct {
@@ -390,20 +430,10 @@ Http_Exchange_Result :: struct {
 	error_code: i32,
 }
 
-@(private)
-find_header_terminator :: proc "contextless" (data: []u8) -> int {
-	if len(data) < 4 do return -1
-	for i in 0 ..< len(data) - 3 {
-		if data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n' {
-			return i + 4
-		}
-	}
-	return -1
-}
-
-// Performs one blocking HTTP/1.1 request/response round-trip over `formula:socket`
-// and `formula:http`. Always runs on a worker thread, never on the UI thread.
-http_exchange :: proc "contextless" (
+// Performs one blocking HTTP/1.1 or HTTPS request/response round-trip via
+// `formula:http` (`http_stream_open` + `http_stream_read`). Always runs on a
+// worker thread, never on the UI thread.
+http_exchange :: proc(
 	ep:            ^Server_Endpoint,
 	method:        http.Method,
 	target:        string,
@@ -415,140 +445,58 @@ http_exchange :: proc "contextless" (
 		return Http_Exchange_Result{ok = false, error_code = 1}
 	}
 
-	stream, conn_err := socket.tcp_connect(ep.address)
-	if conn_err != .None {
+	url_buf: [448]u8
+	full_url, url_ok := endpoint_build_url(ep, target, url_buf[:])
+	if !url_ok {
 		return Http_Exchange_Result{ok = false, error_code = 2}
 	}
-	defer socket.tcp_close(&stream)
-	_ = socket.tcp_set_timeout_ms(stream, timeout_ms)
 
-	// Build Host header (`host:port`).
-	host_hdr_buf: [160]u8
-	host_arena := memory.arena_make(host_hdr_buf[:])
-	host_sb := strings.builder_make(&host_arena)
-	_ = strings.builder_append_string(&host_sb, endpoint_host(ep))
-	_ = strings.builder_append_byte(&host_sb, ':')
-	_ = strings.builder_append_uint(&host_sb, u64(ep.port))
-	host_header := strings.builder_to_string(&host_sb)
-
-	headers: [6]http.Header
+	headers: [4]http.Header
 	h_count := 0
-	headers[h_count] = http.Header{name = "Host", value = host_header}
-	h_count += 1
 	headers[h_count] = http.Header{name = "Accept", value = "application/json"}
-	h_count += 1
-	headers[h_count] = http.Header{name = "Connection", value = "close"}
 	h_count += 1
 	if len(request_body) > 0 || method == .Post || method == .Put || method == .Patch {
 		headers[h_count] = http.Header{name = "Content-Type", value = "application/json"}
 		h_count += 1
 	}
-
 	auth_hdr_buf: [256]u8
-	pw := endpoint_password(ep)
-	if len(pw) > 0 {
-		creds_buf: [160]u8
-		c_arena := memory.arena_make(creds_buf[:])
-		c_sb := strings.builder_make(&c_arena)
-		_ = strings.builder_append_string(&c_sb, "opencode:")
-		_ = strings.builder_append_string(&c_sb, pw)
-		creds := strings.builder_to_string(&c_sb)
-		b64_buf: [224]u8
-		if b64, b_err := encoding.base64_encode(b64_buf[:], transmute([]u8)creds); b_err == .None {
-			a_arena := memory.arena_make(auth_hdr_buf[:])
-			a_sb := strings.builder_make(&a_arena)
-			_ = strings.builder_append_string(&a_sb, "Basic ")
-			_ = strings.builder_append_bytes(&a_sb, b64)
-			headers[h_count] = http.Header{name = "Authorization", value = strings.builder_to_string(&a_sb)}
-			h_count += 1
-		}
+	if auth_hdr, has_auth := build_auth_header(ep, auth_hdr_buf[:]); has_auth {
+		headers[h_count] = auth_hdr
+		h_count += 1
 	}
 
-	req_wire_buf: [HTTP_REQUEST_CAPACITY]u8
-	wire, w_err := http.write_request(req_wire_buf[:], method, target, headers[:h_count], transmute([]u8)request_body)
-	if w_err != .None {
-		return Http_Exchange_Result{ok = false, error_code = 3}
-	}
-	if send_err := socket.tcp_write_all(stream, wire); send_err != .None {
-		return Http_Exchange_Result{ok = false, error_code = 4}
+	opts := http.Client_Options{
+		headers              = headers[:h_count],
+		timeout_milliseconds = timeout_ms,
 	}
 
-	// Read raw HTTP response into `response_buf` until complete or peer closes.
-	total_read := 0
-	for total_read < len(response_buf) {
-		n, r_err := socket.tcp_read(stream, response_buf[total_read:])
+	// Temporary arena for request serialization and parsed response headers.
+	hdr_slab: [24576]u8
+	hdr_arena := memory.arena_make(hdr_slab[:])
+	stream, open_err := http.http_stream_open(&hdr_arena, method, full_url, transmute([]u8)request_body, opts)
+	if open_err != .None {
+		return Http_Exchange_Result{ok = false, error_code = i32(open_err)}
+	}
+	defer http.http_stream_close(&stream)
+
+	total := 0
+	for total < len(response_buf) {
+		n, done, r_err := http.http_stream_read(&stream, response_buf[total:])
 		if n > 0 {
-			total_read += n
-			// Early exit once headers + declared Content-Length are complete.
-			parsed_hdrs: [24]http.Header
-			resp, p_err := http.parse_response(response_buf[:total_read], parsed_hdrs[:])
-			if p_err == .None {
-				if _, has_cl := http.header_get(resp.headers, "Content-Length"); has_cl {
-					return Http_Exchange_Result{
-						status = resp.status,
-						body   = transmute(string)resp.body,
-						ok     = true,
-					}
-				}
-				if te, has_te := http.header_get(resp.headers, "Transfer-Encoding"); has_te && strings.ascii_equal_fold(te, "chunked") {
-					// Check if chunked payload is complete.
-					hdr_end := find_header_terminator(response_buf[:total_read])
-					if hdr_end > 0 {
-						dec_buf: [HTTP_RESPONSE_CAPACITY]u8
-						decoded, _, dec_err := http.decode_chunked(dec_buf[:], response_buf[hdr_end:total_read])
-						if dec_err == .None {
-							copy_n := len(decoded)
-							if copy_n > len(response_buf) do copy_n = len(response_buf)
-							_ = memory.bytes_copy(response_buf[:copy_n], decoded[:copy_n])
-							return Http_Exchange_Result{
-								status = resp.status,
-								body   = transmute(string)(response_buf[:copy_n]),
-								ok     = true,
-							}
-						}
-					}
-				}
-			}
-		}
-		if r_err == .Closed {
-			break
+			total += n
 		}
 		if r_err != .None {
-			if total_read == 0 {
-				return Http_Exchange_Result{ok = false, error_code = 5}
+			if total == 0 {
+				return Http_Exchange_Result{ok = false, error_code = i32(r_err)}
 			}
 			break
 		}
-	}
-
-	if total_read == 0 {
-		return Http_Exchange_Result{ok = false, error_code = 6}
-	}
-
-	parsed_hdrs: [24]http.Header
-	resp, p_err := http.parse_response(response_buf[:total_read], parsed_hdrs[:])
-	if p_err != .None {
-		return Http_Exchange_Result{ok = false, error_code = 7}
-	}
-
-	if te, has_te := http.header_get(resp.headers, "Transfer-Encoding"); has_te && strings.ascii_equal_fold(te, "chunked") {
-		dec_buf: [HTTP_RESPONSE_CAPACITY]u8
-		decoded, _, dec_err := http.decode_chunked(dec_buf[:], resp.body)
-		if dec_err == .None {
-			copy_n := len(decoded)
-			if copy_n > len(response_buf) do copy_n = len(response_buf)
-			_ = memory.bytes_copy(response_buf[:copy_n], decoded[:copy_n])
-			return Http_Exchange_Result{
-				status = resp.status,
-				body   = transmute(string)(response_buf[:copy_n]),
-				ok     = true,
-			}
-		}
+		if done do break
 	}
 
 	return Http_Exchange_Result{
-		status = resp.status,
-		body   = transmute(string)resp.body,
+		status = stream.status,
+		body   = transmute(string)(response_buf[:total]),
 		ok     = true,
 	}
 }
@@ -999,7 +947,7 @@ parse_diff_json :: proc(store: ^Workspace_Store, scratch: ^memory.Arena, source:
 }
 
 // ============================================================================
-// Incremental Server-Sent Events (`text/event-stream`) Parser & Event Applier
+// Server-Sent Events (`formula:http.Sse_Parser`) Event Applier
 // ============================================================================
 
 Sse_Event_Kind :: enum u8 {
@@ -1009,111 +957,6 @@ Sse_Event_Kind :: enum u8 {
 	Session_Status       = 3,
 	Session_Diff         = 4,
 	Heartbeat            = 5,
-}
-
-Sse_Frame_Callback :: #type proc "contextless" (event_name: string, data: string, user_data: rawptr)
-
-Sse_Parser :: struct {
-	line_buf:   [SSE_LINE_CAPACITY]u8,
-	line_len:   int,
-	event_buf:  [SSE_EVENT_CAPACITY]u8,
-	event_len:  int,
-	data_buf:   [SSE_DATA_CAPACITY]u8,
-	data_len:   int,
-	has_data:   bool,
-	prev_cr:    bool,
-	frames_out: int,
-}
-
-sse_parser_reset :: proc "contextless" (p: ^Sse_Parser) {
-	if p == nil do return
-	p.line_len = 0
-	p.event_len = 0
-	p.data_len = 0
-	p.has_data = false
-	p.prev_cr = false
-}
-
-@(private)
-sse_dispatch_line :: proc "contextless" (p: ^Sse_Parser, cb: Sse_Frame_Callback, user_data: rawptr) {
-	line := transmute(string)(p.line_buf[:p.line_len])
-	p.line_len = 0
-
-	// Blank line terminates and dispatches the current SSE event.
-	if len(line) == 0 {
-		if p.has_data {
-			ev_name := transmute(string)(p.event_buf[:p.event_len])
-			ev_data := transmute(string)(p.data_buf[:p.data_len])
-			p.frames_out += 1
-			if cb != nil {
-				cb(ev_name, ev_data, user_data)
-			}
-		}
-		p.event_len = 0
-		p.data_len = 0
-		p.has_data = false
-		return
-	}
-
-	// Comment / heartbeat lines begin with ':'.
-	if line[0] == ':' do return
-
-	field, value, has_colon := strings.cut_byte(line, ':')
-	if !has_colon {
-		field = line
-		value = ""
-	} else if len(value) > 0 && value[0] == ' ' {
-		value = value[1:]
-	}
-
-	if field == "event" {
-		p.event_len = copy_into_fixed(p.event_buf[:], value)
-	} else if field == "data" {
-		if p.has_data && p.data_len < SSE_DATA_CAPACITY {
-			p.data_buf[p.data_len] = '\n'
-			p.data_len += 1
-		}
-		avail := SSE_DATA_CAPACITY - p.data_len
-		n := len(value)
-		if n > avail do n = avail
-		if n > 0 {
-			_ = memory.bytes_copy(p.data_buf[p.data_len : p.data_len + n], (transmute([]u8)value)[:n])
-			p.data_len += n
-		}
-		p.has_data = true
-	}
-}
-
-// Incrementally feeds arbitrary byte chunks (even 1 byte at a time) into the SSE parser.
-// Returns the number of complete frames dispatched during this call.
-sse_parser_feed :: proc "contextless" (
-	p:         ^Sse_Parser,
-	chunk:     []u8,
-	cb:        Sse_Frame_Callback,
-	user_data: rawptr,
-) -> int {
-	if p == nil || len(chunk) == 0 do return 0
-	before := p.frames_out
-	for b in chunk {
-		if p.prev_cr {
-			p.prev_cr = false
-			if b == '\n' do continue
-		}
-		if b == '\r' {
-			p.prev_cr = true
-			sse_dispatch_line(p, cb, user_data)
-			continue
-		}
-		if b == '\n' {
-			sse_dispatch_line(p, cb, user_data)
-			continue
-		}
-		if p.line_len < SSE_LINE_CAPACITY {
-			p.line_buf[p.line_len] = b
-			p.line_len += 1
-		}
-	}
-	return p.frames_out - before
 }
 
 // Applies one OpenCode SSE JSON event (`message.updated`, `message.part.updated`,
@@ -1310,31 +1153,23 @@ Async_Http_Job :: struct {
 
 @(private)
 async_http_worker :: proc "contextless" (user_data: rawptr, res: ^tasks.Task_Result) {
-	job := (^Async_Http_Job)(user_data)
-	if job == nil {
-		res.ok = false
-		return
-	}
-	target := transmute(string)(job.target_buf[:job.target_len])
-	req_body := transmute(string)(job.body_buf[:job.body_len])
-	ex := http_exchange(&job.endpoint, job.method, target, req_body, job.response_buf[:], 3000)
-	job.status = ex.status
-	job.ok = ex.ok && u16(ex.status) >= 200 && u16(ex.status) < 300
-	if ex.ok && len(ex.body) > 0 {
-		// `ex.body` slices inside `job.response_buf`; compact to offset 0 for clean reading.
-		n := len(ex.body)
-		if n > len(job.response_buf) do n = len(job.response_buf)
-		raw_b := transmute([]u8)ex.body
-		for i in 0 ..< n {
-			job.response_buf[i] = raw_b[i]
+	ctx := context_default()
+	push_context ctx {
+		job := (^Async_Http_Job)(user_data)
+		if job == nil {
+			res.ok = false
+			return
 		}
-		job.response_len = n
-	} else {
-		job.response_len = 0
+		target := transmute(string)(job.target_buf[:job.target_len])
+		req_body := transmute(string)(job.body_buf[:job.body_len])
+		ex := http_exchange(&job.endpoint, job.method, target, req_body, job.response_buf[:], 3000)
+		job.status = ex.status
+		job.ok = ex.ok && u16(ex.status) >= 200 && u16(ex.status) < 300
+		job.response_len = len(ex.body) if ex.ok else 0
+		res.ok = job.ok
+		res.status = i32(u16(job.status))
+		res.value_ptr = user_data
 	}
-	res.ok = job.ok
-	res.status = i32(u16(job.status))
-	res.value_ptr = user_data
 }
 
 submit_list_sessions :: proc "contextless" (pool: ^tasks.Task_Pool, job: ^Async_Http_Job, ep: Server_Endpoint) -> tasks.Task_Ticket {
@@ -1504,8 +1339,7 @@ Sse_Stream_Client :: struct {
 }
 
 @(private)
-sse_client_on_frame :: proc "contextless" (event_name: string, data: string, user_data: rawptr) {
-	client := (^Sse_Stream_Client)(user_data)
+sse_client_enqueue :: proc "contextless" (client: ^Sse_Stream_Client, event_name: string, data: string) {
 	if client == nil do return
 	sync.spin_lock_acquire(&client.ring_lock)
 	if client.ring_tail - client.ring_head >= SSE_RING_CAPACITY {
@@ -1521,71 +1355,81 @@ sse_client_on_frame :: proc "contextless" (event_name: string, data: string, use
 
 @(private)
 sse_stream_worker_main :: proc "contextless" (raw: rawptr) {
-	client := (^Sse_Stream_Client)(raw)
-	if client == nil || !client.endpoint.valid do return
+	ctx := context_default()
+	push_context ctx {
+		client := (^Sse_Stream_Client)(raw)
+		if client == nil || !client.endpoint.valid do return
 
-	stream, conn_err := socket.tcp_connect(client.endpoint.address)
-	if conn_err != .None {
-		client.connected.store(0, .Release)
-		return
-	}
-	defer {
-		socket.tcp_close(&stream)
-		client.connected.store(0, .Release)
-	}
-	_ = socket.tcp_set_timeout_ms(stream, 100)
+		url_buf: [448]u8
+		full_url, url_ok := endpoint_build_url(&client.endpoint, "/api/event", url_buf[:])
+		if !url_ok do return
 
-	host_hdr_buf: [160]u8
-	host_arena := memory.arena_make(host_hdr_buf[:])
-	host_sb := strings.builder_make(&host_arena)
-	_ = strings.builder_append_string(&host_sb, endpoint_host(&client.endpoint))
-	_ = strings.builder_append_byte(&host_sb, ':')
-	_ = strings.builder_append_uint(&host_sb, u64(client.endpoint.port))
-	host_header := strings.builder_to_string(&host_sb)
+		headers: [4]http.Header
+		h_count := 0
+		headers[h_count] = http.Header{name = "Accept", value = "text/event-stream"}
+		h_count += 1
+		headers[h_count] = http.Header{name = "Cache-Control", value = "no-cache"}
+		h_count += 1
+		headers[h_count] = http.Header{name = "Connection", value = "keep-alive"}
+		h_count += 1
+		auth_hdr_buf: [256]u8
+		if auth_hdr, has_auth := build_auth_header(&client.endpoint, auth_hdr_buf[:]); has_auth {
+			headers[h_count] = auth_hdr
+			h_count += 1
+		}
 
-	headers := [3]http.Header{
-		{name = "Host", value = host_header},
-		{name = "Accept", value = "text/event-stream"},
-		{name = "Cache-Control", value = "no-cache"},
-	}
-	req_buf: [512]u8
-	wire, w_err := http.write_request(req_buf[:], .Get, "/api/event", headers[:])
-	if w_err != .None do return
-	if socket.tcp_write_all(stream, wire) != .None do return
+		hdr_slab: [8192]u8
+		hdr_arena := memory.arena_make(hdr_slab[:])
+		opts := http.Client_Options{
+			headers              = headers[:h_count],
+			timeout_milliseconds = 3000,
+		}
+		stream, open_err := http.http_stream_open(&hdr_arena, .Get, full_url, nil, opts)
+		if open_err != .None {
+			client.connected.store(0, .Release)
+			return
+		}
+		defer {
+			http.http_stream_close(&stream)
+			client.connected.store(0, .Release)
+		}
+		if u16(stream.status) < 200 || u16(stream.status) >= 300 do return
 
-	// Read until HTTP response header terminator (`\r\n\r\n`), then feed body into SSE parser.
-	hdr_buf: [2048]u8
-	hdr_len := 0
-	parser: Sse_Parser
-	headers_done := false
+		// Short read timeout once connected so `sse_stream_stop` exits promptly.
+		if !stream.is_https {
+			_ = socket.tcp_set_timeout_ms(stream.tcp, 80)
+		}
+		client.connected.store(1, .Release)
 
-	for client.running.load(.Acquire) != 0 {
-		ready, p_err := socket.poll_readable(stream, 40)
-		if p_err != .None do break
-		if !ready do continue
+		sse_slab: [32768]u8
+		sse_arena := memory.arena_make(sse_slab[:])
+		parser: http.Sse_Parser
+		http.sse_parser_init(&parser, &sse_arena)
 
 		chunk: [1024]u8
-		n, r_err := socket.tcp_read(stream, chunk[:])
-		if r_err == .Timed_Out do continue
-		if r_err != .None || n <= 0 do break
-
-		if !headers_done {
-			avail := len(hdr_buf) - hdr_len
-			cp := n if n < avail else avail
-			if cp > 0 {
-				_ = memory.bytes_copy(hdr_buf[hdr_len : hdr_len + cp], chunk[:cp])
-				hdr_len += cp
-			}
-			body_off := find_header_terminator(hdr_buf[:hdr_len])
-			if body_off > 0 {
-				headers_done = true
-				client.connected.store(1, .Release)
-				if body_off < hdr_len {
-					_ = sse_parser_feed(&parser, hdr_buf[body_off:hdr_len], sse_client_on_frame, rawptr(client))
+		for client.running.load(.Acquire) != 0 {
+			n, done, r_err := http.http_stream_read(&stream, chunk[:])
+			if r_err == .Timed_Out do continue
+			if r_err != .None do break
+			if n > 0 {
+				if http.sse_parser_feed(&parser, chunk[:n]) != .None do break
+				for {
+					ev, has := http.sse_parser_next_event(&parser)
+					if !has do break
+					sse_client_enqueue(client, ev.event, ev.data)
+				}
+				// Reclaim parser arena between events so long-lived streams stay bounded.
+				if sse_arena.used > len(sse_slab) / 2 &&
+				   parser.line_buffer.length == 0 &&
+				   !parser.has_data &&
+				   parser.event_buffer.length == 0 &&
+				   parser.event_read_index >= parser.events.count {
+					memory.arena_reset(&sse_arena, memory.Arena_Mark{})
+					http.sse_parser_init(&parser, &sse_arena)
+					parser.bom_state = 3
 				}
 			}
-		} else {
-			_ = sse_parser_feed(&parser, chunk[:n], sse_client_on_frame, rawptr(client))
+			if done do break
 		}
 	}
 }
