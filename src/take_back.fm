@@ -23,8 +23,8 @@ stop_run :: proc(app: ^App, pane: ^Chat_Pane) {
 	id := pane.chat.id
 	if id == "" { return }
 	if app.take_back.session != "" || !take_back_wanted(app, pane) { interrupt_session(app, id); return }
-	app.take_back.session = strings.clone_or_empty(context.allocator, id)
-	request(app, .Take_Back_Stop, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/interrupt", fmt.value(id)), "", id)
+	app.take_back.session = (strings.clone(id, context.allocator) or_else "")
+	request(app, .Take_Back_Stop, "POST", fmt.temp("/api/session/{}/interrupt", id), "", id)
 }
 
 // The composer empty and nothing waiting: the person has not moved on. The prompt not answered yet.
@@ -70,7 +70,7 @@ take_back_stop_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	if r.tag != app.take_back.session { return }
 	// (false: nothing ran, or a stop was already on its way: that one decides)
 	if !tk_json.boolean(v, "interrupted") { take_back_end(app); return }
-	request(app, .Take_Back_Wait, "POST", fmt.printf_alloc(context.temp_allocator, "/api/experimental/session/%s/wait", fmt.value(r.tag)), "", r.tag)
+	request(app, .Take_Back_Wait, "POST", fmt.temp("/api/experimental/session/{}/wait", r.tag), "", r.tag)
 }
 
 // The run settled: the prompt is read again, the start of an answer may have come meanwhile. Its text and files are kept
@@ -82,18 +82,18 @@ take_back_wait_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	at := pane != nil ? unanswered_prompt(to_slice(pane.chat.messages)) : -1
 	if at < 0 { take_back_end(app); return }
 	m := &to_slice(pane.chat.messages)[at]
-	t.text = strings.clone_or_empty(context.allocator, m.text)
-	for img in to_slice(m.images) { collections.array_alloc_append(&t.files, attachment_of(data_url_of(img.data, img.encoding, img.mime), img.name)) }
+	t.text = (strings.clone(m.text, context.allocator) or_else "")
+	for img in to_slice(m.images) { collections.append(&t.files, attachment_of(data_url_of(img.data, img.encoding, img.mime), img.name)) }
 	for f in to_slice(m.files) {
 		if f.path != "" || f.data == "" { continue }   // (a file of the server's computer: its name is in the text)
-		collections.array_alloc_append(&t.files, attachment_of(data_url_of(f.data, f.encoding, f.mime), f.name))
+		collections.append(&t.files, attachment_of(data_url_of(f.data, f.encoding, f.mime), f.name))
 	}
-	request(app, .Take_Back_Stage, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/revert/stage", fmt.value(r.tag)), fmt.printf_alloc(context.temp_allocator, `{"messageID":%s,"files":false}`, fmt.value(tk_json.quote(m.id))), r.tag)
+	request(app, .Take_Back_Stage, "POST", fmt.temp("/api/session/{}/revert/stage", r.tag), fmt.temp(`{{"messageID":{},"files":false}}`, tk_json.quote(m.id)), r.tag)
 }
 
 take_back_stage_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	if r.tag != app.take_back.session { return }
-	request(app, .Take_Back_Commit, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/revert/commit", fmt.value(r.tag)), "", r.tag)
+	request(app, .Take_Back_Commit, "POST", fmt.temp("/api/session/{}/revert/commit", r.tag), "", r.tag)
 }
 
 // The prompt is out of the session: the composer has it again, now if it is shown, else when it is.
@@ -125,5 +125,5 @@ data_url_of :: proc(data: string, encoding: Image_Encoding, mime: string) -> str
 	case .Base64:
 	case .Bytes:    b64 = base64_encode_alloc(transmute([]u8)data, context.temp_allocator)
 	}
-	return fmt.printf_alloc(context.temp_allocator, "data:%s;base64,%s", fmt.value(mime != "" ? mime : "application/octet-stream"), fmt.value(b64))
+	return fmt.temp("data:{};base64,{}", mime != "" ? mime : "application/octet-stream", b64)
 }

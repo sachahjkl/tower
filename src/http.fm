@@ -36,10 +36,10 @@ Http :: struct {
 }
 
 http_init :: proc(base: string, user, password: string) -> Http {
-	h := Http{base = strings.clone_or_empty(context.allocator, strings.trim_right(base, "/"))}
+	h := Http{base = (strings.clone(strings.trim_right(base, "/"), context.allocator) or_else "")}
 	if password != "" {
-		creds := fmt.printf_alloc(context.temp_allocator, "%s:%s", fmt.value(user), fmt.value(password))
-		h.auth = fmt.printf_alloc(context.allocator, "Basic %s", fmt.value(base64_encode_alloc(transmute([]u8)creds, context.temp_allocator)))
+		creds := fmt.temp("{}:{}", user, password)
+		h.auth = fmt.to_string("Basic {}", base64_encode_alloc(transmute([]u8)creds, context.temp_allocator), allocator = context.allocator)
 	}
 	return h
 }
@@ -53,9 +53,9 @@ http_destroy :: proc(h: ^Http) {
 // The headers of every call to the server, and `extra`. (Allocated in the temp allocator.)
 @(private = "file")
 http_headers :: proc(h: ^Http, extra: ..tk_http.Header) -> []tk_http.Header {
-	out := collections.array_alloc_make(context.temp_allocator, tk_http.Header, len(extra) + 1)
-	if h.auth != "" { collections.array_alloc_append(&out, tk_http.Header{"Authorization", h.auth}) }
-	collections.array_alloc_append_slice(&out, extra)
+	out := collections.array_make(tk_http.Header, len(extra) + 1, context.temp_allocator)
+	if h.auth != "" { collections.append(&out, tk_http.Header{"Authorization", h.auth}) }
+	collections.append_slice(&out, extra)
 	return to_slice(out)
 }
 
@@ -70,8 +70,8 @@ http_request_of :: proc(h: ^Http, method, body: string) -> tk_http.Request {
 // A whole request: the response body is allocated with `allocator`. `ok` = false: the server was not reached (`resp`
 // says why).
 http_request :: proc(h: ^Http, method, path: string, body := "", allocator := context.allocator) -> (status: int, resp: string, ok: bool) {
-	res, err := tk_http.request(method, (strings.concatenate(context.temp_allocator, {h.base, path}) or_else ""), http_request_of(h, method, body), allocator)
-	if err != .None { return 0, strings.clone_or_empty(allocator, tk_http.error_text(err)), false }
+	res, err := tk_http.request(method, (strings.concatenate({h.base, path}, context.temp_allocator) or_else ""), http_request_of(h, method, body), allocator)
+	if err != .None { return 0, (strings.clone(tk_http.error_text(err), allocator) or_else ""), false }
 	status, resp = res.status, string(res.body)
 	res.body = nil
 	tk_http.response_destroy(&res, allocator)
@@ -88,7 +88,7 @@ Receive_Answer :: struct {
 // decoded as it comes has no length, so no progress and no check of a short body. No byte bound: the body is not kept.
 http_receive :: proc(h: ^Http, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop) -> Receive_Answer {
 	req := tk_http.Request{user_agent = USER_AGENT, timeout = DOWNLOAD_SILENCE, connect_timeout = CONNECT_TIMEOUT, headers = http_headers(h)}
-	res, err := tk_http.receive("GET", (strings.concatenate(context.temp_allocator, {h.base, path}) or_else ""), req, on_part, user, stop, context.temp_allocator)
+	res, err := tk_http.receive("GET", (strings.concatenate({h.base, path}, context.temp_allocator) or_else ""), req, on_part, user, stop, context.temp_allocator)
 	return {err = err, status = res.status}
 }
 
@@ -101,7 +101,7 @@ http_stream_of :: proc(h: ^Http) -> tk_http.Request {
 // Reads the event stream at `path` until it ends, `on_event` says .Stop or `stop` is asked. Returns the status of its
 // response (0: the server was not reached).
 http_events :: proc(h: ^Http, path: string, stop: ^tk_http.Stop, on_event: tk_http.Event_Proc, user: rawptr) -> (status: int, err: tk_http.Error) {
-	return tk_http.events((strings.concatenate(context.temp_allocator, {h.base, path}) or_else ""), http_stream_of(h), on_event, user, stop)
+	return tk_http.events((strings.concatenate({h.base, path}, context.temp_allocator) or_else ""), http_stream_of(h), on_event, user, stop)
 }
 
 // A socket at `path` on the server (ws:// or wss://, as the server's scheme); nil: none.
@@ -111,7 +111,7 @@ http_ws_open :: proc(h: ^Http, path: string) -> ^tk_http.Socket {
 	case strings.has_prefix(rest, "https://"): scheme, rest = "wss", rest[len("https://"):]
 	case strings.has_prefix(rest, "http://"):  rest = rest[len("http://"):]
 	}
-	url := fmt.printf_alloc(context.temp_allocator, "%s://%s%s", fmt.value(scheme), fmt.value(rest), fmt.value(path))
+	url := fmt.temp("{}://{}{}", scheme, rest, path)
 	s, err := tk_http.ws_connect(url, http_socket_of(h))
 	return err == .None ? s : nil
 }
@@ -124,6 +124,6 @@ http_socket_of :: proc(h: ^Http) -> tk_http.Request {
 // The address of a server ("http://127.0.0.1:4096").
 server_url :: proc(cfg: Server_Config) -> string {
 	scheme := cfg.tls ? "https" : "http"
-	if cfg.port == 0 { return fmt.printf_alloc(context.allocator, "%s://%s", fmt.value(scheme), fmt.value(cfg.host)) }
-	return fmt.printf_alloc(context.allocator, "%s://%s:%d", fmt.value(scheme), fmt.value(cfg.host), fmt.value(cfg.port))
+	if cfg.port == 0 { return fmt.to_string("{}://{}", scheme, cfg.host, allocator = context.allocator) }
+	return fmt.to_string("{}://{}:{}", scheme, cfg.host, cfg.port, allocator = context.allocator)
 }

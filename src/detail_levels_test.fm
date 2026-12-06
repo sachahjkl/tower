@@ -18,10 +18,10 @@ session :: #import "trame:testkit/session"
 detail_load_page :: proc(t: ^testing.T, app: ^App, s: ^session.Session, body: string) {
 	pane := main_pane(app)
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "ses_detail")
+	pane.chat.id = (strings.clone("ses_detail", pane.chat.alloc) or_else "")
 	pane.chat.loaded = true
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(body))
-	testing.expectf(t, err.kind == .None, "parse page: %d", fmt.value(int(err.kind)))
+	v, err := json.parse(transmute([]u8)(body), allocator = context.temp_allocator)
+	testing.expectf(t, err.kind == .None, "parse page: {}", int(err.kind))
 	chat_load(app, pane, v, false)
 	chat_scroll_event(pane, Scroll_Signal.Snap)
 	session.frames(s, 6)
@@ -40,7 +40,7 @@ detail_levels_group_tools_by_level :: proc(t: ^testing.T) {
 		app, s := bench_app(t)
 		pane := main_pane(app)
 
-		page, _ := strings.replace_all(context.temp_allocator, `{"data":[` +
+		page, _ := strings.replace_all(`{"data":[` +
 			`{"id":"m1_a","type":"assistant","agent":"build","model":{"id":"claude-model","providerID":"anthropic"},"finish":"stop","time":{"created":1700000010000,"completed":1700000020000},"content":[` +
 			`{"type":"reasoning","text":"Checking the files and running tests before editing."},` +
 			`{"type":"tool","id":"t_r1","name":"read","state":{"status":"completed","input":{"filePath":"src/conversation.odin"},"content":[{"type":"text","text":"1: package tower"}]},"time":{"created":1700000010100,"completed":1700000010300}},` +
@@ -55,7 +55,7 @@ detail_levels_group_tools_by_level :: proc(t: ^testing.T) {
 			`{"type":"text","text":"Updated the setting and verified all checks."}` +
 			`]},` +
 			`{"id":"m1_u","type":"user","text":"Inspect the files and update the setting.","time":{"created":1700000009000}}` +
-			`],"cursor":{"next":""}}`, "__PNG__", DETAIL_PNG_B64)
+			`],"cursor":{"next":""}}`, "__PNG__", DETAIL_PNG_B64, context.temp_allocator)
 		detail_load_page(t, app, s, page)
 		m := find_message(&pane.chat, "m1_a")
 		if !testing.expect(t, m != nil, "assistant message loaded") { return }
@@ -98,7 +98,7 @@ detail_levels_group_tools_by_level :: proc(t: ^testing.T) {
 		testing.expect(t, session.find(s, "tgh_m1_a_0") == nil, "Full: no group headers")
 		testing.expect(t, session.find(s, "rb_m1_a_0") != nil, "Full: reasoning respects expanded preference")
 		for k in 1 ..= 9 {
-			testing.expectf(t, session.find(s, fmt.printf_alloc(context.temp_allocator, "tp_m1_a_%d", fmt.value(k))) != nil, "Full: tool %d individual", fmt.value(k))
+			testing.expectf(t, session.find(s, fmt.temp("tp_m1_a_{}", k)) != nil, "Full: tool {} individual", k)
 		}
 	})
 }
@@ -159,7 +159,7 @@ clicking_a_tool_group_header_expands_and_collapses :: proc(t: ^testing.T) {
 		session.click(s, "tgh_m2_a_0")
 		session.frames(s, 4)
 		for k in 1 ..= 5 {
-			testing.expectf(t, session.find(s, fmt.printf_alloc(context.temp_allocator, "tp_m2_a_%d", fmt.value(k))) != nil, "group 0 child %d visible", fmt.value(k))
+			testing.expectf(t, session.find(s, fmt.temp("tp_m2_a_{}", k)) != nil, "group 0 child {} visible", k)
 		}
 		session.click(s, "tgh_m2_a_0")
 		session.frames(s, 4)
@@ -232,8 +232,8 @@ switching_detail_levels_persists_and_caches :: proc(t: ^testing.T) {
 		testing.expect_value(t, cache.computed, before)
 
 		// Clicking a group header to expand/collapse: zero group recomputation.
-		last_id := fmt.printf_alloc(context.temp_allocator, "msg_%d_a", fmt.value(BENCH_TURNS - 1))
-		hdr_name := fmt.printf_alloc(context.temp_allocator, "tgh_%s_0", fmt.value(last_id))
+		last_id := fmt.temp("msg_{}_a", BENCH_TURNS - 1)
+		hdr_name := fmt.temp("tgh_{}_0", last_id)
 		testing.expect(t, session.find(s, hdr_name) != nil, "last turn has collapsed 4-read group")
 		session.click(s, hdr_name)
 		session.frames(s, 4)
@@ -243,7 +243,7 @@ switching_detail_levels_persists_and_caches :: proc(t: ^testing.T) {
 		testing.expect_value(t, cache.computed, before)
 
 		// Streaming a text delta into the last message: zero group recomputation (tools signature unchanged).
-		bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.text.delta","data":{"sessionID":"%s","assistantMessageID":"%s","ordinal":0,"delta":" more text"}}`, fmt.value(pane.chat.id), fmt.value(last_id)))
+		bench_event(app, fmt.temp(`{{"type":"session.text.delta","data":{{"sessionID":"{}","assistantMessageID":"{}","ordinal":0,"delta":" more text"}}}}`, pane.chat.id, last_id))
 		session.frames(s, 4)
 		testing.expect_value(t, cache.computed, before)
 
@@ -266,7 +266,7 @@ switching_detail_levels_persists_and_caches :: proc(t: ^testing.T) {
 
 		// Switching to Compact recomputed only visible messages (far fewer than BENCH_TURNS), then 0 on steady frames.
 		after_switch := cache.computed
-		testing.expectf(t, after_switch > before && after_switch - before < 20, "recomputed only visible messages: +%d (of %d turns)", fmt.value(after_switch - before), fmt.value(BENCH_TURNS))
+		testing.expectf(t, after_switch > before && after_switch - before < 20, "recomputed only visible messages: +{} (of {} turns)", after_switch - before, BENCH_TURNS)
 		session.frames(s, 10)
 		testing.expect_value(t, cache.computed, after_switch)
 
@@ -307,8 +307,8 @@ find_reveals_text_inside_collapsed_tool_group :: proc(t: ^testing.T) {
 			m := find_message(c, "msg_5_a")
 			if !testing.expect(t, m != nil && len(m.parts) > 3, "turn 5 loaded") { return }
 			p := &to_slice(m.parts)[3]
-			needle := fmt.printf_alloc(context.temp_allocator, "narwhal_%s_token", fmt.value(level))
-			p.output = strings.clone_or_empty(c.alloc, fmt.printf_alloc(context.temp_allocator, "src/far.odin: %s\n", fmt.value(needle)))
+			needle := fmt.temp("narwhal_{}_token", level)
+			p.output = (strings.clone(fmt.temp("src/far.odin: {}\n", needle), c.alloc) or_else "")
 			chat_changed(c)
 			session.frames(s, 2)
 
@@ -322,9 +322,9 @@ find_reveals_text_inside_collapsed_tool_group :: proc(t: ^testing.T) {
 			session.wait_until(s, proc(s: ^session.Session) -> bool { return !ui.find_pending() && ui.find_index() >= 0 }, "find counted")
 			testing.expect_value(t, ui.find_count(), 1)
 			session.wait_until(s, find_current_in_view, "match revealed and lit in view")
-			testing.expectf(t, part_open(app, gkey), "%s: collapsed group opened by find", fmt.value(level))
-			testing.expectf(t, part_open(app, p.tool_id), "%s: matching tool opened by find", fmt.value(level))
-			testing.expectf(t, session.find(s, "tp_msg_5_a_3") != nil, "%s: tool row built", fmt.value(level))
+			testing.expectf(t, part_open(app, gkey), "{}: collapsed group opened by find", level)
+			testing.expectf(t, part_open(app, p.tool_id), "{}: matching tool opened by find", level)
+			testing.expectf(t, session.find(s, "tp_msg_5_a_3") != nil, "{}: tool row built", level)
 
 			// Close find and snap back to bottom for next level.
 			session.key(s, .Escape)

@@ -90,16 +90,16 @@ output_view_body :: proc(app: ^App, v: ^Output_View, em: f32, shown := true, foc
 @(private = "file")
 output_view_new :: proc(app: ^App, shell, tool, command, dir: string) -> ^Output_View {
 	o := &app.cx.outputs
-	v := memory.allocator_new(context.allocator, Output_View)
+	v := (memory.new(Output_View, context.allocator) or_else nil)
 	o.next += 1
-	v.name = fmt.printf_alloc(context.allocator, "%d", fmt.value(o.next))
-	v.shell, v.tool, v.command, v.dir = strings.clone_or_empty(context.allocator, shell), strings.clone_or_empty(context.allocator, tool), strings.clone_or_empty(context.allocator, command), strings.clone_or_empty(context.allocator, dir)
+	v.name = fmt.to_string("{}", o.next, allocator = context.allocator)
+	v.shell, v.tool, v.command, v.dir = (strings.clone(shell, context.allocator) or_else ""), (strings.clone(tool, context.allocator) or_else ""), (strings.clone(command, context.allocator) or_else ""), (strings.clone(dir, context.allocator) or_else "")
 	v.status = .Running
 	v.term = term_new(shell != "" ? shell : tool, command, dir)
 	v.term.view.read_only = true
 	term_feed(v.term, "\x1b[?25l")   // (nothing is typed here: no cursor)
 	output_view_echo(v)
-	collections.array_alloc_append(&o.list, v)
+	collections.append(&o.list, v)
 	return v
 }
 
@@ -116,7 +116,7 @@ output_view_open_shell :: proc(app: ^App, id, command, dir: string, tool := "", 
 	v := output_view_of_shell(app, id)
 	if v == nil {
 		v = output_view_new(app, id, tool, command, dir)
-		v.fallback = strings.clone_or_empty(context.allocator, fallback)
+		v.fallback = (strings.clone(fallback, context.allocator) or_else "")
 		output_view_ask_state(app, v)
 	}
 	output_view_show(app, v)
@@ -156,7 +156,7 @@ output_view_part_changed :: proc(app: ^App, p: ^Part) {
 	for v in to_slice(app.cx.outputs.list) {
 		if v.gone || v.over || v.shell != "" || v.tool == "" || v.tool != p.tool_id { continue }
 		if p.shell_id != "" {
-			v.shell = strings.clone_or_empty(context.allocator, p.shell_id)
+			v.shell = (strings.clone(p.shell_id, context.allocator) or_else "")
 			output_view_ask_state(app, v)
 		} else if p.status == .Done || p.status == .Error {
 			output_view_feed(v, p.output)
@@ -172,28 +172,28 @@ output_view_part_changed :: proc(app: ^App, p: ^Part) {
 @(private = "file")
 output_view_echo :: proc(v: ^Output_View) {
 	if strings.trim_space(v.command) == "" { return }
-	b := strings.allocator_builder_make(context.temp_allocator)
-	for line, i in strings.split_lines_alloc(context.temp_allocator, strings.trim_right_space(v.command)) {
-		strings.allocator_builder_append_string(&b, i == 0 ? OUTPUT_PROMPT : OUTPUT_PROMPT_MORE)
-		strings.allocator_builder_append_string(&b, OUTPUT_ECHO_ON)
-		strings.allocator_builder_append_string(&b, strings.trim_right(line, "\r"))
-		strings.allocator_builder_append_string(&b, "\x1b[0m\r\n")
+	b := strings.builder_make(allocator = context.temp_allocator)
+	for line, i in (strings.split_lines(strings.trim_right_space(v.command), context.temp_allocator) or_else nil) {
+		strings.builder_write_string(&b, i == 0 ? OUTPUT_PROMPT : OUTPUT_PROMPT_MORE)
+		strings.builder_write_string(&b, OUTPUT_ECHO_ON)
+		strings.builder_write_string(&b, strings.trim_right(line, "\r"))
+		strings.builder_write_string(&b, "\x1b[0m\r\n")
 	}
-	term_feed(v.term, strings.allocator_builder_to_string(&b))
+	term_feed(v.term, strings.to_string(&b))
 }
 
 // Bytes as the terminal wants them.
 output_view_feed :: proc(v: ^Output_View, s: string) {
 	if s == "" { return }
-	collections.array_alloc_append_slice(&v.raw, transmute([]u8)(s))
-	if over := len(v.raw) - OUTPUT_KEEP_BYTES; over > 0 { collections.array_alloc_remove_range(&v.raw, 0, over) }
-	b := strings.allocator_builder_make(context.temp_allocator, len(s) + len(s) / 16)
+	collections.append_slice(&v.raw, transmute([]u8)(s))
+	if over := len(v.raw) - OUTPUT_KEEP_BYTES; over > 0 { collections.remove_range(&v.raw, 0, over) }
+	b := strings.builder_make(len(s) + len(s) / 16, context.temp_allocator)
 	for c in transmute([]u8)s {
-		if c == '\n' && v.last != '\r' { strings.allocator_builder_append_byte(&b, '\r') }
-		strings.allocator_builder_append_byte(&b, c)
+		if c == '\n' && v.last != '\r' { strings.builder_write_byte(&b, '\r') }
+		strings.builder_write_byte(&b, c)
 		v.last = c
 	}
-	term_feed(v.term, strings.allocator_builder_to_string(&b))
+	term_feed(v.term, strings.to_string(&b))
 }
 
 @(private = "file")
@@ -203,13 +203,13 @@ output_view_query :: proc(v: ^Output_View) -> string { return location_query(v.d
 @(private = "file")
 output_view_read :: proc(app: ^App, v: ^Output_View, wait := 0) {
 	q := output_view_query(v)
-	request_later(app, .Output_Read, fmt.printf_alloc(context.temp_allocator, "/api/shell/%s/output?cursor=%d&limit=%s%s%s", fmt.value(v.shell), fmt.value(v.cursor), fmt.value(ACT_OUTPUT_CHUNK), fmt.value(q != "" ? "&" : ""), fmt.value(q)), wait, v.shell)
+	request_later(app, .Output_Read, fmt.temp("/api/shell/{}/output?cursor={}&limit={}{}{}", v.shell, v.cursor, ACT_OUTPUT_CHUNK, q != "" ? "&" : "", q), wait, v.shell)
 }
 
 @(private = "file")
 output_view_ask_state :: proc(app: ^App, v: ^Output_View) {
 	q := output_view_query(v)
-	request(app, .Output_State, "GET", fmt.printf_alloc(context.temp_allocator, "/api/shell/%s%s%s", fmt.value(v.shell), fmt.value(q != "" ? "?" : ""), fmt.value(q)), tag = v.shell)
+	request(app, .Output_State, "GET", fmt.temp("/api/shell/{}{}{}", v.shell, q != "" ? "?" : "", q), tag = v.shell)
 }
 
 // All it printed is here, and how it ended. Seen as it happened, it is said; a command that had ended before it opened has nothing to announce.
@@ -280,11 +280,11 @@ output_view_free :: proc(app: ^App, v: ^Output_View) {
 	if s.pressed == v.term { term_press_end(s) }
 	if s.focused == v.term { s.focused = nil }
 	for x, i in to_slice(o.list) {
-		if x == v { collections.array_alloc_ordered_remove(&o.list, i); break }
+		if x == v { collections.ordered_remove(&o.list, i); break }
 	}
 	term_free(v.term)
 	delete(v.shell); delete(v.tool); delete(v.command); delete(v.dir); delete(v.fallback); delete(v.raw); delete(v.name)
-	memory.allocator_free(context.allocator, v)
+	memory.free(v, context.allocator)
 }
 
 // After the frame: nothing of what was built holds them any more. (The windows of the views are framed after the main
@@ -319,7 +319,7 @@ output_view_word :: proc(v: ^Output_View) -> (word: string) {
 	case !v.over:                word = i18n.tr("running")
 	case v.status == .Killed:    word = i18n.tr("killed")
 	case v.status == .Timeout:   word = i18n.tr("timed out")
-	case v.has_exit:             word = fmt.printf_alloc(context.temp_allocator, i18n.tr("exit %d"), fmt.value(v.exit))
+	case v.has_exit:             word = fmt.temp(i18n.tr("exit {}"), v.exit)
 	case:                        word = i18n.tr("ended")
 	}
 	return

@@ -18,7 +18,7 @@ store :: #import "trame:store"
 // The session `id` asks for a permission.
 @(private = "file")
 asks :: proc(app: ^App, id: string) {
-	v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(fmt.printf_alloc(context.temp_allocator, `{"id":"p","sessionID":"%s"}`, fmt.value(id))))
+	v, _ := json.parse(transmute([]u8)(fmt.temp(`{{"id":"p","sessionID":"{}"}}`, id)), allocator = context.temp_allocator)
 	permission_add(app, v)
 }
 
@@ -31,7 +31,7 @@ show :: proc(app: ^App, id: string) {
 // Sessions as the server lists them, the first one most recent.
 @(private = "file")
 sessions :: proc(app: ^App, body: string) {
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(body))
+	v, err := json.parse(transmute([]u8)(body), allocator = context.temp_allocator)
 	assert(err == nil)
 	sessions_load(app, v)
 }
@@ -50,13 +50,13 @@ LIST :: `{"data":[
 // The sections as text: "TITLE: id id | TITLE: id".
 @(private = "file")
 dealt :: proc(app: ^App, sections: []Side_Section) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for sec, k in sections {
-		if k > 0 { strings.allocator_builder_append_string(&b, " | ") }
-		fmt.printf_builder(&b, "%s:", fmt.value(sec.title != "" ? sec.title : base_name(sec.dir)))
-		for i in to_slice(sec.items) { fmt.printf_builder(&b, " %s", fmt.value(to_slice(app.sessions)[i].id)) }
+		if k > 0 { strings.builder_write_string(&b, " | ") }
+		fmt.write(&b, "{}:", sec.title != "" ? sec.title : base_name(sec.dir))
+		for i in to_slice(sec.items) { fmt.write(&b, " {}", to_slice(app.sessions)[i].id) }
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 @(private = "file")
@@ -193,10 +193,10 @@ a_view_refused_says_nothing :: proc(t: ^testing.T) {
 rows_do_not_move_under_the_pointer :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := inbox_app()
-	first := strings.clone_or_empty(context.allocator, dealt(app, sidebar_view(app, "", true)))
+	first := (strings.clone(dealt(app, sidebar_view(app, "", true)), context.allocator) or_else "")
 	bench_event(app, `{"type":"session.execution.failed","data":{"sessionID":"runs"}}`)
 	permission_remove(app, "p")
-	sessions(app, (strings.concatenate(context.temp_allocator, {LIST[:len(LIST) - 3], `,{"id":"born","title":"Born meanwhile","time":{"created":1,"updated":99}}]}`}) or_else ""))
+	sessions(app, (strings.concatenate({LIST[:len(LIST) - 3], `,{"id":"born","title":"Born meanwhile","time":{"created":1,"updated":99}}]}`}, context.temp_allocator) or_else ""))
 	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), first)
 	testing.expect(t, app.sidebar.hold.on)
 
@@ -251,7 +251,7 @@ the_sidebar_is_made_again_only_when_what_it_shows_changes :: proc(t: ^testing.T)
 	sessions(app, renamed)
 	testing.expect_value(t, view(app, "renamed"), "Recent: seen")
 
-	sessions(app, (strings.concatenate(context.temp_allocator, {LIST[:len(LIST) - 3], `,{"id":"born","title":"Born","time":{"created":1,"updated":99}}]}`}) or_else ""))
+	sessions(app, (strings.concatenate({LIST[:len(LIST) - 3], `,{"id":"born","title":"Born","time":{"created":1,"updated":99}}]}`}, context.temp_allocator) or_else ""))
 	testing.expect_value(t, view(app), "Waits for you: waits | Finished: ended never | Running: runs | Recent: born seen new")
 
 	session_archive(app, "new", true)
@@ -289,7 +289,7 @@ a_session_is_found_by_its_id_in_the_list_as_it_stands :: proc(t: ^testing.T) {
 conversation :: proc(app: ^App) {
 	pane := main_pane(app)
 	c := &pane.chat
-	collections.array_alloc_append(&c.messages, Message{id = "m1", kind = .User, text = "first"}); collections.array_alloc_append(&c.messages, Message{id = "m2", kind = .Assistant}); collections.array_alloc_append(&c.messages, Message{id = "m3", kind = .Assistant}); collections.array_alloc_append(&c.messages, Message{id = "m4", kind = .Idle}); collections.array_alloc_append(&c.messages, Message{id = "m5", kind = .User, text = "second"}); collections.array_alloc_append(&c.messages, Message{id = "m6", kind = .Assistant, streaming = true})
+	collections.append(&c.messages, Message{id = "m1", kind = .User, text = "first"}); collections.append(&c.messages, Message{id = "m2", kind = .Assistant}); collections.append(&c.messages, Message{id = "m3", kind = .Assistant}); collections.append(&c.messages, Message{id = "m4", kind = .Idle}); collections.append(&c.messages, Message{id = "m5", kind = .User, text = "second"}); collections.append(&c.messages, Message{id = "m6", kind = .Assistant, streaming = true})
 }
 
 @(test)
@@ -353,15 +353,15 @@ a_toast_names_its_session_and_opens_it :: proc(t: ^testing.T) {
 	bench_event(app, `{"type":"permission.asked","data":{"request":{"id":"p2","sessionID":"ended","action":"bash","resources":["git push"]}}}`)
 	bench_event(app, `{"type":"form.created","data":{"form":{"id":"f2","sessionID":"runs","title":"Which branch?","fields":[]}}}`)
 	effects_apply(app)   // (the build's, after the events)
-	texts := collections.array_alloc_make(context.temp_allocator, string)
-	actions := collections.array_alloc_make(context.temp_allocator, ui.Toast)
+	texts := collections.array_make(string, allocator = context.temp_allocator)
+	actions := collections.array_make(ui.Toast, allocator = context.temp_allocator)
 	for &x in app.state.toasts {
 		if !x.alive { continue }
-		collections.array_alloc_append(&texts, fmt.printf_alloc(context.temp_allocator, "%s | %s", fmt.value(string(x.title[:x.title_len])), fmt.value(string(x.text[:x.len]))))
-		collections.array_alloc_append(&actions, x)
+		collections.append(&texts, fmt.temp("{} | {}", string(x.title[:x.title_len]), string(x.text[:x.len])))
+		collections.append(&actions, x)
 	}
-	testing.expectf(t, slice_has(to_slice(texts), "Ended | Permission: bash git push"), "the session, then what it asks: %v", fmt.value(int(texts)))
-	testing.expectf(t, slice_has(to_slice(texts), "Runs | Question: Which branch?"), "a question too: %v", fmt.value(int(texts)))
+	testing.expectf(t, slice_has(to_slice(texts), "Ended | Permission: bash git push"), "the session, then what it asks: {}", int(texts))
+	testing.expectf(t, slice_has(to_slice(texts), "Runs | Question: Which branch?"), "a question too: {}", int(texts))
 	for &x in to_slice(actions) {
 		if string(x.text[:x.len]) != "Permission: bash git push" { continue }
 		testing.expect(t, x.action != nil, "a click does something")
@@ -385,7 +385,7 @@ slice_has :: proc(list: []string, s: string) -> bool {
 @(private = "file")
 pins_app :: proc() -> ^App {
 	app := inbox_app()
-	collections.array_alloc_append(&app.servers, Server{name = "This computer", local = true}); collections.array_alloc_append(&app.servers, Server{name = "Work", url = "http://work:4096"})
+	collections.append(&app.servers, Server{name = "This computer", local = true}); collections.append(&app.servers, Server{name = "Work", url = "http://work:4096"})
 	app.server = 0
 	return app
 }
@@ -397,7 +397,7 @@ a_pinned_session_leads_the_list_and_an_unpin_puts_it_back :: proc(t: ^testing.T)
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := pins_app()
 	inbox :: proc(app: ^App) -> string { return dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Inbox)) }
-	before := strings.clone_or_empty(context.allocator, inbox(app))
+	before := (strings.clone(inbox(app), context.allocator) or_else "")
 	_ = sidebar_view(app, "", true)   // (the pointer over the list: it holds)
 	session_pin(app, "runs", true)
 	show(app, "new")
@@ -422,10 +422,10 @@ a_pinned_session_leads_the_list_and_an_unpin_puts_it_back :: proc(t: ^testing.T)
 @(test)
 a_pin_is_written_off_the_interface_and_read_again_at_the_next_start :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-	dir := fmt.printf_alloc(context.temp_allocator, "%s/tower_pins_%d", fmt.value(fsx.temp_dir(context.temp_allocator)), fmt.value(os.get_pid()))
-	testing.expect(t, os.make_directory_all_err(dir) == nil, dir)
-	defer os.remove_tree(dir)
-	path := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dir), fmt.value(PINS_FILE))
+	dir := fmt.temp("{}/tower_pins_{}", fsx.temp_dir(context.temp_allocator), os.pid())
+	testing.expect(t, os.make_directory_all(dir) == nil, dir)
+	defer os.remove_all(dir)
+	path := fmt.temp("{}/{}", dir, PINS_FILE)
 	app := pins_app()
 	store.open(&app.stores.pins, path, wait_ms = 60_000, most_ms = 60_000)
 	session_pin(app, "new", true)

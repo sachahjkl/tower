@@ -14,35 +14,35 @@ thread :: #import "std:threads"
 PROXY_CHUNK :: 32 * 1024
 
 Proxy :: struct {
-	listener: socket.TCP_Socket,
+	listener: socket.Tcp_Listener,
 	target:   net.Endpoint,
 	port:     int,
-	opened:   int,   // connections so far (atomic)
+	opened:   Atomic(int), // connections so far
 	lock:     sync.Mutex,
 	pairs:    collections.Array(^Pair),
 }
 
 @(private = "file")
 Pair :: struct {
-	a, b: socket.TCP_Socket,
-	mute: bool,   // (atomic)
-	left: int,    // relays still running (atomic): the last closes the sockets
+	a, b: socket.Tcp_Stream,
+	mute: Atomic(bool),
+	left: Atomic(int), // relays still running: the last closes the sockets
 }
 
 @(private = "file")
 Relay :: struct {
 	p:        ^Proxy,
 	pair:     ^Pair,
-	from, to: socket.TCP_Socket,
+	from, to: socket.Tcp_Stream,
 }
 
 proxy_start :: proc(target: net.Endpoint) -> (p: ^Proxy, ok: bool) {
-	listener, err := socket.listen_tcp({address = net.IP4_LOOPBACK, port = 0})
+	listener, err := socket.tcp_listen({address = net.IP4_LOOPBACK, port = 0})
 	if err != .None { return nil, false }
-	at, bound := socket.bound_endpoint(listener)
-	if bound != .None { socket.close(listener); return nil, false }
-	p = memory.allocator_new(context.allocator, Proxy)
-	p.listener, p.target, p.port = listener, target, at.port
+	at, bound := socket.local_address(listener)
+	if bound != .None { socket.close(&listener); return nil, false }
+	p, _ = memory.new(Proxy)
+	p.listener, p.target, p.port = listener, target, int(at.port)
 	thread.create_and_start_with_poly_data(p, proxy_accept, self_cleanup = true)
 	return p, true
 }
@@ -50,18 +50,19 @@ proxy_start :: proc(target: net.Endpoint) -> (p: ^Proxy, ok: bool) {
 @(private = "file")
 proxy_accept :: proc(p: ^Proxy) {
 	for {
-		client, _, err := socket.accept_tcp(p.listener)
+		client, _, err := socket.tcp_accept(p.listener)
 		if err != .None { return }
-		server, dial_err := socket.dial_tcp_from_endpoint(p.target)
-		if dial_err != .None { socket.close(client); continue }
-		pair := memory.allocator_new(context.allocator, Pair)
-		pair.a, pair.b, pair.left = client, server, 2
-		sync.mutex_lock(&p.lock)
-		collections.array_alloc_append(&p.pairs, pair)
-		sync.mutex_unlock(&p.lock)
-		sync.atomic_add(&p.opened, 1)
-		for way in ([2][2]socket.TCP_Socket{{client, server}, {server, client}}) {
-			r := memory.allocator_new(context.allocator, Relay)
+		server, dial_err := socket.tcp_connect(net.Socket_Address{address = p.target.address, port = u16(p.target.port)})
+		if dial_err != .None { socket.close(&client); continue }
+		pair, _ := memory.new(Pair)
+		pair.a, pair.b = client, server
+		pair.left.store(2, .Relaxed)
+		sync.lock(&p.lock)
+		collections.append(&p.pairs, pair)
+		sync.unlock(&p.lock)
+		_ = p.opened.add(1, .Acq_Rel)
+		for way in ([2][2]socket.Tcp_Stream{{client, server}, {server, client}}) {
+			r, _ := memory.new(Relay)
 			r^ = {p, pair, way[0], way[1]}
 			thread.create_and_start_with_poly_data(r, relay_run, self_cleanup = true)
 		}
@@ -70,42 +71,42 @@ proxy_accept :: proc(p: ^Proxy) {
 
 @(private = "file")
 relay_run :: proc(r: ^Relay) {
-	defer memory.allocator_free(context.allocator, r)
-	buf := memory.allocator_make_slice(context.allocator, byte, int(PROXY_CHUNK))
-	defer memory.allocator_free_slice(context.allocator, buf)
+	defer memory.free(r)
+	buf, _ := memory.make_slice(byte, int(PROXY_CHUNK))
+	defer memory.free(buf)
 	for {
-		n, err := socket.recv_tcp(r.from, buf)
+		n, err := socket.tcp_read(r.from, buf)
 		if err != .None || n == 0 { break }
-		if sync.atomic_load(&r.pair.mute) { continue }
-		if _, e := socket.send_tcp(r.to, buf[:n]); e != .None { break }
+		if r.pair.mute.load(.Acquire) { continue }
+		if _, e := socket.tcp_write(r.to, buf[:n]); e != .None { break }
 	}
 	_ = socket.shutdown(r.pair.a, .Both)
 	_ = socket.shutdown(r.pair.b, .Both)
-	if sync.atomic_sub(&r.pair.left, 1) != 1 { return }
-	sync.mutex_lock(&r.p.lock)
-	for q, i in collections.array_alloc_slice(&r.p.pairs) {
-		if q == r.pair { collections.array_alloc_unordered_remove(&r.p.pairs, i); break }
+	if r.pair.left.sub(1, .Acq_Rel) != 1 { return }
+	sync.lock(&r.p.lock)
+	for q, i in collections.to_slice(&r.p.pairs) {
+		if q == r.pair { collections.unordered_remove(&r.p.pairs, i); break }
 	}
-	sync.mutex_unlock(&r.p.lock)
-	socket.close(r.pair.a)
-	socket.close(r.pair.b)
-	memory.allocator_free(context.allocator, r.pair)
+	sync.unlock(&r.p.lock)
+	socket.close(&r.pair.a)
+	socket.close(&r.pair.b)
+	memory.free(r.pair)
 }
 
-proxy_opened :: proc(p: ^Proxy) -> int { return sync.atomic_load(&p.opened) }
+proxy_opened :: proc(p: ^Proxy) -> int { return p.opened.load(.Acquire) }
 
 // Nothing goes through any more; the sockets stay open.
 proxy_mute :: proc(p: ^Proxy) {
-	sync.mutex_lock(&p.lock)
-	defer sync.mutex_unlock(&p.lock)
-	for q in collections.array_alloc_slice(&p.pairs) { sync.atomic_store(&q.mute, true) }
+	sync.lock(&p.lock)
+	defer sync.unlock(&p.lock)
+	for q in collections.to_slice(&p.pairs) { q.mute.store(true, .Release) }
 }
 
 // Every connection ends now.
 proxy_drop :: proc(p: ^Proxy) {
-	sync.mutex_lock(&p.lock)
-	defer sync.mutex_unlock(&p.lock)
-	for q in collections.array_alloc_slice(&p.pairs) {
+	sync.lock(&p.lock)
+	defer sync.unlock(&p.lock)
+	for q in collections.to_slice(&p.pairs) {
 		_ = socket.shutdown(q.a, .Both)
 		_ = socket.shutdown(q.b, .Both)
 	}

@@ -1,6 +1,7 @@
 #module tower
 
 
+#import "base:intrinsics"
 #import "std:memory"
 #import "std:os"
 // Tower's panels on the toolkit's debug window (src/md/features/debug-panels.md): Ctrl+Alt+Shift+D in every build with
@@ -38,13 +39,13 @@ DEBUG_SAMPLE_EVERY :: time.Second
 @(private = "file")
 dwatch :: proc(label: string, val: $T) {
 	v := val
-	debug.watch(label, reflect.Any{data = &v, id = typeid_of(T)})
+	debug.watch(label, any{data = &v, id = typeid_of(T)})
 }
 
 @(private = "file")
 dvalue :: proc(label: string, val: $T) -> bool {
 	v := val
-	return debug.value(label, reflect.Any{data = &v, id = typeid_of(T)})
+	return debug.value(label, any{data = &v, id = typeid_of(T)})
 }
 
 // Auto's view of one layout kind: the zoom that shows the whole tree, and whether it reads at that zoom.
@@ -58,7 +59,7 @@ DEBUG_SCORED :: [4]Swarm_Layout{.Right, .Down, .Radial, .Grid}
 @(private = "file")
 Debug_Kept :: struct {
 	after_next:    proc(h: ^host.Host),   // the main window's after_frame before the wrap
-	sample_at:     time.Tick,
+	sample_at:     time.Monotonic_Instant,
 	events_seen:   u64,
 	events_rate:   ui.Value_History(DEBUG_SAMPLES),
 	in_flight:     ui.Value_History(DEBUG_SAMPLES),
@@ -88,7 +89,7 @@ debug_panels_start :: proc(app: ^App) {
 		debug.panel(s, "Feature flags", debug_flags, app)
 		kept.after_next = app.window.after_frame
 		app.window.after_frame = debug_after_frame
-		kept.sample_at = os.tick_now()
+		kept.sample_at = time.monotonic_now()
 		kept.events_seen = app.cx.events_run
 	}
 }
@@ -101,12 +102,12 @@ debug_after_frame :: proc(h: ^host.Host) {
 		kept.update_serial = app.updates.serial
 		kept.update_at = now_epoch_ms()
 	}
-	if since := os.tick_since(kept.sample_at); since >= DEBUG_SAMPLE_EVERY {
+	if since := time.monotonic_since(kept.sample_at); since >= DEBUG_SAMPLE_EVERY {
 		s := time.duration_seconds(since)
 		ui.value_history_push(&kept.events_rate, f32(f64(app.cx.events_run - kept.events_seen) / s))
-		ui.value_history_push(&kept.in_flight, f32(sync.atomic_load(&app.pending)))
+		ui.value_history_push(&kept.in_flight, f32(intrinsics.atomic_load(&app.pending)))
 		kept.events_seen = app.cx.events_run
-		kept.sample_at = os.tick_now()
+		kept.sample_at = time.monotonic_now()
 	}
 	if kept.after_next != nil { kept.after_next(h) }
 }
@@ -181,7 +182,7 @@ debug_swarm :: proc(app: ^App) {
 		debug_scores(k)
 		for kind, i in DEBUG_SCORED {
 			sc := kept.scores[i]
-			dwatch(SWARM_LAYOUT_WORDS[kind], fmt.printf_alloc(context.temp_allocator, "zoom %.2f%s", fmt.value(sc.zoom), fmt.value(sc.whole ? ", whole" : "")))
+			dwatch(SWARM_LAYOUT_WORDS[kind], fmt.temp("zoom {:.2f}{}", sc.zoom, sc.whole ? ", whole" : ""))
 		}
 		dwatch("reads whole from", SWARM_ZOOM_LEAST)
 	}
@@ -190,9 +191,9 @@ debug_swarm :: proc(app: ^App) {
 	if debug.act("Rebuild") {
 		if k.made {
 			k.at = {}   // (nothing matches: the next sync makes it all again, its places kept)
-			start := os.tick_now()
+			start := time.monotonic_now()
 			swarm_sync(app, k.em, k.look)
-			kept.rebuild_ms = time.duration_milliseconds(os.tick_since(start))
+			kept.rebuild_ms = time.duration_milliseconds(time.monotonic_since(start))
 		}
 	}
 	if debug.act("Fit") {
@@ -212,7 +213,7 @@ debug_scores :: proc(k: ^Swarm_Kept) {
 	room := k.at.room
 	w, h := k.em * SWARM_NODE_W_EM, swarm_node_h(k.em)
 	inner := [2]f32{max(room.x - 2 * SWARM_FIT_MARGIN, 1), max(room.y - 2 * SWARM_FIT_MARGIN, 1)}
-	tmp := memory.allocator_make_slice(context.temp_allocator, [2]f32, int(n))
+	tmp := (memory.make_slice([2]f32, int(n), context.temp_allocator) or_else nil)
 	for kind, i in DEBUG_SCORED {
 		swarm_layout(&k.model, kind, k.em, room, tmp)
 		size := [2]f32{w, h}
@@ -240,7 +241,7 @@ debug_caches :: proc(app: ^App) {
 	if debug.section("Media") {
 		l := &main_pane(app).chat.media
 		dwatch("items", len(l.items))
-		for n, kind in l.counts { dwatch(fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(int(kind))), n) }
+		for n, kind in l.counts { dwatch(fmt.temp("{}", int(kind)), n) }
 		dwatch("times made", l.builds)
 	}
 }
@@ -251,13 +252,13 @@ debug_updates :: proc(app: ^App) {
 	dwatch("channel", u.channel == "" ? "(none)" : u.channel)
 	folder := u.folder
 	if folder == "" { for ch in u.options.channels { if ch.name == u.channel { folder = ch.folder } } }
-	dwatch("manifest", (strings.concatenate(context.temp_allocator, {folder, update.manifest_name(update.PLATFORM, u.channel, context.temp_allocator)}) or_else ""))
+	dwatch("manifest", (strings.concatenate({folder, update.manifest_name(update.PLATFORM, u.channel, context.temp_allocator)}, context.temp_allocator) or_else ""))
 	if u.updater == nil {
 		debug.note("The updater is not started.")
 		return
 	}
 	dwatch("state", update.status_words(update.status(u.updater)))
-	dwatch("last change", kept.update_at == 0 ? "none seen" : fmt.printf_alloc(context.temp_allocator, "%.0f s ago", fmt.value((now_epoch_ms() - kept.update_at) / 1000)))
+	dwatch("last change", kept.update_at == 0 ? "none seen" : fmt.temp("{:.0f} s ago", (now_epoch_ms() - kept.update_at) / 1000))
 	if debug.act("Check now") { update.check_now(u.updater) }
 }
 

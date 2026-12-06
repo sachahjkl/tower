@@ -26,7 +26,7 @@ PROFILE_CHAINS_TOP :: 24
 @(private = "file")
 Profile :: struct {
 	target:  win.HANDLE,
-	stop:    bool,
+	stop:    Atomic(bool),
 	sampler: ^thread.Thread,
 	self:    collections.Map(uintptr, int),
 	total:   collections.Map(uintptr, int),
@@ -38,7 +38,7 @@ Profile :: struct {
 
 @(private = "file")
 _uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
-	_ = fmt.printf_alloc
+	_ = fmt.temp
 	none: []int
 	slice.reverse(none)
 	_ = sync.Mutex{}
@@ -114,48 +114,48 @@ _uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
 		sym.size_of_struct = 88
 		sym.max_name_len = 255
 		d: u64
-		if SymFromAddr(win.GetCurrentProcess(), u64(addr), &d, &sym) { return fmt.printf_alloc(context.temp_allocator, "%s", fmt.value(string(sym.name[:sym.name_len]))) }
-		return fmt.printf_alloc(context.temp_allocator, "0x%x", fmt.value(addr))
+		if SymFromAddr(win.GetCurrentProcess(), u64(addr), &d, &sym) { return fmt.temp("{}", string(sym.name[:sym.name_len])) }
+		return fmt.temp("0x{:x}", addr)
 	}
 
 	@(private = "file")
 	print_top :: proc(title: string, m: collections.Map(uintptr, int), samples: int) {
-		by_name := collections.map_alloc_make(context.temp_allocator, string, int)
+		by_name := collections.map_make(string, int, allocator = context.temp_allocator)
 		for a, n in m { by_name[name_of(a)] += n }
 		Row :: struct { name: string, n: int }
-		rows := collections.array_alloc_make(context.temp_allocator, Row)
+		rows := collections.array_make(Row, allocator = context.temp_allocator)
 		for k, n in by_name {
 			skip := false
 			for noise in ([]string{"thread::", "testing::", "Rtl", "BaseThread", "tk_session", "bench_frame", "a_long_conversation", "WaitForSingle", "NtWait", "tower::frame"}) {
 				if strings.contains(k, noise) { skip = true }
 			}
-			if !skip { collections.array_alloc_append(&rows, Row{k, n}) }
+			if !skip { collections.append(&rows, Row{k, n}) }
 		}
 		slice.sort_by(rows[:], proc(a, b: Row) -> bool { return a.n > b.n })
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "  %s\n", fmt.value(title)))
-		for r in rows[:min(len(rows), PROFILE_TOP)] { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "    %5.1f %%  %s\n", fmt.value(100 * f64(r.n) / f64(max(samples, 1))), fmt.value(r.name))) }
+		_ = os.write_standard_output(fmt.temp("  {}\n", title))
+		for r in rows[:min(len(rows), PROFILE_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(samples, 1)), r.name)) }
 	}
 }
 
 #if TOWER_PROFILE {
 	@(private = "file")
 	print_chains :: proc(p: ^Profile) {
-		by := collections.map_alloc_make(context.temp_allocator, string, int)
+		by := collections.map_make(string, int, allocator = context.temp_allocator)
 		for c, n in p.chains {
-			b := strings.allocator_builder_make(context.temp_allocator)
+			b := strings.builder_make(allocator = context.temp_allocator)
 			for a, i in c {
 				if a == 0 { break }
-				if i > 0 { strings.allocator_builder_append_string(&b, " < ") }
-				strings.allocator_builder_append_string(&b, name_of(a))
+				if i > 0 { strings.builder_write_string(&b, " < ") }
+				strings.builder_write_string(&b, name_of(a))
 			}
-			by[strings.allocator_builder_to_string(&b)] += n
+			by[strings.to_string(&b)] += n
 		}
 		Row :: struct { name: string, n: int }
-		rows := collections.array_alloc_make(context.temp_allocator, Row)
-		for k, n in by { if !strings.has_prefix(k, "NtWait") { collections.array_alloc_append(&rows, Row{k, n}) } }
+		rows := collections.array_make(Row, allocator = context.temp_allocator)
+		for k, n in by { if !strings.has_prefix(k, "NtWait") { collections.append(&rows, Row{k, n}) } }
 		slice.sort_by(rows[:], proc(a, b: Row) -> bool { return a.n > b.n })
 		_ = os.write_standard_output("  chains\n")
-		for r in rows[:min(len(rows), PROFILE_CHAINS_TOP)] { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "    %5.1f %%  %s\n", fmt.value(100 * f64(r.n) / f64(max(p.samples, 1))), fmt.value(r.name))) }
+		for r in rows[:min(len(rows), PROFILE_CHAINS_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(p.samples, 1)), r.name)) }
 	}
 }
 
@@ -170,14 +170,14 @@ profile_begin :: proc() {
 		clear(&p.self)
 		clear(&p.total)
 		clear(&p.chains)
-		collections.array_alloc_reserve(&p.self, 1 << 16)
-		collections.array_alloc_reserve(&p.total, 1 << 16)
+		collections.reserve(&p.self, 1 << 16)
+		collections.reserve(&p.total, 1 << 16)
 		p.sampler = thread.create_and_start_with_poly_data(p, proc(p: ^Profile) {
-			for !sync.atomic_load(&p.stop) {
+			for !p.stop.load(.Acquire) {
 				sample(p)
 				// (a wait of its own: precise_sleep's timer belongs to the thread that made it)
-				start := os.tick_now()
-				for os.tick_since(start) < time.Millisecond { win.SwitchToThread() }
+				start := time.monotonic_now()
+				for time.monotonic_since(start) < time.Millisecond { win.SwitchToThread() }
 			}
 		})
 	}
@@ -186,11 +186,11 @@ profile_begin :: proc() {
 profile_end :: proc(name: string) {
 	#if TOWER_PROFILE {
 		p := &profile
-		sync.atomic_store(&p.stop, true)
+		p.stop.store(true, .Release)
 		thread.join(p.sampler)
 		thread.destroy(p.sampler)
 		win.CloseHandle(p.target)
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "profile %s: %d samples\n", fmt.value(name), fmt.value(p.samples)))
+		_ = os.write_standard_output(fmt.temp("profile {}: {} samples\n", name, p.samples))
 		print_top("self", p.self, p.samples)
 		print_top("total", p.total, p.samples)
 		print_chains(p)

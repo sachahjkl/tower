@@ -4,6 +4,7 @@
 #module tower
 
 
+#import "base:intrinsics"
 #import "std:collections"
 #import "std:threads"
 tk_json :: #import "trame:json"
@@ -49,7 +50,7 @@ discover_server :: proc(url := "", password := "") -> Server_Config {
 	found := false
 	// the running service
 	if data, err := read_file_bytes(context.temp_allocator, opencode_file(.State, "service.json")); err == nil {
-		if v, jerr := json.parse_value(context.temp_allocator, transmute([]u8)(string(data))); jerr == nil {
+		if v, jerr := json.parse(transmute([]u8)(string(data)), allocator = context.temp_allocator); jerr == nil {
 			if host, port, ok := split_url(tk_json.text(v, "url")); ok {
 				cfg.host, cfg.port, found = host, port, true
 				cfg.tls = strings.has_prefix(tk_json.text(v, "url"), "https://")
@@ -59,7 +60,7 @@ discover_server :: proc(url := "", password := "") -> Server_Config {
 	}
 	// its configuration
 	if data, err := read_file_bytes(context.temp_allocator, opencode_file(.Config, "service.json")); err == nil {
-		if v, jerr := json.parse_value(context.temp_allocator, transmute([]u8)(string(data))); jerr == nil {
+		if v, jerr := json.parse(transmute([]u8)(string(data)), allocator = context.temp_allocator); jerr == nil {
 			if !found {
 				if p := tk_json.number(v, "port"); p > 0 { cfg.port = u16(p) }
 				if h := tk_json.text(v, "hostname"); h != "" { cfg.host = h }
@@ -85,8 +86,8 @@ discover_server :: proc(url := "", password := "") -> Server_Config {
 	}
 	// the password of this computer's server goes to that server only
 	if url != "" && password == "" && !same_server(local.host, local.port, cfg.host, cfg.port) { cfg.password = "" }
-	cfg.host = strings.clone_or_empty(context.allocator, cfg.host)
-	cfg.password = strings.clone_or_empty(context.allocator, cfg.password)
+	cfg.host = (strings.clone(cfg.host, context.allocator) or_else "")
+	cfg.password = (strings.clone(cfg.password, context.allocator) or_else "")
 	return cfg
 }
 
@@ -268,7 +269,7 @@ flight_ends :: proc(app: ^App, r: ^Request) {
 	for f, i in to_slice(app.cx.flights) {
 		if f.kind == r.kind && f.conn == r.conn && f.tag == r.tag {
 			delete(f.tag)
-			collections.array_alloc_ordered_remove(&app.cx.flights, i)
+			collections.ordered_remove(&app.cx.flights, i)
 			return
 		}
 	}
@@ -289,12 +290,12 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 		return
 	}
 	p := pane != nil ? pane : main_pane(app)
-	r := mem.allocator_new(context.allocator, Request)
-	r^ = {kind = kind, method = strings.clone_or_empty(context.allocator, method), path = strings.clone_or_empty(context.allocator, path), body = strings.clone_or_empty(context.allocator, body), tag = strings.clone_or_empty(context.allocator, tag), pane = pane_index(app, p), gen = p.chat.gen, conn = to, app = app, delay = delay, reading = reading, out = out, asked_at = app.cx.stream_seq, prompt = prompt}
-	r.life, r.pane_mark = REQ_FACTS[kind].life, sync.atomic_load(&to.marks[r.pane])
+	r := (mem.new(Request, context.allocator) or_else nil)
+	r^ = {kind = kind, method = (strings.clone(method, context.allocator) or_else ""), path = (strings.clone(path, context.allocator) or_else ""), body = (strings.clone(body, context.allocator) or_else ""), tag = (strings.clone(tag, context.allocator) or_else ""), pane = pane_index(app, p), gen = p.chat.gen, conn = to, app = app, delay = delay, reading = reading, out = out, asked_at = app.cx.stream_seq, prompt = prompt}
+	r.life, r.pane_mark = REQ_FACTS[kind].life, to.marks[r.pane].load(.Acquire)
 	if reading != nil { r.ticket = reading.ticket }
-	sync.atomic_add(&app.pending, 1)
-	collections.array_alloc_append(&app.cx.flights, Flight{kind, strings.clone_or_empty(context.allocator, tag), to})
+	intrinsics.atomic_add(&app.pending, 1)
+	collections.append(&app.cx.flights, Flight{kind, (strings.clone(tag, context.allocator) or_else ""), to})
 	conn_hold(to)
 	tasks.add(&to.pool, request_run, r, {after_ms = delay})
 }
@@ -321,7 +322,7 @@ request_finish :: proc(r: ^Request) {
 // Seen from a worker: the conversation it was asked for was left (what req_outlived says on the interface, from what a worker can read:
 // its pane's chat changed since, by its connection's mark of that pane: pane_marked).
 req_unwanted :: proc(r: ^Request) -> bool {
-	return r.life != .Server && sync.atomic_load(&r.conn.marks[r.pane]) != r.pane_mark
+	return r.life != .Server && r.conn.marks[r.pane].load(.Acquire) != r.pane_mark
 }
 
 // A prompt's body, on the request's worker. Its parts are no longer read after it: the answer may free them.
@@ -348,11 +349,11 @@ req_is_read :: proc(r: ^Request) -> bool { return REQ_FACTS[r.kind].json || r.ki
 @(private = "file")
 req_read :: proc(r: ^Request) {
 	if !r.ok || r.status >= 400 || !req_is_read(r) { return }
-	r.read_in = mem.allocator_new(context.allocator, mem.Growing_Arena)
+	r.read_in = (mem.new(mem.Growing_Arena, context.allocator) or_else nil)
 	_ = arena_init_growing(r.read_in)
 	// (on an error the parser frees what it made with context.allocator, not with `allocator`: the arena's must be both)
 	_ctx := context; _ctx.allocator = arena_alloc(r.read_in); context = _ctx
-	v, err := json.parse_value(context.allocator, transmute([]u8)(r.resp))
+	v, err := json.parse(transmute([]u8)(r.resp), allocator = context.allocator)
 	r.value, r.unreadable = v, err != nil
 }
 
@@ -360,7 +361,7 @@ req_read :: proc(r: ^Request) {
 answers_spent_free :: proc(app: ^App) {
 	for a in to_slice(app.cx.answers_spent) {
 		mem.growing_arena_destroy(a)
-		mem.allocator_free(context.allocator, a)
+		mem.free(a, context.allocator)
 	}
 	clear(&app.cx.answers_spent)
 }
@@ -368,10 +369,10 @@ answers_spent_free :: proc(app: ^App) {
 request_free :: proc(r: ^Request) {
 	if r.read_in != nil {
 		mem.growing_arena_destroy(r.read_in)
-		mem.allocator_free(context.allocator, r.read_in)
+		mem.free(r.read_in, context.allocator)
 	}
 	delete(r.method); delete(r.path); delete(r.body); delete(r.tag); delete(r.resp)
-	mem.allocator_free(context.allocator, r)
+	mem.free(r, context.allocator)
 }
 
 ERROR_EXCERPT_BYTES :: 80   // of an error's body, in its toast
@@ -529,10 +530,10 @@ req_outlived :: proc(app: ^App, r: ^Request) -> bool {
 // What the server said when it refused (its `message`, else the start of the body).
 @(private = "file")
 refusal_text :: proc(r: ^Request) -> string {
-	v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(r.resp))
+	v, _ := json.parse(transmute([]u8)(r.resp), allocator = context.temp_allocator)
 	if msg := tk_json.text(v, "message"); msg != "" { return msg }
 	if r.resp != "" { return r.resp[:min(len(r.resp), ERROR_EXCERPT_BYTES)] }
-	return fmt.printf_alloc(context.temp_allocator, i18n.tr("status %d"), fmt.value(r.status))
+	return fmt.temp(i18n.tr("status {}"), r.status)
 }
 
 // What was begun on a server and nobody waits for any more: nothing here will end it, so it is undone there, on the server it went
@@ -546,13 +547,13 @@ answer_left :: proc(app: ^App, r: ^Request) {
 // Everything an answer can be, in one place. A Remote is settled here, before the kind's procedure.
 answer :: proc(app: ^App, r: ^Request) {
 	defer {
-		if r.read_in != nil { collections.array_alloc_append(&app.cx.answers_spent, r.read_in) }
+		if r.read_in != nil { collections.append(&app.cx.answers_spent, r.read_in) }
 		r.read_in = nil
 		c := r.conn
 		request_free(r)
 		conn_release(app, c)
 	}
-	sync.atomic_sub(&app.pending, 1)
+	intrinsics.atomic_sub(&app.pending, 1)
 	flight_ends(app, r)
 	// (its connection's world in the App while it runs: a live one in the background answers too; connections.odin)
 	if world_enter(app, r.conn) {
@@ -574,7 +575,7 @@ answer_live :: proc(app: ^App, r: ^Request) {
 	}
 	if !r.ok {
 		// (this request failed: whether the connection is down is for the event stream to say, stream_up)
-		log.warn(fmt.printf_alloc(context.temp_allocator, "request failed: %s %s: %s", fmt.value(r.method), fmt.value(r.path), fmt.value(r.resp)))
+		log.warn(fmt.temp("request failed: {} {}: {}", r.method, r.path, r.resp))
 		answer_failed(app, r, .Transport, i18n.tr("Server unreachable"))
 		return
 	}
@@ -584,7 +585,7 @@ answer_live :: proc(app: ^App, r: ^Request) {
 	unreadable := r.unreadable
 	if r.read_in == nil && req_is_read(r) {   // (a test's answer: no thread read it)
 		err: json.Parse_Error
-		v, err = json.parse_value(context.temp_allocator, transmute([]u8)(r.resp))
+		v, err = json.parse(transmute([]u8)(r.resp), allocator = context.temp_allocator)
 		unreadable = err.kind != .None
 	}
 	if unreadable && REQ_FACTS[r.kind].json { answer_failed(app, r, .Unreadable, i18n.tr("Unreadable answer")); return }
@@ -604,13 +605,13 @@ Failure :: enum u8 {
 answer_failed :: proc(app: ^App, r: ^Request, f: Failure, message: string) {
 	if r.reading != nil { remote.settle(r.reading, f == .Refused ? .Refused : .Failed, message) }
 	if f == .Auth { conn_auth_refused(app) }
-	if f == .Unreadable { unreadable_note(app, fmt.printf_alloc(context.temp_allocator, "answer %v", fmt.value(int(r.kind))), r.resp) }   // (counted before on_fail: it may tell no one)
+	if f == .Unreadable { unreadable_note(app, fmt.temp("answer {}", int(r.kind)), r.resp) }   // (counted before on_fail: it may tell no one)
 	if fail := REQ_FACTS[r.kind].on_fail; fail != nil && fail(app, r, f, message) { return }
 	switch f {
-	case .Transport:  ui.announce(&app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, i18n.tr("Server unreachable (%s)"), fmt.value(r.path)))
+	case .Transport:  ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Server unreachable ({})"), r.path))
 	case .Auth:       ui.announce(&app.announcer, .Bad, i18n.tr("Authentication refused by the server"))
-	case .Refused:    ui.announce(&app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, "%s %s: %d %s", fmt.value(r.method), fmt.value(r.path), fmt.value(r.status), fmt.value(message)))
-	case .Unreadable: ui.announce(&app.announcer, .Warn, fmt.printf_alloc(context.temp_allocator, i18n.tr("Unreadable answer (%s)"), fmt.value(r.path)))
+	case .Refused:    ui.announce(&app.announcer, .Bad, fmt.temp("{} {}: {} {}", r.method, r.path, r.status, message))
+	case .Unreadable: ui.announce(&app.announcer, .Warn, fmt.temp(i18n.tr("Unreadable answer ({})"), r.path))
 	}
 }
 
@@ -626,16 +627,16 @@ refresh_sessions :: proc(app: ^App) {
 load_messages :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	if !pane.chat.loaded { pane.chat.loading = true }
 	remote.begin(&pane.read)
-	request(app, .Messages, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?limit=%d&order=desc", fmt.value(id), fmt.value(app.prefs.page_size)), tag = id, reading = &pane.read, pane = pane)
+	request(app, .Messages, "GET", fmt.temp("/api/session/{}/message?limit={}&order=desc", id, app.prefs.page_size), tag = id, reading = &pane.read, pane = pane)
 }
 
 // Everything the session shown needs from the server: when it opens, on Try again, when the stream comes back.
 chat_read :: proc(app: ^App, pane: ^Chat_Pane) {
 	c := &pane.chat
 	if c.id == "" { return }
-	id := strings.clone_or_empty(context.temp_allocator, c.id)
+	id := (strings.clone(c.id, context.temp_allocator) or_else "")
 	load_messages(app, pane, id)
-	if !c.have_self { request(app, .Self, "GET", (strings.concatenate(context.temp_allocator, {"/api/session/", id}) or_else ""), tag = id, pane = pane) }
+	if !c.have_self { request(app, .Self, "GET", (strings.concatenate({"/api/session/", id}, context.temp_allocator) or_else ""), tag = id, pane = pane) }
 	load_children(app, pane)
 	session_waits_load(app, id)
 	if caps_has(app, .Queue) { queue_read(app, pane) }
@@ -654,11 +655,11 @@ load_older :: proc(app: ^App, pane: ^Chat_Pane, b: ^ui.Box) {
 	if min(b.view_off.y, b.view_target.y) > b.size.y * OLDER_MARGIN { return }
 	c.loading_older = true
 	c.older_failed = 0
-	request(app, .Older, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?limit=%d&cursor=%s", fmt.value(pane.chat.id), fmt.value(app.prefs.page_size), fmt.value(tk_http.component_encode(pane.chat.older, context.temp_allocator))), tag = pane.chat.id, pane = pane)
+	request(app, .Older, "GET", fmt.temp("/api/session/{}/message?limit={}&cursor={}", pane.chat.id, app.prefs.page_size, tk_http.component_encode(pane.chat.older, context.temp_allocator)), tag = pane.chat.id, pane = pane)
 }
 
 interrupt_session :: proc(app: ^App, id: string) {
-	request(app, .Action, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/interrupt", fmt.value(id)), "", id)
+	request(app, .Action, "POST", fmt.temp("/api/session/{}/interrupt", id), "", id)
 }
 
 // One answer to it: the second click of a double click finds it on its way.
@@ -666,23 +667,23 @@ reply_permission :: proc(app: ^App, p: ^Permission, decision: string) {
 	if p.replying { return }
 	if decision == "always" && !p.savable { return }   // (the server's policy keeps no rule for it: permission-always.md)
 	p.replying = true
-	request(app, .Permission_Reply, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/permission/%s/reply", fmt.value(p.session), fmt.value(p.id)), fmt.printf_alloc(context.temp_allocator, `{"decision":%s}`, fmt.value(tk_json.quote(decision))), p.id)
+	request(app, .Permission_Reply, "POST", fmt.temp("/api/session/{}/permission/{}/reply", p.session, p.id), fmt.temp(`{{"decision":{}}}`, tk_json.quote(decision)), p.id)
 }
 
 switch_model :: proc(app: ^App, session, model, provider, variant: string) {
-	request(app, .Session_Choice, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/model", fmt.value(session)), model_body(model, provider, variant), session)
+	request(app, .Session_Choice, "POST", fmt.temp("/api/session/{}/model", session), model_body(model, provider, variant), session)
 }
 
 switch_agent :: proc(app: ^App, session, agent: string) {
-	request(app, .Session_Choice, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/agent", fmt.value(session)), fmt.printf_alloc(context.temp_allocator, `{"agent":%s}`, fmt.value(tk_json.quote(agent))), session)
+	request(app, .Session_Choice, "POST", fmt.temp("/api/session/{}/agent", session), fmt.temp(`{{"agent":{}}}`, tk_json.quote(agent)), session)
 }
 
 rename_session :: proc(app: ^App, session, title: string) {
-	request(app, .Action, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/session/%s", fmt.value(session)), fmt.printf_alloc(context.temp_allocator, `{"title":%s}`, fmt.value(tk_json.quote(title))), session)
+	request(app, .Action, "PATCH", fmt.temp("/api/session/{}", session), fmt.temp(`{{"title":{}}}`, tk_json.quote(title)), session)
 }
 
 delete_session :: proc(app: ^App, session: string) {
-	request(app, .Action, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/session/%s", fmt.value(session)), "", session)
+	request(app, .Action, "DELETE", fmt.temp("/api/session/{}", session), "", session)
 }
 
 ////////////////////////////////
@@ -709,7 +710,7 @@ stream_run :: proc(c: ^Conn) -> (status: int, err: tk_http.Error) {
 		if !ui.post(&c.app.state, on_event, e, EVENT_WORD) { event_free(e); return .Stop }
 		return .Continue
 	}, &run)
-	mem.allocator_free_all(context.temp_allocator)
+	mem.free_all(context.temp_allocator)
 	return
 }
 
@@ -729,7 +730,7 @@ events_thread :: proc(data: rawptr) {
 		st, err := stream_run(c)
 		if conn_stopped(c) { break }
 		if stream_reason_new(st, err, said_status, said_err) {
-			log.warn(fmt.printf_alloc(context.temp_allocator, "event stream: %s (status %d)", fmt.value(tk_http.error_text(err)), fmt.value(st)))
+			log.warn(fmt.temp("event stream: {} (status {})", tk_http.error_text(err), st))
 		}
 		said_status, said_err = st, err
 		ui.post(&c.app.state, proc(data: rawptr, word: u64) {
@@ -738,7 +739,7 @@ events_thread :: proc(data: rawptr) {
 			stream_down(the_app, int(word))
 			world_leave(the_app, c)
 		}, c, u64(st))
-		threads.sleep_milliseconds(i64(STREAM_RETRY_S * time.Second) / 1_000_000)
+		threads.sleep(STREAM_RETRY_S * time.Second)
 	}
 	conn_release_post(c)
 }
@@ -762,16 +763,16 @@ EVENT_OUT_BAND_BYTES :: 2 * 1024
 
 // `allocator`: where the arena takes its blocks (a test's, to see them all given back).
 event_read :: proc(c: ^Conn, text: string, allocator := context.allocator) -> ^Event_Msg {
-	e := mem.allocator_new(allocator, Event_Msg)
+	e := (mem.new(Event_Msg, allocator) or_else nil)
 	e.conn = c
 	e.arena = mem.growing_arena_make(allocator, EVENT_BLOCK_BYTES)
 	a := arena_alloc(&e.arena)
 	// (on an error the parser frees what it made with context.allocator, not with `allocator`: the arena's own, which frees nothing)
 	_ctx := context; _ctx.allocator = a; context = _ctx
-	v, err := json.parse_value(a, transmute([]u8)(text))
+	v, err := json.parse(transmute([]u8)(text), allocator = a)
 	if err.kind != .None {
 		e.unreadable = true
-		e.excerpt = strings.clone_or_empty(a, text[:min(len(text), UNREADABLE_EXCERPT_BYTES)])
+		e.excerpt = (strings.clone(text[:min(len(text), UNREADABLE_EXCERPT_BYTES)], a) or_else "")
 	} else {
 		e.value = v
 	}
@@ -781,7 +782,7 @@ event_read :: proc(c: ^Conn, text: string, allocator := context.allocator) -> ^E
 event_free :: proc(e: ^Event_Msg) {
 	allocator := e.arena.backing
 	mem.growing_arena_destroy(&e.arena)
-	mem.allocator_free(allocator, e)
+	mem.free(e, allocator)
 }
 
 // Where the link to the server stands, as the event stream says it: stream_up and stream_down write it, server_forget starts it

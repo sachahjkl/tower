@@ -23,7 +23,7 @@ Sample :: struct {
 
 median :: proc(values: []f64) -> f64 {
 	if len(values) == 0 { return 0 }
-	sorted := slice.clone_or_nil(context.temp_allocator, values)
+	sorted := (slice.clone(values, context.temp_allocator) or_else nil)
 	slice.sort(sorted)
 	mid := len(sorted) / 2
 	return len(sorted) % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
@@ -31,21 +31,21 @@ median :: proc(values: []f64) -> f64 {
 
 @(private = "file")
 report :: proc(name: string, values: []f64, unit: string) {
-	sorted := slice.clone_or_nil(context.temp_allocator, values)
+	sorted := (slice.clone(values, context.temp_allocator) or_else nil)
 	slice.sort(sorted)
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "  %-30s median %7.1f %s   (%.1f to %.1f)\n", fmt.value(name), fmt.value(median(values)), fmt.value(unit), fmt.value(sorted[0]), fmt.value(sorted[len(sorted) - 1])))
+	_ = os.write_standard_output(fmt.temp("  {:<30} median {:7.1f} {}   ({:.1f} to {:.1f})\n", name, median(values), unit, sorted[0], sorted[len(sorted) - 1]))
 }
 
 @(private = "file")
 one_run :: proc(l: ^Live, s: ^Sample) -> bool {
-	app, ok := launch(l, "measure", fmt.printf_alloc(context.temp_allocator, "--session=%s", fmt.value(l.session)), "--search=Python clock")
+	app, ok := launch(l, "measure", fmt.temp("--session={}", l.session), "--search=Python clock")
 	if !ok { return false }
 	defer app_end(&app)
 	dt := &app.dt
 	if !cdp.wait_for(dt, "New session", STEP_LIMIT) { return false }
-	s.first_ms = time.duration_milliseconds(time.time_diff(app.started, time.now()))
+	s.first_ms = time.duration_milliseconds(time.instant_difference(app.started, time.instant_now()))
 	if !cdp.wait_for(dt, "Clock.py created", STEP_LIMIT) { return false }
-	s.session_ms = time.duration_milliseconds(time.time_diff(app.started, time.now()))
+	s.session_ms = time.duration_milliseconds(time.instant_difference(app.started, time.instant_now()))
 	if _, idle := cdp.call(dt, "Toolkit.waitIdle", `{"timeout":10000}`); !idle { return false }
 	working, private := memory_of(app.process)
 	s.working, s.private = f64(working) / MB, f64(private) / MB
@@ -64,12 +64,12 @@ measure_find :: proc(l: ^Live, runs: int) -> cli.Exit {
 	cdp.key(dt, "ctrl+p")
 	if !cdp.wait_name(dt, "flr0", STEP_LIMIT) { return .Failed }
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
-	found := memory.allocator_make_slice(context.temp_allocator, f64, int(runs))
+	found := (memory.make_slice(f64, int(runs), context.temp_allocator) or_else nil)
 	for i in 0 ..< runs {
-		begun := time.now()
+		begun := time.monotonic_now()
 		cdp.type_text(dt, "make_logo.p")   // (not the whole name: the field must not be what is found)
 		if !cdp.wait_for(dt, "make_logo.ps1", STEP_LIMIT) { return .Failed }
-		found[i] = time.duration_milliseconds(time.time_diff(begun, time.now()))
+		found[i] = time.duration_milliseconds(time.monotonic_since(begun))
 		cdp.key(dt, "ctrl+a")
 		cdp.key(dt, "Backspace")
 		if !cdp.wait_for(dt, "make_logo.ps1", STEP_LIMIT, gone = true) { return .Failed }
@@ -92,31 +92,31 @@ run_measure :: proc(args: []string) -> cli.Exit {
 		case args[i] == "--runs" && i + 1 < len(args):
 			i += 1
 			n, ok := strconv.parse_int(args[i])
-			if !ok || n < 1 { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "measure: %s runs?\n", fmt.value(args[i]))); return .Usage }
+			if !ok || n < 1 { _ = os.write_standard_error(fmt.temp("measure: {} runs?\n", args[i])); return .Usage }
 			runs = n
 		case:
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "measure: what is %s?\n", fmt.value(args[i])))
+			_ = os.write_standard_error(fmt.temp("measure: what is {}?\n", args[i]))
 			return .Usage
 		}
 	}
 	info, err := os.stat(l.exe, context.temp_allocator)
-	if err != .None { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "measure: no %s: towertool check builds it\n", fmt.value(l.exe))); return .Failed }
+	if err != .None { _ = os.write_standard_error(fmt.temp("measure: no {}: towertool check builds it\n", l.exe)); return .Failed }
 	if !make_folder(LIVE_DIR) { return .Failed }
 
 	warm: Sample
 	if !one_run(&l, &warm) { _ = os.write_standard_error("measure: the first run failed\n"); return .Failed }
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "first run, apart: content at %.0f ms, session at %.0f ms\n", fmt.value(warm.first_ms), fmt.value(warm.session_ms)))
+	_ = os.write_standard_output(fmt.temp("first run, apart: content at {:.0f} ms, session at {:.0f} ms\n", warm.first_ms, warm.session_ms))
 
-	first := memory.allocator_make_slice(context.temp_allocator, f64, int(runs))
-	session := memory.allocator_make_slice(context.temp_allocator, f64, int(runs))
-	working := memory.allocator_make_slice(context.temp_allocator, f64, int(runs))
-	private := memory.allocator_make_slice(context.temp_allocator, f64, int(runs))
+	first := (memory.make_slice(f64, int(runs), context.temp_allocator) or_else nil)
+	session := (memory.make_slice(f64, int(runs), context.temp_allocator) or_else nil)
+	working := (memory.make_slice(f64, int(runs), context.temp_allocator) or_else nil)
+	private := (memory.make_slice(f64, int(runs), context.temp_allocator) or_else nil)
 	for i in 0 ..< runs {
 		s: Sample
-		if !one_run(&l, &s) { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "measure: run %d failed\n", fmt.value(i + 1))); return .Failed }
+		if !one_run(&l, &s) { _ = os.write_standard_error(fmt.temp("measure: run {} failed\n", i + 1)); return .Failed }
 		first[i], session[i], working[i], private[i] = s.first_ms, s.session_ms, s.working, s.private
 	}
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%d runs of %s (%.1f MB):\n", fmt.value(runs), fmt.value(l.exe), fmt.value(f64(info.size) / MB)))
+	_ = os.write_standard_output(fmt.temp("{} runs of {} ({:.1f} MB):\n", runs, l.exe, f64(info.size) / MB))
 	report("start to the interface", first, "ms")
 	report("start to a session shown", session, "ms")
 	report("memory at rest, working set", working, "MB")

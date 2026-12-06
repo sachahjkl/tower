@@ -42,9 +42,9 @@ bench_web_host :: proc(present := false) -> Web_Host {
 	return {
 		available = present,
 		open = proc(app: ^App, v: ^Web_View, parent: ^platform.Window) -> rawptr {
-			b := memory.allocator_new(os.heap_allocator(), Bench_View)
+			b := (memory.new(Bench_View, os.heap_allocator()) or_else nil)
 			b.window = parent
-			collections.array_alloc_append(&bench_views, b)
+			collections.append(&bench_views, b)
 			return b
 		},
 		close = proc(native: rawptr) { (^Bench_View)(native).closed = true },
@@ -53,7 +53,7 @@ bench_web_host :: proc(present := false) -> Web_Host {
 			b.window = w
 			b.moves += 1
 		},
-		navigate = proc(native: rawptr, url: string) { collections.array_alloc_append(&(^Bench_View)(native).urls, strings.clone_or_empty(context.allocator, url)) },
+		navigate = proc(native: rawptr, url: string) { collections.append(&(^Bench_View)(native).urls, (strings.clone(url, context.allocator) or_else "")) },
 		act = proc(native: rawptr, what: Web_Act) { if what == .Focus { (^Bench_View)(native).focused += 1 } },
 		can = proc(native: rawptr, what: Web_Act) -> bool { return false },
 		script = proc(native: rawptr, code: string, id: u64) {},
@@ -86,9 +86,9 @@ words :: proc(s: string) -> []u8 { return transmute([]u8)s }
 go_to :: proc(app: ^App, id: string, parent := "") {
 	pane := main_pane(app)
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, id)
+	pane.chat.id = (strings.clone(id, pane.chat.alloc) or_else "")
 	pane.chat.have_self = true
-	pane.chat.self.parent = strings.clone_or_empty(pane.chat.alloc, parent)
+	pane.chat.self.parent = (strings.clone(parent, pane.chat.alloc) or_else "")
 	preview_follow(app)
 }
 
@@ -126,30 +126,31 @@ second_tab :: proc(app: ^App, url, title: string) -> ^Preview_Tab {
 
 @(private = "file")
 link :: proc(app: ^App) -> ^Browser_Link {
-	l := memory.allocator_new(context.allocator, Browser_Link)
+	l := (memory.new(Browser_Link, context.allocator) or_else nil)
 	l.conn = app.conn
-	l.socket, l.serial = 1, 1
+	l.socket.store(1, .Relaxed)
+	l.serial = 1
 	app.conn.browser = l
 	return l
 }
 
 @(private = "file")
 answers :: proc(l: ^Browser_Link) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for o in to_slice(l.outbox) {
-		strings.allocator_builder_append_string(&b, o.text)
+		strings.builder_write_string(&b, o.text)
 		delete(o.text)
 	}
 	clear(&l.outbox)
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 // A call of an agent of `session`, as the server sends it. ("": one that names none.)
 @(private = "file")
 agent_call :: proc(app: ^App, l: ^Browser_Link, id: int, name, session: string, url := "http://x", tab := "", more := "") {
-	meta := session != "" ? fmt.printf_alloc(context.temp_allocator, `,"_meta":{%s:%s}`, fmt.value(tk_json.quote(BROWSER_SESSION_META)), fmt.value(tk_json.quote(session))) : ""
-	which := tab != "" ? fmt.printf_alloc(context.temp_allocator, `,"tabID":%s`, fmt.value(tk_json.quote(tab))) : ""
-	browser_message(app, {l, 1}, fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%s,"arguments":{"url":%s%s%s}%s}}`, fmt.value(id), fmt.value(tk_json.quote(name)), fmt.value(tk_json.quote(url)), fmt.value(which), fmt.value(more), fmt.value(meta)))
+	meta := session != "" ? fmt.temp(`,"_meta":{{{}:{}}}`, tk_json.quote(BROWSER_SESSION_META), tk_json.quote(session)) : ""
+	which := tab != "" ? fmt.temp(`,"tabID":{}`, tk_json.quote(tab)) : ""
+	browser_message(app, {l, 1}, fmt.temp(`{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":{},"arguments":{{"url":{}{}{}}}{}}}}}`, id, tk_json.quote(name), tk_json.quote(url), which, more, meta))
 }
 
 ////////////////////////////////
@@ -290,17 +291,17 @@ a_session_id_in_a_message_opens_it :: proc(t: ^testing.T) {
 	app := bench_new()
 	pane := main_pane(app)
 	the_app = app   // (link_open acts on the window's app)
-	runs := collections.array_alloc_make(context.temp_allocator, ui.Rich_Run)
+	runs := collections.array_make(ui.Rich_Run, allocator = context.temp_allocator)
 	ui.rich_links("the child was ses_01HZabc, see https://a.b.", {}, &runs)
-	links := collections.array_alloc_make(context.temp_allocator, string)
-	for r in to_slice(runs) { if r.link != "" { collections.array_alloc_append(&links, r.link) } }
-	testing.expectf(t, len(links) == 2 && to_slice(links)[0] == "ses_01HZabc" && to_slice(links)[1] == "https://a.b", "%d", fmt.value(len(links)))
-	md := collections.array_alloc_make(context.temp_allocator, ui.Rich_Run)
+	links := collections.array_make(string, allocator = context.temp_allocator)
+	for r in to_slice(runs) { if r.link != "" { collections.append(&links, r.link) } }
+	testing.expectf(t, len(links) == 2 && to_slice(links)[0] == "ses_01HZabc" && to_slice(links)[1] == "https://a.b", "{}", len(links))
+	md := collections.array_make(ui.Rich_Run, allocator = context.temp_allocator)
 	markdown.inline_runs("**done** in `ses_xyz`", {}, &md)
 	found := false
 	for r in to_slice(md) { if r.link == "ses_xyz" { found = true } }
 	testing.expect(t, found, "in Markdown's inline code too")
-	collections.array_alloc_append(&app.sessions, Session_Info{id = "ses_01HZabc"})   // (one the server lists; another is searched: session-jump.md)
+	collections.append(&app.sessions, Session_Info{id = "ses_01HZabc"})   // (one the server lists; another is searched: session-jump.md)
 	sessions_changed(app)
 	link_open("ses_01HZabc")
 	testing.expect(t, len(app.nav.steps) == 1 && to_slice(app.nav.steps)[0].kind == .Drill && to_slice(app.nav.steps)[0].id == "ses_01HZabc", "that session asked for")
@@ -376,11 +377,11 @@ a_session_not_read_yet_moves_nothing :: proc(t: ^testing.T) {
 	pane := main_pane(app)
 	with_page(app, "root", "http://r.local/", "R")
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "child")
+	pane.chat.id = (strings.clone("child", pane.chat.alloc) or_else "")
 	preview_follow(app)
 	testing.expect_value(t, app.preview.key, "root")
 	pane.chat.have_self = true
-	pane.chat.self.parent = strings.clone_or_empty(pane.chat.alloc, "root")
+	pane.chat.self.parent = (strings.clone("root", pane.chat.alloc) or_else "")
 	preview_follow(app)
 	testing.expect_value(t, app.preview.key, "root")
 	testing.expect(t, app.preview.open, "and it never closed")
@@ -392,9 +393,9 @@ the_way_down_says_the_root_at_once :: proc(t: ^testing.T) {
 	app := bench_new()
 	pane := main_pane(app)
 	with_page(app, "root", "http://r.local/", "R")
-	collections.array_alloc_append(&app.nav.drilled, strings.clone_or_empty(context.allocator, "root"))
+	collections.append(&app.nav.drilled, (strings.clone("root", context.allocator) or_else ""))
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "child")
+	pane.chat.id = (strings.clone("child", pane.chat.alloc) or_else "")
 	preview_follow(app)
 	testing.expect_value(t, app.preview.key, "root")
 }
@@ -406,7 +407,7 @@ the_way_down_says_the_root_at_once :: proc(t: ^testing.T) {
 past_the_limit_the_view_shown_longest_ago_goes_and_its_address_stays :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	for i in 0 ..< PREVIEW_VIEWS_MOST { with_page(app, fmt.printf_alloc(context.temp_allocator, "s%d", fmt.value(i)), fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	for i in 0 ..< PREVIEW_VIEWS_MOST { with_page(app, fmt.temp("s{}", i), fmt.temp("http://{}.local/", i), "T") }
 	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
 	first, second := to_slice(bench_views)[0], to_slice(bench_views)[1]
 	testing.expect(t, !first.closed, "none past the limit yet")
@@ -414,10 +415,10 @@ past_the_limit_the_view_shown_longest_ago_goes_and_its_address_stays :: proc(t: 
 	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
 	testing.expect(t, first.closed, "the oldest went")
 	testing.expect(t, !second.closed, "it alone")
-	kept := preview_front(collections.map_alloc_get_or_zero(&app.previews.by_session, "s0"))
+	kept := preview_front((collections.get(&app.previews.by_session, "s0") or_else {}))
 	testing.expect_value(t, kept.url, "http://0.local/")
 	testing.expect(t, kept.view == nil && kept.web == nil, "no view")
-	testing.expect(t, collections.map_alloc_get_or_zero(&app.previews.by_session, "s0").open, "and still open")
+	testing.expect(t, (collections.get(&app.previews.by_session, "s0") or_else {}).open, "and still open")
 
 	go_to(app, "s0")
 	testing.expect(t, !fake(fr(app)).closed, "a new one")
@@ -432,10 +433,10 @@ the_limit_leaves_a_view_a_call_waits_on :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	l := link(app)
-	for i in 0 ..< PREVIEW_VIEWS_MOST { with_page(app, fmt.printf_alloc(context.temp_allocator, "s%d", fmt.value(i)), fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	for i in 0 ..< PREVIEW_VIEWS_MOST { with_page(app, fmt.temp("s{}", i), fmt.temp("http://{}.local/", i), "T") }
 	first, second := to_slice(bench_views)[0], to_slice(bench_views)[1]
 	agent_call(app, l, 1, "evaluate", "s0")
-	preview_front(collections.map_alloc_get_or_zero(&app.previews.by_session, "s0")).used = 0   // (the oldest, the call notwithstanding)
+	preview_front((collections.get(&app.previews.by_session, "s0") or_else {})).used = 0   // (the oldest, the call notwithstanding)
 	with_page(app, "over", "http://over.local/", "T")
 	testing.expect(t, !first.closed, "its answer comes from it")
 	testing.expect(t, second.closed, "the next oldest went")
@@ -469,7 +470,7 @@ a_deleted_session_takes_its_browser :: proc(t: ^testing.T) {
 	with_page(app, "a", "http://a.local/", "A")
 	with_page(app, "b", "http://b.local/", "B")
 	preview_session_gone(app, "a")
-	testing.expect(t, !collections.map_alloc_has(&app.previews.by_session, "a"), "parked: at once")
+	testing.expect(t, !collections.has(&app.previews.by_session, "a"), "parked: at once")
 	testing.expect(t, to_slice(bench_views)[0].closed, "its view")
 	preview_session_gone(app, "b")
 	testing.expect(t, !to_slice(bench_views)[1].closed, "shown: not while it shows")
@@ -484,7 +485,7 @@ a_deleted_session_takes_its_browser :: proc(t: ^testing.T) {
 // The panel's view went to a window of its own (what the toolkit tells it: View_Options.moved).
 @(private = "file")
 in_a_window :: proc(app: ^App) -> ^platform.Window {
-	w := memory.allocator_new(context.allocator, platform.Window)
+	w := (memory.new(platform.Window, context.allocator) or_else nil)
 	preview_moved(app, w)
 	return w
 }
@@ -493,7 +494,7 @@ in_a_window :: proc(app: ^App) -> ^platform.Window {
 the_page_shown_follows_the_panel_to_its_window :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	app.win = memory.allocator_new(context.allocator, platform.Window)
+	app.win = (memory.new(platform.Window, context.allocator) or_else nil)
 	with_page(app, "a", "http://a.local/", "A")
 	a := fake(fr(app))
 	with_page(app, "b", "http://b.local/", "B")
@@ -513,7 +514,7 @@ the_page_shown_follows_the_panel_to_its_window :: proc(t: ^testing.T) {
 closing_the_panel_brings_its_page_home :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	app.win = memory.allocator_new(context.allocator, platform.Window)
+	app.win = (memory.new(platform.Window, context.allocator) or_else nil)
 	with_page(app, "a", "http://a.local/", "A")
 	a := fake(fr(app))
 	_ = in_a_window(app)
@@ -528,7 +529,7 @@ closing_the_panel_brings_its_page_home :: proc(t: ^testing.T) {
 a_view_on_its_way_finds_the_panel_where_it_went :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	app.win = memory.allocator_new(context.allocator, platform.Window)
+	app.win = (memory.new(platform.Window, context.allocator) or_else nil)
 	go_to(app, "a")
 	preview_show(app)
 	b := fake(fr(app))
@@ -575,7 +576,7 @@ an_agent_opens_its_sessions_browser_without_showing_it :: proc(t: ^testing.T) {
 	shown := fr(app).view
 	agent_call(app, l, 1, "tabs_open", "other", url = "http://o.local/")
 	testing.expect(t, fr(app).view == shown, "the page shown stays")
-	e := collections.map_alloc_get_or_zero(&app.previews.by_session, "other")
+	e := (collections.get(&app.previews.by_session, "other") or_else {})
 	testing.expect(t, e != nil && e.open, "open, where it is")
 	testing.expect(t, !fake(preview_front(e)).visible, "out of sight")
 	testing.expect(t, fake(preview_front(e)).bounds[2] > 0, "at a size its page can be read at")
@@ -591,7 +592,7 @@ a_sub_agents_call_goes_to_its_sessions_page :: proc(t: ^testing.T) {
 	with_page(app, "root", "http://r.local/", "R")
 	root := fake(fr(app))
 	with_page(app, "b", "http://b.local/", "B")
-	collections.array_alloc_append(&app.sessions, Session_Info{id = "child", parent = "root"})
+	collections.append(&app.sessions, Session_Info{id = "child", parent = "root"})
 	sessions_changed(app)
 	agent_call(app, l, 1, "navigate", "child", url = "http://r.local/2")
 	testing.expect_value(t, to_slice(root.urls)[len(root.urls) - 1], "http://r.local/2")
@@ -695,7 +696,7 @@ a_view_that_fails_ends_its_own_calls_alone :: proc(t: ^testing.T) {
 	agent_call(app, l, 2, "navigate", "b")
 	web_event_add(va, .Failed, 0, words("no runtime"))
 	web_events_drain(app)
-	_, failed := preview_front(collections.map_alloc_get_or_zero(&app.previews.by_session, "a")).web.(Web_Failed)
+	_, failed := preview_front((collections.get(&app.previews.by_session, "a") or_else {})).web.(Web_Failed)
 	testing.expect(t, failed, "in its Preview")
 	_, also := fr(app).web.(Web_Failed)
 	testing.expect(t, !also, "not in the one shown")
@@ -712,18 +713,18 @@ the_socket_moves_after_the_calls_that_wait :: proc(t: ^testing.T) {
 	l := link(app)
 	app.prefs.browser_tools = true
 	with_page(app, "a", "http://a.local/", "A")
-	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/a")
+	pane.chat.self.directory = (strings.clone("C:/a", pane.chat.alloc) or_else "")
 	browser_tick(app)
 	_, moved := browser_link_target(l)
 	agent_call(app, l, 1, "navigate", "a")
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "b")
+	pane.chat.id = (strings.clone("b", pane.chat.alloc) or_else "")
 	pane.chat.have_self = true
-	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/b")
+	pane.chat.self.directory = (strings.clone("C:/b", pane.chat.alloc) or_else "")
 	preview_follow(app)
 	browser_tick(app)
 	testing.expect(t, !browser_link_moved(l, moved), "the call waits")
-	testing.expect_value(t, sync.atomic_load(&l.socket), u64(1))
+	testing.expect_value(t, l.socket.load(.Acquire), u64(1))
 	browser_calls_drop(app, {l, 1})
 	browser_tick(app)
 	testing.expect(t, browser_link_moved(l, moved), "then it moves")
@@ -952,7 +953,7 @@ tabs_list_says_the_real_tabs :: proc(t: ^testing.T) {
 	answer := answers(l)
 	testing.expect(t, strings.contains(answer, one.id) && strings.contains(answer, two.id), answer)
 	testing.expect(t, strings.contains(answer, "one.local") && strings.contains(answer, "two.local"), answer)
-	testing.expect(t, strings.contains(answer, fmt.printf_alloc(context.temp_allocator, `focusedTabID\":\"%s`, fmt.value(two.id))), answer)
+	testing.expect(t, strings.contains(answer, fmt.temp(`focusedTabID\":\"{}`, two.id)), answer)
 }
 
 @(test)
@@ -1020,7 +1021,7 @@ a_tab_closed_is_an_unknown_tab :: proc(t: ^testing.T) {
 	l := link(app)
 	with_page(app, "a", "http://one.local/", "One")
 	two := second_tab(app, "http://two.local/", "Two")
-	id := strings.clone_or_empty(context.allocator, two.id)
+	id := (strings.clone(two.id, context.allocator) or_else "")
 	preview_tab_close(app, &app.preview, two)
 	agent_call(app, l, 1, "navigate", "a", tab = id)
 	testing.expect(t, strings.contains(answers(l), "no tab"), "refused")
@@ -1067,7 +1068,7 @@ the_first_tabs_open_of_a_session_is_its_first_tab :: proc(t: ^testing.T) {
 	app := bench_new()
 	l := link(app)
 	agent_call(app, l, 1, "tabs_open", "fresh", url = "http://new.local/")
-	e := collections.map_alloc_get_or_zero(&app.previews.by_session, "fresh")
+	e := (collections.get(&app.previews.by_session, "fresh") or_else {})
 	testing.expect_value(t, len(e.tabs), 1)
 	agent_call(app, l, 2, "tabs_open", "fresh", url = "http://two.local/")
 	testing.expect_value(t, len(e.tabs), 2)   // (the first was asked for an address, which has not come yet)
@@ -1106,9 +1107,9 @@ a_tab_id_lasts_and_is_never_given_again :: proc(t: ^testing.T) {
 	app := bench_new()
 	with_page(app, "a", "http://one.local/", "One")
 	one := fr(app)
-	id := strings.clone_or_empty(context.allocator, one.id)
+	id := (strings.clone(one.id, context.allocator) or_else "")
 	two := second_tab(app, "http://two.local/", "Two")
-	gone := strings.clone_or_empty(context.allocator, two.id)
+	gone := (strings.clone(two.id, context.allocator) or_else "")
 	go_to(app, "b")
 	go_to(app, "a")
 	testing.expect_value(t, one.id, id)
@@ -1125,8 +1126,8 @@ the_limit_counts_every_tab_of_every_session :: proc(t: ^testing.T) {
 	app := bench_new()
 	with_page(app, "a", "http://0.local/", "T")
 	behind := fr(app)
-	id := strings.clone_or_empty(context.allocator, behind.id)
-	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	id := (strings.clone(behind.id, context.allocator) or_else "")
+	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.temp("http://{}.local/", i), "T") }
 	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
 	testing.expect(t, behind.view != nil, "none past the limit yet")
 	with_page(app, "b", "http://over.local/", "T")
@@ -1148,7 +1149,7 @@ the_limit_takes_a_tab_behind_before_the_page_on_the_screen :: proc(t: ^testing.T
 	app := bench_new()
 	with_page(app, "a", "http://0.local/", "T")
 	first := fr(app)
-	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.temp("http://{}.local/", i), "T") }
 	last := second_tab(app, "http://last.local/", "T")
 	testing.expect(t, first.view == nil, "the oldest, behind")
 	testing.expect(t, last.view != nil && fr(app) == last, "not what is shown")
@@ -1161,7 +1162,7 @@ the_limit_never_takes_the_page_on_the_screen :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	with_page(app, "a", "http://0.local/", "T")
-	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.temp("http://{}.local/", i), "T") }
 	shown := fr(app)
 	shown.used = 0
 	behind := preview_tab_add(app, &app.preview, front = false)
@@ -1189,7 +1190,7 @@ an_agent_reaches_a_tab_the_limit_took :: proc(t: ^testing.T) {
 	l := link(app)
 	with_page(app, "a", "http://0.local/", "T")
 	first := fr(app)
-	for i in 1 ..= PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	for i in 1 ..= PREVIEW_VIEWS_MOST { second_tab(app, fmt.temp("http://{}.local/", i), "T") }
 	testing.expect(t, first.view == nil, "taken")
 	agent_call(app, l, 1, "navigate", "a", url = "http://0.local/2", tab = first.id)
 	testing.expect(t, first.view != nil, "a view again")
@@ -1206,23 +1207,23 @@ a_folder_at_work_keeps_its_link :: proc(t: ^testing.T) {
 	l := link(app)
 	app.prefs.browser_tools = true
 	app.link = .Online
-	app.sessions = collections.array_alloc_make(context.allocator, Session_Info)
-	collections.array_alloc_append(&app.sessions, Session_Info{id = "a", directory = "C:/a"})
+	app.sessions = collections.array_make(Session_Info, allocator = context.allocator)
+	collections.append(&app.sessions, Session_Info{id = "a", directory = "C:/a"})
 	sessions_changed(app)
 	with_page(app, "a", "http://a.local/", "A")
-	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/a")
+	pane.chat.self.directory = (strings.clone("C:/a", pane.chat.alloc) or_else "")
 	browser_tick(app)
 	_, moved := browser_link_target(l)
-	collections.map_alloc_set(&app.busy, "a", true)
+	collections.set(&app.busy, "a", true)
 
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "b")
+	pane.chat.id = (strings.clone("b", pane.chat.alloc) or_else "")
 	pane.chat.have_self = true
-	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/b")
+	pane.chat.self.directory = (strings.clone("C:/b", pane.chat.alloc) or_else "")
 	preview_follow(app)
 	browser_tick(app)
 	testing.expect(t, !browser_link_moved(l, moved), "it stays with the agent")
-	testing.expect(t, !sync.atomic_load(&l.stop))
+	testing.expect(t, !l.stop.load(.Acquire))
 	testing.expect(t, app.conn.browser != l, "another takes what is shown")
 	testing.expect_value(t, app.conn.browser.dir, "C:/b")
 	testing.expect_value(t, len(app.conn.browsers_left), 1)
@@ -1231,9 +1232,9 @@ a_folder_at_work_keeps_its_link :: proc(t: ^testing.T) {
 	browser_message(app, {l, 1}, `{"jsonrpc":"2.0","id":9,"method":"ping"}`)
 	testing.expect(t, strings.contains(answers(l), `"id":9`))
 
-	collections.map_alloc_delete_key(&app.busy, "a")
+	collections.remove(&app.busy, "a")
 	browser_tick(app)
-	testing.expect(t, sync.atomic_load(&l.stop), "the agent done, it goes")
+	testing.expect(t, l.stop.load(.Acquire), "the agent done, it goes")
 	testing.expect_value(t, len(app.conn.browsers_left), 0)
 }
 
@@ -1358,7 +1359,7 @@ preview_underline_tabs_plus_and_close :: proc(t: ^testing.T) {
 		t2 := session.find(s, "pv_tab_2", within = strip)
 		plus = session.find(s, "pv_new", within = strip)
 		if !testing.expect(t, t2 != nil && plus != nil, "three tabs and + button in strip") { return }
-		testing.expectf(t, plus.rect.min.x >= t2.rect.max.x - 1, "+ sits after the last tab: %v vs %v", fmt.value(fmt_rect(plus.rect)), fmt.value(fmt_rect(t2.rect)))
+		testing.expectf(t, plus.rect.min.x >= t2.rect.max.x - 1, "+ sits after the last tab: {} vs {}", fmt_rect(plus.rect), fmt_rect(t2.rect))
 		session.save_png(s, "preview-tabs.png")
 
 		// Close via x button, middle-click, and closing the last tab closes the panel.

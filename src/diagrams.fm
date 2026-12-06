@@ -49,17 +49,16 @@ diagram_look :: proc(app: ^App, chosen: ui.Diagram_Theme) -> (t: ui.Diagram_Them
 diagram_of :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme) -> ^Diagram {
 	key := diagram_key(app, code, chosen, .Text)
 	m := &app.cx.diagrams
-	if m.entries == nil { m^ = collections.map_alloc_make(context.allocator, u64, Diagram) }
-	if d, ok := collections.map_alloc_get_ptr(m, key); ok {
+	if m.entries == nil { m^ = collections.map_make(u64, Diagram, allocator = context.allocator) }
+	if d := collections.get_ptr(m, key); d != nil {
 		d.used = app.state.build_index
 		return d
 	}
 	if len(m) >= DIAGRAMS_KEPT { diagrams_trim(app) }
 	t, backed := diagram_look(app, chosen)
 	doc, why := mermaid.diagram(code, markdown.DIAGRAM_THEME_MERMAID[t])
-	collections.map_alloc_set(m, key, Diagram{doc = doc, theme = t, backed = backed, why = strings.clone_or_empty(context.allocator, why), used = app.state.build_index})
-	d_ptr, _ := collections.map_alloc_get_ptr(m, key)
-	return d_ptr
+	collections.set(m, key, Diagram{doc = doc, theme = t, backed = backed, why = (strings.clone(why, context.allocator) or_else ""), used = app.state.build_index})
+	return collections.get_ptr(m, key)
 }
 
 // The key of a layout in App_Context.diagrams: its text, the theme it is drawn in and whether on its background, its
@@ -74,15 +73,15 @@ diagram_key :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme, direction
 diagram_laid_out :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme, direction: mermaid.Direction) -> ^Diagram {
 	key := diagram_key(app, code, chosen, direction)
 	m := &app.cx.diagrams
-	if m.entries == nil { m^ = collections.map_alloc_make(context.allocator, u64, Diagram) }
-	if d, ok := collections.map_alloc_get_ptr(m, key); ok {
+	if m.entries == nil { m^ = collections.map_make(u64, Diagram, allocator = context.allocator) }
+	if d := collections.get_ptr(m, key); d != nil {
 		d.used = app.state.build_index
 		return d.pending ? nil : d
 	}
 	if len(m) >= DIAGRAMS_KEPT { diagrams_trim(app) }
 	t, backed := diagram_look(app, chosen)
-	collections.map_alloc_set(m, key, Diagram{pending = true, theme = t, backed = backed, used = app.state.build_index})
-	job := new_clone(Diagram_Layout{key = key, code = strings.clone_or_empty(context.allocator, code), theme = t, backed = backed, direction = direction})
+	collections.set(m, key, Diagram{pending = true, theme = t, backed = backed, used = app.state.build_index})
+	job := new_clone(Diagram_Layout{key = key, code = (strings.clone(code, context.allocator) or_else ""), theme = t, backed = backed, direction = direction})
 	ui.task(&app.state, diagram_layout_work, diagram_layout_done, job, diagram_layout_lost)
 	return nil
 }
@@ -102,21 +101,21 @@ Diagram_Layout :: struct {
 diagram_layout_work :: proc(data: rawptr) {
 	job := (^Diagram_Layout)(data)
 	doc, why := mermaid.diagram(job.code, markdown.DIAGRAM_THEME_MERMAID[job.theme], direction = job.direction)
-	job.doc, job.why = doc, strings.clone_or_empty(context.allocator, why)
+	job.doc, job.why = doc, (strings.clone(why, context.allocator) or_else "")
 }
 
 @(private = "file")
 diagram_layout_done :: proc(data: rawptr, _: u64) {
 	job := (^Diagram_Layout)(data)
-	defer { delete(job.code); memory.allocator_free(context.allocator, job) }
+	defer { delete(job.code); memory.free(job, context.allocator) }
 	m := &the_app.cx.diagrams
 	// (its place was trimmed and asked again meanwhile: the layout that came first is kept, this one is not needed)
-	if d, ok := collections.map_alloc_get_ptr(m, job.key); ok && !d.pending {
+	if d := collections.get_ptr(m, job.key); d != nil && !d.pending {
 		svg.destroy(&job.doc)
 		delete(job.why)
 		return
 	}
-	collections.map_alloc_set(m, job.key, Diagram{doc = job.doc, theme = job.theme, backed = job.backed, why = job.why, used = the_app.state.build_index})
+	collections.set(m, job.key, Diagram{doc = job.doc, theme = job.theme, backed = job.backed, why = job.why, used = the_app.state.build_index})
 }
 
 @(private = "file")
@@ -125,7 +124,7 @@ diagram_layout_lost :: proc(data: rawptr) {
 	svg.destroy(&job.doc)
 	delete(job.why)
 	delete(job.code)
-	memory.allocator_free(context.allocator, job)
+	memory.free(job, context.allocator)
 }
 
 @(private = "file")
@@ -134,17 +133,17 @@ diagrams_trim :: proc(app: ^App) {
 	first := true
 	for _me in app.cx.diagrams.entries { if _me.state != .Occupied { continue }; k, d := _me.key, _me.value;
 		if d.pending { continue }   // (its task writes it when it is done)
-		if first || d.used < collections.map_alloc_get_or_zero(&app.cx.diagrams, oldest).used { oldest, first = k, false }
+		if first || d.used < (collections.get(&app.cx.diagrams, oldest) or_else {}).used { oldest, first = k, false }
 	}
 	if first { return }
-	d := collections.map_alloc_get_or_zero(&app.cx.diagrams, oldest)
+	d := (collections.get(&app.cx.diagrams, oldest) or_else {})
 	svg.destroy(&d.doc)
 	delete(d.why)
-	collections.map_alloc_delete_key(&app.cx.diagrams, oldest)
+	collections.remove(&app.cx.diagrams, oldest)
 }
 
 diagrams_free :: proc(app: ^App) {
-	for &e in app.cx.diagrams.entries { if e.state != .Occupied { continue }; d := &e.value; svg.destroy(&d.doc); memory.allocator_free_string(context.allocator, d.why) }
+	for &e in app.cx.diagrams.entries { if e.state != .Occupied { continue }; d := &e.value; svg.destroy(&d.doc); memory.free(d.why, context.allocator) }
 	delete(app.cx.diagrams)
 	app.cx.diagrams = nil
 	delete(app.diagram_view.chosen)
@@ -168,7 +167,7 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 			text("lang", "mermaid", ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
 			if d != nil && d.why != "" {
 				ui.space(ui.SPACE_2)
-				text("why", fmt.printf_alloc(context.temp_allocator, i18n.tr("not a diagram: %s"), fmt.value(first_line(d.why))), ui.hue(.Yellow), ui.Style_Mod{font_size = math.round(em * FS_SMALL)}, ui.fill())
+				text("why", fmt.temp(i18n.tr("not a diagram: {}"), first_line(d.why)), ui.hue(.Yellow), ui.Style_Mod{font_size = math.round(em * FS_SMALL)}, ui.fill())
 			} else {
 				ui.spacer(ui.fill())
 			}
@@ -176,7 +175,7 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 				ui.a11y({role = .Button, name = as_text ? i18n.tr("Show the diagram") : i18n.tr("Show its text")})
 				ui.next({width = ui.px(math.round(em * 1.6)), height = ui.px(math.round(em * 1.6))})
 				sig := ui.button("as_text", icon = as_text ? lucide.GIT_FORK : lucide.CODE)
-				if sig.clicked { collections.map_alloc_set(&app.expanded, k, !as_text)}
+				if sig.clicked { collections.set(&app.expanded, k, !as_text)}
 				if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(as_text ? i18n.tr("Show the diagram") : i18n.tr("Show its text")) } }
 			}
 			if ok {
@@ -214,7 +213,7 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 // What a ```mermaid block of box id `id` shows: its diagram (nil: none, its text is shown), and whether its header's button
 // asked for its text.
 mermaid_diagram :: proc(app: ^App, id, code: string, closed: bool) -> (d: ^Diagram, as_text: bool) {
-	as_text = collections.map_alloc_get(&app.expanded, hash.fnv64a(transmute([]u8)id)) or_else false
+	as_text = collections.get(&app.expanded, hash.fnv64a(transmute([]u8)id)) or_else false
 	if closed && !as_text { d = diagram_of(app, code, diagram_theme_now(app)) }
 	return
 }
@@ -293,7 +292,7 @@ diagram_view_open :: proc(app: ^App, code: string) {
 	v := &app.diagram_view
 	delete(v.code)
 	chosen := v.chosen
-	v^ = {code = strings.clone_or_empty(context.allocator, code), own = mermaid.direction_of(code), direction = collections.map_alloc_get(&chosen, diagram_text_key(code)) or_else .Text, theme = diagram_theme_now(app), focus = true, chosen = chosen}
+	v^ = {code = (strings.clone(code, context.allocator) or_else ""), own = mermaid.direction_of(code), direction = collections.get(&chosen, diagram_text_key(code)) or_else .Text, theme = diagram_theme_now(app), focus = true, chosen = chosen}
 	ui.preview_reset(&v.preview)
 	ui.view_open(&app.program_views, DIAGRAM_VIEW, app)
 }
@@ -302,7 +301,7 @@ diagram_view_open :: proc(app: ^App, code: string) {
 diagram_view_choose :: proc(v: ^Diagram_Viewer, d: mermaid.Direction) {
 	v.direction = d == v.own ? .Text : d
 	k := diagram_text_key(v.code)
-	if v.direction == .Text { collections.map_alloc_delete_key(&v.chosen, k) } else { collections.map_alloc_set(&v.chosen, k, v.direction)}
+	if v.direction == .Text { collections.remove(&v.chosen, k) } else { collections.set(&v.chosen, k, v.direction)}
 }
 
 // The layout of the viewer's diagram that is shown: the one chosen once it is laid out, the one shown before meanwhile
@@ -316,7 +315,7 @@ diagram_view_shown :: proc(app: ^App, v: ^Diagram_Viewer) -> (d: ^Diagram, key: 
 		if l.why == "" { d, key = l, diagram_key(app, v.code, v.theme, v.direction) }
 		return
 	}
-	if before, ok := collections.map_alloc_get_ptr(&app.cx.diagrams, v.shown); ok && !before.pending && before.why == "" { d, key = before, v.shown }
+	if before := collections.get_ptr(&app.cx.diagrams, v.shown); before != nil && !before.pending && before.why == "" { d, key = before, v.shown }
 	return d, key, true
 }
 
@@ -400,7 +399,7 @@ diagram_picture :: proc(app: ^App, code: string, direction := mermaid.Direction.
 	d := diagram_of(app, code, theme)
 	if d == nil || d.why != "" { return }
 	if direction != .Text {
-		if l, laid := collections.map_alloc_get_ptr(&app.cx.diagrams, diagram_key(app, code, theme, direction)); laid && !l.pending && l.why == "" { d = l }
+		if l := collections.get_ptr(&app.cx.diagrams, diagram_key(app, code, theme, direction)); l != nil && !l.pending && l.why == "" { d = l }
 	}
 	scale := DIAGRAM_COPY_SCALE * diagram_scale(ui.font_size())
 	scale = min(scale, DIAGRAM_COPY_MOST / max(d.doc.view[2], d.doc.view[3], 1))

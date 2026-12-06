@@ -45,27 +45,27 @@ missed_rows_refresh :: proc(app: ^App) {
 		if !mine { continue }
 		open := 0
 		for e in g.entries { if e.state != .Acknowledged && !missed_is_wait(e) { open += 1 } }
-		collections.array_alloc_append(&m.rows, Missed_Row{root = root, group = g.group, open = open})
-		collections.array_alloc_append(&m.ids, hash.fnv64a(transmute([]u8)g.group) | MISSED_HEADER_BIT)
-		collections.array_alloc_append(&m.selectable, false)
+		collections.append(&m.rows, Missed_Row{root = root, group = g.group, open = open})
+		collections.append(&m.ids, hash.fnv64a(transmute([]u8)g.group) | MISSED_HEADER_BIT)
+		collections.append(&m.selectable, false)
 		// what waits first: it cannot go on without the person
 		for waits_pass in ([2]bool{true, false}) {
 			for e in g.entries {
 				if missed_is_wait(e) != waits_pass { continue }
-				collections.array_alloc_append(&m.cards_rows, len(m.rows))
-				collections.array_alloc_append(&m.rows, Missed_Row{entry = e, root = root, group = g.group})
-				collections.array_alloc_append(&m.ids, e.id | (collections.map_alloc_get_or_zero(&m.unfolded, e.id) ? MISSED_OPEN_BIT : 0))
-				collections.array_alloc_append(&m.selectable, true)
+				collections.append(&m.cards_rows, len(m.rows))
+				collections.append(&m.rows, Missed_Row{entry = e, root = root, group = g.group})
+				collections.append(&m.ids, e.id | ((collections.get(&m.unfolded, e.id) or_else {}) ? MISSED_OPEN_BIT : 0))
+				collections.append(&m.selectable, true)
 			}
 		}
 	}
 	// (what is unfolded and no longer listed is forgotten; the reports no entry refers to go)
 	if m.unfolded.count > 0 {
-		listed := collections.map_alloc_make(context.temp_allocator, u64, bool, len(m.rows))
-		for r in to_slice(m.rows) { if r.entry != nil { collections.map_alloc_set(&listed, r.entry.id, true)} }
-		gone := collections.array_alloc_make(context.temp_allocator, u64)
-		for _me in m.unfolded.entries { if _me.state != .Occupied { continue }; id := _me.key; if !collections.map_alloc_has(&listed, id) { collections.array_alloc_append(&gone, id) } }
-		for id in to_slice(gone) { collections.map_alloc_delete_key(&m.unfolded, id) }
+		listed := collections.map_make(u64, bool, len(m.rows), context.temp_allocator)
+		for r in to_slice(m.rows) { if r.entry != nil { collections.set(&listed, r.entry.id, true)} }
+		gone := collections.array_make(u64, allocator = context.temp_allocator)
+		for _me in m.unfolded.entries { if _me.state != .Occupied { continue }; id := _me.key; if !collections.has(&listed, id) { collections.append(&gone, id) } }
+		for id in to_slice(gone) { collections.remove(&m.unfolded, id) }
 	}
 	missed_reports_sweep(app)
 }
@@ -105,7 +105,7 @@ missed_words :: proc(e: ^notices.Entry) -> string {
 	case .Automation:  word = i18n.tr("Automation run")
 	case .Sub:        word = st == .Failed ? i18n.tr("Sub-agent failed") : st == .Cancelled ? i18n.tr("Sub-agent stopped") : i18n.tr("Sub-agent done")
 	}
-	if e.count > 1 { return fmt.printf_alloc(context.temp_allocator, "%s ×%d", fmt.value(word), fmt.value(e.count)) }
+	if e.count > 1 { return fmt.temp("{} ×{}", word, e.count) }
 	return word
 }
 
@@ -134,14 +134,14 @@ missed_item_rows :: proc(m: ^Missed) -> ui.Item_Rows {
 @(private = "file")
 missed_selected_keys :: proc(app: ^App) -> []string {
 	m := &app.missed
-	keys := collections.array_alloc_make(context.temp_allocator, string)
+	keys := collections.array_make(string, allocator = context.temp_allocator)
 	if m.vl.selected.count > 0 {
 		for r, k in to_slice(m.rows) {
-			if r.entry != nil && collections.map_alloc_has(&m.vl.selected, to_slice(m.ids)[k]) { collections.array_alloc_append(&keys, strings.clone_or_empty(context.temp_allocator, r.entry.key)) }
+			if r.entry != nil && collections.has(&m.vl.selected, to_slice(m.ids)[k]) { collections.append(&keys, (strings.clone(r.entry.key, context.temp_allocator) or_else "")) }
 		}
 	}
 	if len(keys) == 0 {
-		if k := m.vl.sel; k >= 0 && k < len(m.rows) && to_slice(m.rows)[k].entry != nil { collections.array_alloc_append(&keys, strings.clone_or_empty(context.temp_allocator, to_slice(m.rows)[k].entry.key)) }
+		if k := m.vl.sel; k >= 0 && k < len(m.rows) && to_slice(m.rows)[k].entry != nil { collections.append(&keys, (strings.clone(to_slice(m.rows)[k].entry.key, context.temp_allocator) or_else "")) }
 	}
 	return to_slice(keys)
 }
@@ -226,7 +226,7 @@ missed_list :: proc(app: ^App, em: f32) -> (act: Missed_Act, act_row: int) {
 			else if button { act, act_row = r.entry.state == .Acknowledged || missed_is_wait(r.entry) ? .Open : .Acknowledge_Row, k }
 			else if s.clicked && .Ctrl not_in s.mods && .Shift not_in s.mods { act, act_row = .Open, k }
 			// (built and unfolded: what it shows is read if it is not)
-			if collections.map_alloc_get_or_zero(&m.unfolded, r.entry.id) { missed_report_want(app, missed_report_session(app, r.entry)) }
+			if (collections.get(&m.unfolded, r.entry.id) or_else {}) { missed_report_want(app, missed_report_session(app, r.entry)) }
 		}
 	}
 	if m.fresh && vl.key != 0 {
@@ -291,7 +291,7 @@ missed_card_waits :: proc(app: ^App) -> bool {
 @(private = "file")
 missed_none :: proc(app: ^App, h: f32) {
 	ui.next({width = ui.fill(), height = ui.px(h), text_align = .Center})
-	if ui.tags("weak") { ui.label(fmt.printf_alloc(context.temp_allocator, "%s###none", fmt.value(app.missed.history ? i18n.tr("Nothing yet") : i18n.tr("Nothing missed")))) }
+	if ui.tags("weak") { ui.label(fmt.temp("{}###none", app.missed.history ? i18n.tr("Nothing yet") : i18n.tr("Nothing missed"))) }
 }
 
 @(private = "file")
@@ -360,7 +360,7 @@ missed_open_row :: proc(app: ^App, r: ^Missed_Row) {
 missed_row_unfolded :: proc(app: ^App, k: int) -> bool {
 	m := &app.missed
 	if k < 0 || k >= len(m.rows) || to_slice(m.rows)[k].entry == nil { return false }
-	return collections.map_alloc_get_or_zero(&m.unfolded, to_slice(m.rows)[k].entry.id)
+	return (collections.get(&m.unfolded, to_slice(m.rows)[k].entry.id) or_else {})
 }
 
 // Row `k` of the list unfolds (`open`) or folds: its identity says it, the list measures it again.
@@ -369,7 +369,7 @@ missed_fold :: proc(app: ^App, k: int, open: bool) {
 	m := &app.missed
 	if k < 0 || k >= len(m.rows) || to_slice(m.rows)[k].entry == nil || missed_row_unfolded(app, k) == open { return }
 	id := to_slice(m.rows)[k].entry.id
-	if open { collections.map_alloc_set(&m.unfolded, id, true)} else { collections.map_alloc_delete_key(&m.unfolded, id) }
+	if open { collections.set(&m.unfolded, id, true)} else { collections.remove(&m.unfolded, id) }
 	old := to_slice(m.ids)[k]
 	to_slice(m.ids)[k] = id | (open ? MISSED_OPEN_BIT : 0)
 	// (another id for the same row: its selection follows it)
@@ -428,7 +428,7 @@ missed_mark :: proc(e: ^notices.Entry, em: f32) {
 @(private = "file")
 missed_entry_row :: proc(app: ^App, r: ^Missed_Row, k: int, selected, cursor: bool, now: f64, h, em: f32) -> (row: ui.Signal, button, chevron, retry: bool) {
 	e := r.entry
-	open := collections.map_alloc_get_or_zero(&app.missed.unfolded, e.id)
+	open := (collections.get(&app.missed.unfolded, e.id) or_else {})
 	ui.next({width = ui.fill(), height = open ? ui.children_sum() : ui.px(h), axis = .Y, bg = selected ? list_row_ground(ui.theme_color("background")) : nil})
 	ui.a11y({role = .Button, name = missed_words(e), description = e.text})
 	rb := chosen_box({.Clickable}, ui.vlist_row_name(k), selected, .List)
@@ -492,7 +492,7 @@ missed_brief :: proc(app: ^App, e: ^notices.Entry, em: f32) -> (retry: bool) {
 	case .Permission, .Question:
 		missed_para("as", e.text, ui.theme_color("text"), em)
 	case .Shell:
-		missed_para("cm", fmt.printf_alloc(context.temp_allocator, "$ %s", fmt.value(e.text)), ui.theme_color("soft text"), em, mono = true)
+		missed_para("cm", fmt.temp("$ {}", e.text), ui.theme_color("soft text"), em, mono = true)
 		missed_shell_exit(app, e, em)
 	case .End, .Sub, .Automation:
 		rep := missed_report_find(app, missed_report_session(app, e))
@@ -512,8 +512,8 @@ missed_brief :: proc(app: ^App, e: ^notices.Entry, em: f32) -> (retry: bool) {
 		if len(rep.files) > 0 {
 			section_label("fl", i18n.tr("FILES"), em)
 			shown := to_slice(rep.files)[:min(len(rep.files), MISSED_FILES_BRIEF)]
-			line := (strings.join(context.temp_allocator, shown, "   ") or_else "")
-			if more := len(rep.files) - len(shown); more > 0 { line = fmt.printf_alloc(context.temp_allocator, "%s   %s", fmt.value(line), fmt.value(fmt.printf_alloc(context.temp_allocator, i18n.tr(more, "and %d more", "and %d more"), fmt.value(more)))) }
+			line := (strings.join(shown, "   ", context.temp_allocator) or_else "")
+			if more := len(rep.files) - len(shown); more > 0 { line = fmt.temp("{}   {}", line, fmt.temp(i18n.tr(more, "and {} more", "and {} more"), more)) }
 			missed_para("fl_t", line, ui.theme_color("soft text"), em, mono = true)
 		}
 	}
@@ -569,7 +569,7 @@ missed_card :: proc(app: ^App, r: ^Missed_Row, now: f64, em: f32) -> (retry: boo
 				}
 			case .Shell:
 				section_label("cm", i18n.tr("COMMAND"), em)
-				missed_para("cm_t", fmt.printf_alloc(context.temp_allocator, "$ %s", fmt.value(e.text)), ui.theme_color("soft text"), em, mono = true)
+				missed_para("cm_t", fmt.temp("$ {}", e.text), ui.theme_color("soft text"), em, mono = true)
 				missed_shell_exit(app, e, em)
 				missed_shell_tail(app, e, em)
 			case .End, .Sub, .Automation:
@@ -608,7 +608,7 @@ missed_report_card :: proc(app: ^App, rep: ^Missed_Report, em: f32) -> (retry: b
 		missed_para("rq_t", rep.request_card, ui.theme_color("soft text"), em)
 		ui.space(ui.SPACE_2)
 	}
-	note := rep.tools > 0 ? fmt.printf_alloc(context.temp_allocator, i18n.tr(rep.tools, "%d tool call", "%d tool calls"), fmt.value(rep.tools)) : ""
+	note := rep.tools > 0 ? fmt.temp(i18n.tr(rep.tools, "{} tool call", "{} tool calls"), rep.tools) : ""
 	ui.next({width = ui.fill(), height = ui.px(em * 1.4), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###sl_re") { caption_title("l", i18n.tr("REPORT"), note, em) }
 	if rep.answer != "" {
@@ -622,15 +622,15 @@ missed_report_card :: proc(app: ^App, rep: ^Missed_Report, em: f32) -> (retry: b
 	if len(rep.files) > 0 {
 		ui.space(ui.SPACE_2)
 		ui.next({width = ui.fill(), height = ui.px(em * 1.4), axis = .X, cross = .Center})
-		if ui.row(.Center, id = "###sl_fl") { caption_title("l", i18n.tr("FILES"), fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(len(rep.files))), em) }
+		if ui.row(.Center, id = "###sl_fl") { caption_title("l", i18n.tr("FILES"), fmt.temp("{}", len(rep.files)), em) }
 		for f, k in to_slice(rep.files) {
 			if k >= MISSED_FILES_MAX {
 				more := len(rep.files) - k
-				missed_faint("fl_more", fmt.printf_alloc(context.temp_allocator, i18n.tr(more, "and %d more", "and %d more"), fmt.value(more)), em)
+				missed_faint("fl_more", fmt.temp(i18n.tr(more, "and {} more", "and {} more"), more), em)
 				break
 			}
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.45)), axis = .X, cross = .Center})
-			if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###f%d", fmt.value(k))) {
+			if ui.row(.Center, id = fmt.temp("###f{}", k)) {
 				glyph(lucide.FILE, ui.theme_color("faint text"), math.round(em * ICON_SMALL), em * 1.2)
 				ui.space(ui.SPACE_1)
 				text("p", f, ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
@@ -656,7 +656,7 @@ missed_shell_job :: proc(app: ^App, e: ^notices.Entry) -> ^Shell_Job {
 
 @(private = "file")
 missed_shell_exit :: proc(app: ^App, e: ^notices.Entry, em: f32) {
-	if j := missed_shell_job(app, e); j != nil && j.has_exit { missed_faint("ex", fmt.printf_alloc(context.temp_allocator, i18n.tr("exit %d"), fmt.value(j.exit)), em) }
+	if j := missed_shell_job(app, e); j != nil && j.has_exit { missed_faint("ex", fmt.temp(i18n.tr("exit {}"), j.exit), em) }
 }
 
 // The end of what the command printed (its last lines: the tray keeps a bounded tail).
@@ -680,13 +680,13 @@ missed_shell_tail :: proc(app: ^App, e: ^notices.Entry, em: f32) {
 @(private = "file")
 missed_para :: proc(id, s: string, color: Color, em: f32, mono := false) {
 	ui.next({width = ui.fill(), font = mono ? the_app.mono : the_app.font, font_size = math.round(em * (mono ? FS_SMALL : FS_NOTE)), flags = {.Text_Wrap}, fg = color, text_pad = 0})
-	ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###%s", fmt.value(label_safe(s)), fmt.value(id)))
+	ui.paragraph(fmt.temp("{}###{}", label_safe(s), id))
 }
 
 @(private = "file")
 missed_faint :: proc(id, s: string, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), axis = .X, cross = .Center})
-	if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###%s", fmt.value(id))) { text("t", s, ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill()) }
+	if ui.row(.Center, id = fmt.temp("###{}", id)) { text("t", s, ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill()) }
 }
 
 // The report could not be read: said, with Try again. True: Try again.

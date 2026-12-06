@@ -72,7 +72,7 @@ req_pane :: proc(app: ^App, r: ^Request) -> ^Chat_Pane { return &app.panes[r.pan
 // It shows another conversation: its slot's mark moves (Conn.marks), what the requests' workers read. Not Chat.gen itself:
 // chat_reset writes it as a whole struct, which a worker cannot read while it is written.
 pane_marked :: proc(app: ^App, pane: ^Chat_Pane) {
-	if app.conn != nil { sync.atomic_add(&app.conn.marks[pane_index(app, pane)], 1) }
+	if app.conn != nil { _ = app.conn.marks[pane_index(app, pane)].add(1, .Acq_Rel) }
 }
 
 // Whether a shown pane shows that session.
@@ -93,7 +93,7 @@ pane_free :: proc(app: ^App) -> ^Chat_Pane {
 pane_show :: proc(app: ^App, pane: ^Chat_Pane, sid: string) {
 	assert(pane != main_pane(app))
 	if pane.shown && pane.chat.id == sid { return }
-	id := strings.clone_or_empty(context.temp_allocator, sid)   // (it may live in the arena chat_reset drops)
+	id := (strings.clone(sid, context.temp_allocator) or_else "")   // (it may live in the arena chat_reset drops)
 	if pane.shown { pane_leave(app, pane) }
 	pane.shown, pane.aside = true, 0
 	pane_enter(app, pane, id)
@@ -104,10 +104,10 @@ pane_show :: proc(app: ^App, pane: ^Chat_Pane, sid: string) {
 // composer shows the agent and the model of `from`, which the fork will have (with no session, it would show the home page's).
 pane_wait_fork :: proc(app: ^App, pane, from: ^Chat_Pane, out: u64) {
 	assert(pane != main_pane(app))
-	agent := strings.clone_or_empty(context.temp_allocator, shown_agent(app, from))
+	agent := (strings.clone(shown_agent(app, from), context.temp_allocator) or_else "")
 	model, provider := shown_model(app, from)
-	model, provider = strings.clone_or_empty(context.temp_allocator, model), strings.clone_or_empty(context.temp_allocator, provider)
-	variant := strings.clone_or_empty(context.temp_allocator, shown_variant(app, from))
+	model, provider = (strings.clone(model, context.temp_allocator) or_else ""), (strings.clone(provider, context.temp_allocator) or_else "")
+	variant := (strings.clone(shown_variant(app, from), context.temp_allocator) or_else "")
 	if !pane_forking(pane) {
 		if pane.shown { pane_close(app, pane) }
 		chat_reset(&pane.chat)
@@ -116,7 +116,7 @@ pane_wait_fork :: proc(app: ^App, pane, from: ^Chat_Pane, out: u64) {
 	}
 	pane.shown, pane.aside = true, out
 	c := &pane.chat
-	c.chose_agent, c.chose_model, c.chose_provider, c.chose_variant = strings.clone_or_empty(c.alloc, agent), strings.clone_or_empty(c.alloc, model), strings.clone_or_empty(c.alloc, provider), strings.clone_or_empty(c.alloc, variant)
+	c.chose_agent, c.chose_model, c.chose_provider, c.chose_variant = (strings.clone(agent, c.alloc) or_else ""), (strings.clone(model, c.alloc) or_else ""), (strings.clone(provider, c.alloc) or_else ""), (strings.clone(variant, c.alloc) or_else "")
 }
 
 // What its composer holds, before it shows something else. Waiting for its fork it has no session to keep it in a draft: the main
@@ -155,7 +155,7 @@ pane_at :: proc(app: ^App, pos: [2]f32) -> ^Chat_Pane {
 	s := built_state(app)
 	for &pane, i in app.panes {
 		if i == MAIN_PANE || !pane.shown || pane.conversation.root == 0 { continue }
-		b := collections.map_alloc_get(&s.boxes, pane.conversation.root) or_else nil
+		b := collections.get(&s.boxes, pane.conversation.root) or_else nil
 		if b != nil && ui.box_current(s, b) && draw.rect_contains(b.rect, pos) { return &pane }
 	}
 	return main_pane(app)

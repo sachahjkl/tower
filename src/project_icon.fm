@@ -28,7 +28,7 @@ PROJECT_ICON_SIDE :: 256
 
 // The PATCH that puts `override` on a project's icon ("": none).
 project_icon_body :: proc(override: string) -> string {
-	return fmt.printf_alloc(context.temp_allocator, `{"icon":{"override":%s}}`, fmt.value(tk_json.quote(override)))
+	return fmt.temp(`{{"icon":{{"override":{}}}}}`, tk_json.quote(override))
 }
 
 // The system's dialog, then the image on the project.
@@ -51,8 +51,8 @@ Icon_Job :: struct { app: ^App, project, path, url: string, unreadable: bool }
 @(private = "file")
 icon_job_new :: proc(app: ^App, project, path: string) -> ^Icon_Job {
 	a := os.heap_allocator()
-	j := memory.allocator_new(a, Icon_Job)
-	j^ = {app = app, project = strings.clone_or_empty(a, project), path = strings.clone_or_empty(a, path)}
+	j := (memory.new(Icon_Job, a) or_else nil)
+	j^ = {app = app, project = (strings.clone(project, a) or_else ""), path = (strings.clone(path, a) or_else "")}
 	return j
 }
 
@@ -61,7 +61,7 @@ icon_job_free :: proc(data: rawptr) {
 	j := (^Icon_Job)(data)
 	a := os.heap_allocator()
 	delete(j.project, a); delete(j.path, a); delete(j.url, a)
-	memory.allocator_free(a, j)
+	memory.free(j, a)
 }
 
 // An image file on the project, made PROJECT_ICON_SIDE at most (refused, with a toast, when it is no image). The file is
@@ -74,14 +74,14 @@ project_icon_set_file :: proc(app: ^App, project, path: string) {
 		png_data, ok := project_icon_png(bytes)
 		if !ok { return }
 		b64 := base64_encode_alloc(png_data, context.temp_allocator)
-		j.url = (strings.concatenate(os.heap_allocator(), {"data:image/png;base64,", b64}) or_else "")
+		j.url = (strings.concatenate({"data:image/png;base64,", b64}, os.heap_allocator()) or_else "")
 	}, proc(data: rawptr, _: u64) {
 		j := (^Icon_Job)(data)
 		defer icon_job_free(j)
 		switch {
-		case j.unreadable: ui.announce(&j.app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s cannot be read"), fmt.value(base_name(j.path))))
-		case j.url == "":  ui.announce(&j.app.announcer, .Warn, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s is not an image this program reads (PNG, JPEG, GIF, WebP, BMP)"), fmt.value(base_name(j.path))))
-		case: request(j.app, .Project_Icon, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/project/%s", fmt.value(j.project)), project_icon_body(j.url), j.project)
+		case j.unreadable: ui.announce(&j.app.announcer, .Bad, fmt.temp(i18n.tr("{} cannot be read"), base_name(j.path)))
+		case j.url == "":  ui.announce(&j.app.announcer, .Warn, fmt.temp(i18n.tr("{} is not an image this program reads (PNG, JPEG, GIF, WebP, BMP)"), base_name(j.path)))
+		case: request(j.app, .Project_Icon, "PATCH", fmt.temp("/api/project/{}", j.project), project_icon_body(j.url), j.project)
 		}
 	}, icon_job_new(app, project, path), icon_job_free)
 }
@@ -107,7 +107,7 @@ project_icon_png :: proc(data: []u8) -> (out: []u8, ok: bool) {
 
 project_icon_remove :: proc(app: ^App, project: string) {
 	if project == "" { return }
-	request(app, .Project_Icon, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/project/%s", fmt.value(project)), project_icon_body(""), project)
+	request(app, .Project_Icon, "PATCH", fmt.temp("/api/project/{}", project), project_icon_body(""), project)
 }
 
 // (shown at once, as project.updated would)
@@ -115,7 +115,7 @@ project_icon_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { request(app,
 
 // Whether the user gave the project an icon of their own.
 project_icon_overridden :: proc(app: ^App, project: string) -> bool {
-	p, ok := collections.map_alloc_get(&app.projects, project)
+	p, ok := collections.get(&app.projects, project)
 	return ok && p.overridden
 }
 

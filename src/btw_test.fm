@@ -17,12 +17,12 @@ session :: #import "trame:testkit/session"
 
 @(private = "file")
 btw_page :: proc(sid, text: string) -> string {
-	return fmt.printf_alloc(context.temp_allocator, `{"data":[{"id":"%s_u","type":"user","text":%q,"time":{"created":1}}],"cursor":{"next":""}}`, fmt.value(sid), fmt.value(text))
+	return fmt.temp(`{{"data":[{{"id":"{}_u","type":"user","text":{:q},"time":{{"created":1}}}}],"cursor":{{"next":""}}}}`, sid, text)
 }
 
 @(private = "file")
 delta :: proc(app: ^App, sid, text: string) {
-	bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.text.delta","data":{"sessionID":"%s","assistantMessageID":"%s_a","ordinal":0,"delta":%q}}`, fmt.value(sid), fmt.value(sid), fmt.value(text)))
+	bench_event(app, fmt.temp(`{{"type":"session.text.delta","data":{{"sessionID":"{}","assistantMessageID":"{}_a","ordinal":0,"delta":{:q}}}}}`, sid, sid, text))
 }
 
 // The text the pane's last answer streamed ("": none).
@@ -177,7 +177,7 @@ closing_the_panel_frees_its_pane :: proc(t: ^testing.T) {
 	testing.expect(t, !pane.shown && app.btw == 0, "the slot free")
 	testing.expect(t, !ui.view_is_open(&app.program_views, BTW_VIEW), "the view closed")
 	testing.expect(t, pane_free(app) == &app.panes[slot], "free for the next")
-	testing.expect_value(t, collections.map_alloc_get_or_zero(&app.drafts, "f").text, "half written")
+	testing.expect_value(t, (collections.get(&app.drafts, "f") or_else {}).text, "half written")
 	for r in to_slice(bench_sent) { testing.expect(t, r.method != "DELETE", "the session stays") }
 	bench_answer(app, page, 200, btw_page("f", "late"))
 	testing.expect_value(t, len(pane.chat.messages), 0)
@@ -230,9 +230,9 @@ one_session_in_both_panes_keeps_both_texts :: proc(t: ^testing.T) {
 	btw_close(app)
 	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "the main text\n\nthe aside text")
 	testing.expect_value(t, main.composer.area.cursor, 4)
-	testing.expect(t, !collections.map_alloc_has(&app.drafts, "a"), "a session shown keeps its draft in its composer")
+	testing.expect(t, !collections.has(&app.drafts, "a"), "a session shown keeps its draft in its composer")
 	open_chat(app, "b")
-	testing.expect_value(t, collections.map_alloc_get_or_zero(&app.drafts, "a").text, "the main text\n\nthe aside text")
+	testing.expect_value(t, (collections.get(&app.drafts, "a") or_else {}).text, "the main text\n\nthe aside text")
 	open_chat(app, "a")
 	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "the main text\n\nthe aside text")
 }
@@ -250,16 +250,16 @@ the_pane_that_stays_keeps_the_draft :: proc(t: ^testing.T) {
 	btw_close(app)
 	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "the aside text")
 	open_chat(app, "b")
-	testing.expect_value(t, collections.map_alloc_get_or_zero(&app.drafts, "a").text, "the aside text")
+	testing.expect_value(t, (collections.get(&app.drafts, "a") or_else {}).text, "the aside text")
 
 	open_chat(app, "a")
 	pane = btw_open(app, "a")
 	ui.text_edit_set(&pane.composer.area, "more")
 	open_chat(app, "b")   // (the main view leaves with "the aside text": the panel takes it)
 	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "more\n\nthe aside text")
-	testing.expect(t, !collections.map_alloc_has(&app.drafts, "a"), "nothing hidden for a session in view")
+	testing.expect(t, !collections.has(&app.drafts, "a"), "nothing hidden for a session in view")
 	btw_close(app)
-	testing.expect_value(t, collections.map_alloc_get_or_zero(&app.drafts, "a").text, "more\n\nthe aside text")
+	testing.expect_value(t, (collections.get(&app.drafts, "a") or_else {}).text, "more\n\nthe aside text")
 }
 
 // Two texts as one: a blank line between them; an empty or equal one adds nothing.
@@ -311,7 +311,7 @@ the_panels_window_has_its_own_menus :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(sw.state.menus), 0)
 
 		// (the panel's model button: Set the model's form over the panel's window, for the panel's session)
-		collections.array_alloc_append(&app.models, Model_Info{id = strings.clone_or_empty(context.allocator, "swift"), provider = strings.clone_or_empty(context.allocator, "zeta"), name = strings.clone_or_empty(context.allocator, "Swift")}); collections.array_alloc_append(&app.models, Model_Info{id = strings.clone_or_empty(context.allocator, "steady"), provider = strings.clone_or_empty(context.allocator, "omega"), name = strings.clone_or_empty(context.allocator, "Steady")})
+		collections.append(&app.models, Model_Info{id = (strings.clone("swift", context.allocator) or_else ""), provider = (strings.clone("zeta", context.allocator) or_else ""), name = (strings.clone("Swift", context.allocator) or_else "")}); collections.append(&app.models, Model_Info{id = (strings.clone("steady", context.allocator) or_else ""), provider = (strings.clone("omega", context.allocator) or_else ""), name = (strings.clone("Steady", context.allocator) or_else "")})
 		app.cx.catalog_version += 1
 		main_model, main_provider := shown_model(app, main_pane(app))
 		session.click(sw, "model")
@@ -377,7 +377,7 @@ the_panels_composer_acts_on_the_fork :: proc(t: ^testing.T) {
 		if bench_count(.Messages) > 0 { bench_answer(app, bench_take(t, .Messages), 200, btw_page("ses_3", "what now")) }
 		session.frames(s, 3)
 		testing.expect(t, main.composer.focused, "the main composer keeps the keyboard")
-		root := collections.map_alloc_get(&app.state.boxes, pane.conversation.root) or_else nil
+		root := collections.get(&app.state.boxes, pane.conversation.root) or_else nil
 		testing.expect(t, root != nil && session.find(s, "composer", within = root) != nil, "the panel's composer")
 		bench_clear(app)
 
@@ -430,14 +430,14 @@ btw_opens_its_panel_before_the_fork :: proc(t: ^testing.T) {
 		session.key(s, .Return)
 		session.frames(s, 1)
 		fork := bench_take(t, .Btw_Fork)   // (held: the server is still copying the session)
-		testing.expect_value(t, fork.path, fmt.printf_alloc(context.temp_allocator, "/api/session/%s/fork", fmt.value(main.chat.id)))
+		testing.expect_value(t, fork.path, fmt.temp("/api/session/{}/fork", main.chat.id))
 		pane := btw_pane(app)
 		if !testing.expect(t, pane != nil && pane != main, "the panel at once") { return }
 		slot := app.btw
 		testing.expect(t, ui.view_is_open(&app.program_views, BTW_VIEW), "the panel's view open")
 		testing.expect(t, pane_forking(pane), "the panel waits for its fork")
 		testing.expect_value(t, btw_view_title(app, pane), "btw: hello")
-		root := collections.map_alloc_get(&app.state.boxes, pane.conversation.root) or_else nil
+		root := collections.get(&app.state.boxes, pane.conversation.root) or_else nil
 		testing.expect(t, root != nil && session.find(s, "btw_pending", within = root) != nil, "the text on its way, in the panel")
 		testing.expect(t, root != nil && session.find(s, "composer", within = root) != nil, "the panel's composer")
 		testing.expect(t, main.composer.focused, "the main composer keeps the keyboard")
@@ -448,7 +448,7 @@ btw_opens_its_panel_before_the_fork :: proc(t: ^testing.T) {
 		testing.expect(t, btw_pane(app) == pane && app.btw == slot, "the same pane")
 		testing.expect_value(t, pane.chat.id, "ses_3")
 		session.frames(s, 1)
-		root = collections.map_alloc_get(&app.state.boxes, pane.conversation.root) or_else nil
+		root = collections.get(&app.state.boxes, pane.conversation.root) or_else nil
 		testing.expect(t, root != nil && session.find(s, "btw_pending", within = root) != nil, "the prompt still shown while it goes")
 		testing.expect_value(t, btw_view_title(app, pane), "btw: hello")
 		aside := bench_take(t, .Btw_Aside)
@@ -503,18 +503,18 @@ a_narrow_window_keeps_the_panel_in_it :: proc(t: ^testing.T) {
 			session.frames(s, 4)
 			for name in ([]string{"view_zone_Left", "views_content", "view_zone_Right"}) {
 				b := session.find(s, name)
-				if !testing.expectf(t, b != nil, "%.0f em: %s built", fmt.value(width_em), fmt.value(name)) { continue }
-				testing.expectf(t, b.rect.min.x >= -0.5 && b.rect.max.x <= f32(width) + 0.5, "%.0f em (%d px): %s past the window: %v", fmt.value(width_em), fmt.value(width), fmt.value(name), fmt.value(fmt_rect(b.rect)))
+				if !testing.expectf(t, b != nil, "{:.0f} em: {} built", width_em, name) { continue }
+				testing.expectf(t, b.rect.min.x >= -0.5 && b.rect.max.x <= f32(width) + 0.5, "{:.0f} em ({} px): {} past the window: {}", width_em, width, name, fmt_rect(b.rect))
 			}
-			panel := collections.map_alloc_get(&app.state.boxes, btw_pane(app).conversation.root) or_else nil
-			testing.expectf(t, (panel != nil) == st.panel_open, "%.0f em: the panel shown %v", fmt.value(width_em), fmt.value(st.panel_open))
+			panel := collections.get(&app.state.boxes, btw_pane(app).conversation.root) or_else nil
+			testing.expectf(t, (panel != nil) == st.panel_open, "{:.0f} em: the panel shown {}", width_em, st.panel_open)
 			for pane, i in ([]^Chat_Pane{main_pane(app), btw_pane(app)}) {
-				column := collections.map_alloc_get(&app.state.boxes, pane.conversation.root) or_else nil
+				column := collections.get(&app.state.boxes, pane.conversation.root) or_else nil
 				if i == 1 && !st.panel_open { continue }
-				if !testing.expectf(t, column != nil && column.parent != nil, "%.0f em: pane %d built", fmt.value(width_em), fmt.value(i)) { continue }
+				if !testing.expectf(t, column != nil && column.parent != nil, "{:.0f} em: pane {} built", width_em, i) { continue }
 				zone := column.parent.rect
-				testing.expectf(t, column.rect.max.x <= zone.max.x + 0.5, "%.0f em: pane %d's column %v past its zone %v", fmt.value(width_em), fmt.value(i), fmt.value(fmt_rect(column.rect)), fmt.value(fmt_rect(zone)))
-				testing.expectf(t, zone.max.x <= f32(width) + 0.5, "%.0f em (%d px): pane %d's zone %v past the window", fmt.value(width_em), fmt.value(width), fmt.value(i), fmt.value(int(zone)))
+				testing.expectf(t, column.rect.max.x <= zone.max.x + 0.5, "{:.0f} em: pane {}'s column {} past its zone {}", width_em, i, fmt_rect(column.rect), fmt_rect(zone))
+				testing.expectf(t, zone.max.x <= f32(width) + 0.5, "{:.0f} em ({} px): pane {}'s zone {} past the window", width_em, width, i, int(zone))
 			}
 		}
 		btw_close(app)

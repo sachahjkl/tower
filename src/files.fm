@@ -30,22 +30,22 @@ files_dir :: proc(app: ^App, pane: ^Chat_Pane) -> string {
 
 // The server writes paths with the separators of its system; a prompt reads better with one kind.
 path_clean :: proc(p: string) -> string {
-	s, _ := strings.replace_all(context.temp_allocator, strings.trim_right(p, `\/`), `\`, "/")
+	s, _ := strings.replace_all(strings.trim_right(p, `\/`), `\`, "/", context.temp_allocator)
 	return s
 }
 
 // A file of `dir` as the server takes it: absolute, with what a uri cannot hold escaped.
 file_uri :: proc(dir, rel: string) -> string {
-	joined, _ := strings.replace_all(context.temp_allocator, fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(strings.trim_right(dir, `\/`)), fmt.value(rel)), `\`, "/")
-	b := strings.allocator_builder_make(context.temp_allocator)
-	strings.allocator_builder_append_string(&b, strings.has_prefix(joined, "/") ? "file://" : "file:///")
+	joined, _ := strings.replace_all(fmt.temp("{}/{}", strings.trim_right(dir, `\/`), rel), `\`, "/", context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&b, strings.has_prefix(joined, "/") ? "file://" : "file:///")
 	for c in transmute([]u8)joined {
 		switch c {
-		case 'A' ..= 'Z', 'a' ..= 'z', '0' ..= '9', '-', '_', '.', '~', '/', ':': strings.allocator_builder_append_byte(&b, c)
-		case: fmt.printf_builder(&b, "%%%02X", fmt.value(c))
+		case 'A' ..= 'Z', 'a' ..= 'z', '0' ..= '9', '-', '_', '.', '~', '/', ':': strings.builder_write_byte(&b, c)
+		case: fmt.write(&b, "%{:02X}", c)
 		}
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 ////////////////////////////////
@@ -105,15 +105,15 @@ mention_ask :: proc(app: ^App, pane: ^Chat_Pane) {
 	if folder != m.folder {
 		mention_hits_clear(m)
 		delete(m.folder)
-		m.folder = strings.clone_or_empty(context.allocator, folder)
+		m.folder = (strings.clone(folder, context.allocator) or_else "")
 	}
 	q := location_query(folder)
 	amp := q != "" ? "&" : ""
 	remote.begin(&m.read)
 	if m.query == "" {
-		request(app, .Mention_Files, "GET", fmt.printf_alloc(context.temp_allocator, "/api/fs/list?%s", fmt.value(q)), reading = &m.read, pane = pane)   // (the search wants a word)
+		request(app, .Mention_Files, "GET", fmt.temp("/api/fs/list?{}", q), reading = &m.read, pane = pane)   // (the search wants a word)
 	} else {
-		request(app, .Mention_Files, "GET", fmt.printf_alloc(context.temp_allocator, "/api/fs/find?%s%squery=%s&type=file&limit=%d", fmt.value(q), fmt.value(amp), fmt.value(tk_http.component_encode(m.query, context.temp_allocator)), fmt.value(MENTION_ROWS)), reading = &m.read, pane = pane)
+		request(app, .Mention_Files, "GET", fmt.temp("/api/fs/find?{}{}query={}&type=file&limit={}", q, amp, tk_http.component_encode(m.query, context.temp_allocator), MENTION_ROWS), reading = &m.read, pane = pane)
 	}
 }
 
@@ -147,7 +147,7 @@ mention_track :: proc(app: ^App, pane: ^Chat_Pane) {
 	if m.open && m.start == start && m.query == query && m.folder == files_dir(app, pane) { return }
 	m.open, m.start = true, start
 	delete(m.query)
-	m.query = strings.clone_or_empty(context.allocator, query)
+	m.query = (strings.clone(query, context.allocator) or_else "")
 	m.sel = 0
 	mention_ask(app, pane)
 }
@@ -161,16 +161,16 @@ mention_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value) {
 	m.sel = sel
 	_ = arena_init_growing(&m.arena)
 	a := arena_alloc(&m.arena)
-	m.dir = strings.clone_or_empty(context.allocator, tk_json.text(v, "location", "directory"))
+	m.dir = (strings.clone(tk_json.text(v, "location", "directory"), context.allocator) or_else "")
 	for h in ui.rank(m.query, to_slice(app.agents), proc(ag: ^Agent_Info, _: rawptr) -> ui.Rank_Entry { return {label = ag.id, skip = ag.mode != "subagent"} }, match = ui.rank_fuzzy) {
 		ag := &to_slice(app.agents)[h.index]
-		collections.array_alloc_append(&m.hits, Mention_Hit{.Agent, strings.clone_or_empty(a, ag.id), strings.clone_or_empty(a, ag.description)})
+		collections.append(&m.hits, Mention_Hit{.Agent, (strings.clone(ag.id, a) or_else ""), (strings.clone(ag.description, a) or_else "")})
 	}
 	for it in to_slice(tk_json.array(v, "data")) {
 		if len(m.hits) == MENTION_ROWS { break }
 		if tk_json.text(it, "type") != "file" { continue }
 		p := path_clean(tk_json.text(it, "path"))
-		collections.array_alloc_append(&m.hits, Mention_Hit{.File, strings.clone_or_empty(a, p), ""})
+		collections.append(&m.hits, Mention_Hit{.File, (strings.clone(p, a) or_else ""), ""})
 	}
 	m.sel = clamp(m.sel, 0, max(len(m.hits) - 1, 0))
 }
@@ -185,9 +185,9 @@ mention_shown :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 @(private = "file")
 mention_put :: proc(app: ^App, pane: ^Chat_Pane, kind: Mention_Kind, label, target, name: string) {
 	m := &pane.composer.mentions
-	t := fmt.printf_alloc(context.temp_allocator, "@%s", fmt.value(label))
-	area_insert(&pane.composer.area, fmt.printf_alloc(context.temp_allocator, "%s ", fmt.value(t)))
-	collections.array_alloc_append(&m.chosen, Mention{kind, strings.clone_or_empty(context.allocator, t), strings.clone_or_empty(context.allocator, target), strings.clone_or_empty(context.allocator, name)})
+	t := fmt.temp("@{}", label)
+	area_insert(&pane.composer.area, fmt.temp("{} ", t))
+	collections.append(&m.chosen, Mention{kind, (strings.clone(t, context.allocator) or_else ""), (strings.clone(target, context.allocator) or_else ""), (strings.clone(name, context.allocator) or_else "")})
 	m.open = false
 	pane.composer.focus_next = true
 }
@@ -233,7 +233,7 @@ completion_list :: proc(app: ^App, id: string, rows: []Completion_Row, sel: int,
 		list = ui.parent_box().key
 		for &r, k in rows {
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center, cursor = .Hand, bg = k == sel ? list_row_ground(ui.theme_color("background")) : nil})
-			row := chosen_box({.Clickable}, fmt.printf_alloc(context.temp_allocator, "###row_%d", fmt.value(k)), k == sel, .List)
+			row := chosen_box({.Clickable}, fmt.temp("###row_{}", k), k == sel, .List)
 			d := ui.frame_new(Completion_Row_Draw)
 			d.selected = k == sel
 			row.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
@@ -263,7 +263,7 @@ completion_list :: proc(app: ^App, id: string, rows: []Completion_Row, sel: int,
 mention_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	m := &pane.composer.mentions
 	if !mention_shown(app, pane) { return }
-	rows := mem.allocator_make_slice(context.temp_allocator, Completion_Row, int(len(m.hits)))
+	rows := (mem.make_slice(Completion_Row, int(len(m.hits)), context.temp_allocator) or_else nil)
 	for h, k in to_slice(m.hits) { rows[k] = {h.kind == .File ? lucide.FILE : lucide.BOT, h.label, h.detail} }
 	clicked: int
 	clicked, m.list = completion_list(app, "###mention_list", rows, m.sel, em)
@@ -282,7 +282,7 @@ mention_json :: proc(m: ^Mention, text: string) -> (mention: string, ok: bool) {
 	at := strings.index_string(text, m.text)
 	if at < 0 { return }
 	start := utf16_len(text[:at])
-	return fmt.printf_alloc(context.temp_allocator, `{"start":%d,"end":%d,"text":%s}`, fmt.value(start), fmt.value(start + utf16_len(m.text)), fmt.value(tk_json.quote(m.text))), true
+	return fmt.temp(`{{"start":{},"end":{},"text":{}}}`, start, start + utf16_len(m.text), tk_json.quote(m.text)), true
 }
 
 mentions_clear :: proc(app: ^App, pane: ^Chat_Pane) {
@@ -334,14 +334,14 @@ Files_Job :: struct {
 
 files_open :: proc(app: ^App, pane: ^Chat_Pane) {
 	dir := files_dir(app, pane)
-	j := mem.allocator_new(context.allocator, Files_Job)
-	j^ = {app, pane, strings.clone_or_empty(context.allocator, dir)}
+	j := (mem.new(Files_Job, context.allocator) or_else nil)
+	j^ = {app, pane, (strings.clone(dir, context.allocator) or_else "")}
 	places: []platform.File_Place
 	if dir != "" { places = {{name = base_name(dir), path = dir}} }
 	acts := []platform.File_Row_Action{download_row_action(app)}
 	ui.file_dialog(&app.state, .Open, {owner = app.win, title = i18n.tr("Files of the session"), start_dir = dir, places = places, multiple = true, all_files = true, find_deep = true, act = i18n.tr("Mention"), remember_id = "session_files", row_actions = acts}, proc(r: platform.Dialog_Result, user: rawptr) {
 		j := (^Files_Job)(user)
-		defer { delete(j.dir); mem.allocator_free(context.allocator, j) }
+		defer { delete(j.dir); mem.free(j, context.allocator) }
 		if r.status != .Chosen { return }
 		a := &j.pane.composer.area
 		a.mark = a.cursor

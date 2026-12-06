@@ -50,10 +50,10 @@ Swarm :: struct {
 // A node, its edge from its parent with it.
 @(private = "file")
 swarm_add :: proc(sw: ^Swarm, n: Swarm_Node) -> int {
-	collections.array_alloc_append(&sw.nodes, n)
+	collections.append(&sw.nodes, n)
 	i := len(sw.nodes) - 1
 	if n.parent >= 0 {
-		collections.array_alloc_append(&sw.edges, Swarm_Edge{n.parent, i, n.edge})
+		collections.append(&sw.edges, Swarm_Edge{n.parent, i, n.edge})
 		if n.kind == .Wait { to_slice(sw.nodes)[n.parent].waits += 1 }
 	}
 	return i
@@ -105,22 +105,22 @@ swarm_state_of :: proc(s: Sub_State) -> Swarm_State {
 
 // The tree under `root`, from what Tower read of the server, in `a` (sw's arrays and strings).
 swarm_from_tower :: proc(app: ^App, sw: ^Swarm, root: string, a: Allocator) {
-	sw.nodes = collections.array_alloc_make(a, Swarm_Node)
-	sw.edges = collections.array_alloc_make(a, Swarm_Edge)
+	sw.nodes = collections.array_make(Swarm_Node, allocator = a)
+	sw.edges = collections.array_make(Swarm_Edge, allocator = a)
 	if root == "" { return }
 	pane := main_pane(app)
 	c := &pane.chat
 	// (the children of each session: the list's, and the shown session's own list, which no limit cuts; oldest first, so that a
 	// new one comes last)
-	kids := collections.map_alloc_make(context.temp_allocator, string, collections.Array(^Session_Info))
-	seen := collections.map_alloc_make(context.temp_allocator, string, bool)
+	kids := collections.map_make(string, collections.Array(^Session_Info), allocator = context.temp_allocator)
+	seen := collections.map_make(string, bool, allocator = context.temp_allocator)
 	note :: proc(kids: ^collections.Map(string, collections.Array(^Session_Info)), seen: ^collections.Map(string, bool), s: ^Session_Info) {
-		if s.parent == "" || collections.map_alloc_has(seen, s.id) { return }
-		collections.map_alloc_set(seen, s.id, true)
-		list, found := collections.map_alloc_get(kids, s.parent)
-		if !found { list = collections.array_alloc_make(context.temp_allocator, ^Session_Info) }
-		collections.array_alloc_append(&list, s)
-		collections.map_alloc_set(kids, s.parent, list)
+		if s.parent == "" || collections.has(seen, s.id) { return }
+		collections.set(seen, s.id, true)
+		list, found := collections.get(kids, s.parent)
+		if !found { list = collections.array_make(^Session_Info, allocator = context.temp_allocator) }
+		collections.append(&list, s)
+		collections.set(kids, s.parent, list)
 	}
 	for &s in to_slice(c.children) { note(&kids, &seen, &s) }
 	for &s in to_slice(app.sessions) { note(&kids, &seen, &s) }
@@ -151,12 +151,12 @@ swarm_info :: proc(app: ^App, c: ^Chat, id: string) -> ^Session_Info {
 @(private = "file")
 swarm_session :: proc(b: ^Swarm_Build, id: string, parent, depth: int) {
 	app, c, a := b.app, &b.pane.chat, b.a
-	n := Swarm_Node{id = strings.clone_or_empty(a, id), parent = parent, edge = .Child, depth = depth, kind = depth == 0 ? .Session : .Subagent, shown = id == c.id}
+	n := Swarm_Node{id = (strings.clone(id, a) or_else ""), parent = parent, edge = .Child, depth = depth, kind = depth == 0 ? .Session : .Subagent, shown = id == c.id}
 	s := swarm_info(app, c, id)
-	busy := collections.map_alloc_get(&app.busy, id) or_else false
+	busy := collections.get(&app.busy, id) or_else false
 	n.state = .Done
 	if s != nil {
-		n.title, n.agent, n.model = strings.clone_or_empty(a, s.title), strings.clone_or_empty(a, s.agent), strings.clone_or_empty(a, s.model)
+		n.title, n.agent, n.model = (strings.clone(s.title, a) or_else ""), (strings.clone(s.agent, a) or_else ""), (strings.clone(s.model, a) or_else "")
 		n.started = s.created
 		n.cost, n.tokens_in, n.tokens_out = s.cost, s.tokens_in + s.cache_read, s.tokens_out
 		if st, ok := state_of_word(s.outcome); ok { n.state = swarm_state_of(st) }
@@ -170,18 +170,18 @@ swarm_session :: proc(b: ^Swarm_Build, id: string, parent, depth: int) {
 		// (the shown session's own sub-agent: its call says what it was asked, its report what it found)
 		v := sub_view(app, b.pane, id)
 		n.state = swarm_state_of(v.state)
-		if n.title == "" { n.title = strings.clone_or_empty(a, v.desc) }
+		if n.title == "" { n.title = (strings.clone(v.desc, a) or_else "") }
 		// (the task is what the title does not say already)
 		task := v.prompt != "" ? v.prompt : v.desc
-		if task != n.title { n.task = strings.clone_or_empty(a, task) }
-		if n.agent == "" { n.agent = strings.clone_or_empty(a, v.agent) }
-		if n.model == "" { n.model = strings.clone_or_empty(a, v.model) }
-		n.report = strings.clone_or_empty(a, v.result)
+		if task != n.title { n.task = (strings.clone(task, a) or_else "") }
+		if n.agent == "" { n.agent = (strings.clone(v.agent, a) or_else "") }
+		if n.model == "" { n.model = (strings.clone(v.model, a) or_else "") }
+		n.report = (strings.clone(v.result, a) or_else "")
 		if v.started > 0 { n.started = v.started }
 		n.ended = v.ended
 	}
-	if l, ok := collections.map_alloc_get(&c.live, id); ok {
-		if swarm_live(n.state) { n.activity = strings.clone_or_empty(a, l.activity) }
+	if l, ok := collections.get(&c.live, id); ok {
+		if swarm_live(n.state) { n.activity = (strings.clone(l.activity, a) or_else "") }
 		n.tools = l.tools
 		if l.cost > 0 { n.cost, n.tokens_in, n.tokens_out = l.cost, l.tokens_in, l.tokens_out }
 	}
@@ -190,17 +190,17 @@ swarm_session :: proc(b: ^Swarm_Build, id: string, parent, depth: int) {
 	// what waits on it: it waits
 	for f in to_slice(app.cx.forms) {
 		if f.session != id { continue }
-		swarm_add(b.sw, {id = strings.clone_or_empty(a, f.id), parent = me, edge = .Wait, depth = depth + 1, kind = .Wait, state = .Waiting,
-			title = strings.clone_or_empty(a, f.title), label = f.question ? "question" : "form"})
+		swarm_add(b.sw, {id = (strings.clone(f.id, a) or_else ""), parent = me, edge = .Wait, depth = depth + 1, kind = .Wait, state = .Waiting,
+			title = (strings.clone(f.title, a) or_else ""), label = f.question ? "question" : "form"})
 	}
 	for p in to_slice(app.permissions) {
 		if p.session != id { continue }
-		swarm_add(b.sw, {id = strings.clone_or_empty(a, p.id), parent = me, edge = .Wait, depth = depth + 1, kind = .Wait, state = .Waiting,
-			title = strings.clone_or_empty(a, p.message != "" ? p.message : p.action), label = "permission", report = strings.clone_or_empty(a, (strings.join(context.temp_allocator, p.resources, "\n") or_else ""))})
+		swarm_add(b.sw, {id = (strings.clone(p.id, a) or_else ""), parent = me, edge = .Wait, depth = depth + 1, kind = .Wait, state = .Waiting,
+			title = (strings.clone(p.message != "" ? p.message : p.action, a) or_else ""), label = "permission", report = (strings.clone((strings.join(p.resources, "\n", context.temp_allocator) or_else ""), a) or_else "")})
 	}
 	if to_slice(b.sw.nodes)[me].waits > 0 { to_slice(b.sw.nodes)[me].state = .Waiting }
 	if depth < SWARM_DEPTH_MAX {
-		if list, ok := collections.map_alloc_get(&b.kids, id); ok { for k in to_slice(list) { swarm_session(b, k.id, me, depth + 1) } }
+		if list, ok := collections.get(&b.kids, id); ok { for k in to_slice(list) { swarm_session(b, k.id, me, depth + 1) } }
 	}
 	swarm_jobs(b, id, me, depth + 1)
 }
@@ -226,10 +226,10 @@ swarm_live :: proc(s: Swarm_State) -> bool { return s == .Running || s == .Waiti
 swarm_jobs :: proc(b: ^Swarm_Build, id: string, me, depth: int) {
 	app, c, a := b.app, &b.pane.chat, b.a
 	act := &app.activity
-	if b.jobs_seen.entries == nil { b.jobs_seen = collections.map_alloc_make(context.temp_allocator, string, bool) }
+	if b.jobs_seen.entries == nil { b.jobs_seen = collections.map_make(string, bool, allocator = context.temp_allocator) }
 	job :: proc(b: ^Swarm_Build, n: Swarm_Node) {
-		if collections.map_alloc_has(&b.jobs_seen, n.id) { return }
-		collections.map_alloc_set(&b.jobs_seen, n.id, true)
+		if collections.has(&b.jobs_seen, n.id) { return }
+		collections.set(&b.jobs_seen, n.id, true)
 		swarm_add(b.sw, n)
 	}
 	for &j in to_slice(act.jobs) {
@@ -241,16 +241,16 @@ swarm_jobs :: proc(b: ^Swarm_Build, id: string, me, depth: int) {
 		case .Killed, .Timeout: st = .Cancelled
 		case .Exited:           st = j.has_exit && j.exit != 0 ? .Failed : .Done
 		}
-		job(b, {id = strings.clone_or_empty(a, j.id), parent = me, edge = .Job, depth = depth, kind = .Shell, state = st,
-			title = strings.clone_or_empty(a, first_line(j.command)), label = j.cwd != "" ? strings.clone_or_empty(a, (strings.concatenate(context.temp_allocator, {"shell · ", base_name(j.cwd)}) or_else "")) : "shell",
-			task = strings.clone_or_empty(a, j.command), report = strings.clone_or_empty(a, plain_output(string(to_slice(j.tail)))), started = j.started, ended = j.ended, read = collections.map_alloc_has(&app.swarm.read, j.id)})
+		job(b, {id = (strings.clone(j.id, a) or_else ""), parent = me, edge = .Job, depth = depth, kind = .Shell, state = st,
+			title = (strings.clone(first_line(j.command), a) or_else ""), label = j.cwd != "" ? (strings.clone((strings.concatenate({"shell · ", base_name(j.cwd)}, context.temp_allocator) or_else ""), a) or_else "") : "shell",
+			task = (strings.clone(j.command, a) or_else ""), report = (strings.clone(plain_output(string(to_slice(j.tail))), a) or_else ""), started = j.started, ended = j.ended, read = collections.has(&app.swarm.read, j.id)})
 	}
 	gen :: proc(b: ^Swarm_Build, s: Moved_Script, id, owner_default: string, me, depth: int, a: Allocator) {
 		owner := s.session != "" ? s.session : owner_default
 		if owner != id { return }
 		kind: Swarm_Kind = s.kind == .Image ? .Image : s.kind == .Video ? .Video : .Script
-		job(b, {id = strings.clone_or_empty(a, s.id), parent = me, edge = .Job, depth = depth, kind = kind, state = .Running,
-			title = strings.clone_or_empty(a, s.title), label = swarm_kind_word(kind), started = s.started})
+		job(b, {id = (strings.clone(s.id, a) or_else ""), parent = me, edge = .Job, depth = depth, kind = kind, state = .Running,
+			title = (strings.clone(s.title, a) or_else ""), label = swarm_kind_word(kind), started = s.started})
 	}
 	for s in to_slice(act.scripts) { gen(b, s, id, c.id, me, depth, a) }
 	for s in to_slice(act.gens) { gen(b, s, id, c.id, me, depth, a) }
@@ -268,8 +268,8 @@ swarm_jobs :: proc(b: ^Swarm_Build, id: string, me, depth: int) {
 			}
 			title := r.command != "" ? first_line(r.command) : r.description
 			if title == "" { title = swarm_kind_word(kind) }
-			job(b, {id = strings.clone_or_empty(a, r.id), parent = me, edge = .Job, depth = depth, kind = kind, state = swarm_state_of(r.state),
-				title = strings.clone_or_empty(a, title), label = swarm_kind_word(kind), task = strings.clone_or_empty(a, r.command), report = strings.clone_or_empty(a, r.body), ended = m.created, read = collections.map_alloc_has(&app.swarm.read, r.id)})
+			job(b, {id = (strings.clone(r.id, a) or_else ""), parent = me, edge = .Job, depth = depth, kind = kind, state = swarm_state_of(r.state),
+				title = (strings.clone(title, a) or_else ""), label = swarm_kind_word(kind), task = (strings.clone(r.command, a) or_else ""), report = (strings.clone(r.body, a) or_else ""), ended = m.created, read = collections.has(&app.swarm.read, r.id)})
 		}
 	}
 }

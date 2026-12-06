@@ -20,7 +20,7 @@ an_event_no_window_shows_leaves_the_windows_at_rest :: proc(t: ^testing.T) {
 	app := bench_new()
 	open_chat(app, "s")
 	bench_clear(app)
-	kids, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"id":"kid","parentID":"s"}]}`))
+	kids, _ := json.parse(transmute([]u8)(`{"data":[{"id":"kid","parentID":"s"}]}`), allocator = context.temp_allocator)
 	children_load(app, main_pane(app), kids)
 
 	app.cx.shared_moved = false
@@ -96,46 +96,46 @@ an_events_memory_goes_once_applied :: proc(t: ^testing.T) {
 		allocs:  collections.Map(rawptr, int),
 		bad_frees: int,
 	}
-	tracker_proc :: proc(allocator_data: rawptr, mode: mem.Allocator_Mode, size: int, alignment: int, old_memory: rawptr, old_size: int) -> (data: []u8, ok: bool) {
+	tracker_proc :: proc(allocator_data: rawptr, mode: mem.Allocator_Mode, size: int, alignment: int, old_memory: rawptr, old_size: int) -> (data: []u8, err: mem.Allocator_Error) {
 		tr := (^Test_Tracker)(allocator_data)
 		cb := transmute(mem.Allocator_Proc)tr.backing.procedure
-		res, res_ok := cb(tr.backing.data, mode, size, alignment, old_memory, old_size)
+		res, res_err := cb(tr.backing.data, mode, size, alignment, old_memory, old_size)
 		#partial switch mode {
 		case .Allocate, .Allocate_Non_Zeroed:
-			if res_ok && len(res) > 0 { collections.map_alloc_set(&tr.allocs, rawptr(raw_data(res)), len(res)) }
+			if res_err == .None && len(res) > 0 { collections.set(&tr.allocs, rawptr(raw_data(res)), len(res)) }
 		case .Resize, .Resize_Non_Zeroed:
-			if res_ok {
-				if old_memory != nil { collections.map_alloc_delete_key(&tr.allocs, old_memory) }
-				if len(res) > 0 { collections.map_alloc_set(&tr.allocs, rawptr(raw_data(res)), len(res)) }
+			if res_err == .None {
+				if old_memory != nil { collections.remove(&tr.allocs, old_memory) }
+				if len(res) > 0 { collections.set(&tr.allocs, rawptr(raw_data(res)), len(res)) }
 			}
 		case .Free:
 			if old_memory != nil {
-				if collections.map_alloc_has(&tr.allocs, old_memory) {
-					collections.map_alloc_delete_key(&tr.allocs, old_memory)
+				if collections.has(&tr.allocs, old_memory) {
+					collections.remove(&tr.allocs, old_memory)
 				} else {
 					tr.bad_frees += 1
 				}
 			}
 		}
-		return res, res_ok
+		return res, res_err
 	}
-	track := Test_Tracker{backing = os.heap_allocator(), allocs = collections.map_alloc_make(os.heap_allocator(), rawptr, int)}
+	track := Test_Tracker{backing = os.heap_allocator(), allocs = collections.map_make(rawptr, int, allocator = os.heap_allocator())}
 	defer delete(track.allocs)
 	track_alloc := Allocator{procedure = rawptr(tracker_proc), data = &track}
-	big := strings.repeat("x", 3 * EVENT_BLOCK_BYTES, context.temp_allocator)   // (larger than a block: an allocation of its own)
+	big := (strings.repeat("x", 3 * EVENT_BLOCK_BYTES, context.temp_allocator) or_else "")   // (larger than a block: an allocation of its own)
 	left: Conn
 	Case :: struct { text: string, conn: ^Conn }
 	cases := []Case{
 		{`{"type":"session.text.delta","data":{"sessionID":"s","assistantMessageID":"a","ordinal":0,"delta":"x"}}`, app.conn},
-		{(strings.concatenate(context.temp_allocator, {`{"type":"session.text.delta","data":{"sessionID":"s","assistantMessageID":"a","ordinal":0,"delta":"`, big, `"}}`}) or_else ""), app.conn},
+		{(strings.concatenate({`{"type":"session.text.delta","data":{"sessionID":"s","assistantMessageID":"a","ordinal":0,"delta":"`, big, `"}}`}, context.temp_allocator) or_else ""), app.conn},
 		{`{"type":"session.text.delta","data":{"sessionID":"s","delta":["x",`, app.conn},
 		{`{"type":"session.execution.started","data":{"sessionID":"s"}}`, &left},
 	}
 	for c, i in cases {
 		e := event_read(c.conn, c.text, track_alloc)
-		testing.expectf(t, track.allocs.count > 0, "case %d: read into its arena", fmt.value(i))
+		testing.expectf(t, track.allocs.count > 0, "case {}: read into its arena", i)
 		event_take(app, e)
-		testing.expectf(t, track.allocs.count == 0, "case %d: %d allocations left", fmt.value(i), fmt.value(track.allocs.count))
+		testing.expectf(t, track.allocs.count == 0, "case {}: {} allocations left", i, track.allocs.count)
 	}
 	testing.expect_value(t, track.bad_frees, 0)
 	m := find_message(&pane.chat, "a")

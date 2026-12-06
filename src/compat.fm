@@ -13,18 +13,7 @@ net_addr :: #import "std:net/address"
 #import "trame:draw"
 
 read_file_bytes :: proc(allocator: Allocator, path: string) -> ([]u8, os.Error) {
-	file, opened := os.file_open_handle(path, {.Read})
-	if !opened { return nil, .IO_Error }
-	defer _ = os.file_close_handle(&file)
-	out := collections.array_alloc_make(allocator, u8, 4096)
-	chunk: [4096]u8
-	for {
-		n, read_ok := os.file_read_handle(&file, chunk[:])
-		if !read_ok { collections.array_alloc_destroy(&out); return nil, .IO_Error }
-		if n == 0 { break }
-		if !collections.array_alloc_append_slice(&out, chunk[:n]) { collections.array_alloc_destroy(&out); return nil, .IO_Error }
-	}
-	return collections.array_alloc_slice(&out), .None
+	return os.read_entire_file(path, allocator)
 }
 
 arena_init_growing :: proc(a: ^memory.Growing_Arena) -> memory.Allocator_Error {
@@ -38,50 +27,45 @@ arena_alloc :: proc(a: ^memory.Growing_Arena) -> Allocator {
 }
 
 base64_encode_alloc :: proc(data: []u8, allocator := context.allocator) -> string {
-	dst := memory.allocator_make_slice(allocator, u8, enc_base.base64_encoded_len(len(data)))
-	written, err := enc_base.base64_encode(dst, data)
-	return err == .None ? string(written) : ""
+	encoded, err := enc_base.base64_encode(data, allocator = allocator)
+	return err == .None ? encoded : ""
 }
 
 base64_decode_alloc :: proc(text: string, allocator := context.allocator) -> ([]u8, bool) {
-	n, lerr := enc_base.base64_decoded_len(transmute([]u8)text)
-	if lerr != .None { return nil, false }
-	dst := memory.allocator_make_slice(allocator, u8, n)
-	written, err := enc_base.base64_decode(dst, text)
-	if err != .None { memory.allocator_free_slice(allocator, dst); return nil, false }
-	return written, true
+	decoded, err := enc_base.base64_decode(text, allocator = allocator)
+	return decoded, err == .None
 }
 
 delete_string :: proc(s: string, allocator := context.allocator) {
-	memory.allocator_free_string(allocator, s)
+	memory.free(s, allocator)
 }
 
 delete_cstring :: proc(s: cstring, allocator := context.allocator) {
-	if s != nil { memory.allocator_free_bytes(allocator, (cast([^]u8)rawptr(s))[:len(s) + 1]) }
+	if s != nil { memory.free((cast([^]u8)rawptr(s))[:len(s) + 1], allocator) }
 }
 
 delete_slice :: proc(s: []$T, allocator := context.allocator) {
-	memory.allocator_free_slice(allocator, s)
+	memory.free(s, allocator)
 }
 
 delete_array :: proc(a: collections.Array($T)) {
 	tmp := a
-	collections.array_alloc_destroy(&tmp)
+	collections.destroy(&tmp)
 }
 
 delete_map :: proc(m: collections.Map($K, $V)) {
 	tmp := m
-	collections.map_alloc_destroy(&tmp)
+	collections.destroy(&tmp)
 }
 
 delete :: proc{delete_string, delete_cstring, delete_slice, delete_array, delete_map}
 
 clear_array :: proc(a: ^collections.Array($T)) {
-	collections.array_alloc_clear(a)
+	collections.clear(a)
 }
 
 clear_map :: proc(m: ^collections.Map($K, $V)) {
-	collections.map_alloc_clear(m)
+	collections.clear(m)
 }
 
 clear :: proc{clear_array, clear_map}
@@ -91,33 +75,33 @@ arr_slice :: proc "contextless" (a: collections.Array($T)) -> []T {
 }
 
 jarr_slice :: proc "contextless" (a: json.Array) -> []json.Value {
-	return a.data != nil && a.count > 0 ? a.data[:a.count] : nil
+	return arr_slice(a.items)
 }
 
 to_slice :: proc{arr_slice, jarr_slice}
 
 compat_temp_dir :: proc(allocator := context.temp_allocator) -> (string, os.Error) {
-	if d := os.get_env(allocator, "TMPDIR"); d != "" { return d, .None }
-	if d := os.get_env(allocator, "TEMP"); d != "" { return d, .None }
-	if d := os.get_env(allocator, "TMP"); d != "" { return d, .None }
+	if d := os.get_env("TMPDIR", allocator); d != "" { return d, .None }
+	if d := os.get_env("TEMP", allocator); d != "" { return d, .None }
+	if d := os.get_env("TMP", allocator); d != "" { return d, .None }
 	return "/tmp", .None
 }
 
 new_clone :: proc(v: $T, allocator := context.allocator) -> ^T {
-	p := memory.allocator_new(allocator, T)
+	p := (memory.new(T, allocator) or_else nil)
 	if p != nil { p^ = v }
 	return p
 }
 
 percent_decode_alloc :: proc(s: string, allocator := context.temp_allocator) -> (string, bool) {
-	dst := memory.allocator_make_slice(allocator, u8, max(len(s), 1))
+	dst := (memory.make_slice(u8, max(len(s), 1), allocator) or_else nil)
 	decoded, err := net_addr.percent_decode(dst, s)
 	if err != .None { return "", false }
 	return decoded, true
 }
 
-// Parses an ISO 8601 / RFC 3339 timestamp prefix from `text`, returning the UTC Time and bytes consumed.
-parse_iso8601_utc :: proc(text: string) -> (t: temporal.Time, consumed: int) {
+// Parses an ISO 8601 / RFC 3339 timestamp prefix from `text`, returning the UTC Instant and bytes consumed.
+parse_iso8601_utc :: proc(text: string) -> (t: temporal.Instant, consumed: int) {
 	// Find end of ISO 8601 prefix (up to 'Z' or +/-HH:MM after 'T')
 	end := 0
 	for end < len(text) {
@@ -134,15 +118,15 @@ parse_iso8601_utc :: proc(text: string) -> (t: temporal.Time, consumed: int) {
 	if end < 19 { return {}, 0 }
 	inst, ok := temporal.parse_instant(text[:end])
 	if !ok { return {}, 0 }
-	return temporal.time_from_unix_nanoseconds(i64(inst)), end
+	return inst, end
 }
 
 fmt_rect :: proc(r: draw.Rect) -> string {
-	return fmt.printf_alloc(context.temp_allocator, "{%.1f, %.1f .. %.1f, %.1f}", fmt.value(r.min.x), fmt.value(r.min.y), fmt.value(r.max.x), fmt.value(r.max.y))
+	return fmt.temp("{{{:.1f}, {:.1f} .. {:.1f}, {:.1f}}}", r.min.x, r.min.y, r.max.x, r.max.y)
 }
 
 fmt_v2 :: proc(v: [2]f32) -> string {
-	return fmt.printf_alloc(context.temp_allocator, "{%.1f, %.1f}", fmt.value(v.x), fmt.value(v.y))
+	return fmt.temp("{{{:.1f}, {:.1f}}}", v.x, v.y)
 }
 
 compat_is_file :: proc(path: string) -> bool {
@@ -153,7 +137,7 @@ compat_is_file :: proc(path: string) -> bool {
 array_inject_slice :: proc(a: ^collections.Array($T), idx: int, items: []T) {
 	if len(items) == 0 { return }
 	old_len := len(a^)
-	collections.array_alloc_resize(a, old_len + len(items))
+	collections.resize(a, old_len + len(items))
 	s := to_slice(a^)
 	i := old_len - 1
 	for i >= idx {

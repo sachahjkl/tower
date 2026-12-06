@@ -37,7 +37,7 @@ DEMO_WORK     :: "ses_demo_work"
 DEMO_PINNED   :: [2]string{DEMO_TOUR, "ses_demo_release"}
 
 // A request with no route: counted, for the demo test.
-demo_unanswered: int
+demo_unanswered: Atomic(int)
 
 // An answer: `method` and `path` (a `*` segment is any one), `query` a part the query holds ("": any); its body, or
 // what `answer` makes of the path (the answers made from the list of sessions).
@@ -105,10 +105,10 @@ DEMO_SESSIONS :: #load("demo/sessions.json", string)
 // The route of a request (nil: none).
 demo_route :: proc(method, path: string) -> ^Demo_Route {
 	p, _, query := strings.partition(path, "?")
-	segments := strings.split_alloc(context.temp_allocator, p, "/")
+	segments := (strings.split(p, "/", context.temp_allocator) or_else nil)
 	for &r in DEMO_ROUTES {
 		if r.method != method || (r.query != "" && !strings.contains(query, r.query)) { continue }
-		want := strings.split_alloc(context.temp_allocator, r.path, "/")
+		want := (strings.split(r.path, "/", context.temp_allocator) or_else nil)
 		if len(want) != len(segments) { continue }
 		same := true
 		for w, i in want { if w != "*" && w != segments[i] { same = false; break } }
@@ -121,8 +121,8 @@ demo_route :: proc(method, path: string) -> ^Demo_Route {
 demo_answer :: proc(method, path: string) -> (status: int, body: string) {
 	r := demo_route(method, path)
 	if r == nil {
-		sync.atomic_add(&demo_unanswered, 1)
-		log.warn(fmt.printf_alloc(context.temp_allocator, "demo: no answer for %s %s", fmt.value(method), fmt.value(path)))
+		_ = demo_unanswered.add(1, .Acq_Rel)
+		log.warn(fmt.temp("demo: no answer for {} {}", method, path))
 		return 404, `{"message":"not in the demo"}`
 	}
 	if r.answer == nil { return r.status, r.body }
@@ -134,13 +134,12 @@ demo_answer :: proc(method, path: string) -> (status: int, body: string) {
 // The sessions of the list whose `key` is `value`, each as written there. (Temp.)
 @(private = "file")
 demo_sessions_where :: proc(key, value: string) -> collections.Array(string) {
-	out := collections.array_alloc_make(context.temp_allocator, string)
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(DEMO_SESSIONS))
+	out := collections.array_make(string, allocator = context.temp_allocator)
+	v, err := json.parse(transmute([]u8)(DEMO_SESSIONS), allocator = context.temp_allocator)
 	if err.kind != .None { return out }
 	for it in to_slice(tk_json.array(v, "data")) {
 		if tk_json.text(it, key) != value { continue }
-		text, merr := json.marshal_value(it, context.temp_allocator)
-		if merr.kind == .None { collections.array_alloc_append(&out, string(text)) }
+		collections.append(&out, tk_json.to_text(it))
 	}
 	return out
 }
@@ -149,7 +148,7 @@ demo_sessions_where :: proc(key, value: string) -> collections.Array(string) {
 @(private = "file")
 demo_self :: proc(path, query: string) -> string {
 	found := demo_sessions_where("id", path[strings.last_index_byte(path, '/') + 1:])
-	return len(found) == 1 ? fmt.printf_alloc(context.temp_allocator, `{"data":%s}`, fmt.value(to_slice(found)[0])) : ""
+	return len(found) == 1 ? fmt.temp(`{{"data":{}}}`, to_slice(found)[0]) : ""
 }
 
 // GET /api/session?parentID=<id>: the sub-agents of a session.
@@ -158,21 +157,21 @@ demo_children :: proc(path, query: string) -> string {
 	_, _, parent := strings.partition(query, "parentID=")
 	if i := strings.index_byte(parent, '&'); i >= 0 { parent = parent[:i] }
 	found := demo_sessions_where("parentID", parent)
-	return fmt.printf_alloc(context.temp_allocator, `{"data":[%s]}`, fmt.value((strings.join(context.temp_allocator, to_slice(found), ",") or_else "")))
+	return fmt.temp(`{{"data":[{}]}}`, (strings.join(to_slice(found), ",", context.temp_allocator) or_else ""))
 }
 
 @(private = "file")
 demo_call :: proc(c: ^Conn, r: ^Request) -> bool {
 	status, body := demo_answer(r.method, r.path)
 	r.status, r.ok = status, true
-	r.resp = strings.clone_or_empty(context.allocator, body)
+	r.resp = (strings.clone(body, context.allocator) or_else "")
 	return true
 }
 
 @(private = "file")
 demo_fetch :: proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (status: int, resp: string, ok: bool) {
 	st, b := demo_answer(method, path)
-	return st, strings.clone_or_empty(allocator, b), true
+	return st, (strings.clone(b, allocator) or_else ""), true
 }
 
 @(private = "file")

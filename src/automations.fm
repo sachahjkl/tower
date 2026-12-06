@@ -90,7 +90,7 @@ Automations :: struct {
 @(private = "file")
 set_text :: proc(s: ^string, value: string) {
 	delete(s^)
-	s^ = strings.clone_or_empty(context.allocator, value)
+	s^ = (strings.clone(value, context.allocator) or_else "")
 }
 
 @(private = "file")
@@ -126,7 +126,7 @@ automations_open :: proc(app: ^App, id: string) {
 automations_ask :: proc(app: ^App) {
 	s := &app.cx.automations
 	remote.begin(&s.read)
-	request(app, .Automations, "GET", fmt.printf_alloc(context.temp_allocator, "/api/experimental/automation?sessionID=%s", fmt.value(tk_http.component_encode(s.session, context.temp_allocator))), reading = &s.read)
+	request(app, .Automations, "GET", fmt.temp("/api/experimental/automation?sessionID={}", tk_http.component_encode(s.session, context.temp_allocator)), reading = &s.read)
 }
 
 // Its world leaves the screen (servers.odin FEATURE_HIDE): the dialog is the screen's.
@@ -144,10 +144,10 @@ automations_forget :: proc(app: ^App) {
 // How the server's trigger reads. (An "at" of "in 2 hours" is stored as its instant: the server resolves it at the creation.)
 when_text :: proc(w: json.Value) -> string {
 	switch tk_json.text(w, "type") {
-	case "at":    return fmt.printf_alloc(context.temp_allocator, "once, at %s", fmt.value(tk_json.text(w, "at")))
-	case "every": return fmt.printf_alloc(context.temp_allocator, "every %s", fmt.value(tk_json.text(w, "every")))
-	case "cron":  return fmt.printf_alloc(context.temp_allocator, "cron %s", fmt.value(tk_json.text(w, "cron")))
-	case "event": return fmt.printf_alloc(context.temp_allocator, "on %s · %s", fmt.value(tk_json.text(w, "event")), fmt.value(tk_json.text(w, "server")))
+	case "at":    return fmt.temp("once, at {}", tk_json.text(w, "at"))
+	case "every": return fmt.temp("every {}", tk_json.text(w, "every"))
+	case "cron":  return fmt.temp("cron {}", tk_json.text(w, "cron"))
+	case "event": return fmt.temp("on {} · {}", tk_json.text(w, "event"), tk_json.text(w, "server"))
 	}
 	return ""
 }
@@ -159,14 +159,14 @@ output_line :: proc(output: string) -> string {
 	case 0: return ""
 	case 1: return strings.trim_space(lines[0])
 	}
-	return fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(strings.trim_space(lines[0])), fmt.value(strings.trim_space(lines[len(lines) - 1])))
+	return fmt.temp("{} · {}", strings.trim_space(lines[0]), strings.trim_space(lines[len(lines) - 1]))
 }
 
 // What an automation does, in a line: a prompt, a command, a script.
 what_text :: proc(a: json.Value) -> string {
 	switch tk_json.text(a, "type") {
 	case "prompt": return first_line(tk_json.text(a, "prompt"))
-	case "shell":  return fmt.printf_alloc(context.temp_allocator, "$ %s", fmt.value(first_line(tk_json.text(a, "command"))))
+	case "shell":  return fmt.temp("$ {}", first_line(tk_json.text(a, "command")))
 	case "code":   return first_line(strings.trim_space(tk_json.text(a, "code")))
 	}
 	return ""
@@ -178,10 +178,10 @@ automations_load :: proc(app: ^App, v: json.Value) {
 	_ = arena_init_growing(&s.arena)
 	a := arena_alloc(&s.arena)
 	for it in to_slice(tk_json.array(v, "data")) {
-		collections.array_alloc_append(&s.list, Automation{
-			id = strings.clone_or_empty(a, tk_json.text(it, "id")), name = strings.clone_or_empty(a, tk_json.text(it, "name")), what = strings.clone_or_empty(a, what_text(tk_json.get(it, "action"))),
-			when_text = strings.clone_or_empty(a, when_text(tk_json.get(it, "trigger"))), status = automation_status(tk_json.text(it, "status")), outcome = strings.clone_or_empty(a, tk_json.text(it, "lastOutcome")),
-			output = strings.clone_or_empty(a, output_line(tk_json.text(it, "lastOutput"))),
+		collections.append(&s.list, Automation{
+			id = (strings.clone(tk_json.text(it, "id"), a) or_else ""), name = (strings.clone(tk_json.text(it, "name"), a) or_else ""), what = (strings.clone(what_text(tk_json.get(it, "action")), a) or_else ""),
+			when_text = (strings.clone(when_text(tk_json.get(it, "trigger")), a) or_else ""), status = automation_status(tk_json.text(it, "status")), outcome = (strings.clone(tk_json.text(it, "lastOutcome"), a) or_else ""),
+			output = (strings.clone(output_line(tk_json.text(it, "lastOutput")), a) or_else ""),
 			next = tk_json.number(it, "nextDueAt"), runs = int(tk_json.number(it, "runCount")),
 		})
 	}
@@ -214,15 +214,15 @@ automation_body :: proc(session, what, name, value: string, mode: When_Mode, act
 	if p == "" { return "", action == .Shell ? i18n.tr("Say what to run") : i18n.tr("Say what to ask") }
 	if w == "" { return "", i18n.tr("Say when") }
 	if n == "" { n = ellipsize(first_line(p), AUTOMATION_NAME_RUNES) }
-	if mode == .In { w = fmt.printf_alloc(context.temp_allocator, "in %s", fmt.value(w)) }
-	b := strings.allocator_builder_make(context.temp_allocator)
-	fmt.printf_builder(&b, `{"sessionID":%s,"name":%s,`, fmt.value(tk_json.quote(session)), fmt.value(tk_json.quote(n)))
-	fmt.printf_builder(&b, `"trigger":{"type":"%s","%s":%s},`, fmt.value(WHEN_MODES[mode].key), fmt.value(WHEN_MODES[mode].key), fmt.value(tk_json.quote(w)))
+	if mode == .In { w = fmt.temp("in {}", w) }
+	b := strings.builder_make(allocator = context.temp_allocator)
+	fmt.write(&b, `{{"sessionID":{},"name":{},`, tk_json.quote(session), tk_json.quote(n))
+	fmt.write(&b, `"trigger":{{"type":"{}","{}":{}}},`, WHEN_MODES[mode].key, WHEN_MODES[mode].key, tk_json.quote(w))
 	switch action {
-	case .Prompt: fmt.printf_builder(&b, `"action":{"type":"prompt","prompt":%s}}`, fmt.value(tk_json.quote(p)))
-	case .Shell:  fmt.printf_builder(&b, `"action":{"type":"shell","command":%s}}`, fmt.value(tk_json.quote(p)))
+	case .Prompt: fmt.write(&b, `"action":{{"type":"prompt","prompt":{}}}}}`, tk_json.quote(p))
+	case .Shell:  fmt.write(&b, `"action":{{"type":"shell","command":{}}}}}`, tk_json.quote(p))
 	}
-	return strings.allocator_builder_to_string(&b), ""
+	return strings.to_string(&b), ""
 }
 
 // When the next one is, from `now`: minutes, hours or days are enough.
@@ -230,10 +230,10 @@ due_text :: proc(due, now: f64) -> string {
 	m := int(math.ceiling((due - now) / 60000))
 	switch {
 	case m <= 0:        return i18n.tr("due now")
-	case m < 90:        return fmt.printf_alloc(context.temp_allocator, i18n.tr("in %d min"), fmt.value(m))
-	case m < 60 * 36:   return fmt.printf_alloc(context.temp_allocator, i18n.tr("in %d h"), fmt.value((m + 30) / 60))
+	case m < 90:        return fmt.temp(i18n.tr("in {} min"), m)
+	case m < 60 * 36:   return fmt.temp(i18n.tr("in {} h"), (m + 30) / 60)
 	}
-	return fmt.printf_alloc(context.temp_allocator, i18n.tr((m + 720) / 1440, "in %d day", "in %d days"), fmt.value((m + 720) / 1440))
+	return fmt.temp(i18n.tr((m + 720) / 1440, "in {} day", "in {} days"), (m + 720) / 1440)
 }
 
 // A field in its well. `label` and `unit` stay on either side of what is typed: a hint goes with the focus, and an empty box says nothing.
@@ -241,7 +241,7 @@ due_text :: proc(due, now: f64) -> string {
 field_line :: proc(id: string, f: ^ui.Line_Edit, hint: string, em: f32, label := "", unit := "") -> ui.Edit_Result {
 	res: ui.Edit_Result
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * FIELD_H_EM)), axis = .X, cross = .Center})
-	if ui.well(fmt.printf_alloc(context.temp_allocator, "%s_w", fmt.value(id)), .X) {
+	if ui.well(fmt.temp("{}_w", id), .X) {
 		if label != "" {
 			ui.space(ui.SPACE_2)
 			text("l", label, ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)})
@@ -289,7 +289,7 @@ automations_view :: proc(v: ^ui.View, app: ^App) {
 						if len(s.list) == 0 {
 							info_line(app, "###sc_none", i18n.tr("Nothing is planned yet."), em)
 						} else {
-							section_label("sc_list", fmt.printf_alloc(context.temp_allocator, i18n.tr("PLANNED (%d)"), fmt.value(len(s.list))), em)
+							section_label("sc_list", fmt.temp(i18n.tr("PLANNED ({})"), len(s.list)), em)
 						}
 						now := f64(now_epoch_ms())
 						for &it, i in to_slice(s.list) { automation_row(app, &it, i, now, w, em) }
@@ -317,8 +317,8 @@ automation_next :: proc(it: ^Automation, now: f64) -> string {
 // What it does when its name does not say it, when it runs, what it did so far.
 automation_detail :: proc(it: ^Automation) -> string {
 	detail := it.when_text
-	if it.what != "" && it.what != it.name { detail = fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(it.what), fmt.value(detail)) }
-	if it.runs > 0 { detail = it.outcome != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("%s · ran %d (%s)"), fmt.value(detail), fmt.value(it.runs), fmt.value(it.outcome)) : fmt.printf_alloc(context.temp_allocator, i18n.tr("%s · ran %d"), fmt.value(detail), fmt.value(it.runs)) }
+	if it.what != "" && it.what != it.name { detail = fmt.temp("{} · {}", it.what, detail) }
+	if it.runs > 0 { detail = it.outcome != "" ? fmt.temp(i18n.tr("{} · ran {} ({})"), detail, it.runs, it.outcome) : fmt.temp(i18n.tr("{} · ran {}"), detail, it.runs) }
 	return detail
 }
 
@@ -329,7 +329,7 @@ automation_row :: proc(app: ^App, it: ^Automation, i: int, now: f64, w, em: f32)
 	words := w >= em * AUTOMATIONS_WORDS_MIN_EM   // (narrow: the name needs the room more)
 	h: f32 = AUTOMATIONS_ROW_H_EM + (it.output != "" ? AUTOMATIONS_OUTPUT_H_EM : 0)
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * h)), axis = .X, cross = .Center})
-	if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###scr%d", fmt.value(i))) {
+	if ui.row(.Center, id = fmt.temp("###scr{}", i)) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column() {
 			text("n", first_line(it.name != "" ? it.name : it.what), ui.theme_color(it.status == .Done ? "weak text" : "text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL), height = ui.px(em * 1.4)}, ui.fill())
@@ -342,7 +342,7 @@ automation_row :: proc(app: ^App, it: ^Automation, i: int, now: f64, w, em: f32)
 		ui.space(ui.SPACE_2)
 		if it.id == s.removing {
 			if ui.button("sc_yes", i18n.tr("Delete"), lucide.TRASH_2, {intent = .Danger, height = small}).clicked {
-				request(app, .Automation_Done, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/experimental/automation/%s", fmt.value(tk_http.component_encode(it.id, context.temp_allocator))))
+				request(app, .Automation_Done, "DELETE", fmt.temp("/api/experimental/automation/{}", tk_http.component_encode(it.id, context.temp_allocator)))
 				set_text(&s.removing, "")
 			}
 			ui.space(ui.SPACE_1)
@@ -351,7 +351,7 @@ automation_row :: proc(app: ^App, it: ^Automation, i: int, now: f64, w, em: f32)
 			if it.status == .Active || it.status == .Paused {
 				pause := it.status == .Active
 				if ui.button("sc_pause", ui.text_shown(pause ? i18n.tr("Pause") : i18n.tr("Resume")), o = {height = small}).clicked {
-					request(app, .Automation_Done, "POST", fmt.printf_alloc(context.temp_allocator, "/api/experimental/automation/%s/%s", fmt.value(tk_http.component_encode(it.id, context.temp_allocator)), fmt.value(pause ? "pause" : "resume")), "{}")
+					request(app, .Automation_Done, "POST", fmt.temp("/api/experimental/automation/{}/{}", tk_http.component_encode(it.id, context.temp_allocator), pause ? "pause" : "resume"), "{}")
 				}
 				ui.space(ui.SPACE_1)
 			}
@@ -456,7 +456,7 @@ artifacts_ask :: proc(app: ^App) {
 	a := &app.cx.artifacts
 	q := location_query(a.dir)
 	remote.begin(&a.read)
-	request(app, .Artifacts, "GET", fmt.printf_alloc(context.temp_allocator, "/api/experimental/artifacts%s%s", fmt.value(q != "" ? "?" : ""), fmt.value(q)), reading = &a.read)
+	request(app, .Artifacts, "GET", fmt.temp("/api/experimental/artifacts{}{}", q != "" ? "?" : "", q), reading = &a.read)
 }
 
 artifacts_hide :: proc(app: ^App) { ui.view_close(&app.program_views, ARTIFACTS_VIEW) }
@@ -473,7 +473,7 @@ artifacts_load :: proc(app: ^App, v: json.Value) {
 	al := arena_renew(&a.arena)
 	clear(&a.list)
 	for it in to_slice(tk_json.array(v, "data")) {
-		collections.array_alloc_append(&a.list, Artifact{strings.clone_or_empty(al, tk_json.text(it, "id")), strings.clone_or_empty(al, tk_json.text(it, "title")), strings.clone_or_empty(al, tk_json.text(it, "entry")), strings.clone_or_empty(al, tk_json.text(it, "url")), strings.clone_or_empty(al, tk_json.text(it, "provider"))})
+		collections.append(&a.list, Artifact{(strings.clone(tk_json.text(it, "id"), al) or_else ""), (strings.clone(tk_json.text(it, "title"), al) or_else ""), (strings.clone(tk_json.text(it, "entry"), al) or_else ""), (strings.clone(tk_json.text(it, "url"), al) or_else ""), (strings.clone(tk_json.text(it, "provider"), al) or_else "")})
 	}
 }
 
@@ -492,7 +492,7 @@ artifact_read :: proc(app: ^App) {
 	a := &app.cx.artifacts
 	q := location_query(a.dir)
 	remote.begin(&a.file_read)
-	request(app, .Artifact_Read, "GET", fmt.printf_alloc(context.temp_allocator, "/api/experimental/artifacts/%s%s%s", fmt.value(tk_http.component_encode(a.shown, context.temp_allocator)), fmt.value(q != "" ? "?" : ""), fmt.value(q)), reading = &a.file_read)
+	request(app, .Artifact_Read, "GET", fmt.temp("/api/experimental/artifacts/{}{}{}", tk_http.component_encode(a.shown, context.temp_allocator), q != "" ? "?" : "", q), reading = &a.file_read)
 }
 
 artifacts_changed :: proc(app: ^App) {
@@ -513,7 +513,7 @@ Chat_Artifacts :: struct {
 chat_artifacts_ask :: proc(app: ^App, pane: ^Chat_Pane) {
 	if pane.chat.id == "" || app.cx.no_artifacts { return }
 	q := location_query(pane_dir(app, pane))
-	request(app, .Chat_Artifacts, "GET", fmt.printf_alloc(context.temp_allocator, "/api/experimental/artifacts%s%s", fmt.value(q != "" ? "?" : ""), fmt.value(q)), tag = pane.chat.id, pane = pane)
+	request(app, .Chat_Artifacts, "GET", fmt.temp("/api/experimental/artifacts{}{}", q != "" ? "?" : "", q), tag = pane.chat.id, pane = pane)
 }
 
 // (`of`: the session asked about; another one shown since, the answer is not its)
@@ -522,10 +522,10 @@ chat_artifacts_load :: proc(app: ^App, pane: ^Chat_Pane, of: string, v: json.Val
 	c := &pane.artifacts
 	al := arena_renew(&c.arena)
 	clear(&c.list)
-	c.of = strings.clone_or_empty(al, of)
+	c.of = (strings.clone(of, al) or_else "")
 	for it in to_slice(tk_json.array(v, "data")) {
 		if tk_json.text(it, "sessionID") != of { continue }
-		collections.array_alloc_append(&c.list, Chat_Artifact{strings.clone_or_empty(al, tk_json.text(it, "id")), strings.clone_or_empty(al, tk_json.text(it, "title")), tk_json.number(it, "time", "created")})
+		collections.append(&c.list, Chat_Artifact{(strings.clone(tk_json.text(it, "id"), al) or_else ""), (strings.clone(tk_json.text(it, "title"), al) or_else ""), tk_json.number(it, "time", "created")})
 	}
 }
 
@@ -533,8 +533,8 @@ chat_artifacts_load :: proc(app: ^App, pane: ^Chat_Pane, of: string, v: json.Val
 chat_artifacts_between :: proc(app: ^App, pane: ^Chat_Pane, from, to: f64) -> []Chat_Artifact {
 	c := &pane.artifacts
 	if c.of != pane.chat.id { return nil }
-	out := collections.array_alloc_make(context.temp_allocator, Chat_Artifact)
-	for a in to_slice(c.list) { if a.created >= from && a.created < to { collections.array_alloc_append(&out, a) } }
+	out := collections.array_make(Chat_Artifact, allocator = context.temp_allocator)
+	for a in to_slice(c.list) { if a.created >= from && a.created < to { collections.append(&out, a) } }
 	return to_slice(out)
 }
 
@@ -542,9 +542,9 @@ chat_artifacts_between :: proc(app: ^App, pane: ^Chat_Pane, from, to: f64) -> []
 artifact_card :: proc(app: ^App, a: Chat_Artifact, em: f32) {
 	ui.space(ui.SPACE_2)
 	ui.next({width = ui.fill(), height = ui.children_sum(), cursor = .Hand})
-	if ui.well(fmt.printf_alloc(context.temp_allocator, "###art_%s", fmt.value(a.id)), flags = {.Clickable}) {
+	if ui.well(fmt.temp("###art_{}", a.id), flags = {.Clickable}) {
 		card := ui.parent_box()
-		ui.a11y({role = .Button, name = fmt.printf_alloc(context.temp_allocator, i18n.tr("Artifact %s: show it"), fmt.value(a.title))})
+		ui.a11y({role = .Button, name = fmt.temp(i18n.tr("Artifact {}: show it"), a.title)})
 		show := ui.signal(card).clicked
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * ARTIFACT_CARD_H_EM)), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###line") {
@@ -577,7 +577,7 @@ artifact_files_clear :: proc(a: ^Artifacts) {
 // A file of an artifact, named by an agent, goes under its folder and nowhere else.
 artifact_path_safe :: proc(p: string) -> bool {
 	if p == "" || p[0] == '/' || p[0] == '\\' || strings.contains_rune(p, ':') { return false }
-	rest, _ := strings.replace_all(context.temp_allocator, p, `\`, "/")
+	rest, _ := strings.replace_all(p, `\`, "/", context.temp_allocator)
 	for part in strings.split_iterator(&rest, "/") { if part == ".." { return false } }
 	return true
 }
@@ -590,10 +590,10 @@ artifact_loaded :: proc(app: ^App, v: json.Value) {
 	al := arena_alloc(&a.files_arena)
 	files, _ := tk_json.get(v, "data", "files").(json.Object)
 	entry := tk_json.text(v, "data", "info", "entry")
-	for _me in files.entries { if _me.state != .Occupied { continue }; path, value := _me.key, _me.value;
+	for _me in json.object_entries(&files) { if _me.state != .Occupied { continue }; path, value := _me.key, _me.value;
 		content, is_text := value.(string)
 		if !is_text { continue }
-		collections.array_alloc_append(&a.files, Artifact_File{strings.clone_or_empty(al, path), strings.clone_or_empty(al, string(content))})
+		collections.append(&a.files, Artifact_File{(strings.clone(path, al) or_else ""), (strings.clone(string(content), al) or_else "")})
 		if path == entry {
 			last := len(a.files) - 1
 			s_files := to_slice(a.files)
@@ -618,11 +618,11 @@ artifact_view :: proc(a: ^Artifacts, it: ^Artifact) {
 	if !artifact_can_open(a, it) { return }
 	// (the files are written, then opened, by a task: the disk is not the interface's)
 	h := os.heap_allocator()
-	job := mem.allocator_new(h, Artifact_Write)
-	job.id, job.entry = strings.clone_or_empty(h, it.id), strings.clone_or_empty(h, it.entry)
-	job.files = mem.allocator_make_slice(h, Artifact_File, int(len(a.files)))
-	job.left_out = collections.array_alloc_make(h, string)   // (filled on the task's thread, freed on this one)
-	for f, i in to_slice(a.files) { job.files[i] = {strings.clone_or_empty(h, f.path), strings.clone_or_empty(h, f.content)} }
+	job := (mem.new(Artifact_Write, h) or_else nil)
+	job.id, job.entry = (strings.clone(it.id, h) or_else ""), (strings.clone(it.entry, h) or_else "")
+	job.files = (mem.make_slice(Artifact_File, int(len(a.files)), h) or_else nil)
+	job.left_out = collections.array_make(string, allocator = h)   // (filled on the task's thread, freed on this one)
+	for f, i in to_slice(a.files) { job.files[i] = {(strings.clone(f.path, h) or_else ""), (strings.clone(f.content, h) or_else "")} }
 	ui.task(&the_app.state, artifact_write_work, artifact_write_done, job, artifact_write_free)
 }
 
@@ -637,10 +637,10 @@ artifact_write_work :: proc(data: rawptr) {
 	root := pjoin({temp, "opencode-artifacts", fsx.safe_file_name(job.id, "artifact")})
 	entry := ""
 	for f in job.files {
-		if !artifact_path_safe(f.path) { collections.array_alloc_append(&job.left_out, f.path); continue }
+		if !artifact_path_safe(f.path) { collections.append(&job.left_out, f.path); continue }
 		path := pjoin({root, f.path})
-		_ = os.make_directory_all_err(filepath.parent(path))
-		if !os.write_entire_file(path, transmute([]u8)f.content) { job.failed = true; return }
+		_ = os.make_directory_all(filepath.parent(path))
+		if os.write_entire_file(path, transmute([]u8)f.content) != .None { job.failed = true; return }
 		if f.path == job.entry || entry == "" { entry = path }
 	}
 	if entry != "" { system_open(entry, .Path) }   // (off the interface's thread: the door)
@@ -649,7 +649,7 @@ artifact_write_work :: proc(data: rawptr) {
 @(private = "file")
 artifact_write_done :: proc(data: rawptr, _: u64) {
 	job := (^Artifact_Write)(data)
-	for p in to_slice(job.left_out) { ui.announce(&the_app.announcer, .Warn, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s was left out: it points outside its folder"), fmt.value(p))) }
+	for p in to_slice(job.left_out) { ui.announce(&the_app.announcer, .Warn, fmt.temp(i18n.tr("{} was left out: it points outside its folder"), p)) }
 	if job.no_temp { ui.announce(&the_app.announcer, .Bad, i18n.tr("No temporary folder")) }
 	if job.failed { ui.announce(&the_app.announcer, .Bad, i18n.tr("The file could not be written")) }
 	artifact_write_free(job)
@@ -663,7 +663,7 @@ artifact_write_free :: proc(data: rawptr) {
 	delete(job.files, h)
 	delete(job.left_out)
 	delete(job.id, h); delete(job.entry, h)
-	mem.allocator_free(h, job)
+	mem.free(job, h)
 }
 
 artifacts_view :: proc(v: ^ui.View, app: ^App) {
@@ -682,7 +682,7 @@ artifacts_view :: proc(v: ^ui.View, app: ^App) {
 					if len(a.list) == 0 { info_line(app, "###ar_none", i18n.tr("No artifact here: an agent publishes them."), em) }
 					for &it, i in to_slice(a.list) {
 						ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.8)), axis = .X, cross = .Center, cursor = .Hand})
-						row := ui.build_box({.Clickable}, fmt.printf_alloc(context.temp_allocator, "###arr%d", fmt.value(i)))
+						row := ui.build_box({.Clickable}, fmt.temp("###arr{}", i))
 						if ui.signal(row).clicked { artifact_show(app, it.id) }
 						if ui.parent(row) {
 							glyph(lucide.FILE, ui.theme_color(it.id == a.shown ? "bright text" : "faint text"), math.round(em * ICON_SMALL), em * 1.1)
@@ -715,7 +715,7 @@ artifact_right :: proc(app: ^App, em: f32) {
 		if it.id == a.removing {
 			if ui.button("ar_yes", i18n.tr("Delete"), lucide.TRASH_2, {intent = .Danger, height = small}).clicked {
 				q := location_query(a.dir)
-				request(app, .Artifact_Done, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/experimental/artifacts/%s%s%s", fmt.value(tk_http.component_encode(it.id, context.temp_allocator)), fmt.value(q != "" ? "?" : ""), fmt.value(q)))
+				request(app, .Artifact_Done, "DELETE", fmt.temp("/api/experimental/artifacts/{}{}{}", tk_http.component_encode(it.id, context.temp_allocator), q != "" ? "?" : "", q))
 				set_text(&a.removing, ""); set_text(&a.shown, "")
 				artifact_files_clear(a)
 				remote.reset(&a.file_read)
@@ -739,7 +739,7 @@ artifact_right :: proc(app: ^App, em: f32) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_1, em * ui.SPACE_1}})
 		if ui.flow({em * ui.SPACE_1, em * ui.SPACE_1}, "###ar_files") {
 			for f, i in to_slice(a.files) {
-				if ui.button(fmt.printf_alloc(context.temp_allocator, "arf%d", fmt.value(i)), ui.text_shown(label_safe(f.path)), o = {face = a.file == i ? .Toggled : .Raised, height = small}).clicked { a.file = i; a.version += 1 }
+				if ui.button(fmt.temp("arf{}", i), ui.text_shown(label_safe(f.path)), o = {face = a.file == i ? .Toggled : .Raised, height = small}).clicked { a.file = i; a.version += 1 }
 			}
 		}
 		ui.space(ui.SPACE_2)
@@ -793,18 +793,18 @@ plugins_load :: proc(app: ^App, v: json.Value) {
 			if (kind == "builtin") != (pass == 1) { continue }
 			target := tk_json.text(it, "source", "target")
 			if target == "" { target = tk_json.text(it, "source", "path") }
-			features := strings.allocator_builder_make(context.temp_allocator)
+			features := strings.builder_make(allocator = context.temp_allocator)
 			f := tk_json.get(it, "features")
 			for name in ([]string{"server", "tui", "rpc", "gui"}) {
 				if !tk_json.boolean(f, name) { continue }
-				if strings.builder_len(features) > 0 { strings.allocator_builder_append_string(&features, ", ") }
-				strings.allocator_builder_append_string(&features, name)
+				if strings.builder_len(&features) > 0 { strings.builder_write_string(&features, ", ") }
+				strings.builder_write_string(&features, name)
 			}
 			src := tk_json.get(it, "source")
-			collections.array_alloc_append(&p.list, Plugin{
-				id = strings.clone_or_empty(a, tk_json.text(it, "id")), kind = strings.clone_or_empty(a, kind), target = strings.clone_or_empty(a, target), version = strings.clone_or_empty(a, tk_json.text(it, "source", "version")),
-				error = strings.clone_or_empty(a, tk_json.text(it, "state", "error")), outdated = tk_json.boolean(src, "outdated"), updating = tk_json.boolean(src, "updating"),
-				failed = tk_json.text(it, "state", "status") == "failed", features = strings.clone_or_empty(a, strings.allocator_builder_to_string(&features)),
+			collections.append(&p.list, Plugin{
+				id = (strings.clone(tk_json.text(it, "id"), a) or_else ""), kind = (strings.clone(kind, a) or_else ""), target = (strings.clone(target, a) or_else ""), version = (strings.clone(tk_json.text(it, "source", "version"), a) or_else ""),
+				error = (strings.clone(tk_json.text(it, "state", "error"), a) or_else ""), outdated = tk_json.boolean(src, "outdated"), updating = tk_json.boolean(src, "updating"),
+				failed = tk_json.text(it, "state", "status") == "failed", features = (strings.clone(strings.to_string(&features), a) or_else ""),
 			})
 		}
 	}
@@ -827,7 +827,7 @@ page_plugins :: proc(app: ^App, em: f32) {
 	if !read_shown(app, "###pl_read", &p.read, em, plugins_ask) { return }
 	built := 0
 	for it in to_slice(p.list) { if it.kind == "builtin" { built += 1 } }
-	section(app, fmt.printf_alloc(context.temp_allocator, i18n.tr("INSTALLED (%d)"), fmt.value(len(p.list) - built)), em)
+	section(app, fmt.temp(i18n.tr("INSTALLED ({})"), len(p.list) - built), em)
 	if len(p.list) == built { info_line(app, "###pl_none", i18n.tr("No plugin but those of the server."), em) }
 	for &it, i in to_slice(p.list) {
 		if it.kind == "builtin" { continue }
@@ -843,7 +843,7 @@ page_plugins :: proc(app: ^App, em: f32) {
 			request(app, .Plugins_Check, "POST", "/api/plugin/check", "{}", reading = &p.check)
 		}
 		ui.space(ui.SPACE_2)
-		if ui.button("pl_built", ui.text_shown(fmt.printf_alloc(context.temp_allocator, p.builtin ? i18n.tr("Hide the %d built in") : i18n.tr("Show the %d built in"), fmt.value(built))), o = {face = .Ghost, height = small}).clicked { p.builtin = !p.builtin }
+		if ui.button("pl_built", ui.text_shown(fmt.temp(p.builtin ? i18n.tr("Hide the {} built in") : i18n.tr("Show the {} built in"), built)), o = {face = .Ghost, height = small}).clicked { p.builtin = !p.builtin }
 	}
 	if !p.builtin { return }
 	ui.space(ui.SPACE_2)
@@ -855,24 +855,24 @@ page_plugins :: proc(app: ^App, em: f32) {
 @(private = "file")
 plugin_row :: proc(app: ^App, it: ^Plugin, i: int, em: f32) {
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-	if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###plr%d", fmt.value(i))) {
+	if ui.row(.Center, id = fmt.temp("###plr{}", i)) {
 		color := it.failed ? ui.hue(.Red) : it.outdated ? ui.hue(.Yellow) : ui.theme_color("faint text")
 		glyph(it.failed ? lucide.ALERT_TRIANGLE : lucide.PLUG, color, math.round(em * ICON_SMALL), em * 1.2)
 		ui.space(ui.SPACE_1)
 		name := it.id != "" ? it.id : it.target != "" ? it.target : it.kind
 		text("n", name, ui.theme_color("text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)}, ui.fill())
 		detail := it.features
-		if it.version != "" { detail = fmt.printf_alloc(context.temp_allocator, "%s  %s", fmt.value(it.version), fmt.value(detail)) }
+		if it.version != "" { detail = fmt.temp("{}  {}", it.version, detail) }
 		text("d", detail, ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.6)})
 		if it.outdated && it.target != "" {
 			ui.space(ui.SPACE_2)
 			if ui.button("pl_up", ui.text_shown(it.updating ? i18n.tr("Updating…") : i18n.tr("Update")), o = {intent = .Success, height = math.round(em * BUTTON_SMALL_H_EM), disabled = it.updating}).clicked {
-				request(app, .Plugin_Update, "POST", "/api/plugin/update", fmt.printf_alloc(context.temp_allocator, `{"targets":[%s]}`, fmt.value(tk_json.quote(it.target))))
+				request(app, .Plugin_Update, "POST", "/api/plugin/update", fmt.temp(`{{"targets":[{}]}}`, tk_json.quote(it.target)))
 				it.updating = true
 			}
 		}
 	}
-	if it.failed { info_line(app, fmt.printf_alloc(context.temp_allocator, "###ple%d", fmt.value(i)), it.error, em, ui.hue(.Red)) }
+	if it.failed { info_line(app, fmt.temp("###ple{}", i), it.error, em, ui.hue(.Red)) }
 	ui.space(ui.SPACE_1)
 }
 

@@ -132,7 +132,7 @@ sessions_list :: proc(app: ^App, em: f32) {
 		lz := ui.lazy_begin()
 		gap := false   // (between a section's last session and the next section)
 		for &sec in sections {
-			folded := collections.map_alloc_get(&app.sidebar.folded, sec.key) or_else sec.shut
+			folded := collections.get(&app.sidebar.folded, sec.key) or_else sec.shut
 			if ui.lazy_item(lz, sec.lazy_id) {
 				if gap { ui.space(ui.SPACE_2) }
 				if sec.title != "" { inbox_header(app, &sec, folded, em) } else { group_header(app, &sec, folded, em) }
@@ -172,13 +172,13 @@ group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 	pane := main_pane(app)
 	gkey := gr.key
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center})
-	hdr := ui.build_box({.Clickable, .Hot_Within}, fmt.printf_alloc(context.temp_allocator, "###g%d", fmt.value(gkey)))
+	hdr := ui.build_box({.Clickable, .Hot_Within}, fmt.temp("###g{}", gkey))
 	hs := ui.signal(hdr)
-	if hs.clicked { collections.map_alloc_set(&app.sidebar.folded, gkey, !folded)}
+	if hs.clicked { collections.set(&app.sidebar.folded, gkey, !folded)}
 	// a right click: its project's menu (its icon)
 	if hs.right_clicked && len(gr.items) > 0 {
 		delete(app.sidebar.menu_project)
-		app.sidebar.menu_project = strings.clone_or_empty(context.allocator, to_slice(app.sessions)[to_slice(gr.items)[0]].project)
+		app.sidebar.menu_project = (strings.clone(to_slice(app.sessions)[to_slice(gr.items)[0]].project, context.allocator) or_else "")
 		ui.menu_open("project_menu", ui.mouse_pos(), hdr.key)
 	}
 	if ui.parent(hdr) {
@@ -189,9 +189,9 @@ group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 		if !logo_of(app, "###glogo", logo, math.round(em * 1.25)) { glyph(lucide.FOLDER, ui.hue(.Accent), math.round(em * ICON_REGULAR)) }
 		ui.space(ui.SPACE_1)
 		name := gr.dir != "" ? base_name(gr.dir) : i18n.tr("(no folder)")
-		text("n", strings.to_upper_alloc(context.temp_allocator, name), hs.hovering ? ui.theme_color("text") : ui.theme_color("weak text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)})
+		text("n", (strings.to_upper(name, context.temp_allocator) or_else ""), hs.hovering ? ui.theme_color("text") : ui.theme_color("weak text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)})
 		ui.space(ui.SPACE_2)
-		text("c", fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(len(gr.items))), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
+		text("c", fmt.temp("{}", len(gr.items)), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
 		ui.spacer(ui.fill())
 		// "+": always there (built only while the header was hovered, it vanished as soon as the pointer moved onto
 		// it: the header is no longer the box under the pointer), shown while the header is hot (Hot_Within keeps it
@@ -201,7 +201,7 @@ group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 		if ui.button("gadd", icon = lucide.PLUS).clicked {
 			new_session(app)
 			delete(pane.chat.new_dir, pane.chat.alloc)
-			pane.chat.new_dir = strings.clone_or_empty(pane.chat.alloc, gr.dir)
+			pane.chat.new_dir = (strings.clone(gr.dir, pane.chat.alloc) or_else "")
 		}
 		ui.space(ui.SPACE_2)
 	}
@@ -221,12 +221,12 @@ session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32) {
 letter_badge :: proc(app: ^App, id, title: string, size: f32, alpha: f32 = 1) {
 	letter := "·"
 	for r, i in title {
-		if unicode.is_letter(r) || unicode.is_digit(r) { letter = strings.to_upper_alloc(context.temp_allocator, title[i:i + utf8.rune_size(r)]); break }
+		if unicode.is_letter(r) || unicode.is_digit(r) { letter = (strings.to_upper(title[i:i + utf8.rune_size(r)], context.temp_allocator) or_else ""); break }
 	}
 	c := ui.hue(ui.Hue(session_badge_index(id)))
 	ui.next({width = ui.px(size), height = ui.px(size), bg = ui.with_alpha(c, SESSION_BADGE_ALPHA * alpha), fg = ui.with_alpha(c, alpha), radius = math.round(size * 0.3 * corners()),
 		text_align = .Center, font = ui.styled_face(app.font, true, false), font_size = math.round(size * 0.55), text_pad = 0})
-	ui.build_box({.Draw_Background, .Draw_Text, .No_Text_Trunc}, fmt.printf_alloc(context.temp_allocator, "%s###badge", fmt.value(letter)))
+	ui.build_box({.Draw_Background, .Draw_Text, .No_Text_Trunc}, fmt.temp("{}###badge", letter))
 }
 
 // Which hue of the theme a session's id picks (FNV-1a: the same id, the same colour, on every machine).
@@ -243,7 +243,7 @@ Session_Light :: enum u8 { Rest, Unseen, Background, Running, Waits }
 session_light :: proc(app: ^App, s: ^Session_Info) -> Session_Light {
 	switch {
 	case session_waits(app, s.id):           return .Waits        // (a run that cannot go on without the person)
-	case collections.map_alloc_get(&app.busy, s.id) or_else false:       return .Running
+	case collections.get(&app.busy, s.id) or_else false:       return .Running
 	case session_in_background(app, s.id):   return .Background   // (at rest, its commands still running: steady)
 	case session_unseen(app, s):             return .Unseen       // (over and not seen)
 	}
@@ -268,7 +268,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 	selected := s.id == pane.chat.id
 	sub_list := false
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * (project ? SIDE_INBOX_ROW_EM : depth > 0 ? 2.0 : 2.3))), axis = .X, cross = .Center})
-	if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###r_%s", fmt.value(s.id))) {
+	if ui.row(.Center, id = fmt.temp("###r_{}", s.id)) {
 		ui.spacer(ui.px(em * (ui.SPACE_2 + 1.1 * f32(depth))))   // (1.1: a level of the tree, under its parent's badge)
 		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center, bg = selected ? session_ground() : nil})
 		b := chosen_box({.Clickable, .Focusable}, "###item", selected, .Nav)
@@ -288,7 +288,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 		if sig.right_clicked {
 			ui.menu_open("session_menu", b.rect.min + sig.mouse)
 			delete(app.sidebar.menu_session)
-			app.sidebar.menu_session = strings.clone_or_empty(context.allocator, s.id)
+			app.sidebar.menu_session = (strings.clone(s.id, context.allocator) or_else "")
 		}
 		if ui.parent(b) {
 			ui.spacer(ui.px(em * (s.parent != "" && depth == 0 ? 1.6 : ui.SPACE_4)))   // (1.6: a sub-agent's row lines up under its parent's title)
@@ -296,7 +296,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 				session_badge(app, s, math.round(em * (project ? SESSION_BADGE_INBOX_EM : SESSION_BADGE_EM)), em)
 				ui.space(ui.ICON_GAP)
 			}
-			busy := collections.map_alloc_get(&app.busy, s.id) or_else false
+			busy := collections.get(&app.busy, s.id) or_else false
 			if depth > 0 {
 				// a sub-agent: its state's mark (a lamp while it runs, a sign once it ended), its agent in its colour
 				st, _ := state_of_word(s.outcome)
@@ -323,7 +323,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 					title_style.height = ui.px(math.round(em * 1.3))
 					if renaming_at(app, s.id, .Side) { rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.3)) } else { text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill()) }
 					where_ := s.directory != "" ? base_name(s.directory) : i18n.tr("(no folder)")
-					if session_unseen(app, s) && s.outcome != "succeeded" && s.outcome != "" { where_ = fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(where_), fmt.value(s.outcome)) }
+					if session_unseen(app, s) && s.outcome != "succeeded" && s.outcome != "" { where_ = fmt.temp("{} · {}", where_, s.outcome) }
 					text("p", ellipsize(where_, SIDE_PROJECT_CHARS), quiet, ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
 					ui.spacer(ui.fill())
 				}
@@ -335,7 +335,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 			ui.space(ui.SPACE_2)
 			if len(kids) > 0 {
 				running := 0
-				for k in kids { if collections.map_alloc_get(&app.busy, to_slice(app.sessions)[k].id) or_else false { running += 1 } }
+				for k in kids { if collections.get(&app.busy, to_slice(app.sessions)[k].id) or_else false { running += 1 } }
 				sub_list = sub_toggle(app, s.id, len(kids), running, em)
 				ui.space(ui.SPACE_1)
 			}
@@ -347,15 +347,15 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 	if sub_list {
 		LIMIT :: 30
 		// the running ones first, then the finished ones (newest first)
-		order := collections.array_alloc_make(context.temp_allocator, int, len(kids))
-		for k in kids { if collections.map_alloc_get(&app.busy, to_slice(app.sessions)[k].id) or_else false { collections.array_alloc_append(&order, k) } }
-		for k in kids { if !(collections.map_alloc_get(&app.busy, to_slice(app.sessions)[k].id) or_else false) { collections.array_alloc_append(&order, k) } }
+		order := collections.array_make(int, len(kids), context.temp_allocator)
+		for k in kids { if collections.get(&app.busy, to_slice(app.sessions)[k].id) or_else false { collections.append(&order, k) } }
+		for k in kids { if !(collections.get(&app.busy, to_slice(app.sessions)[k].id) or_else false) { collections.append(&order, k) } }
 		for k, i in to_slice(order) {
 			if i == LIMIT {
 				ui.next({width = ui.fill(), height = ui.px(em * 1.6), axis = .X, cross = .Center})
-				if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###more_%s", fmt.value(s.id))) {
+				if ui.row(.Center, id = fmt.temp("###more_{}", s.id)) {
 					ui.spacer(ui.px(em * 2.6))
-					text("m", fmt.printf_alloc(context.temp_allocator, i18n.tr(len(kids) - LIMIT, "… %d more: open the session and use its sub-agents menu", "… %d more: open the session and use its sub-agents menu"), fmt.value(len(kids) - LIMIT)), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL)}, ui.fill())
+					text("m", fmt.temp(i18n.tr(len(kids) - LIMIT, "… {} more: open the session and use its sub-agents menu", "… {} more: open the session and use its sub-agents menu"), len(kids) - LIMIT), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL)}, ui.fill())
 				}
 				break
 			}
@@ -426,10 +426,10 @@ session_menu :: proc(app: ^App, em: f32) {
 // The question before a session is deleted (the toolkit's confirmation; its options are cloned as it opens).
 delete_ask :: proc(app: ^App, id: string) {
 	delete(app.sidebar.delete_id)
-	app.sidebar.delete_id = strings.clone_or_empty(context.allocator, id)
+	app.sidebar.delete_id = (strings.clone(id, context.allocator) or_else "")
 	title := i18n.tr("this session")
 	if s := find_session(app, id); s != nil { title = s.title }
-	ui.confirm_open(DELETE_VIEW, {title = i18n.tr("Delete the session?"), note = fmt.printf_alloc(context.temp_allocator, i18n.tr("“%s” and its messages will be removed from the server."), fmt.value(title)), act = i18n.tr("Delete"), width_em = 26})
+	ui.confirm_open(DELETE_VIEW, {title = i18n.tr("Delete the session?"), note = fmt.temp(i18n.tr("“{}” and its messages will be removed from the server."), title), act = i18n.tr("Delete"), width_em = 26})
 }
 
 // Its answer, in a build of the main window.

@@ -74,7 +74,7 @@ ctx_open :: proc(app: ^App, kind: Ctx_Kind, msg := "", part := 0, image := Image
 	delete(app.ctx_menu.target.msg)
 	delete(app.ctx_menu.target.link)
 	image_ref_delete(&app.ctx_menu.target.image)
-	app.ctx_menu.target = {kind = kind, msg = strings.clone_or_empty(context.allocator, msg), part = part, image = image_ref_clone(image), pane = pane_index(app, pane != nil ? pane : main_pane(app))}
+	app.ctx_menu.target = {kind = kind, msg = (strings.clone(msg, context.allocator) or_else ""), part = part, image = image_ref_clone(image), pane = pane_index(app, pane != nil ? pane : main_pane(app))}
 	app.ctx_menu.window = built_state(app)
 	ui.menu_open(CTX_MENU_KEY, ui.mouse_pos())
 }
@@ -83,7 +83,7 @@ ctx_open :: proc(app: ^App, kind: Ctx_Kind, msg := "", part := 0, image := Image
 ctx_open_media :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item) {
 	ctx_open(app, .Media, it.msg, it.part, it.kind == .Image ? it.image : {}, pane)
 	app.ctx_menu.target.media = it.kind
-	app.ctx_menu.target.link = strings.clone_or_empty(context.allocator, it.kind == .Link ? it.url : it.file.path)
+	app.ctx_menu.target.link = (strings.clone(it.kind == .Link ? it.url : it.file.path, context.allocator) or_else "")
 }
 
 // The pane the menu was opened in; the main view when that pane closed since.
@@ -108,22 +108,22 @@ find_msg :: proc(pane: ^Chat_Pane, id: string) -> ^Message {
 // All that an answer says, without its tools.
 @(private = "file")
 answer_text :: proc(m: ^Message) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for &p in to_slice(m.parts) {
 		if p.kind != .Text || len(p.text) == 0 { continue }
-		if strings.builder_len(b) > 0 { strings.allocator_builder_append_string(&b, "\n\n") }
-		strings.allocator_builder_append_string(&b, string(to_slice(p.text)))
+		if strings.builder_len(&b) > 0 { strings.builder_write_string(&b, "\n\n") }
+		strings.builder_write_string(&b, string(to_slice(p.text)))
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 // A new session with the history of `id` before the message `before` ("": all of it). `prompt`: what the composer takes back in it.
 fork_session :: proc(app: ^App, id, before: string, prompt := "") {
 	pane := main_pane(app)
 	delete(pane.composer.fork_prompt)
-	pane.composer.fork_prompt = strings.clone_or_empty(context.allocator, prompt)
-	body := before != "" ? fmt.printf_alloc(context.temp_allocator, `{"before":%s}`, fmt.value(tk_json.quote(before))) : "{}"
-	request(app, .Forked, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/fork", fmt.value(id)), body, id)
+	pane.composer.fork_prompt = (strings.clone(prompt, context.allocator) or_else "")
+	body := before != "" ? fmt.temp(`{{"before":{}}}`, tk_json.quote(before)) : "{}"
+	request(app, .Forked, "POST", fmt.temp("/api/session/{}/fork", id), body, id)
 }
 
 // The message a fork from `m` stops before, "" for all there is: the server copies what comes before a message, `m` not included. A
@@ -310,13 +310,13 @@ context_menu :: proc(app: ^App, em: f32) {
 quote_text :: proc(app: ^App, pane: ^Chat_Pane, text: string, comment: bool) {
 	t := strings.trim_space(text)
 	if t == "" { return }
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	had := strings.trim_space(ui.text_edit_string(&pane.composer.area))
-	if had != "" { fmt.printf_builder(&b, "%s\n\n", fmt.value(had)) }
+	if had != "" { fmt.write(&b, "{}\n\n", had) }
 	rest := t
-	for line in strings.split_lines_iterator(&rest) { fmt.printf_builder(&b, "> %s\n", fmt.value(strings.trim_right_space(line))) }
-	strings.allocator_builder_append_byte(&b, '\n')
-	ui.text_edit_set(&pane.composer.area, strings.allocator_builder_to_string(&b))
+	for line in strings.lines_iterator(&rest) { fmt.write(&b, "> {}\n", strings.trim_right_space(line)) }
+	strings.builder_write_byte(&b, '\n')
+	ui.text_edit_set(&pane.composer.area, strings.to_string(&b))
 	if comment { pane.composer.focus_next = true } else { ui.announce(&app.announcer, .Good, i18n.tr("Quoted in the composer")) }
 }
 
@@ -349,7 +349,7 @@ quote_place :: proc(q: ^Quote_Chip, serial: u64, pointer: Vec2) -> (new_selectio
 // builds takes its selection with it: the toolkit drops a selection whose boxes are gone.)
 quote_anchor :: proc(q: ^Quote_Chip, s: ^ui.State) -> (at: Rect, shown: bool) {
 	if q.item == 0 { return q.at, true }
-	b := collections.map_alloc_get(&s.boxes, q.item) or_else nil
+	b := collections.get(&s.boxes, q.item) or_else nil
 	// (not built in this build, or new in it: no layout says where it is)
 	if !ui.box_current(s, b) || b.size.y <= 0 { return {}, false }
 	p := b.rect.min + q.off
@@ -384,7 +384,7 @@ quote_chip :: proc(app: ^App, em: f32) {
 			q.kept = ui.selected_text(s)
 			pane := pane_at(app, ui.mouse_pos())
 			q.pane = pane_index(app, pane)
-			if b := collections.map_alloc_get(&s.boxes, pane.conversation.pointer_item) or_else nil; ui.box_current(s, b) {
+			if b := collections.get(&s.boxes, pane.conversation.pointer_item) or_else nil; ui.box_current(s, b) {
 				q.item, q.off = b.key, ui.mouse_pos() - b.rect.min
 			}
 		}
@@ -431,7 +431,7 @@ rename_prepare :: proc(app: ^App, id: string) {
 	pane := main_pane(app)
 	r := &app.rename
 	delete(r.id)
-	r.id = strings.clone_or_empty(context.allocator, id)
+	r.id = (strings.clone(id, context.allocator) or_else "")
 	r.fresh, r.at = true, .None
 	s := find_session(app, id)
 	if s == nil && pane.chat.have_self && pane.chat.self.id == id { s = &pane.chat.self }
@@ -514,7 +514,7 @@ rename_to :: proc(app: ^App, id, title: string) {
 // The server writes the session's title again from the conversation so far (opencode 2.4.2: an empty title asks it).
 title_generate :: proc(app: ^App, id: string) {
 	if id == "" { return }
-	request(app, .Action, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/session/%s", fmt.value(id)), `{"title":""}`, id)
+	request(app, .Action, "PATCH", fmt.temp("/api/session/{}", id), `{"title":""}`, id)
 	refresh_soon(app)
 }
 

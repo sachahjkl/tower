@@ -65,11 +65,11 @@ composer_held :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 
 @(private = "file")
 outgoing_new :: proc(app: ^App, pane: ^Chat_Pane, stage: Out_Stage, session, text: string) -> ^Outgoing {
-	o := memory.allocator_new(context.allocator, Outgoing)
+	o := (memory.new(Outgoing, context.allocator) or_else nil)
 	app.cx.outgoing_last += 1
 	o.id, o.stage, o.pane = app.cx.outgoing_last, stage, pane_index(app, pane)
-	o.session, o.text = strings.clone_or_empty(context.allocator, session), strings.clone_or_empty(context.allocator, text)
-	collections.array_alloc_append(&app.cx.outgoing, o)
+	o.session, o.text = (strings.clone(session, context.allocator) or_else ""), (strings.clone(text, context.allocator) or_else "")
+	collections.append(&app.cx.outgoing, o)
 	return o
 }
 
@@ -82,21 +82,21 @@ outgoing_find :: proc(app: ^App, id: u64) -> ^Outgoing {
 
 @(private = "file")
 outgoing_free :: proc(app: ^App, o: ^Outgoing) {
-	for x, i in to_slice(app.cx.outgoing) { if x == o { collections.array_alloc_ordered_remove(&app.cx.outgoing, i); break } }
+	for x, i in to_slice(app.cx.outgoing) { if x == o { collections.ordered_remove(&app.cx.outgoing, i); break } }
 	delete(o.session); delete(o.text); delete(o.path); delete(o.body)
 	delete(o.launch.agent); delete(o.launch.model); delete(o.launch.provider); delete(o.launch.variant)
 	for a in to_slice(o.files) { delete(a.name); delete(a.uri) }
 	for m in to_slice(o.mentions) { delete(m.text); delete(m.target); delete(m.name) }
 	delete(o.files); delete(o.mentions)
-	memory.allocator_free(context.allocator, o)
+	memory.free(o, context.allocator)
 }
 
 // What is in the composer leaves it for good: from here on it is the prompt's.
 @(private = "file")
 outgoing_takes_composer :: proc(app: ^App, pane: ^Chat_Pane, o: ^Outgoing) {
-	collections.array_alloc_append_slice(&o.files, to_slice(pane.composer.attachments))
+	collections.append_slice(&o.files, to_slice(pane.composer.attachments))
 	clear(&pane.composer.attachments)
-	collections.array_alloc_append_slice(&o.mentions, to_slice(pane.composer.mentions.chosen))
+	collections.append_slice(&o.mentions, to_slice(pane.composer.mentions.chosen))
 	clear(&pane.composer.mentions.chosen)
 }
 
@@ -105,7 +105,7 @@ outgoing_takes_composer :: proc(app: ^App, pane: ^Chat_Pane, o: ^Outgoing) {
 @(private = "file")
 outgoing_send :: proc(app: ^App, o: ^Outgoing) {
 	o.stage = .Sending
-	path := o.path != "" ? o.path : fmt.printf_alloc(context.temp_allocator, "/api/session/%s/prompt", fmt.value(o.session))
+	path := o.path != "" ? o.path : fmt.temp("/api/session/{}/prompt", o.session)
 	if o.body != "" { request(app, .Prompt, "POST", path, o.body, o.session, out = o.id, pane = &app.panes[o.pane]); return }
 	request(app, .Prompt, "POST", path, tag = o.session, out = o.id, prompt = Prompt_Parts{o.text, to_slice(o.files), to_slice(o.mentions), o.fields}, pane = &app.panes[o.pane])
 }
@@ -126,13 +126,13 @@ Prompt_Parts :: struct {
 prompt_body :: proc(p: Prompt_Parts, allocator := context.allocator) -> string {
 	size := len(p.text) + len(p.fields) + PROMPT_BODY_SPARE_BYTES
 	for a in p.files { size += len(a.uri) + len(a.name) + PROMPT_FILE_SPARE_BYTES }
-	b := strings.allocator_builder_make(allocator, size)
-	strings.allocator_builder_append_string(&b, `{"text":`)
+	b := strings.builder_make(size, allocator)
+	strings.builder_write_string(&b, `{"text":`)
 	tk_json.quote_into(&b, p.text)
 	prompt_fields_into(&b, p.files, p.mentions, p.text)
-	strings.allocator_builder_append_string(&b, p.fields)
-	strings.allocator_builder_append_byte(&b, '}')
-	return strings.allocator_builder_to_string(&b)
+	strings.builder_write_string(&b, p.fields)
+	strings.builder_write_byte(&b, '}')
+	return strings.to_string(&b)
 }
 
 // A message id as the server makes them (opencode's packages/schema/src/identifier.ts, ascending): "msg_", 12 hex digits of
@@ -146,7 +146,7 @@ MESSAGE_ID_RANDOM :: 14
 @(thread_local) message_id_counter: u64
 
 message_id_new :: proc(allocator := context.temp_allocator) -> string {
-	return message_id_at(time.time_to_unix_nano(time.now()) / 1_000_000, allocator)
+	return message_id_at(i64(time.instant_to_unix_nanoseconds(time.instant_now()) / 1_000_000), allocator)
 }
 
 // (`ms` given: the test of two ids in one millisecond)
@@ -156,10 +156,10 @@ message_id_at :: proc(ms: i64, allocator := context.temp_allocator) -> string {
 	value := (u64(ms) * 0x1000 + message_id_counter) & 0xffff_ffff_ffff
 	raw: [MESSAGE_ID_RANDOM]byte
 	crypto.rand_bytes(raw[:])
-	b := strings.allocator_builder_make(allocator, 4 + 12 + MESSAGE_ID_RANDOM)
-	fmt.printf_builder(&b, "msg_%012x", fmt.value(value))
-	for x in raw { strings.allocator_builder_append_byte(&b, MESSAGE_ID_CHARS[int(x) % len(MESSAGE_ID_CHARS)]) }
-	return strings.allocator_builder_to_string(&b)
+	b := strings.builder_make(4 + 12 + MESSAGE_ID_RANDOM, allocator)
+	fmt.write(&b, "msg_{:012x}", value)
+	for x in raw { strings.builder_write_byte(&b, MESSAGE_ID_CHARS[int(x) % len(MESSAGE_ID_CHARS)]) }
+	return strings.to_string(&b)
 }
 
 // The composer's prompt, to the session shown, or to a new one in `directory` from the home page. (`fields`: send_as_fields)
@@ -180,7 +180,7 @@ outgoing_composer :: proc(app: ^App, pane: ^Chat_Pane, text, directory: string, 
 // and model, then `text`. The composer keeps what it holds: the prompt is not its.
 outgoing_launch :: proc(app: ^App, pane: ^Chat_Pane, text, directory, body: string, choice: Launch_Choice) {
 	o := outgoing_new(app, pane, .Creating, "", text)
-	o.launch = {strings.clone_or_empty(context.allocator, choice.agent), strings.clone_or_empty(context.allocator, choice.model), strings.clone_or_empty(context.allocator, choice.provider), strings.clone_or_empty(context.allocator, choice.variant), choice.swarm}
+	o.launch = {(strings.clone(choice.agent, context.allocator) or_else ""), (strings.clone(choice.model, context.allocator) or_else ""), (strings.clone(choice.provider, context.allocator) or_else ""), (strings.clone(choice.variant, context.allocator) or_else ""), choice.swarm}
 	request(app, .Created, "POST", "/api/session", body, out = o.id, pane = pane)
 }
 
@@ -188,10 +188,10 @@ outgoing_launch :: proc(app: ^App, pane: ^Chat_Pane, text, directory, body: stri
 // it); the fork made, the panel shows it, its preamble is sent, then the text (btw_forked, btw_aside_sent). Until the fork exists the
 // text is the composer's it came from: what fails comes back there as it was typed.
 outgoing_aside :: proc(app: ^App, pane: ^Chat_Pane, before, text: string) {
-	o := outgoing_new(app, pane, .Forking, pane.chat.id, (strings.concatenate(context.temp_allocator, {"/btw ", text}) or_else ""))
-	body := before != "" ? fmt.printf_alloc(context.temp_allocator, `{"before":%s}`, fmt.value(tk_json.quote(before))) : "{}"
+	o := outgoing_new(app, pane, .Forking, pane.chat.id, (strings.concatenate({"/btw ", text}, context.temp_allocator) or_else ""))
+	body := before != "" ? fmt.temp(`{{"before":{}}}`, tk_json.quote(before)) : "{}"
 	// (life .Server: the pane it was asked from may move on, or be the panel that waits for it; its answer is the Outgoing's)
-	request(app, .Btw_Fork, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/fork", fmt.value(o.session)), body, o.session, out = o.id, pane = pane)
+	request(app, .Btw_Fork, "POST", fmt.temp("/api/session/{}/fork", o.session), body, o.session, out = o.id, pane = pane)
 	btw_wait_fork(app, pane, o.id)
 }
 
@@ -224,10 +224,10 @@ btw_forked_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 		return
 	}
 	_, text, _ := slash_split(o.text)
-	text = strings.clone_or_empty(context.allocator, text)
+	text = (strings.clone(text, context.allocator) or_else "")
 	delete(o.text)
 	delete(o.session)
-	o.text, o.session = text, strings.clone_or_empty(context.allocator, id)
+	o.text, o.session = text, (strings.clone(id, context.allocator) or_else "")
 	rename_session(app, id, btw_title(text))
 	o.stage = .Aside
 	if pane := btw_pane(app); pane != nil && pane_forking(pane) && pane.aside == o.id {
@@ -235,7 +235,7 @@ btw_forked_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 		pane_follow(app, pane)
 		o.pane = pane_index(app, pane)
 	}
-	request(app, .Btw_Aside, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/synthetic", fmt.value(id)), btw_preamble_body(), id, out = o.id, pane = &app.panes[o.pane])
+	request(app, .Btw_Aside, "POST", fmt.temp("/api/session/{}/synthetic", id), btw_preamble_body(), id, out = o.id, pane = &app.panes[o.pane])
 }
 
 // The panel that waits for this fork closes first: the text comes back to the composer it came from, which it would not find in
@@ -266,7 +266,7 @@ outgoing_replace :: proc(app: ^App, pane: ^Chat_Pane, text, item, fields: string
 	o := outgoing_new(app, pane, .Taking, pane.chat.id, text)
 	o.fields = fields
 	outgoing_takes_composer(app, pane, o)
-	request(app, .Queue_Replace, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox/%s", fmt.value(o.session), fmt.value(item)), tag = item, out = o.id, pane = &app.panes[o.pane])
+	request(app, .Queue_Replace, "DELETE", fmt.temp("/api/session/{}/inbox/{}", o.session, item), tag = item, out = o.id, pane = &app.panes[o.pane])
 }
 
 // The DELETE said yes, which it also says of what was delivered, and the stream may be late or down: only a message stored says that it left
@@ -274,7 +274,7 @@ outgoing_replace :: proc(app: ^App, pane: ^Chat_Pane, text, item, fields: string
 outgoing_check :: proc(app: ^App, out: u64, item: string) {
 	o := outgoing_find(app, out)
 	if o == nil { return }
-	request(app, .Queue_Check, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message/%s", fmt.value(o.session), fmt.value(item)), tag = item, out = out, pane = &app.panes[o.pane])
+	request(app, .Queue_Check, "GET", fmt.temp("/api/session/{}/message/{}", o.session, item), tag = item, out = out, pane = &app.panes[o.pane])
 }
 
 // `go`: it is out, the prompt goes. Otherwise it had just been delivered: what was written comes back.
@@ -357,8 +357,8 @@ outgoing_command :: proc(app: ^App, pane: ^Chat_Pane, text, name, rest: string, 
 @(private = "file")
 command_set :: proc(o: ^Outgoing, name, rest, fields: string) {
 	delete(o.path); delete(o.body)
-	o.path = fmt.printf_alloc(context.allocator, "/api/session/%s/command", fmt.value(o.session))
-	o.body = fmt.printf_alloc(context.allocator, `{"name":%s,"text":%s%s}`, fmt.value(tk_json.quote(name)), fmt.value(tk_json.quote(rest)), fmt.value(fields))
+	o.path = fmt.to_string("/api/session/{}/command", o.session, allocator = context.allocator)
+	o.body = fmt.to_string(`{{"name":{},"text":{}{}}}`, tk_json.quote(name), tk_json.quote(rest), fields, allocator = context.allocator)
 }
 
 // "/name what follows" before the server's commands are read (they are read again when the stream comes back, dropped when a
@@ -373,16 +373,16 @@ outgoing_slash_wait :: proc(app: ^App, pane: ^Chat_Pane, text, fields: string) {
 // The commands are read, or could not be: what waited for them goes. A name the server has is a command (what was attached
 // comes back to the composer of its session: a command does not take it); any other, a prompt, as it was written.
 outgoing_catalog :: proc(app: ^App) {
-	waiting := collections.array_alloc_make(context.temp_allocator, ^Outgoing)
-	for o in to_slice(app.cx.outgoing) { if o.stage == .Catalog { collections.array_alloc_append(&waiting, o) } }
+	waiting := collections.array_make(^Outgoing, allocator = context.temp_allocator)
+	for o in to_slice(app.cx.outgoing) { if o.stage == .Catalog { collections.append(&waiting, o) } }
 	for o in to_slice(waiting) {
 		name, rest, ok := slash_split(o.text)
 		if !ok || !slash_known(app, name) { outgoing_send(app, o); continue }
 		command_set(o, name, rest, o.fields)
 		if len(o.files) > 0 || len(o.mentions) > 0 {
 			back := outgoing_new(app, &app.panes[o.pane], .Returned, o.session, "")
-			collections.array_alloc_append_slice(&back.files, to_slice(o.files))
-			collections.array_alloc_append_slice(&back.mentions, to_slice(o.mentions))
+			collections.append_slice(&back.files, to_slice(o.files))
+			collections.append_slice(&back.mentions, to_slice(o.mentions))
 			clear(&o.files)
 			clear(&o.mentions)
 		}
@@ -395,7 +395,7 @@ outgoing_catalog :: proc(app: ^App) {
 outgoing_inbox :: proc(app: ^App, pane: ^Chat_Pane, session, body: string) {
 	v := json_of_own(app, "inbox prompt", body)
 	o := outgoing_new(app, pane, .Sending, session, tk_json.text(v, "text"))
-	o.body = strings.clone_or_empty(context.allocator, body)
+	o.body = (strings.clone(body, context.allocator) or_else "")
 	prompt_parts(v, &o.files, &o.mentions)
 	outgoing_send(app, o)
 }
@@ -405,12 +405,12 @@ prompt_parts :: proc(v: json.Value, files: ^collections.Array(Attachment), menti
 	for f in to_slice(tk_json.array(v, "files")) {
 		uri, name := tk_json.text(f, "uri"), tk_json.text(f, "name")
 		if mention := tk_json.get(f, "mention"); mention != nil {
-			collections.array_alloc_append(mentions, Mention{.File, strings.clone_or_empty(context.allocator, tk_json.text(mention, "text")), strings.clone_or_empty(context.allocator, uri), strings.clone_or_empty(context.allocator, name)})
+			collections.append(mentions, Mention{.File, (strings.clone(tk_json.text(mention, "text"), context.allocator) or_else ""), (strings.clone(uri, context.allocator) or_else ""), (strings.clone(name, context.allocator) or_else "")})
 		} else {
-			collections.array_alloc_append(files, attachment_of(uri, name))
+			collections.append(files, attachment_of(uri, name))
 		}
 	}
-	for g in to_slice(tk_json.array(v, "agents")) { collections.array_alloc_append(mentions, Mention{.Agent, strings.clone_or_empty(context.allocator, tk_json.text(g, "mention", "text")), strings.clone_or_empty(context.allocator, tk_json.text(g, "name")), strings.clone_or_empty(context.allocator, "")}) }
+	for g in to_slice(tk_json.array(v, "agents")) { collections.append(mentions, Mention{.Agent, (strings.clone(tk_json.text(g, "mention", "text"), context.allocator) or_else ""), (strings.clone(tk_json.text(g, "name"), context.allocator) or_else ""), (strings.clone("", context.allocator) or_else "")}) }
 }
 
 // The session is made. Whoever went elsewhere meanwhile stays there: the prompt goes on without them.
@@ -428,7 +428,7 @@ outgoing_created :: proc(app: ^App, r: ^Request, id: string) {
 	if shown && o.launch.swarm { swarm_main_on(app) }   // (swarm-launch.md: on the session made, where it is shown)
 	tower_mcp_launch_created(app, o.id, id)
 	delete(o.session)
-	o.session = strings.clone_or_empty(context.allocator, id)
+	o.session = (strings.clone(id, context.allocator) or_else "")
 	outgoing_setup(app, o.id, .Agent)
 }
 
@@ -441,10 +441,10 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 	if next == .Agent && caps_has(app, .Agents) {
 		if agent := o.launch.agent != "" ? o.launch.agent : config.string_of(p, "session.agent"); agent != "" && agent_offered(app, agent) {
 			o.stage = .Agent
-			request(app, .Session_Agent, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/agent", fmt.value(o.session)), fmt.printf_alloc(context.temp_allocator, `{"agent":%s}`, fmt.value(tk_json.quote(agent))), o.session, out = o.id)
+			request(app, .Session_Agent, "POST", fmt.temp("/api/session/{}/agent", o.session), fmt.temp(`{{"agent":{}}}`, tk_json.quote(agent)), o.session, out = o.id)
 			for &pane, i in app.panes {
 				c := &pane.chat
-				if pane_is_shown(app, i) && o.session == c.id { c.chose_agent = strings.clone_or_empty(c.alloc, agent) }
+				if pane_is_shown(app, i) && o.session == c.id { c.chose_agent = (strings.clone(agent, c.alloc) or_else "") }
 			}
 			return
 		}
@@ -456,10 +456,10 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 		if model != "" && model_offered(app, model, provider) {
 			variant := launched ? o.launch.variant : config.string_of(p, "session.variant")
 			o.stage = .Model
-			request(app, .Session_Model, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/model", fmt.value(o.session)), model_body(model, provider, variant), o.session, out = o.id)
+			request(app, .Session_Model, "POST", fmt.temp("/api/session/{}/model", o.session), model_body(model, provider, variant), o.session, out = o.id)
 			for &pane, i in app.panes {
 				c := &pane.chat
-				if pane_is_shown(app, i) && o.session == c.id { c.chose_model, c.chose_provider, c.chose_variant = strings.clone_or_empty(c.alloc, model), strings.clone_or_empty(c.alloc, provider), strings.clone_or_empty(c.alloc, variant) }
+				if pane_is_shown(app, i) && o.session == c.id { c.chose_model, c.chose_provider, c.chose_variant = (strings.clone(model, c.alloc) or_else ""), (strings.clone(provider, c.alloc) or_else ""), (strings.clone(variant, c.alloc) or_else "") }
 			}
 			return
 		}
@@ -506,9 +506,9 @@ outgoing_return :: proc(app: ^App, pane: ^Chat_Pane) {
 		o := to_slice(list^)[i]
 		if o.stage != .Returned || o.session != pane.chat.id { continue }
 		prompt_restore(app, pane, o.text)
-		collections.array_alloc_append_slice(&pane.composer.attachments, to_slice(o.files))
+		collections.append_slice(&pane.composer.attachments, to_slice(o.files))
 		clear(&o.files)
-		collections.array_alloc_append_slice(&pane.composer.mentions.chosen, to_slice(o.mentions))
+		collections.append_slice(&pane.composer.mentions.chosen, to_slice(o.mentions))
 		clear(&o.mentions)
 		outgoing_free(app, o)
 	}
@@ -518,7 +518,7 @@ outgoing_return :: proc(app: ^App, pane: ^Chat_Pane) {
 // is shown, else when it is. `files` become its.
 outgoing_give_back :: proc(app: ^App, session, text: string, files: []Attachment) {
 	o := outgoing_new(app, main_pane(app), .Returned, session, text)
-	collections.array_alloc_append_slice(&o.files, files)
+	collections.append_slice(&o.files, files)
 	outgoing_return_shown(app)
 }
 

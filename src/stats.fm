@@ -75,9 +75,9 @@ run_speed_set :: proc(c: ^Chat, m: ^Message) {
 
 // "0.8 s first token · 92 tokens/s", or what of it is known ("": nothing). `floor`: the speed is at least that.
 speed_text :: proc(latency_ms, rate: f64, floor := false) -> string {
-	lat := latency_ms > 0 ? fmt.printf_alloc(context.temp_allocator, i18n.tr("%s first token"), fmt.value(seconds_text(latency_ms))) : ""
-	speed := rate <= 0 ? "" : floor ? fmt.printf_alloc(context.temp_allocator, i18n.tr("≥ %.0f tokens/s"), fmt.value(rate)) : fmt.printf_alloc(context.temp_allocator, i18n.tr("%.0f tokens/s"), fmt.value(rate))
-	if lat != "" && speed != "" { return fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(lat), fmt.value(speed)) }
+	lat := latency_ms > 0 ? fmt.temp(i18n.tr("{} first token"), seconds_text(latency_ms)) : ""
+	speed := rate <= 0 ? "" : floor ? fmt.temp(i18n.tr("≥ {:.0f} tokens/s"), rate) : fmt.temp(i18n.tr("{:.0f} tokens/s"), rate)
+	if lat != "" && speed != "" { return fmt.temp("{} · {}", lat, speed) }
 	return lat != "" ? lat : speed
 }
 
@@ -92,7 +92,7 @@ model_speed :: proc(m: Model_Count) -> (latency_ms, rate: f64, floor: bool) {
 @(private = "file")
 seconds_text :: proc(ms: f64) -> string {
 	s := ms / MS_PER_S
-	return s < 10 ? fmt.printf_alloc(context.temp_allocator, "%.1f s", fmt.value(s)) : fmt.printf_alloc(context.temp_allocator, "%.0f s", fmt.value(s))
+	return s < 10 ? fmt.temp("{:.1f} s", s) : fmt.temp("{:.0f} s", s)
 }
 
 Project_Stats :: struct {
@@ -177,16 +177,16 @@ stats_view :: proc(v: ^ui.View, app: ^App) {
 
 // The totals of the project of the session shown, nothing of the one before. (Also Try again.)
 stats_ask :: proc(app: ^App) {
-	p := strings.clone_or_empty(context.temp_allocator, chat_project(app))   // (it may live in the arena that goes)
+	p := (strings.clone(chat_project(app), context.temp_allocator) or_else "")   // (it may live in the arena that goes)
 	ps := &app.stats.project
 	mem.growing_arena_destroy(&ps.arena)
 	ps^ = {}
 	_ = arena_init_growing(&ps.arena)
 	remote.reset(&app.stats.read)
 	if p == "" { return }
-	ps.project = strings.clone_or_empty(arena_alloc(&ps.arena), p)
+	ps.project = (strings.clone(p, arena_alloc(&ps.arena)) or_else "")
 	remote.begin(&app.stats.read)
-	request(app, .Stats, "GET", fmt.printf_alloc(context.temp_allocator, "/api/experimental/session/stats?project=%s&tools=detail", fmt.value(tk_http.component_encode(p, context.temp_allocator))), reading = &app.stats.read)
+	request(app, .Stats, "GET", fmt.temp("/api/experimental/session/stats?project={}&tools=detail", tk_http.component_encode(p, context.temp_allocator)), reading = &app.stats.read)
 }
 
 // The panel stays on the session shown: its project comes after it opened (.Self), or the conversation changed under it.
@@ -225,12 +225,12 @@ context_ask :: proc(app: ^App) {
 	id := pane.chat.id
 	if x.session != id {
 		context_clear(app)
-		x.session = strings.clone_or_empty(context.allocator, id)
+		x.session = (strings.clone(id, context.allocator) or_else "")
 		remote.reset(&app.stats.context_read)
 	}
 	if id == "" { return }
 	remote.begin(&app.stats.context_read)
-	request(app, .Context, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/context", fmt.value(id)), tag = id, reading = &app.stats.context_read)
+	request(app, .Context, "GET", fmt.temp("/api/session/{}/context", id), tag = id, reading = &app.stats.context_read)
 }
 
 // The stream has no event for it: a step that ended is when the context changed. Nothing is read while the panel is closed.
@@ -244,11 +244,11 @@ context_add :: proc(x: ^Stats_Context, group, name, text, key: string, tokens: f
 	g: ^Ctx_Group
 	for &o in to_slice(x.groups) { if o.name == group { g = &o; break } }
 	if g == nil {
-		collections.array_alloc_append(&x.groups, Ctx_Group{name = strings.clone_or_empty(a, group), items = collections.array_alloc_make(a, Ctx_Item)})
+		collections.append(&x.groups, Ctx_Group{name = (strings.clone(group, a) or_else ""), items = collections.array_make(Ctx_Item, allocator = a)})
 		g = &to_slice(x.groups)[len(x.groups) - 1]
 	}
 	g.tokens += tokens
-	collections.array_alloc_append(&g.items, Ctx_Item{strings.clone_or_empty(a, key), strings.clone_or_empty(a, ellipsize(name, CTX_ITEM_CHARS)), strings.clone_or_empty(a, text), tokens})
+	collections.append(&g.items, Ctx_Item{(strings.clone(key, a) or_else ""), (strings.clone(ellipsize(name, CTX_ITEM_CHARS), a) or_else ""), (strings.clone(text, a) or_else ""), tokens})
 }
 
 // A text's size, estimated.
@@ -265,7 +265,7 @@ context_message :: proc(x: ^Stats_Context, m: json.Value) {
 	case "user":
 		text_part(x, i18n.tr("Your prompts"), tk_json.text(m, "text"), id)
 		for f, i in to_slice(tk_json.array(m, "files")) {
-			key := fmt.printf_alloc(context.temp_allocator, "%s_f%d", fmt.value(id), fmt.value(i))
+			key := fmt.temp("{}_f{}", id, i)
 			name := tk_json.text(f, "name") != "" ? tk_json.text(f, "name") : "attachment"
 			image := strings.has_prefix(tk_json.text(f, "mime"), "image/")
 			context_add(x, i18n.tr("Attached files"), name, "", key, image ? CTX_IMAGE_TOKENS : f64(len(tk_json.text(f, "data"))) * 0.75 / CTX_BYTES_PER_TOKEN)
@@ -275,13 +275,13 @@ context_message :: proc(x: ^Stats_Context, m: json.Value) {
 	case "skill":
 		context_add(x, i18n.tr("Skills"), tk_json.text(m, "name"), tk_json.text(m, "text"), id, tokens_of(tk_json.text(m, "text")))
 	case "shell":
-		t := fmt.printf_alloc(context.temp_allocator, "$ %s\n%s", fmt.value(tk_json.text(m, "command")), fmt.value(tk_json.text(m, "output", "output")))
+		t := fmt.temp("$ {}\n{}", tk_json.text(m, "command"), tk_json.text(m, "output", "output"))
 		context_add(x, i18n.tr("Shell commands"), tk_json.text(m, "command"), t, id, tokens_of(t))
 	case "compaction":
 		text_part(x, i18n.tr("Summary of what came before"), tk_json.text(m, "summary"), id)
 	case "assistant":
 		for p, i in to_slice(tk_json.array(m, "content")) {
-			key := fmt.printf_alloc(context.temp_allocator, "%s_%d", fmt.value(id), fmt.value(i))
+			key := fmt.temp("{}_{}", id, i)
 			switch tk_json.text(p, "type") {
 			case "text":      text_part(x, i18n.tr("Answers"), tk_json.text(p, "text"), key)
 			case "reasoning": text_part(x, i18n.tr("Reasoning"), tk_json.text(p, "text"), key)
@@ -292,14 +292,14 @@ context_message :: proc(x: ^Stats_Context, m: json.Value) {
 				call.tool_name = name
 				tool_set_input(&call, tk_json.get(st, "input"), context.temp_allocator)
 				out := tk_json.text(st, "status") == "error" ? error_text(tk_json.get(st, "error")) : content_text(tk_json.array(st, "content"))
-				t := fmt.printf_alloc(context.temp_allocator, "%s\n\n%s", fmt.value(call.input), fmt.value(out))
-				context_add(x, fmt.printf_alloc(context.temp_allocator, i18n.tr("Tool: %s"), fmt.value(name)), call.subject != "" ? call.subject : name, t, key, tokens_of(t))
+				t := fmt.temp("{}\n\n{}", call.input, out)
+				context_add(x, fmt.temp(i18n.tr("Tool: {}"), name), call.subject != "" ? call.subject : name, t, key, tokens_of(t))
 			}
 		}
 		used := tk_json.number(m, "tokens", "input") + tk_json.number(m, "tokens", "cache", "read")
 		if used > 0 {
 			x.total = used
-			x.model = strings.clone_or_empty(arena_alloc(&x.arena), tk_json.text(m, "model", "id"))
+			x.model = (strings.clone(tk_json.text(m, "model", "id"), arena_alloc(&x.arena)) or_else "")
 		}
 	}
 }
@@ -309,9 +309,9 @@ context_load :: proc(app: ^App, session: string, v: json.Value) {
 	x := &app.stats.session_context
 	mem.growing_arena_destroy(&x.arena)
 	delete(x.session)
-	x^ = {session = strings.clone_or_empty(context.allocator, session)}
+	x^ = {session = (strings.clone(session, context.allocator) or_else "")}
 	_ = arena_init_growing(&x.arena)
-	x.groups = collections.array_alloc_make(arena_alloc(&x.arena), Ctx_Group)
+	x.groups = collections.array_make(Ctx_Group, allocator = arena_alloc(&x.arena))
 	for m in to_slice(tk_json.array(v, "data")) { context_message(x, m) }
 	sum := 0.0
 	for g in to_slice(x.groups) { sum += g.tokens }
@@ -341,13 +341,13 @@ stats_load :: proc(app: ^App, v: json.Value) {
 	ps.calls = int(tk_json.number(d, "tools", "totals", "calls"))
 	ps.succeeded = int(tk_json.number(d, "tools", "totals", "succeeded"))
 	ps.failed = int(tk_json.number(d, "tools", "totals", "failed"))
-	ps.tools = collections.array_alloc_make(a, Tool_Count)
+	ps.tools = collections.array_make(Tool_Count, allocator = a)
 	for t in to_slice(tk_json.array(d, "tools", "usage")) {
-		collections.array_alloc_append(&ps.tools, Tool_Count{strings.clone_or_empty(a, tk_json.text(t, "name")), int(tk_json.number(t, "calls")), int(tk_json.number(t, "failed")), tk_json.number(t, "durationP50")})
+		collections.append(&ps.tools, Tool_Count{(strings.clone(tk_json.text(t, "name"), a) or_else ""), int(tk_json.number(t, "calls")), int(tk_json.number(t, "failed")), tk_json.number(t, "durationP50")})
 	}
-	ps.models = collections.array_alloc_make(a, Model_Count)
+	ps.models = collections.array_make(Model_Count, allocator = a)
 	for m in to_slice(tk_json.array(d, "models")) {
-		collections.array_alloc_append(&ps.models, Model_Count{name = strings.clone_or_empty(a, tk_json.text(m, "model", "id")), steps = int(tk_json.number(m, "steps")), tokens_in = tk_json.number(m, "tokens", "input") + tk_json.number(m, "tokens", "cache", "read"), tokens_out = tk_json.number(m, "tokens", "output"), cost = tk_json.number(m, "cost")})
+		collections.append(&ps.models, Model_Count{name = (strings.clone(tk_json.text(m, "model", "id"), a) or_else ""), steps = int(tk_json.number(m, "steps")), tokens_in = tk_json.number(m, "tokens", "input") + tk_json.number(m, "tokens", "cache", "read"), tokens_out = tk_json.number(m, "tokens", "output"), cost = tk_json.number(m, "cost")})
 	}
 }
 
@@ -388,8 +388,8 @@ local_stats :: proc(app: ^App) -> ^Local_Stats {
 
 @(private = "file")
 local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
-	l.tools = collections.array_alloc_make(a, Tool_Count)
-	l.models = collections.array_alloc_make(a, Model_Count)
+	l.tools = collections.array_make(Tool_Count, allocator = a)
+	l.models = collections.array_make(Model_Count, allocator = a)
 	for &m in to_slice(c.messages) {
 		l.msgs += 1
 		if m.created > 0 && (l.first == 0 || m.created < l.first) { l.first = m.created }
@@ -405,7 +405,7 @@ local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
 			mc: ^Model_Count
 			for &o in to_slice(l.models) { if o.name == name { mc = &o; break } }
 			if mc == nil {
-				collections.array_alloc_append(&l.models, Model_Count{name = name})
+				collections.append(&l.models, Model_Count{name = name})
 				mc = &to_slice(l.models)[len(l.models) - 1]
 			}
 			mc.steps += 1; mc.tokens_in += m.tokens_in + m.cache_read; mc.tokens_out += m.tokens_out; mc.cost += m.cost
@@ -421,7 +421,7 @@ local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
 				for &tc in to_slice(l.tools) {
 					if tc.name == tn { tc.calls += 1; if p.status == .Error { tc.failed += 1 }; tf = true; break }
 				}
-				if !tf { collections.array_alloc_append(&l.tools, Tool_Count{tn, 1, p.status == .Error ? 1 : 0, 0}) }
+				if !tf { collections.append(&l.tools, Tool_Count{tn, 1, p.status == .Error ? 1 : 0, 0}) }
 			}
 		}
 	}
@@ -475,9 +475,9 @@ figure :: proc(id, value, caption: string, color: Color, em: f32) {
 	ui.next({width = ui.px(max(em * FIGURE_W_EM, ui.text_width(the_app.font, size, value) + em)), height = ui.children_sum(), axis = .Y})
 	if ui.column(id = id) {
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * FIGURE_H_EM)), fg = color, font = the_app.font, font_size = size, text_pad = 0})
-		ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.printf_alloc(context.temp_allocator, "%s###v", fmt.value(value)))
+		ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###v", value))
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * FIGURE_CAPTION_EM)), fg = ui.theme_color("faint text"), font = the_app.font, font_size = math.round(em * FS_CAPTION), text_pad = 0})
-		ui.build_box({.Draw_Text}, fmt.printf_alloc(context.temp_allocator, "%s###c", fmt.value(caption)))
+		ui.build_box({.Draw_Text}, fmt.temp("{}###c", caption))
 	}
 }
 
@@ -485,7 +485,7 @@ figure :: proc(id, value, caption: string, color: Color, em: f32) {
 @(private = "file")
 wrapped :: proc(id, v: string, color: Color, em: f32) {
 	ui.next({width = ui.fill(), font = the_app.mono, font_size = math.round(em * FS_SMALL), flags = {.Text_Wrap}, fg = color, text_pad = 0})
-	ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s%s", fmt.value(label_safe(v)), fmt.value(id)))
+	ui.paragraph(fmt.temp("{}{}", label_safe(v), id))
 }
 
 // A key and its value, which wraps; very narrow, it goes under its key.
@@ -514,14 +514,14 @@ rank_row :: proc(id, name: string, n, max_n, failed: int, extra: string, em: f32
 	mono := ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_SMALL)}
 	note := ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_CAPTION)}
 	bold := ui.Style_Mod{font = the_app.mono_bold, font_size = math.round(em * FS_SMALL)}
-	failures := failed > 0 ? fmt.printf_alloc(context.temp_allocator, i18n.tr("%d failed"), fmt.value(failed)) : ""
+	failures := failed > 0 ? fmt.temp(i18n.tr("{} failed"), failed) : ""
 	ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center})
 	if ui.row(.Center, id = id) {
 		if the_app.stats.width > em * STATS_WIDE_EM {
 			text("n", ellipsize(name, RANK_NAME_CHARS), ui.theme_color("text"), mono, ui.px(em * 11))
 			meter("###m", max_n > 0 ? f32(n) / f32(max_n) : 0, color, em)
 			ui.space(ui.SPACE_2)
-			text("c", fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(n)), ui.theme_color("text"), bold, ui.px(em * 3))
+			text("c", fmt.temp("{}", n), ui.theme_color("text"), bold, ui.px(em * 3))
 			text("f", failures, ui.hue(.Red), note, ui.px(em * 5))
 			text("x", extra, ui.theme_color("faint text"), note, ui.px(em * 6.5))
 			return
@@ -540,7 +540,7 @@ rank_row :: proc(id, name: string, n, max_n, failed: int, extra: string, em: f32
 			text("x", extra, ui.theme_color("faint text"), note)
 			ui.space(ui.SPACE_2)
 		}
-		text("c", fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(n)), ui.theme_color("text"), bold)
+		text("c", fmt.temp("{}", n), ui.theme_color("text"), bold)
 	}
 }
 
@@ -549,7 +549,7 @@ rank_row :: proc(id, name: string, n, max_n, failed: int, extra: string, em: f32
 heading :: proc(s: string, em: f32, hue: ui.Hue = .Blue, note := "") {
 	ui.space(ui.SPACE_4)
 	if ui.style({font = the_app.mono, font_size = em}) {
-		ui.section_header(fmt.printf_alloc(context.temp_allocator, "###st_%s", fmt.value(s)), s, ui.hue(hue), note)
+		ui.section_header(fmt.temp("###st_{}", s), s, ui.hue(hue), note)
 	}
 	ui.space(ui.SPACE_1)
 }
@@ -690,14 +690,14 @@ stacked_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 context_bar :: proc(app: ^App, used, window: f64, em: f32) {
 	x := &app.stats.session_context
 	whole := window > 0 ? window : used
-	parts := collections.array_alloc_make(context.temp_allocator, Bar_Part)
+	parts := collections.array_make(Bar_Part, allocator = context.temp_allocator)
 	rest := 0.0
 	for g, i in to_slice(x.groups) {
-		if i < CTX_BAR_PARTS { collections.array_alloc_append(&parts, Bar_Part{f32(g.tokens / whole), context_shade(i)}) } else { rest += g.tokens }
+		if i < CTX_BAR_PARTS { collections.append(&parts, Bar_Part{f32(g.tokens / whole), context_shade(i)}) } else { rest += g.tokens }
 	}
-	if rest > 0 { collections.array_alloc_append(&parts, Bar_Part{f32(rest / whole), context_shade(CTX_BAR_PARTS)}) }
-	if x.unlisted > 0 { collections.array_alloc_append(&parts, Bar_Part{f32(x.unlisted / whole), ui.theme_color("faint text")}) }
-	if len(x.groups) == 0 && x.unlisted == 0 { collections.array_alloc_append(&parts, Bar_Part{f32(used / whole), ui.theme_color("weak text")}) }   // (only its total is known)
+	if rest > 0 { collections.append(&parts, Bar_Part{f32(rest / whole), context_shade(CTX_BAR_PARTS)}) }
+	if x.unlisted > 0 { collections.append(&parts, Bar_Part{f32(x.unlisted / whole), ui.theme_color("faint text")}) }
+	if len(x.groups) == 0 && x.unlisted == 0 { collections.append(&parts, Bar_Part{f32(used / whole), ui.theme_color("weak text")}) }   // (only its total is known)
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 0.75))})
 	b := ui.build_box({}, "###ctx_bar")
 	d := ui.frame_new(Stacked_Bar)
@@ -748,12 +748,12 @@ context_line :: proc(app: ^App, id, name, size, key: string, indent: f32, shade:
 }
 
 @(private = "file")
-context_open :: proc(app: ^App, key: string) -> bool { return collections.map_alloc_get(&app.expanded, hash.fnv64a(transmute([]u8)key)) or_else false }
+context_open :: proc(app: ^App, key: string) -> bool { return collections.get(&app.expanded, hash.fnv64a(transmute([]u8)key)) or_else false }
 
 @(private = "file")
 context_flip :: proc(app: ^App, key: string) {
 	k := hash.fnv64a(transmute([]u8)key)
-	collections.map_alloc_set(&app.expanded, k, !(collections.map_alloc_get(&app.expanded, k) or_else false))
+	collections.set(&app.expanded, k, !(collections.get(&app.expanded, k) or_else false))
 }
 
 // The parts, the largest first, each opened in place on what it holds, each of those on its text.
@@ -762,23 +762,23 @@ context_list :: proc(app: ^App, used: f64, em: f32) {
 	x := &app.stats.session_context
 	whole := max(used, 1)
 	token_size :: proc(tokens, whole: f64) -> string {
-		if the_app.stats.width <= ui.font_size() * STATS_STACK_EM { return fmt.printf_alloc(context.temp_allocator, "~%s", fmt.value(kfmt(tokens))) }   // (the name needs the room)
-		return fmt.printf_alloc(context.temp_allocator, "~%s  %s", fmt.value(kfmt(tokens)), fmt.value(i18n.percent(f64(tokens / whole))))
+		if the_app.stats.width <= ui.font_size() * STATS_STACK_EM { return fmt.temp("~{}", kfmt(tokens)) }   // (the name needs the room)
+		return fmt.temp("~{}  {}", kfmt(tokens), i18n.percent(f64(tokens / whole)))
 	}
 	for &g, i in to_slice(x.groups) {
-		key := fmt.printf_alloc(context.temp_allocator, "ctxg_%s", fmt.value(g.name))
-		name := len(g.items) > 1 ? fmt.printf_alloc(context.temp_allocator, "%s  (%d)", fmt.value(g.name), fmt.value(len(g.items))) : g.name
-		if context_line(app, fmt.printf_alloc(context.temp_allocator, "###cg%d", fmt.value(i)), name, token_size(g.tokens, whole), key, 0, context_shade(min(i, CTX_BAR_PARTS)), em) { context_flip(app, key) }
+		key := fmt.temp("ctxg_{}", g.name)
+		name := len(g.items) > 1 ? fmt.temp("{}  ({})", g.name, len(g.items)) : g.name
+		if context_line(app, fmt.temp("###cg{}", i), name, token_size(g.tokens, whole), key, 0, context_shade(min(i, CTX_BAR_PARTS)), em) { context_flip(app, key) }
 		if !context_open(app, key) { continue }
 		for &it, k in to_slice(g.items) {
 			if k == CTX_ITEMS_SHOWN {
-				info_line(app, fmt.printf_alloc(context.temp_allocator, "###cm%d", fmt.value(i)), fmt.printf_alloc(context.temp_allocator, i18n.tr(len(g.items) - CTX_ITEMS_SHOWN, "… and %d more", "… and %d more"), fmt.value(len(g.items) - CTX_ITEMS_SHOWN)), em, ui.theme_color("faint text"))
+				info_line(app, fmt.temp("###cm{}", i), fmt.temp(i18n.tr(len(g.items) - CTX_ITEMS_SHOWN, "… and {} more", "… and {} more"), len(g.items) - CTX_ITEMS_SHOWN), em, ui.theme_color("faint text"))
 				break
 			}
-			item_key := it.text != "" ? fmt.printf_alloc(context.temp_allocator, "ctxi_%s", fmt.value(it.key)) : ""
-			if context_line(app, fmt.printf_alloc(context.temp_allocator, "###ci%d_%d", fmt.value(i), fmt.value(k)), it.name, fmt.printf_alloc(context.temp_allocator, "~%s", fmt.value(kfmt(it.tokens))), item_key, 1, nil, em) { context_flip(app, item_key) }
+			item_key := it.text != "" ? fmt.temp("ctxi_{}", it.key) : ""
+			if context_line(app, fmt.temp("###ci{}_{}", i, k), it.name, fmt.temp("~{}", kfmt(it.tokens)), item_key, 1, nil, em) { context_flip(app, item_key) }
 			if item_key != "" && context_open(app, item_key) {
-				mono_well(fmt.printf_alloc(context.temp_allocator, "###cw%d_%d", fmt.value(i), fmt.value(k)), it.text, em, CTX_OPEN_LINES)
+				mono_well(fmt.temp("###cw{}_{}", i, k), it.text, em, CTX_OPEN_LINES)
 				ui.space(ui.SPACE_1)
 			}
 		}
@@ -794,7 +794,7 @@ stats_context :: proc(app: ^App, used, window: f64, em: f32) {
 	heading(i18n.tr("Context"), em, .Cyan)
 	if used > 0 {
 		t := f32(window > 0 ? used / window : 0)
-		wrapped("###ctx", window > 0 ? fmt.printf_alloc(context.temp_allocator, "%s  ·  %s / %s", fmt.value(i18n.percent(f64(t))), fmt.value(kfmt(used)), fmt.value(kfmt(window))) : fmt.printf_alloc(context.temp_allocator, i18n.tr("%s  (the model's window is not listed)"), fmt.value(kfmt(used))), context_color(t), em)
+		wrapped("###ctx", window > 0 ? fmt.temp("{}  ·  {} / {}", i18n.percent(f64(t)), kfmt(used), kfmt(window)) : fmt.temp(i18n.tr("{}  (the model's window is not listed)"), kfmt(used)), context_color(t), em)
 		ui.space(ui.SPACE_1)
 		context_bar(app, used, window, em)
 		ui.space(ui.SPACE_2)
@@ -821,7 +821,7 @@ stats_tokens :: proc(t: Totals, em: f32) {
 		})
 		ui.space(ui.SPACE_2)
 	}
-	kv("###k1", i18n.tr("input"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s  (uncached)"), fmt.value(kfmt(tin))), em, ui.hue(.Blue))   // (the colour of its part of the bar)
+	kv("###k1", i18n.tr("input"), fmt.temp(i18n.tr("{}  (uncached)"), kfmt(tin)), em, ui.hue(.Blue))   // (the colour of its part of the bar)
 	kv("###k2", i18n.tr("cache read"), kfmt(cread), em, ui.hue(.Cyan))
 	kv("###k3", i18n.tr("cache write"), kfmt(cwrite), em, ui.hue(.Purple))
 	kv("###k4", "output", kfmt(tout), em, ui.hue(.Green))
@@ -833,23 +833,23 @@ stats_tokens :: proc(t: Totals, em: f32) {
 stats_time :: proc(c: ^Chat, s: ^Session_Info, l: ^Local_Stats, now: f64, clock24: bool, em: f32) {
 	heading(i18n.tr("Time"), em, .Purple)
 	if s != nil {
-		kv("###d1", i18n.tr("created"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s  (%s ago)"), fmt.value(clock_text(s.created, clock24)), fmt.value(duration_text(s.created, now))), em)
-		if s.updated > 0 { kv("###d2", i18n.tr("last change"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s  (%s ago)"), fmt.value(clock_text(s.updated, clock24)), fmt.value(duration_text(s.updated, now))), em) }
+		kv("###d1", i18n.tr("created"), fmt.temp(i18n.tr("{}  ({} ago)"), clock_text(s.created, clock24), duration_text(s.created, now)), em)
+		if s.updated > 0 { kv("###d2", i18n.tr("last change"), fmt.temp(i18n.tr("{}  ({} ago)"), clock_text(s.updated, clock24), duration_text(s.updated, now)), em) }
 	}
 	if l.active_ms > 0 {
-		kv("###d3", i18n.tr("model at work"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s over %d steps (%s a step)"), fmt.value(duration_text(DURATION_ORIGIN_MS, l.active_ms)), fmt.value(l.steps), fmt.value(duration_text(DURATION_ORIGIN_MS, l.active_ms / f64(max(l.steps, 1))))), em)
+		kv("###d3", i18n.tr("model at work"), fmt.temp(i18n.tr("{} over {} steps ({} a step)"), duration_text(DURATION_ORIGIN_MS, l.active_ms), l.steps, duration_text(DURATION_ORIGIN_MS, l.active_ms / f64(max(l.steps, 1)))), em)
 	}
-	kv("###d5", i18n.tr("loaded"), c.older != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("%d messages · %d prompts · %d steps (earlier ones not loaded)"), fmt.value(l.msgs), fmt.value(l.prompts), fmt.value(l.steps)) : fmt.printf_alloc(context.temp_allocator, i18n.tr("%d messages · %d prompts · %d steps"), fmt.value(l.msgs), fmt.value(l.prompts), fmt.value(l.steps)), em)
+	kv("###d5", i18n.tr("loaded"), c.older != "" ? fmt.temp(i18n.tr("{} messages · {} prompts · {} steps (earlier ones not loaded)"), l.msgs, l.prompts, l.steps) : fmt.temp(i18n.tr("{} messages · {} prompts · {} steps"), l.msgs, l.prompts, l.steps), em)
 }
 
 // What the loaded messages called, and which models answered.
 @(private = "file")
 stats_rankings :: proc(app: ^App, l: ^Local_Stats, em: f32) {
-	heading(i18n.tr("Tools"), em, .Green, fmt.printf_alloc(context.temp_allocator, i18n.tr("%d calls, %d failed"), fmt.value(l.calls), fmt.value(l.failed)))
+	heading(i18n.tr("Tools"), em, .Green, fmt.temp(i18n.tr("{} calls, {} failed"), l.calls, l.failed))
 	max_t := len(l.tools) > 0 ? to_slice(l.tools)[0].calls : 0
 	for t, i in to_slice(l.tools) {
-		if i == TOOLS_SHOWN { info_line(app, "###tm", fmt.printf_alloc(context.temp_allocator, i18n.tr(len(l.tools) - TOOLS_SHOWN, "… and %d more tools", "… and %d more tools"), fmt.value(len(l.tools) - TOOLS_SHOWN)), em, ui.theme_color("faint text")); break }
-		rank_row(fmt.printf_alloc(context.temp_allocator, "###tl%d", fmt.value(i)), t.name, t.calls, max_t, t.failed, "", em, ui.hue(.Accent))
+		if i == TOOLS_SHOWN { info_line(app, "###tm", fmt.temp(i18n.tr(len(l.tools) - TOOLS_SHOWN, "… and {} more tools", "… and {} more tools"), len(l.tools) - TOOLS_SHOWN), em, ui.theme_color("faint text")); break }
+		rank_row(fmt.temp("###tl{}", i), t.name, t.calls, max_t, t.failed, "", em, ui.hue(.Accent))
 	}
 	if len(l.tools) == 0 { info_line(app, "###tn", i18n.tr("No tool call in the loaded messages."), em, ui.theme_color("faint text")) }
 
@@ -857,11 +857,11 @@ stats_rankings :: proc(app: ^App, l: ^Local_Stats, em: f32) {
 		heading(i18n.tr("Models"), em, .Accent)
 		max_m := to_slice(l.models)[0].steps
 		for m, i in to_slice(l.models) {
-			rank_row(fmt.printf_alloc(context.temp_allocator, "###ml%d", fmt.value(i)), m.name, m.steps, max_m, 0, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s out"), fmt.value(kfmt(m.tokens_out))), em, ui.theme_color("weak text"))
+			rank_row(fmt.temp("###ml{}", i), m.name, m.steps, max_m, 0, fmt.temp(i18n.tr("{} out"), kfmt(m.tokens_out)), em, ui.theme_color("weak text"))
 			if s := speed_text(model_speed(m)); s != "" {
 				// (under its row: the model is named once)
 				ui.next({width = ui.fill(), height = ui.px(em * 1.25), axis = .X, cross = .Center})
-				if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###ms%d", fmt.value(i))) {
+				if ui.row(.Center, id = fmt.temp("###ms{}", i)) {
 					ui.space(ui.SPACE_2)
 					text("s", s, ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
 				}
@@ -876,11 +876,11 @@ stats_children :: proc(app: ^App, c: ^Chat, em: f32) {
 		heading(i18n.tr("Sub-agents"), em, .Rose)
 		running, scost, sin, sout := 0, 0.0, 0.0, 0.0
 		for k in to_slice(c.children) {
-			if collections.map_alloc_get(&app.busy, k.id) or_else false { running += 1 }
+			if collections.get(&app.busy, k.id) or_else false { running += 1 }
 			scost += k.cost; sin += k.tokens_in + k.cache_read; sout += k.tokens_out
 		}
-		kv("###s1", i18n.tr("launched"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%d  (%d running)"), fmt.value(len(c.children)), fmt.value(running)), em, running > 0 ? ui.hue(.Yellow) : {})
-		kv("###s2", i18n.tr("their tokens"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s in · %s out"), fmt.value(kfmt(sin)), fmt.value(kfmt(sout))), em)
+		kv("###s1", i18n.tr("launched"), fmt.temp(i18n.tr("{}  ({} running)"), len(c.children), running), em, running > 0 ? ui.hue(.Yellow) : {})
+		kv("###s2", i18n.tr("their tokens"), fmt.temp(i18n.tr("{} in · {} out"), kfmt(sin), kfmt(sout)), em)
 		if scost > 0 { kv("###s3", i18n.tr("their cost"), dollars(scost), em) }
 	}
 }
@@ -892,20 +892,20 @@ stats_project :: proc(app: ^App, now: f64, em: f32) {
 	if ps.project != "" {
 		heading(i18n.tr("The project"), em, .Blue)
 		if read_shown(app, "###pl", &app.stats.read, em, stats_ask) {
-			kv("###p1", i18n.tr("sessions"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%d  (+ %d sub-agents)"), fmt.value(ps.sessions), fmt.value(ps.subagents)), em)
-			kv("###p2", i18n.tr("prompts · steps"), fmt.printf_alloc(context.temp_allocator, "%d · %d", fmt.value(ps.prompts), fmt.value(ps.steps)), em)
-			kv("###p3", i18n.tr("tokens"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s in · %s out · %s reasoning"), fmt.value(kfmt(ps.tokens_in + ps.cache_read)), fmt.value(kfmt(ps.tokens_out)), fmt.value(kfmt(ps.reasoning))), em)
+			kv("###p1", i18n.tr("sessions"), fmt.temp(i18n.tr("{}  (+ {} sub-agents)"), ps.sessions, ps.subagents), em)
+			kv("###p2", i18n.tr("prompts · steps"), fmt.temp("{} · {}", ps.prompts, ps.steps), em)
+			kv("###p3", i18n.tr("tokens"), fmt.temp(i18n.tr("{} in · {} out · {} reasoning"), kfmt(ps.tokens_in + ps.cache_read), kfmt(ps.tokens_out), kfmt(ps.reasoning)), em)
 			if ps.cost > 0 { kv("###p4", "cost", dollars(ps.cost), em) }
-			kv("###p5", i18n.tr("active days"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%d  (streak %d)"), fmt.value(ps.active_days), fmt.value(ps.streak)), em)
-			if ps.from > 0 { kv("###p6", i18n.tr("since"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s ago"), fmt.value(duration_text(ps.from, now))), em) }
-			kv("###p7", i18n.tr("tool calls"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%d  (%d failed)"), fmt.value(ps.calls), fmt.value(ps.failed)), em, ps.failed > 0 ? ui.theme_color("bad text") : {})
+			kv("###p5", i18n.tr("active days"), fmt.temp(i18n.tr("{}  (streak {})"), ps.active_days, ps.streak), em)
+			if ps.from > 0 { kv("###p6", i18n.tr("since"), fmt.temp(i18n.tr("{} ago"), duration_text(ps.from, now)), em) }
+			kv("###p7", i18n.tr("tool calls"), fmt.temp(i18n.tr("{}  ({} failed)"), ps.calls, ps.failed), em, ps.failed > 0 ? ui.theme_color("bad text") : {})
 			if len(ps.tools) > 0 {
 				ui.space(ui.SPACE_2)
 				max_p := 0
 				for t in to_slice(ps.tools) { max_p = max(max_p, t.calls) }
 				for t, i in to_slice(ps.tools) {
 					if i == PROJECT_TOOLS_SHOWN { break }
-					rank_row(fmt.printf_alloc(context.temp_allocator, "###pt%d", fmt.value(i)), t.name, t.calls, max_p, t.failed, t.p50 > 0 ? fmt.printf_alloc(context.temp_allocator, "p50 %s", fmt.value(ms_text(t.p50))) : "", em, ui.hue(.Accent))
+					rank_row(fmt.temp("###pt{}", i), t.name, t.calls, max_p, t.failed, t.p50 > 0 ? fmt.temp("p50 {}", ms_text(t.p50)) : "", em, ui.hue(.Accent))
 				}
 			}
 			if len(ps.models) > 0 {
@@ -913,7 +913,7 @@ stats_project :: proc(app: ^App, now: f64, em: f32) {
 				max_s := 0
 				for m in to_slice(ps.models) { max_s = max(max_s, m.steps) }
 				for m, i in to_slice(ps.models) {
-					rank_row(fmt.printf_alloc(context.temp_allocator, "###pm%d", fmt.value(i)), m.name, m.steps, max_s, 0, m.cost > 0 ? dollars(m.cost) : fmt.printf_alloc(context.temp_allocator, i18n.tr("%s out"), fmt.value(kfmt(m.tokens_out))), em, ui.theme_color("weak text"))
+					rank_row(fmt.temp("###pm{}", i), m.name, m.steps, max_s, 0, m.cost > 0 ? dollars(m.cost) : fmt.temp(i18n.tr("{} out"), kfmt(m.tokens_out)), em, ui.theme_color("weak text"))
 				}
 			}
 		}

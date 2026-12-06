@@ -330,7 +330,7 @@ main_builds :: proc(h: ^host.Host, size: draw.Vec2, events: []platform.Event, dt
 	app := (^App)(h.user)
 	if !h.rested && dt < FPS_RESTED_S { app.chrome.frame_ms += (dt * 1000 - app.chrome.frame_ms) * FPS_SMOOTH }   // (a rest is no frame rate)
 	app.frame_times = {}
-	t_build := os.tick_now()
+	t_build := time.monotonic_now()
 	main_build(app, size, events, dt)
 	prefs_track_zoom(app)
 	// A part opened or closed in this build: the build drew it in its old state (the click comes after its body). Build
@@ -347,7 +347,7 @@ main_builds :: proc(h: ^host.Host, size: draw.Vec2, events: []platform.Event, dt
 		chat_scroll_event(&pane, Scroll_Signal.Frame_Done)
 		if b := pane.conversation.scroll_box; b != nil { load_older(app, &pane, b) }
 	}
-	app.frame_times.build = os.tick_since(t_build)
+	app.frame_times.build = time.monotonic_since(t_build)
 }
 
 // One build of the main window. `again`: another build of this frame. It runs no answer: a page read there would come after what
@@ -546,7 +546,7 @@ fonts_from_dir :: proc(app: ^App) {
 	dir := app.cli.font_dir
 	if dir == "" { return }
 	face :: proc(app: ^App, dir, name: string, or_else_face: font.Font_Id) -> font.Font_Id {
-		f, ok := font.load_from_file(&app.fonts, pjoin({dir, fmt.printf_alloc(context.temp_allocator, "%s.ttf", fmt.value(name))}))
+		f, ok := font.load_from_file(&app.fonts, pjoin({dir, fmt.temp("{}.ttf", name)}))
 		return ok ? f : or_else_face
 	}
 	regular := face(app, dir, "ui", app.own.ui[0])
@@ -651,31 +651,30 @@ fonts_init :: proc(app: ^App) -> bool {
 }
 
 main :: proc() {
-	temp_arena: os.Growing_Arena
-	os.growing_arena_init(&temp_arena)
-	defer os.growing_arena_destroy(&temp_arena)
-	_ctx_temp := context; _ctx_temp.temp_allocator = os.growing_arena_allocator(&temp_arena); context = _ctx_temp
+	temp_arena := mem.growing_arena_make(os.heap_allocator())
+	defer mem.destroy(&temp_arena)
+	_ctx_temp := context; _ctx_temp.temp_allocator = mem.allocator(&temp_arena); context = _ctx_temp
 	opts := cli_start()   // (--help, --version, a line not understood: said, no window; everything else reads app.cli)
-	started := os.tick_now()
+	started := time.monotonic_now()
 	// what Opencode Native left becomes Tower's, before anything reads the folders: --status and the single instance key
 	// on the configuration's, the log and the settings live there
 	adoption, adopted := tower_adopt_earlier(args = os.args[1:])
 	switch adopted {
-	case .Relaunched: os.exit_process(0)
-	case .Stop:       os.exit_process(1)
+	case .Relaunched: os.exit(0)
+	case .Stop:       os.exit(1)
 	case .Go:
 	}
 	// --install / --uninstall / --status: the install, without a window
 	if setup.command_alone(opts.command) { cli.exit(setup.command_run(opts.command, setup_options(), process.console_write)) }
 	// one window per person: a second start hands what it asks to the first and ends, before it writes or shows anything
 	forwarded, owner, owns := instance_acquire(opts)
-	if forwarded { os.exit_process(0) }
+	if forwarded { os.exit(0) }
 	// (the files keep the technical name; their folders are the program's, in its vendor's; starts the early graphics device)
 	program := host.program_start({name = APP_SLUG, folder = APP_FOLDER, version = APP_VERSION}, os.heap_allocator())
 	_ctx_log := context; _ctx_log.logger = program.logger; context = _ctx_log
 	set_app_id()           // (before the first window: the taskbar groups it under the shortcuts)
 
-	app := mem.allocator_new(context.allocator, App)
+	app := (mem.new(App, context.allocator) or_else nil)
 	the_app = app
 	app.cli = opts
 	app.start_session = opts.session   // --session=<id>: the session opened at start (else the latest)
@@ -697,13 +696,13 @@ main :: proc() {
 	if app.win == nil {
 		render.release_preloaded_device()
 		startup_fail(APP_TITLE, "no window")
-		os.exit_process(1)
+		os.exit(1)
 	}
 	title_apply(app)   // (the preferences were read before the window was there)
 	if !fonts_init(app) {
 		render.release_preloaded_device()
 		startup_fail(APP_TITLE, "no UI font")
-		os.exit_process(1)
+		os.exit(1)
 	}
 	if wh, ok := opts.size.?; ok {   // --size=<w>x<h>: the window's size in pixels, whichever screen it opens on (towertool shots)
 		platform.set_size(app.win, {int(math.round(wh.x / app.win.dpi_scale)), int(math.round(wh.y / app.win.dpi_scale))})
@@ -711,7 +710,7 @@ main :: proc() {
 	if !render.init_window(&app.r, app.win, app.win.size, transparent = true) {
 		why := render.init_failure_text(&app.r, context.temp_allocator)
 		startup_fail(APP_TITLE, why != "" ? why : "no renderer")
-		os.exit_process(1)
+		os.exit(1)
 	}
 	if !opts.no_fixed_surface { render.set_fixed_surface(&app.r, platform.monitor_size(app.win)) }
 	_ = platform.drop_target_enable(app.win, true)   // (files dropped on the window are attached: attach_drop)
@@ -739,13 +738,13 @@ main :: proc() {
 		first: time.Duration   // from the start of main to the end of the first frame
 		for i in 0 ..< frames {
 			frame(app)
-			if i == 0 { first = os.tick_since(started) }
-			threads.sleep_milliseconds(i64(CHECK_FRAME_SLEEP_MS * time.Millisecond) / 1_000_000)
+			if i == 0 { first = time.monotonic_since(started) }
+			threads.sleep(CHECK_FRAME_SLEEP_MS * time.Millisecond)
 		}
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "tower: %d frames, %d boxes, online=%v, %d sessions, %d messages, first frame %.1f ms\n", fmt.value(frames), fmt.value(app.state.boxes_built), fmt.value(online(app)), fmt.value(len(app.sessions)), fmt.value(len(main_pane(app).chat.messages)), fmt.value(time.duration_milliseconds(first))))
+		_ = os.write_standard_output(fmt.temp("tower: {} frames, {} boxes, online={}, {} sessions, {} messages, first frame {:.1f} ms\n", frames, app.state.boxes_built, online(app), len(app.sessions), len(main_pane(app).chat.messages), time.duration_milliseconds(first)))
 		stores_close(app)
 		host.program_end(&program)
-		os.exit_process(0)
+		os.exit(0)
 	}
 
 	updates_start(app)   // (a server or none: this program's own updates)
@@ -755,7 +754,7 @@ main :: proc() {
 	}, app)
 	tower_adopt_announce(app, &adoption)   // (once: what came along from Opencode Native)
 	// (the install read on a task: the installed copy cleans what an update left; TOWER_NO_SETUP: never offered)
-	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env(context.temp_allocator, "TOWER_NO_SETUP") == "")
+	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == "")
 	cli_show(app, opts)   // what the line asks to see at start
 	if opts.slow_motion != 0 { film_slow_start(app, opts.slow_motion) }
 	// (the posts' queue exists: a second start's message reaches the window from here on)
@@ -792,7 +791,7 @@ main :: proc() {
 	app_launch_after(app)
 	delete(app.exe, os.heap_allocator())
 	host.program_end(&program)
-	os.exit_process(0)
+	os.exit(0)
 }
 
 // The window opens where it was, on the monitor it was on (set_placement brings it onto one that is there), unless --size asks

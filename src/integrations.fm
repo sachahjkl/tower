@@ -118,29 +118,29 @@ integrations_load :: proc(app: ^App, v: json.Value) {
 	for pass in 0 ..< 2 {
 		for it in to_slice(list) {
 			if (len(tk_json.array(it, "connections")) > 0) != (pass == 0) { continue }
-			one := Integration{id = strings.clone_or_empty(a, tk_json.text(it, "id")), name = strings.clone_or_empty(a, tk_json.text(it, "name"))}
-			methods := collections.array_alloc_make(a, Int_Method)
+			one := Integration{id = (strings.clone(tk_json.text(it, "id"), a) or_else ""), name = (strings.clone(tk_json.text(it, "name"), a) or_else "")}
+			methods := collections.array_make(Int_Method, allocator = a)
 			for m in to_slice(tk_json.array(it, "methods")) {
 				kind, known := method_kind(tk_json.text(m, "type"))
 				if !known { continue }
-				im := Int_Method{kind = kind, id = strings.clone_or_empty(a, tk_json.text(m, "id")), label = strings.clone_or_empty(a, tk_json.text(m, "label"))}
+				im := Int_Method{kind = kind, id = (strings.clone(tk_json.text(m, "id"), a) or_else ""), label = (strings.clone(tk_json.text(m, "label"), a) or_else "")}
 				words := tk_json.array(m, kind == .Env ? "names" : "command")
-				im.names = mem.allocator_make_slice(a, string, int(len(words)))
-				for w, k in to_slice(words) { s, _ := w.(string); im.names[k] = strings.clone_or_empty(a, string(s)) }
+				im.names = (mem.make_slice(string, int(len(words)), a) or_else nil)
+				for w, k in to_slice(words) { s, _ := w.(string); im.names[k] = (strings.clone(string(s), a) or_else "") }
 				if fields := tk_json.array(m, "form"); len(fields) > 0 { im.form = form_new("", "", "", false, fields) }
-				collections.array_alloc_append(&methods, im)
+				collections.append(&methods, im)
 			}
 			one.methods = to_slice(methods)
 			conns := tk_json.array(it, "connections")
-			one.connections = mem.allocator_make_slice(a, Connection, int(len(conns)))
+			one.connections = (mem.make_slice(Connection, int(len(conns)), a) or_else nil)
 			for c, k in to_slice(conns) {
 				env := tk_json.text(c, "type") == "env"
 				one.connections[k] = {
-					credential = !env, id = strings.clone_or_empty(a, tk_json.text(c, "id")), label = strings.clone_or_empty(a, tk_json.text(c, env ? "name" : "label")), method = strings.clone_or_empty(a, tk_json.text(c, "method")),
-					needs_auth = tk_json.text(c, "status", "status") == "needs_auth", message = strings.clone_or_empty(a, tk_json.text(c, "status", "message")), url = strings.clone_or_empty(a, tk_json.text(c, "status", "url")),
+					credential = !env, id = (strings.clone(tk_json.text(c, "id"), a) or_else ""), label = (strings.clone(tk_json.text(c, env ? "name" : "label"), a) or_else ""), method = (strings.clone(tk_json.text(c, "method"), a) or_else ""),
+					needs_auth = tk_json.text(c, "status", "status") == "needs_auth", message = (strings.clone(tk_json.text(c, "status", "message"), a) or_else ""), url = (strings.clone(tk_json.text(c, "status", "url"), a) or_else ""),
 				}
 			}
-			collections.array_alloc_append(&n.list, one)
+			collections.append(&n.list, one)
 		}
 	}
 	remote.begin(&n.active)
@@ -193,7 +193,7 @@ integration_find :: proc(n: ^Integrations, id: string) -> ^Integration {
 @(private = "file")
 set_text :: proc(s: ^string, value: string) {
 	delete(s^)
-	s^ = strings.clone_or_empty(context.allocator, value)
+	s^ = (strings.clone(value, context.allocator) or_else "")
 }
 
 @(private = "file")
@@ -243,7 +243,7 @@ connect_extra :: proc(form: ^Form_Req, label: string) -> (extra, problem: string
 		answer = body[1:len(body) - 1]
 	}
 	trimmed := strings.trim_space(label)
-	return trimmed != "" ? fmt.printf_alloc(context.temp_allocator, `%s,"label":%s`, fmt.value(answer), fmt.value(tk_json.quote(trimmed))) : answer, ""
+	return trimmed != "" ? fmt.temp(`{},"label":{}`, answer, tk_json.quote(trimmed)) : answer, ""
 }
 
 // (`method`: `m`'s place in the integration.)
@@ -254,23 +254,23 @@ connect_send :: proc(app: ^App, it: ^Integration, m: ^Int_Method, method: int) {
 	key := strings.trim_space(ui.line_edit_string(&n.key))
 	if m.kind == .Key && key == "" { set_text(&n.failed, i18n.tr("The key is empty")); return }
 	set_text(&n.failed, "")
-	base := fmt.printf_alloc(context.temp_allocator, "/api/integration/%s/connect", fmt.value(tk_http.component_encode(it.id, context.temp_allocator)))
+	base := fmt.temp("/api/integration/{}/connect", tk_http.component_encode(it.id, context.temp_allocator))
 	kind := ""
 	remote.begin(&n.sending)
 	switch m.kind {
 	case .Key:
-		request(app, .Connected, "POST", fmt.printf_alloc(context.temp_allocator, "%s/key", fmt.value(base)), fmt.printf_alloc(context.temp_allocator, `{"key":%s,%s}`, fmt.value(tk_json.quote(key)), fmt.value(extra)), reading = &n.sending)
+		request(app, .Connected, "POST", fmt.temp("{}/key", base), fmt.temp(`{{"key":{},{}}}`, tk_json.quote(key), extra), reading = &n.sending)
 		ui.line_edit_set(&n.key, "")
 	case .External:
-		request(app, .Connected, "POST", fmt.printf_alloc(context.temp_allocator, "%s/external", fmt.value(base)), fmt.printf_alloc(context.temp_allocator, `{"methodID":%s,%s}`, fmt.value(tk_json.quote(m.id)), fmt.value(extra)), reading = &n.sending)
+		request(app, .Connected, "POST", fmt.temp("{}/external", base), fmt.temp(`{{"methodID":{},{}}}`, tk_json.quote(m.id), extra), reading = &n.sending)
 	case .Oauth:
 		kind = "oauth"
-		request(app, .Connect_Begin, "POST", fmt.printf_alloc(context.temp_allocator, "%s/oauth", fmt.value(base)), fmt.printf_alloc(context.temp_allocator, `{"methodID":%s,%s}`, fmt.value(tk_json.quote(m.id)), fmt.value(extra)), reading = &n.sending)
+		request(app, .Connect_Begin, "POST", fmt.temp("{}/oauth", base), fmt.temp(`{{"methodID":{},{}}}`, tk_json.quote(m.id), extra), reading = &n.sending)
 	case .Command:
 		kind = "command"
 		trimmed := strings.trim_space(ui.line_edit_string(&n.label))
-		label := trimmed != "" ? fmt.printf_alloc(context.temp_allocator, `,"label":%s`, fmt.value(tk_json.quote(trimmed))) : ""
-		request(app, .Connect_Begin, "POST", fmt.printf_alloc(context.temp_allocator, "%s/command", fmt.value(base)), fmt.printf_alloc(context.temp_allocator, `{"methodID":%s%s}`, fmt.value(tk_json.quote(m.id)), fmt.value(label)), reading = &n.sending)
+		label := trimmed != "" ? fmt.temp(`,"label":{}`, tk_json.quote(trimmed)) : ""
+		request(app, .Connect_Begin, "POST", fmt.temp("{}/command", base), fmt.temp(`{{"methodID":{}{}}}`, tk_json.quote(m.id), label), reading = &n.sending)
 	case .Env:
 		remote.reset(&n.sending)
 		return
@@ -280,7 +280,7 @@ connect_send :: proc(app: ^App, it: ^Integration, m: ^Int_Method, method: int) {
 
 @(private = "file")
 attempt_path :: proc(n: ^Integrations, w: Connect_Waiting) -> string {
-	return fmt.printf_alloc(context.temp_allocator, "/api/integration/%s/connect/%s/%s", fmt.value(tk_http.component_encode(n.shown, context.temp_allocator)), fmt.value(w.kind), fmt.value(tk_http.component_encode(w.attempt, context.temp_allocator)))
+	return fmt.temp("/api/integration/{}/connect/{}/{}", tk_http.component_encode(n.shown, context.temp_allocator), w.kind, tk_http.component_encode(w.attempt, context.temp_allocator))
 }
 
 // Its status in a while, by a thread that sleeps: nothing is drawn meanwhile.
@@ -307,7 +307,7 @@ connect_begun :: proc(app: ^App, v: json.Value) {
 	if !sending { return }
 	attempt := tk_json.text(v, "data", "attemptID")
 	if attempt == "" { connect_failed(app, i18n.tr("The server did not say how to go on")); return }
-	w := Connect_Waiting{attempt = strings.clone_or_empty(context.allocator, attempt), url = strings.clone_or_empty(context.allocator, tk_json.text(v, "data", "url")), instructions = strings.clone_or_empty(context.allocator, tk_json.text(v, "data", "instructions")), kind = s.kind, by_code = tk_json.text(v, "data", "mode") == "code"}
+	w := Connect_Waiting{attempt = (strings.clone(attempt, context.allocator) or_else ""), url = (strings.clone(tk_json.text(v, "data", "url"), context.allocator) or_else ""), instructions = (strings.clone(tk_json.text(v, "data", "instructions"), context.allocator) or_else ""), kind = s.kind, by_code = tk_json.text(v, "data", "mode") == "code"}
 	n.step = w
 	if w.url != "" { system_open(w.url, .Url) }
 	if !w.by_code { connect_poll(app) }
@@ -381,7 +381,7 @@ connect_finish :: proc(app: ^App) {
 	set_text(&n.failed, "")
 	n.step = Connect_Finishing{wait = w}
 	remote.begin(&n.sending)
-	request(app, .Connected, "POST", fmt.printf_alloc(context.temp_allocator, "%s/complete", fmt.value(attempt_path(n, w))), fmt.printf_alloc(context.temp_allocator, `{"code":%s}`, fmt.value(tk_json.quote(code))), reading = &n.sending)
+	request(app, .Connected, "POST", fmt.temp("{}/complete", attempt_path(n, w)), fmt.temp(`{{"code":{}}}`, tk_json.quote(code)), reading = &n.sending)
 }
 
 // A login left open when the settings close would wait for nothing.
@@ -394,7 +394,7 @@ integrations_watch :: proc(app: ^App) {
 line :: proc(id: string, f: ^ui.Line_Edit, hint: string, em: f32, secret := false, reveal: ^bool = nil) -> ui.Edit_Result {
 	res: ui.Edit_Result
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center})
-	if ui.well(fmt.printf_alloc(context.temp_allocator, "%s_w", fmt.value(id)), .X) {
+	if ui.well(fmt.temp("{}_w", id), .X) {
 		ui.space(ui.SPACE_2)
 		if ui.tags("bare") {
 			ui.next({width = ui.fill(), height = ui.pct(1), text_pad = em * 0.3})
@@ -438,14 +438,14 @@ page_connections :: proc(app: ^App, em: f32) {
 		shown += 1
 	}
 	if shown == 0 { info_line(app, "###int_none", i18n.tr("Nothing matches."), em) }
-	if hidden > 0 { info_line(app, "###int_more", fmt.printf_alloc(context.temp_allocator, i18n.tr(hidden, "%d more: search to find them.", "%d more: search to find them."), fmt.value(hidden)), em) }
+	if hidden > 0 { info_line(app, "###int_more", fmt.temp(i18n.tr(hidden, "{} more: search to find them.", "{} more: search to find them."), hidden), em) }
 }
 
 @(private = "file")
 integration_row :: proc(app: ^App, it: ^Integration, k: int, em: f32) {
 	n := &app.cx.integrations
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center, cursor = .Hand})
-	row := ui.build_box({.Clickable}, fmt.printf_alloc(context.temp_allocator, "###intr_%s", fmt.value(label_safe(it.id))))
+	row := ui.build_box({.Clickable}, fmt.temp("###intr_{}", label_safe(it.id)))
 	if ui.signal(row).clicked {
 		set_text(&n.shown, it.id)
 		set_text(&n.failed, "")
@@ -456,7 +456,7 @@ integration_row :: proc(app: ^App, it: ^Integration, k: int, em: f32) {
 		ui.space(ui.SPACE_1)
 		text("n", it.name, ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)}, ui.fill())
 		if connected {
-			text("c", fmt.printf_alloc(context.temp_allocator, i18n.tr(len(it.connections), "%d connected", "%d connected"), fmt.value(len(it.connections))), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.6)})
+			text("c", fmt.temp(i18n.tr(len(it.connections), "{} connected", "{} connected"), len(it.connections)), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.6)})
 			ui.space(ui.SPACE_2)
 		}
 		glyph(lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_SMALL), em)
@@ -473,7 +473,7 @@ integration_page :: proc(app: ^App, it: ^Integration, em: f32) {
 		set_text(&n.failed, "")
 		return
 	}
-	section(app, strings.to_upper_alloc(context.temp_allocator, it.name), em)
+	section(app, (strings.to_upper(it.name, context.temp_allocator) or_else ""), em)
 	for &c, i in it.connections { connection_row(app, &c, i, em) }
 	if len(it.connections) > 0 { ui.space(ui.SPACE_2) }
 	fill :: proc(app: ^App, it: ^Integration, method: int, em: f32) {
@@ -483,10 +483,10 @@ integration_page :: proc(app: ^App, it: ^Integration, em: f32) {
 	case Connect_Choose:
 		for &m, i in it.methods {
 			if m.kind == .Env {
-				info_line(app, fmt.printf_alloc(context.temp_allocator, "###int_env%d", fmt.value(i)), fmt.printf_alloc(context.temp_allocator, i18n.tr("Or set %s where the server runs."), fmt.value((strings.join(context.temp_allocator, m.names, i18n.tr(" or ")) or_else ""))), em)
+				info_line(app, fmt.temp("###int_env{}", i), fmt.temp(i18n.tr("Or set {} where the server runs."), (strings.join(m.names, i18n.tr(" or "), context.temp_allocator) or_else "")), em)
 				continue
 			}
-			if ui.button(fmt.printf_alloc(context.temp_allocator, "int_m%d", fmt.value(i)), ui.text_shown(label_safe(method_title(&m))), lucide.PLUS, {width = ui.fill(), height = math.round(em * BUTTON_H_EM), left = true}).clicked {
+			if ui.button(fmt.temp("int_m{}", i), ui.text_shown(label_safe(method_title(&m))), lucide.PLUS, {width = ui.fill(), height = math.round(em * BUTTON_H_EM), left = true}).clicked {
 				n.step = Connect_Fill{i}
 				set_text(&n.failed, "")
 			}
@@ -504,7 +504,7 @@ connection_row :: proc(app: ^App, c: ^Connection, i: int, em: f32) {
 	n := &app.cx.integrations
 	small := math.round(em * BUTTON_SMALL_H_EM)
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-	if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###intc%d", fmt.value(i))) {
+	if ui.row(.Center, id = fmt.temp("###intc{}", i)) {
 		lamp := c.needs_auth ? ui.hue(.Yellow) : c.active ? ui.hue(.Green) : ui.theme_color("faint text")
 		glyph(c.needs_auth ? lucide.ALERT_TRIANGLE : lucide.CHECK, lamp, math.round(em * ICON_SMALL), em * 1.2)
 		ui.space(ui.SPACE_1)
@@ -512,27 +512,27 @@ connection_row :: proc(app: ^App, c: ^Connection, i: int, em: f32) {
 			res := line("###int_rename", &n.rename, i18n.tr("A name"), em)
 			ui.set_focus(res.box.key)
 			if res.committed {
-				request(app, .Credential_Done, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/credential/%s", fmt.value(tk_http.component_encode(c.id, context.temp_allocator))), fmt.printf_alloc(context.temp_allocator, `{"label":%s}`, fmt.value(tk_json.quote(strings.trim_space(ui.line_edit_string(&n.rename))))))
+				request(app, .Credential_Done, "PATCH", fmt.temp("/api/credential/{}", tk_http.component_encode(c.id, context.temp_allocator)), fmt.temp(`{{"label":{}}}`, tk_json.quote(strings.trim_space(ui.line_edit_string(&n.rename)))))
 				set_text(&n.renaming, "")
 			}
 			if res.cancelled { set_text(&n.renaming, "") }
 		} else {
 			name := c.label != "" ? c.label : c.method
-			text("n", c.credential ? name : fmt.printf_alloc(context.temp_allocator, i18n.tr("%s, in the environment"), fmt.value(name)), ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)}, ui.fill())
+			text("n", c.credential ? name : fmt.temp(i18n.tr("{}, in the environment"), name), ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)}, ui.fill())
 		}
 		if c.credential && c.id != n.renaming {
 			if c.id == n.removing {
 				text("q", i18n.tr("Remove it?"), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)})
 				ui.space(ui.SPACE_2)
 				if ui.button("int_yes", i18n.tr("Remove"), lucide.TRASH_2, {intent = .Danger, height = small}).clicked {
-					request(app, .Credential_Done, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/credential/%s", fmt.value(tk_http.component_encode(c.id, context.temp_allocator))))
+					request(app, .Credential_Done, "DELETE", fmt.temp("/api/credential/{}", tk_http.component_encode(c.id, context.temp_allocator)))
 					set_text(&n.removing, "")
 				}
 				ui.space(ui.SPACE_1)
 				if ui.button("int_no", i18n.tr("Keep"), o = {height = small}).clicked { set_text(&n.removing, "") }
 			} else {
 				if !c.active && ui.button("int_use", i18n.tr("Use"), o = {intent = .Success, height = small}).clicked {
-					request(app, .Credential_Done, "POST", fmt.printf_alloc(context.temp_allocator, "/api/credential/%s/activate", fmt.value(tk_http.component_encode(c.id, context.temp_allocator))))
+					request(app, .Credential_Done, "POST", fmt.temp("/api/credential/{}/activate", tk_http.component_encode(c.id, context.temp_allocator)))
 				}
 				ui.space(ui.SPACE_1)
 				if ui.button("int_ren", i18n.tr("Rename"), lucide.PENCIL, {face = .Ghost, height = small}).clicked {
@@ -545,8 +545,8 @@ connection_row :: proc(app: ^App, c: ^Connection, i: int, em: f32) {
 		}
 	}
 	if c.needs_auth {
-		info_line(app, fmt.printf_alloc(context.temp_allocator, "###intm%d", fmt.value(i)), c.message != "" ? c.message : i18n.tr("It must sign in again."), em, ui.hue(.Yellow))
-		if c.url != "" && ui.button(fmt.printf_alloc(context.temp_allocator, "into%d", fmt.value(i)), i18n.tr("Open"), lucide.GLOBE, {height = small}).clicked { system_open(c.url, .Url) }
+		info_line(app, fmt.temp("###intm{}", i), c.message != "" ? c.message : i18n.tr("It must sign in again."), em, ui.hue(.Yellow))
+		if c.url != "" && ui.button(fmt.temp("into{}", i), i18n.tr("Open"), lucide.GLOBE, {height = small}).clicked { system_open(c.url, .Url) }
 	}
 	ui.space(ui.SPACE_1)
 }
@@ -555,16 +555,16 @@ connection_row :: proc(app: ^App, c: ^Connection, i: int, em: f32) {
 connect_fill :: proc(app: ^App, it: ^Integration, m: ^Int_Method, method: int, em: f32) {
 	n := &app.cx.integrations
 	go := false
-	section(app, strings.to_upper_alloc(context.temp_allocator, method_title(m)), em)
+	section(app, (strings.to_upper(method_title(m), context.temp_allocator) or_else ""), em)
 	if m.kind == .Command {
-		info_line(app, "###int_cmd", fmt.printf_alloc(context.temp_allocator, i18n.tr("The server will run: %s"), fmt.value((strings.join(context.temp_allocator, m.names, " ") or_else ""))), em)
+		info_line(app, "###int_cmd", fmt.temp(i18n.tr("The server will run: {}"), (strings.join(m.names, " ", context.temp_allocator) or_else "")), em)
 		ui.space(ui.SPACE_2)
 	}
 	if m.form != nil {
 		for &fd, i in m.form.fields {
 			if !field_shown(m.form, &fd) { continue }
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-			if ui.column(id = fmt.printf_alloc(context.temp_allocator, "###intf%d", fmt.value(i))) {
+			if ui.column(id = fmt.temp("###intf{}", i)) {
 				title := fd.title != "" ? fd.title : fd.key
 				text("l", title, ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)}, ui.fill())
 				if fd.description != "" { info_line(app, "###d", fd.description, em) }
@@ -606,7 +606,7 @@ connect_wait :: proc(app: ^App, em: f32) {
 	}
 	section(app, w.by_code ? i18n.tr("PASTE THE CODE") : i18n.tr("WAITING"), em)
 	ui.next({width = ui.fill(), font_size = math.round(em * FS_SMALL), flags = {.Text_Wrap, .Selectable}, fg = ui.theme_color("text"), text_pad = 0})
-	ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###int_say", fmt.value(label_safe(w.instructions != "" ? w.instructions : i18n.tr("It goes on in the browser.")))))
+	ui.paragraph(fmt.temp("{}###int_say", label_safe(w.instructions != "" ? w.instructions : i18n.tr("It goes on in the browser."))))
 	ui.space(ui.SPACE_2)
 	if remote.failed(&n.poll) {
 		info_line(app, "###int_lost", i18n.tr("The server no longer says how this goes. It may still end: try again, or cancel it."), em, ui.hue(.Yellow))
@@ -661,8 +661,8 @@ connect_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> 
 // A login begun that nobody waits for any more goes on running: it is ended, on the server it went to.
 connect_begin_on_left :: proc(app: ^App, r: ^Request) {
 	if !r.ok || r.status >= 400 { return }
-	v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(r.resp))
-	if id := tk_json.text(v, "data", "attemptID"); id != "" { request(app, .Action, "DELETE", fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(r.path), fmt.value(tk_http.component_encode(id, context.temp_allocator))), conn = r.conn) }
+	v, _ := json.parse(transmute([]u8)(r.resp), allocator = context.temp_allocator)
+	if id := tk_json.text(v, "data", "attemptID"); id != "" { request(app, .Action, "DELETE", fmt.temp("{}/{}", r.path, tk_http.component_encode(id, context.temp_allocator)), conn = r.conn) }
 }
 
 connect_status_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { connect_status(app, v) }

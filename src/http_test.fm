@@ -16,43 +16,41 @@ tk_http :: #import "trame:http"
 
 // A server of one answer, on 127.0.0.1: it reads the request's head, sends `answer`, and closes.
 @(private = "file")
-One_Answer :: struct { socket: socket.TCP_Socket, port: int, answer: string, head: string, thread: ^thread.Thread }
+One_Answer :: struct { socket: socket.Tcp_Listener, port: int, answer: string, head: string, thread: ^thread.Thread }
 
 @(private = "file")
 one_answer_start :: proc(t: ^testing.T, answer: string) -> ^One_Answer {
-	s := memory.allocator_new(context.allocator, One_Answer)
+	s := (memory.new(One_Answer, context.allocator) or_else nil)
 	s.answer = answer
-	sock, err := socket.listen_tcp({net.IP4_LOOPBACK, 0})
-	testing.expect(t, err == nil, "listen")
+	sock, err := socket.tcp_listen({address = net.IP4_LOOPBACK, port = 0})
+	testing.expect(t, err == .None, "listen")
 	s.socket = sock
-	ep, _ := socket.bound_endpoint(sock)
-	s.port = ep.port
+	ep, _ := socket.local_address(sock)
+	s.port = int(ep.port)
 	s.thread = thread.create_and_start_with_poly_data(s, proc(s: ^One_Answer) {
-		client, _, err := socket.accept_tcp(s.socket)
-		if err != nil { return }
+		client, _, err := socket.tcp_accept(s.socket)
+		if err != .None { return }
 		buf: collections.Array(u8)
 		chunk: [1024]u8
 		for !strings.contains(string(to_slice(buf)), "\r\n\r\n") {
-			n, e := socket.recv_tcp(client, chunk[:])
-			if e != nil || n == 0 { break }
-			collections.array_alloc_append_slice(&buf, chunk[:n])
+			n, e := socket.tcp_read(client, chunk[:])
+			if e != .None || n == 0 { break }
+			collections.append_slice(&buf, chunk[:n])
 		}
 		s.head = string(to_slice(buf))
-		socket.send_tcp(client, transmute([]u8)s.answer)
-		socket.close(client)
+		_, _ = socket.tcp_write(client, transmute([]u8)s.answer)
+		socket.close(&client)
 	})
 	return s
 }
 
 @(private = "file")
 one_answer_end :: proc(s: ^One_Answer) {
-	// (shut down first: a client that never came leaves the thread in accept, which a close alone does not wake on Linux)
-	socket.shutdown(s.socket, .Both)
-	socket.close(s.socket)
+	socket.close(&s.socket)
 	thread.join(s.thread)
 	thread.destroy(s.thread)
 	delete(s.head)
-	memory.allocator_free(context.allocator, s)
+	memory.free(s, context.allocator)
 }
 
 // Without this limit nothing ever comes to say a dead link is dead: a machine that slept leaves the socket open.
@@ -65,7 +63,7 @@ the_event_stream_has_a_limit_on_silence :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.base, "http://127.0.0.1:1")
 	testing.expect_value(t, len(r.headers), 1)
 	testing.expect_value(t, r.headers[0].value, "Basic b3BlbmNvZGU6c2VjcmV0")   // (opencode:secret)
-	memory.allocator_free_all(context.temp_allocator)
+	memory.free_all(context.temp_allocator)
 }
 
 @(test)
@@ -81,7 +79,7 @@ a_request_with_a_body_says_it_is_json :: proc(t: ^testing.T) {
 	testing.expect(t, has_type(post), "a POST, even empty")
 	testing.expect(t, !has_type(get), "a GET has none")
 	testing.expect_value(t, len(get.headers), 1)   // (Accept; no password, no Authorization)
-	memory.allocator_free_all(context.temp_allocator)
+	memory.free_all(context.temp_allocator)
 }
 
 // A server's answers come compressed when it can, decoded for the views; the event stream is not compressed (an event
@@ -89,23 +87,23 @@ a_request_with_a_body_says_it_is_json :: proc(t: ^testing.T) {
 @(test)
 the_answers_come_compressed :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-	text := strings.repeat(`{"id":"ses_1","title":"a session"},`, 40, context.temp_allocator)
+	text := (strings.repeat(`{"id":"ses_1","title":"a session"},`, 40, context.temp_allocator) or_else "")
 	zipped := flate.deflate(.Gzip, transmute([]u8)text, context.temp_allocator)
-	s := one_answer_start(t, fmt.printf_alloc(context.temp_allocator, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", fmt.value(len(zipped)), fmt.value(string(zipped))))
-	h := http_init(fmt.printf_alloc(context.temp_allocator, "http://127.0.0.1:%d", fmt.value(s.port)), "opencode", "")
+	s := one_answer_start(t, fmt.temp("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", len(zipped), string(zipped)))
+	h := http_init(fmt.temp("http://127.0.0.1:{}", s.port), "opencode", "")
 	status, body, ok := http_request(&h, "GET", "/session")
 	testing.expect(t, ok)
 	testing.expect_value(t, status, 200)
 	testing.expect_value(t, body, text)
-	head := strings.to_lower_alloc(context.temp_allocator, s.head)
-	testing.expectf(t, strings.contains(head, "accept-encoding: gzip"), "asked for gzip: %q", fmt.value(s.head))
+	head := (strings.to_lower(s.head, context.temp_allocator) or_else "")
+	testing.expectf(t, strings.contains(head, "accept-encoding: gzip"), "asked for gzip: {:q}", s.head)
 	delete(body)
 	one_answer_end(s)
 	stream, socket := http_stream_of(&h), http_socket_of(&h)
 	testing.expect(t, !stream.compressed)
 	for r in ([]tk_http.Request{http_request_of(&h, "GET", ""), stream, socket}) { testing.expect_value(t, r.connect_timeout, CONNECT_TIMEOUT) }
 	http_destroy(&h)
-	memory.allocator_free_all(context.temp_allocator)
+	memory.free_all(context.temp_allocator)
 }
 
 // The stream is up at its first event (the server opens each with server.connected), not before: a refusal says its status.
@@ -118,7 +116,7 @@ the_stream_is_up_at_its_first_event :: proc(t: ^testing.T) {
 	c := app.conn
 
 	refused := one_answer_start(t, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-	c.http = http_init(fmt.printf_alloc(context.temp_allocator, "http://127.0.0.1:%d", fmt.value(refused.port)), "opencode", "pw")
+	c.http = http_init(fmt.temp("http://127.0.0.1:{}", refused.port), "opencode", "pw")
 	app.link = .Retrying
 	refused_status, _ := stream_run(c)
 	testing.expect_value(t, refused_status, 401)
@@ -129,14 +127,14 @@ the_stream_is_up_at_its_first_event :: proc(t: ^testing.T) {
 	http_destroy(&c.http)
 
 	up := one_answer_start(t, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: hi\n\ndata: {\"type\":\"server.connected\",\"properties\":{}}\n\n")
-	c.http = http_init(fmt.printf_alloc(context.temp_allocator, "http://127.0.0.1:%d", fmt.value(up.port)), "opencode", "")
+	c.http = http_init(fmt.temp("http://127.0.0.1:{}", up.port), "opencode", "")
 	up_status, _ := stream_run(c)
 	testing.expect_value(t, up_status, 200)
 	bench_drain(app)
 	testing.expect_value(t, app.link, Conn_State.Online)
 	one_answer_end(up)
 	http_destroy(&c.http)
-	memory.allocator_free_all(context.temp_allocator)
+	memory.free_all(context.temp_allocator)
 }
 
 // A stream that cannot start says why in the log once per reason: a link that never comes up (no libcurl, a refusal)

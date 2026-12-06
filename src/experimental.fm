@@ -18,10 +18,10 @@ i18n :: #import "trame:i18n"
 
 // The options the server's schema offers that are plain switches, and whether a feature of ours is among them.
 experimental_keys :: proc(spec: json.Value, allocator := context.temp_allocator) -> []string {
-	keys := collections.array_alloc_make(allocator, string)
+	keys := collections.array_make(string, allocator = allocator)
 	props, _ := tk_json.get(spec, "components", "schemas", "Config.InfoEncoded", "properties", "experimental", "properties").(json.Object)
-	for _me in props.entries { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value;
-		if tk_json.text(v, "type") == "boolean" { collections.array_alloc_append(&keys, strings.clone_or_empty(allocator, k)) }
+	for _me in json.object_entries(&props) { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value;
+		if tk_json.text(v, "type") == "boolean" { collections.append(&keys, (strings.clone(k, allocator) or_else "")) }
 	}
 	return to_slice(keys)
 }
@@ -95,7 +95,7 @@ jsonc_value_of :: proc(text, key: string) -> int {
 config_with_experimental :: proc(text: string, keys: []string, allocator := context.temp_allocator) -> string {
 	at := jsonc_value_of(text, "experimental")
 	if at == -2 { return "" }
-	b := strings.allocator_builder_make(allocator)
+	b := strings.builder_make(allocator = allocator)
 	if at < 0 {
 		// no such object: first in the file
 		s := Jsonc_Scan{text, 0}
@@ -104,41 +104,41 @@ config_with_experimental :: proc(text: string, keys: []string, allocator := cont
 		s.at = open
 		skip_blank(&s)
 		empty := s.at < len(text) && text[s.at] == '}'
-		strings.allocator_builder_append_string(&b, text[:open])
-		strings.allocator_builder_append_string(&b, "\n  \"experimental\": {")
+		strings.builder_write_string(&b, text[:open])
+		strings.builder_write_string(&b, "\n  \"experimental\": {")
 		for k, i in keys {
-			if i > 0 { strings.allocator_builder_append_byte(&b, ',') }
-			strings.allocator_builder_append_string(&b, "\n    ")
-			strings.allocator_builder_append_string(&b, tk_json.quote(k))
-			strings.allocator_builder_append_string(&b, ": true")
+			if i > 0 { strings.builder_write_byte(&b, ',') }
+			strings.builder_write_string(&b, "\n    ")
+			strings.builder_write_string(&b, tk_json.quote(k))
+			strings.builder_write_string(&b, ": true")
 		}
-		strings.allocator_builder_append_string(&b, "\n  }")
-		if !empty { strings.allocator_builder_append_byte(&b, ',') }
-		strings.allocator_builder_append_string(&b, text[open:])
-		return len(keys) > 0 ? strings.allocator_builder_to_string(&b) : ""
+		strings.builder_write_string(&b, "\n  }")
+		if !empty { strings.builder_write_byte(&b, ',') }
+		strings.builder_write_string(&b, text[open:])
+		return len(keys) > 0 ? strings.to_string(&b) : ""
 	}
 	if at >= len(text) || text[at] != '{' { return "" }
 	object := text[at:]
 	// what the object says already: its keys are those at its own level
-	missing := collections.array_alloc_make(context.temp_allocator, string)
+	missing := collections.array_make(string, allocator = context.temp_allocator)
 	inner := object_text(object)
 	for k in keys {
-		if jsonc_value_of(inner, k) < 0 { collections.array_alloc_append(&missing, k) }
+		if jsonc_value_of(inner, k) < 0 { collections.append(&missing, k) }
 	}
 	if len(missing) == 0 { return "" }
 	s := Jsonc_Scan{text, at + 1}
 	skip_blank(&s)
 	empty := s.at < len(text) && text[s.at] == '}'
-	strings.allocator_builder_append_string(&b, text[:at + 1])
+	strings.builder_write_string(&b, text[:at + 1])
 	for k, i in to_slice(missing) {
-		strings.allocator_builder_append_string(&b, "\n    ")
-		strings.allocator_builder_append_string(&b, tk_json.quote(k))
-		strings.allocator_builder_append_string(&b, ": true")
-		if !empty || i < len(missing) - 1 { strings.allocator_builder_append_byte(&b, ',') }
+		strings.builder_write_string(&b, "\n    ")
+		strings.builder_write_string(&b, tk_json.quote(k))
+		strings.builder_write_string(&b, ": true")
+		if !empty || i < len(missing) - 1 { strings.builder_write_byte(&b, ',') }
 	}
-	if empty { strings.allocator_builder_append_string(&b, "\n  ") }
-	strings.allocator_builder_append_string(&b, text[at + 1:])
-	return strings.allocator_builder_to_string(&b)
+	if empty { strings.builder_write_string(&b, "\n  ") }
+	strings.builder_write_string(&b, text[at + 1:])
+	return strings.to_string(&b)
 }
 
 // The object that starts `s`, up to its closing brace.
@@ -170,18 +170,18 @@ Experimental_Answer :: struct { app: ^App, conn: ^Conn, known: bool, artifacts, 
 
 // On a worker of the connection, which it holds until its answer ran: the schema is large, and nothing here is for the interface to wait for.
 experimental_check :: proc(app: ^App) {
-	job := memory.allocator_new(context.allocator, Experimental_Job)
+	job := (memory.new(Experimental_Job, context.allocator) or_else nil)
 	job^ = {app, app.conn, app.prefs.experimental && url_is_here(app.conn.http.base)}
 	conn_hold(app.conn)
 	tasks.add(&app.conn.pool, proc(data: rawptr) {
 		job := (^Experimental_Job)(data)
-		defer memory.allocator_free(context.allocator, job)
+		defer memory.free(job, context.allocator)
 		a := context.temp_allocator
-		answer := memory.allocator_new(context.allocator, Experimental_Answer)
+		answer := (memory.new(Experimental_Answer, context.allocator) or_else nil)
 		answer.app, answer.conn = job.app, job.conn
 		status, spec_text, ok := job.conn.transport.fetch(job.conn, "GET", "/openapi.json", "", a)
 		if ok && status < 300 {
-			spec, err := json.parse_value(a, transmute([]u8)(spec_text))
+			spec, err := json.parse(transmute([]u8)(spec_text), allocator = a)
 			keys := experimental_keys(spec, a)
 			if err == nil && len(keys) > 0 {
 				answer.known = true
@@ -191,7 +191,7 @@ experimental_check :: proc(app: ^App) {
 				if job.write { answer.changed = experimental_write(job.conn, keys) }
 			}
 		}
-		if !ui.post(&job.app.state, experimental_answer, answer) { memory.allocator_free(context.allocator, answer) }
+		if !ui.post(&job.app.state, experimental_answer, answer) { memory.free(answer, context.allocator) }
 	}, job)
 }
 
@@ -201,7 +201,7 @@ experimental_write :: proc(conn: ^Conn, keys: []string) -> bool {
 	a := context.temp_allocator
 	status, body, ok := conn.transport.fetch(conn, "GET", "/api/config", "", a)
 	if !ok || status >= 300 { return false }
-	v, err := json.parse_value(a, transmute([]u8)(body))
+	v, err := json.parse(transmute([]u8)(body), allocator = a)
 	if err != nil { return false }
 	docs, _ := v.(json.Array)
 	path := ""
@@ -213,17 +213,17 @@ experimental_write :: proc(conn: ^Conn, keys: []string) -> bool {
 	if read_err != nil { return false }
 	next := config_with_experimental(string(data), keys, a)
 	if next == "" { return false }
-	if _, bad := json.parse_value(a, transmute([]u8)(next)); bad != nil { return false }   // (never a file it could not read)
-	tmp := (strings.concatenate(a, {path, ".tmp"}) or_else "")
-	if !os.write_entire_file(tmp, transmute([]u8)next) { return false }
-	return os.rename_err(tmp, path) == nil
+	if _, bad := json.parse(transmute([]u8)(next), allocator = a); bad.kind != .None { return false }   // (never a file it could not read)
+	tmp := (strings.concatenate({path, ".tmp"}, a) or_else "")
+	if os.write_entire_file(tmp, transmute([]u8)next) != .None { return false }
+	return os.rename(tmp, path) == .None
 }
 
 @(private = "file")
 experimental_answer :: proc(data: rawptr, word: u64) {
 	r := (^Experimental_Answer)(data)
 	app := r.app
-	defer { conn_release(app, r.conn); memory.allocator_free(context.allocator, r) }
+	defer { conn_release(app, r.conn); memory.free(r, context.allocator) }
 	if !world_enter(app, r.conn) { return }
 	defer world_leave(app, r.conn)
 	if r.known { app.cx.no_artifacts = !r.artifacts }

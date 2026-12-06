@@ -20,8 +20,8 @@ toolbox :: #import "trame:toolbox"
 run_fonts_check :: proc(args: []string) -> cli.Exit {
 	if len(args) != 1 { _ = os.write_standard_error("fonts_check <program>\n"); return .Usage }
 	program, ok := read_bytes(context.temp_allocator, args[0])
-	if !ok { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "fonts_check: cannot read %s\n", fmt.value(args[0]))); return .Failed }
-	entries, derr := os.read_directory_entries_err(context.temp_allocator, "assets/fonts")
+	if !ok { _ = os.write_standard_error(fmt.temp("fonts_check: cannot read {}\n", args[0])); return .Failed }
+	entries, derr := os.read_directory("assets/fonts", context.temp_allocator)
 	if derr != .None { _ = os.write_standard_error("fonts_check: no assets/fonts\n"); return .Failed }
 	missing := 0
 	for e in entries {
@@ -29,7 +29,7 @@ run_fonts_check :: proc(args: []string) -> cli.Exit {
 		face, fok := read_bytes(context.temp_allocator, e.fullpath)
 		if !fok { missing += 1; continue }
 		found := strings.index_string(string(program), string(face)) >= 0
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%s %s (%d KiB)\n", fmt.value(found ? "ok     " : "MISSING"), fmt.value(e.name), fmt.value((len(face) + 512) / 1024)))
+		_ = os.write_standard_output(fmt.temp("{} {} ({} KiB)\n", found ? "ok     " : "MISSING", e.name, (len(face) + 512) / 1024))
 		if !found { missing += 1 }
 	}
 	return toolbox.ended(missing == 0)
@@ -53,10 +53,10 @@ PROPOSALS :: [6]Proposal{
 @(private = "file")
 fetch_face :: proc(family: string, weight: int, style, file: string) -> (size: int, ok: bool) {
 	if data, ok := read_bytes(context.temp_allocator, file); ok { return len(data), true }
-	url := fmt.printf_alloc(context.temp_allocator, "https://cdn.jsdelivr.net/fontsource/fonts/%s@latest/latin-%d-%s.ttf", fmt.value(family), fmt.value(weight), fmt.value(style))
+	url := fmt.temp("https://cdn.jsdelivr.net/fontsource/fonts/{}@latest/latin-{}-{}.ttf", family, weight, style)
 	code, curl_code := toolbox.capture({"curl", "-sSL", "-o", file, "-w", "%{http_code}", url})
 	if strings.trim_space(code) == "404" && style == "italic" { _ = os.remove(file); return 0, true }
-	if curl_code != 0 || strings.trim_space(code) != "200" { _ = os.remove(file); _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%s: %s\n", fmt.value(url), fmt.value(code))); return 0, false }
+	if curl_code != 0 || strings.trim_space(code) != "200" { _ = os.remove(file); _ = os.write_standard_error(fmt.temp("{}: {}\n", url, code)); return 0, false }
 	data, rok := read_bytes(context.temp_allocator, file)
 	return len(data), rok
 }
@@ -68,10 +68,10 @@ run_font_proposals :: proc(args: []string) -> cli.Exit {
 		case args[i] == "--only" && i + 1 < len(args):    i += 1; only = args[i]
 		case args[i] == "--toolkit" && i + 1 < len(args): i += 1; toolkit = args[i]
 		case args[i] == "--exe" && i + 1 < len(args):     i += 1; exe = args[i]
-		case: _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "font_proposals: what is %s?\n", fmt.value(args[i]))); return .Usage
+		case: _ = os.write_standard_error(fmt.temp("font_proposals: what is {}?\n", args[i])); return .Usage
 		}
 	}
-	wanted := strings.split_alloc(context.temp_allocator, only, ",")
+	wanted := (strings.split(only, ",", context.temp_allocator) or_else nil)
 	proposals := PROPOSALS
 	for p in proposals {
 		if only != "" {
@@ -79,33 +79,33 @@ run_font_proposals :: proc(args: []string) -> cli.Exit {
 			for w in wanted { listed ||= w == p.id }
 			if !listed { continue }
 		}
-		out := fmt.printf_alloc(context.temp_allocator, "build/font_proposals/%s", fmt.value(p.id))
-		fonts := fmt.printf_alloc(context.temp_allocator, "%s/fonts", fmt.value(out))
+		out := fmt.temp("build/font_proposals/{}", p.id)
+		fonts := fmt.temp("{}/fonts", out)
 		if !make_folder(fonts) { return .Failed }
 		total := 0
 		if p.ui != "" {
 			Role :: struct { name, family: string }
-			roles := collections.array_alloc_make(context.temp_allocator, Role)
-			collections.array_alloc_append(&roles, Role{"ui", p.ui}); collections.array_alloc_append(&roles, Role{"mono", p.mono})
-			if p.prose != "" { collections.array_alloc_append(&roles, Role{"prose", p.prose}) }
-			for r in collections.array_alloc_slice(&roles) {
+			roles := collections.array_make(Role, allocator = context.temp_allocator)
+			collections.append(&roles, Role{"ui", p.ui}); collections.append(&roles, Role{"mono", p.mono})
+			if p.prose != "" { collections.append(&roles, Role{"prose", p.prose}) }
+			for r in collections.to_slice(&roles) {
 				bold := r.name == "mono" ? (p.mono_bold != 0 ? p.mono_bold : 700) : 600
 				faces := [4]struct { weight: int, style, suffix: string }{{400, "normal", ""}, {bold, "normal", "-bold"}, {400, "italic", "-italic"}, {bold, "italic", "-bold-italic"}}
 				for f, i in faces {
 					if r.name == "mono" && i >= 2 { break }   // (code has no italic of its own here)
-					size, ok := fetch_face(r.family, f.weight, f.style, fmt.printf_alloc(context.temp_allocator, "%s/%s%s.ttf", fmt.value(fonts), fmt.value(r.name), fmt.value(f.suffix)))
+					size, ok := fetch_face(r.family, f.weight, f.style, fmt.temp("{}/{}{}.ttf", fonts, r.name, f.suffix))
 					if !ok { return .Failed }
 					total += size
 				}
 			}
 		}
-		shots := collections.array_alloc_make(context.temp_allocator, string)
-		collections.array_alloc_append(&shots, "--out"); collections.array_alloc_append(&shots, out); collections.array_alloc_append(&shots, "--only"); collections.array_alloc_append(&shots, "conversation,subagents,settings")
-		if p.ui != "" { collections.array_alloc_append(&shots, "--font-dir"); collections.array_alloc_append(&shots, fonts) }
-		if toolkit != "" { collections.array_alloc_append(&shots, "--toolkit"); collections.array_alloc_append(&shots, toolkit) }
-		if exe != "" { collections.array_alloc_append(&shots, "--exe"); collections.array_alloc_append(&shots, exe) }
-		if run_shots(collections.array_alloc_slice(&shots)) != .Done { return .Failed }
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%s: %d KiB of faces (Latin only)\n", fmt.value(p.id), fmt.value((total + 512) / 1024)))
+		shots := collections.array_make(string, allocator = context.temp_allocator)
+		collections.append(&shots, "--out"); collections.append(&shots, out); collections.append(&shots, "--only"); collections.append(&shots, "conversation,subagents,settings")
+		if p.ui != "" { collections.append(&shots, "--font-dir"); collections.append(&shots, fonts) }
+		if toolkit != "" { collections.append(&shots, "--toolkit"); collections.append(&shots, toolkit) }
+		if exe != "" { collections.append(&shots, "--exe"); collections.append(&shots, exe) }
+		if run_shots(collections.to_slice(&shots)) != .Done { return .Failed }
+		_ = os.write_standard_output(fmt.temp("{}: {} KiB of faces (Latin only)\n", p.id, (total + 512) / 1024))
 	}
 	return .Done
 }

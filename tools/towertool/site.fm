@@ -52,9 +52,9 @@ SITE_IMAGE_KEEP   :: [3]string{"logo.png", "card.png", "froment-software-64.png"
 site_images :: proc() -> tk_site.Images_Options {
 	widths, keep := SITE_IMAGE_WIDTHS, SITE_IMAGE_KEEP
 	o := tk_site.Images_Options{dir = "img"}
-	o.widths = memory.allocator_make_slice(context.temp_allocator, int, int(len(widths)))
+	o.widths = (memory.make_slice(int, int(len(widths)), context.temp_allocator) or_else nil)
 	copy(o.widths, widths[:])
-	o.keep = memory.allocator_make_slice(context.temp_allocator, string, int(len(keep)))
+	o.keep = (memory.make_slice(string, int(len(keep)), context.temp_allocator) or_else nil)
 	copy(o.keep, keep[:])
 	return o
 }
@@ -63,12 +63,12 @@ site_images :: proc() -> tk_site.Images_Options {
 // (conversation.webp is the README's alone.)
 @(private = "file")
 site_screenshots :: proc(out: string) -> bool {
-	entries, err := os.read_directory_entries_err(context.temp_allocator, SHOTS_DOCS)
-	if err != nil { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "site: no %s\n", fmt.value(SHOTS_DOCS))); return false }
+	entries, err := os.read_directory(SHOTS_DOCS, context.temp_allocator)
+	if err != .None { _ = os.write_standard_error(fmt.temp("site: no {}\n", SHOTS_DOCS)); return false }
 	for e in entries {
 		if !strings.has_suffix(e.name, ".webp") || e.name == "conversation.webp" { continue }
-		if os.copy_file_paths(fmt.printf_alloc(context.temp_allocator, "%s/img/%s", fmt.value(out), fmt.value(e.name)), fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(SHOTS_DOCS), fmt.value(e.name))) != nil {
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "site: %s not copied\n", fmt.value(e.name)))
+		if os.copy_file(fmt.temp("{}/{}", SHOTS_DOCS, e.name), fmt.temp("{}/img/{}", out, e.name)) != .None {
+			_ = os.write_standard_error(fmt.temp("site: {} not copied\n", e.name))
 			return false
 		}
 	}
@@ -84,7 +84,7 @@ site_meta :: proc() -> tk_site.Meta {
 	m.card_logo = 168
 	m.card_font = `"Segoe UI Variable Display", "Segoe UI", sans-serif`
 	ld := SITE_LD
-	m.ld_fields = memory.allocator_make_slice(context.temp_allocator, [2]string, int(len(ld)))
+	m.ld_fields = (memory.make_slice([2]string, int(len(ld)), context.temp_allocator) or_else nil)
 	copy(m.ld_fields, ld[:])
 	m.shop = SITE_SHOP
 	return m
@@ -123,13 +123,13 @@ run_site :: proc(args: []string) -> cli.Exit {
 		if !site_screenshots(out) { return .Failed }
 		o := site_images()
 		why: string
-		if o.encoder, why = toolbox.webp_encoder("build"); why != "" { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "site: no WebP encoder: %s\n", fmt.value(why))); return .Failed }
+		if o.encoder, why = toolbox.webp_encoder("build"); why != "" { _ = os.write_standard_error(fmt.temp("site: no WebP encoder: {}\n", why)); return .Failed }
 		return toolbox.ended(tk_site.build_images(out, o))
 	case "card":
 		if len(args) == 1 { return toolbox.ended(tk_site.draw_card(site_meta(), SITE_DIR)) }
 	case "check":
 		o := tk_site.Check_Options{site = SITE_DIR, generate = site_changelog, extra = site_downloads}
-		if why := tk_site.check_arguments(args[1:], &o); why != "" { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "site check: %s\n", fmt.value(why))); return .Usage }
+		if why := tk_site.check_arguments(args[1:], &o); why != "" { _ = os.write_standard_error(fmt.temp("site check: {}\n", why)); return .Usage }
 		return toolbox.ended(tk_site.check(o))
 	}
 	_ = os.write_standard_error("site build|changelog|meta <site> <out> | card | check [--site folder] [--shot file.png] [--browser program]\n")
@@ -154,7 +154,7 @@ SITE_SYSTEMS :: [4]Site_System{
 site_downloads :: proc(s: ^tk_site.Check) {
 	systems := SITE_SYSTEMS
 	for sys in systems {
-		tk_site.check_call(s, "Emulation.setUserAgentOverride", fmt.printf_alloc(context.temp_allocator, `{"userAgent":%s,"platform":%s,"userAgentMetadata":{"platform":%s,"platformVersion":"","architecture":"x86","model":"","mobile":false}}`, fmt.value(tk_json.quote(sys.agent)), fmt.value(tk_json.quote(sys.platform)), fmt.value(tk_json.quote(sys.data))))
+		tk_site.check_call(s, "Emulation.setUserAgentOverride", fmt.temp(`{{"userAgent":{},"platform":{},"userAgentMetadata":{{"platform":{},"platformVersion":"","architecture":"x86","model":"","mobile":false}}}}`, tk_json.quote(sys.agent), tk_json.quote(sys.platform), tk_json.quote(sys.data)))
 		if !tk_site.check_go(s, "index.html") { continue }
 		// (the button and the line shown: those with a box; the toolkit's markup, tk_site download.odin)
 		button :: `[...document.querySelectorAll('.hero [data-download-os]')].find((e) => e.getClientRects().length > 0)`
@@ -162,14 +162,14 @@ site_downloads :: proc(s: ^tk_site.Check) {
 		main :: button + `.querySelector('.get-main').textContent`
 		sub :: button + `.querySelector('.get-sub').textContent`
 		icons :: `[...document.querySelectorAll('.hero [data-download-os]')].filter((e) => e.getClientRects().length > 0 && e.querySelector('.get-icon svg')).map((e) => e.dataset.downloadOs).join(',')`
-		tk_site.check_expect(s, tk_site.check_true(s, fmt.printf_alloc(context.temp_allocator, `%s.href.endsWith(%s) && %s === %s`, fmt.value(button), fmt.value(tk_json.quote(sys.button)), fmt.value(main), fmt.value(tk_json.quote(sys.label)))),
-			fmt.printf_alloc(context.temp_allocator, "index.html, %s: the button is %s, %q (%s, %s)", fmt.value(sys.name), fmt.value(sys.button), fmt.value(sys.label), fmt.value(tk_site.check_text(s, button + ".href")), fmt.value(tk_site.check_text(s, main))))
-		tk_site.check_expect(s, tk_site.check_true(s, fmt.printf_alloc(context.temp_allocator, `%s.endsWith(%s) && /\d+\.\d+\.\d+/.test(%s)`, fmt.value(sub), fmt.value(tk_json.quote(sys.sub)), fmt.value(sub))),
-			fmt.printf_alloc(context.temp_allocator, "index.html, %s: under it %q (%s)", fmt.value(sys.name), fmt.value(sys.sub), fmt.value(tk_site.check_text(s, sub))))
-		tk_site.check_expect(s, tk_site.check_true(s, fmt.printf_alloc(context.temp_allocator, `%s === %s`, fmt.value(icons), fmt.value(tk_json.quote(sys.icon)))),
-			fmt.printf_alloc(context.temp_allocator, "index.html, %s: the logo %q (%s)", fmt.value(sys.name), fmt.value(sys.icon), fmt.value(tk_site.check_text(s, icons))))
-		tk_site.check_expect(s, tk_site.check_true(s, fmt.printf_alloc(context.temp_allocator, `%s.href.endsWith(%s)`, fmt.value(other), fmt.value(tk_json.quote(sys.other)))),
-			fmt.printf_alloc(context.temp_allocator, "index.html, %s: the small link is %s (%s)", fmt.value(sys.name), fmt.value(sys.other), fmt.value(tk_site.check_text(s, other + ".href"))))
+		tk_site.check_expect(s, tk_site.check_true(s, fmt.temp(`{}.href.endsWith({}) && {} === {}`, button, tk_json.quote(sys.button), main, tk_json.quote(sys.label))),
+			fmt.temp("index.html, {}: the button is {}, {:q} ({}, {})", sys.name, sys.button, sys.label, tk_site.check_text(s, button + ".href"), tk_site.check_text(s, main)))
+		tk_site.check_expect(s, tk_site.check_true(s, fmt.temp(`{}.endsWith({}) && /\d+\.\d+\.\d+/.test({})`, sub, tk_json.quote(sys.sub), sub)),
+			fmt.temp("index.html, {}: under it {:q} ({})", sys.name, sys.sub, tk_site.check_text(s, sub)))
+		tk_site.check_expect(s, tk_site.check_true(s, fmt.temp(`{} === {}`, icons, tk_json.quote(sys.icon))),
+			fmt.temp("index.html, {}: the logo {:q} ({})", sys.name, sys.icon, tk_site.check_text(s, icons)))
+		tk_site.check_expect(s, tk_site.check_true(s, fmt.temp(`{}.href.endsWith({})`, other, tk_json.quote(sys.other))),
+			fmt.temp("index.html, {}: the small link is {} ({})", sys.name, sys.other, tk_site.check_text(s, other + ".href")))
 	}
 	tk_site.check_call(s, "Emulation.setUserAgentOverride", `{"userAgent":""}`)   // (the browser's own again)
 }

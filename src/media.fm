@@ -31,21 +31,21 @@ file_ref :: proc(mime, name, data, uri: string, a: Allocator) -> (ref: File_Ref,
 	mime, name := mime, name
 	switch {
 	case data != "":
-		ref = {data = strings.clone_or_empty(a, data), encoding = .Base64}
+		ref = {data = (strings.clone(data, a) or_else ""), encoding = .Base64}
 	case strings.has_prefix(uri, "data:"):
-		ref = {data = strings.clone_or_empty(a, uri), encoding = .Data_Url}
+		ref = {data = (strings.clone(uri, a) or_else ""), encoding = .Data_Url}
 		if mime == "" { mime, _, _ = strings.partition(uri[len("data:"):], ";") }
 	case strings.has_prefix(uri, "file://"):
 		p, decoded := percent_decode_alloc(uri[len("file://"):], context.temp_allocator)
 		if !decoded { p = uri[len("file://"):] }
 		// ("file:///C:/x": a drive's path has no slash before it)
 		if len(p) >= 3 && p[0] == '/' && p[2] == ':' { p = p[1:] }
-		ref = {path = strings.clone_or_empty(a, p)}
+		ref = {path = (strings.clone(p, a) or_else "")}
 	case:
 		return
 	}
 	if name == "" && ref.path != "" { name = download_name(ref.path) }
-	ref.name, ref.mime = strings.clone_or_empty(a, name), strings.clone_or_empty(a, mime)
+	ref.name, ref.mime = (strings.clone(name, a) or_else ""), (strings.clone(mime, a) or_else "")
 	return ref, true
 }
 
@@ -103,7 +103,7 @@ media_record_free :: proc(r: ^Media_Record) {
 	for s in to_slice(r.links) { delete(s, h) }
 	delete(r.links)
 	delete(r.items)
-	mem.allocator_free(h, r)
+	mem.free(r, h)
 }
 
 // The list of `pane`'s conversation as its messages are now: made again only when they changed since, and then only the
@@ -113,7 +113,7 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	l := &c.media
 	if l.made && l.changes == c.changes && l.gen == c.gen { return false }
 	h := os.heap_allocator()
-	if l.records.entries == nil { l.records = collections.map_alloc_make(h, string, ^Media_Record) }
+	if l.records.entries == nil { l.records = collections.map_make(string, ^Media_Record, allocator = h) }
 	if l.items.allocator.procedure == nil { l.items.allocator, l.walk.allocator = h, h }
 	l.made, l.changes, l.gen = true, c.changes, c.gen
 	l.builds += 1
@@ -121,16 +121,16 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	clear(&l.items)
 	clear(&l.walk)
 	l.counts = {}
-	links := collections.map_alloc_make(context.temp_allocator, string, bool)
+	links := collections.map_make(string, bool, allocator = context.temp_allocator)
 	for &m in to_slice(c.messages) {
 		// (a synthetic message gives what a job saved: generate_video's videos)
 		if m.kind != .User && m.kind != .Assistant && !(m.kind == .Synthetic && len(m.files) > 0) { continue }
 		print := media_print(&m)
-		r := collections.map_alloc_get(&l.records, m.id) or_else nil
+		r := collections.get(&l.records, m.id) or_else nil
 		if r == nil {
-			r = mem.allocator_new(h, Media_Record)
+			r = (mem.new(Media_Record, h) or_else nil)
 			r.items.allocator, r.links.allocator = h, h
-			collections.map_alloc_set(&l.records, m.id, r)
+			collections.set(&l.records, m.id, r)
 			r.print = print ~ 1   // (never the same: scanned below)
 		}
 		if r.print != print {
@@ -141,20 +141,20 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 		r.seen = true
 		for it in to_slice(r.items) {
 			if it.kind == .Link {
-				if collections.map_alloc_has(&links, it.url) { continue }
-				collections.map_alloc_set(&links, it.url, true)
+				if collections.has(&links, it.url) { continue }
+				collections.set(&links, it.url, true)
 			}
-			if it.kind == .Image || it.kind == .Video { collections.array_alloc_append(&l.walk, len(l.items)) }
+			if it.kind == .Image || it.kind == .Video { collections.append(&l.walk, len(l.items)) }
 			l.counts[it.kind] += 1
-			collections.array_alloc_append(&l.items, it)
+			collections.append(&l.items, it)
 		}
 	}
 	// (a message gone: its record goes. Two messages of one id would share one: the ids are the server's, unique)
-	gone := collections.array_alloc_make(context.temp_allocator, string)
-	for _me in l.records.entries { if _me.state != .Occupied { continue }; id, r := _me.key, _me.value; if !r.seen { collections.array_alloc_append(&gone, id) } }
+	gone := collections.array_make(string, allocator = context.temp_allocator)
+	for _me in l.records.entries { if _me.state != .Occupied { continue }; id, r := _me.key, _me.value; if !r.seen { collections.append(&gone, id) } }
 	for id in to_slice(gone) {
-		media_record_free(collections.map_alloc_get_or_zero(&l.records, id))
-		collections.map_alloc_delete_key(&l.records, id)
+		media_record_free((collections.get(&l.records, id) or_else {}))
+		collections.remove(&l.records, id)
 	}
 	l.version += 1
 	return true
@@ -233,12 +233,12 @@ media_add_files :: proc(r: ^Media_Record, base: Media_Item, images: []Image_Ref,
 	for img in images {
 		it := base
 		it.kind, it.image = .Image, img
-		collections.array_alloc_append(&r.items, it)
+		collections.append(&r.items, it)
 	}
 	for f in files {
 		it := base
 		it.kind, it.file = media_kind_of(f.mime, f.name), f
-		collections.array_alloc_append(&r.items, it)
+		collections.append(&r.items, it)
 	}
 }
 
@@ -253,11 +253,11 @@ media_add_links :: proc(r: ^Media_Record, base: Media_Item, s: string) {
 		at := i + j
 		n := ui.web_address_len(s, at)
 		if n == 0 { i = at + 4; continue }
-		url := strings.clone_or_empty(h, s[at:at + n])
-		collections.array_alloc_append(&r.links, url)
+		url := (strings.clone(s[at:at + n], h) or_else "")
+		collections.append(&r.links, url)
 		it := base
 		it.kind, it.url = .Link, url
-		collections.array_alloc_append(&r.items, it)
+		collections.append(&r.items, it)
 		i = at + n
 	}
 }
@@ -270,7 +270,7 @@ media_kind_of :: proc(mime, name: string) -> Media_Kind {
 	case strings.has_prefix(mime, "audio/"): return .Audio
 	case mime != "" && mime != "application/octet-stream": return .File
 	}
-	switch strings.to_lower_alloc(context.temp_allocator, filepath.extension(name)) {
+	switch (strings.to_lower(filepath.extension(name), context.temp_allocator) or_else "") {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp": return .Image
 	case ".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v": return .Video
 	case ".mp3", ".wav", ".ogg", ".oga", ".flac", ".m4a", ".aac", ".opus": return .Audio
@@ -309,7 +309,7 @@ media_where :: proc(app: ^App, it: ^Media_Item) -> string {
 	case .Tool:   who = it.tool
 	}
 	if it.at <= 0 { return who }
-	return fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(who), fmt.value(clock_text(it.at, app.prefs.clock24)))
+	return fmt.temp("{} · {}", who, clock_text(it.at, app.prefs.clock24))
 }
 
 ////////////////////////////////
@@ -326,7 +326,7 @@ media_open_target :: proc(target: string, kind: ui.Open_Kind) {
 // the system's browser.
 media_link_open :: proc(app: ^App, url: string, system: bool) {
 	if id := session_id_of(url); id != "" { session_jump(app, id, back = true); return }
-	if !link_allowed(url) { ui.announce(&app.announcer, .Warn, fmt.printf_alloc(context.temp_allocator, i18n.tr("Link not opened: %s"), fmt.value(ellipsize(url, TOAST_TITLE_CHARS)))); return }
+	if !link_allowed(url) { ui.announce(&app.announcer, .Warn, fmt.temp(i18n.tr("Link not opened: {}"), ellipsize(url, TOAST_TITLE_CHARS))); return }
 	if system || !preview_available(app) { media_open_target(url, .Url); return }
 	preview_open(app, url)
 }
@@ -352,9 +352,9 @@ Media_Write :: struct { app: ^App, file: File_Ref, path: string, ok: bool }
 @(private = "file")
 media_write_open :: proc(app: ^App, f: File_Ref) {
 	h := os.heap_allocator()
-	job := mem.allocator_new(h, Media_Write)
+	job := (mem.new(Media_Write, h) or_else nil)
 	job.app = app
-	job.file = {name = strings.clone_or_empty(h, f.name), mime = strings.clone_or_empty(h, f.mime), data = strings.clone_or_empty(h, f.data), encoding = f.encoding}
+	job.file = {name = (strings.clone(f.name, h) or_else ""), mime = (strings.clone(f.mime, h) or_else ""), data = (strings.clone(f.data, h) or_else ""), encoding = f.encoding}
 	ui.task(&app.state, proc(data: rawptr) {
 		j := (^Media_Write)(data)
 		h := os.heap_allocator()
@@ -366,16 +366,16 @@ media_write_open :: proc(app: ^App, f: File_Ref) {
 			bytes = transmute([]u8)rest
 		}
 		name := media_safe_name(j.file.name != "" ? j.file.name : "file")
-		dir := fmt.printf_alloc(context.temp_allocator, "%s/tower-media", fmt.value(fsx.temp_dir(context.temp_allocator)))
-		_ = os.make_directory_all_err(dir)
+		dir := fmt.temp("{}/tower-media", fsx.temp_dir(context.temp_allocator))
+		_ = os.make_directory_all(dir)
 		key := image_ref(j.file.data, .Bytes, "", "").key
-		j.path = fmt.printf_alloc(h, "%s/%x-%s", fmt.value(dir), fmt.value(key), fmt.value(name))
+		j.path = fmt.to_string("{}/{:x}-{}", dir, key, name, allocator = h)
 		if media_io_hook != nil { media_io_hook(j.path) }
-		j.ok = os.write_entire_file(j.path, bytes)
+		j.ok = os.write_entire_file(j.path, bytes) == .None
 	}, proc(data: rawptr, _: u64) {
 		j := (^Media_Write)(data)
 		defer media_write_free(j)
-		if j.ok { media_open_target(j.path, .Path) } else { ui.announce(&j.app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s could not be opened"), fmt.value(j.file.name))) }
+		if j.ok { media_open_target(j.path, .Path) } else { ui.announce(&j.app.announcer, .Bad, fmt.temp(i18n.tr("{} could not be opened"), j.file.name)) }
 	}, job, media_write_free)
 }
 
@@ -384,15 +384,15 @@ media_write_free :: proc(data: rawptr) {
 	j := (^Media_Write)(data)
 	h := os.heap_allocator()
 	delete(j.file.name, h); delete(j.file.mime, h); delete(j.file.data, h); delete(j.path, h)
-	mem.allocator_free(h, j)
+	mem.free(j, h)
 }
 
 // A file's name that every system takes: what a path or a shell reads otherwise is "_".
 @(private = "file")
 media_safe_name :: proc(name: string) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for c in transmute([]u8)name {
-		strings.allocator_builder_append_byte(&b, strings.index_byte("/\\:*?\"<>|", c) >= 0 || c < ' ' ? '_' : c)
+		strings.builder_write_byte(&b, strings.index_byte("/\\:*?\"<>|", c) >= 0 || c < ' ' ? '_' : c)
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }

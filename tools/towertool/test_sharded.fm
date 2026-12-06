@@ -30,9 +30,9 @@ parse_shard_spec :: proc(spec: string) -> (idx, total: int, ok: bool) {
 
 // Scan `dir` for every `@(test)` procedure that compiles on this OS (matching `_<os>.fm` suffixes).
 discover_src_tests :: proc(dir: string, allocator := context.temp_allocator) -> []string {
-	entries, err := os.read_directory_entries_err(context.temp_allocator, dir)
+	entries, err := os.read_directory(dir, context.temp_allocator)
 	if err != .None { return nil }
-	names := collections.array_alloc_make(allocator, string)
+	names := collections.array_make(string, allocator = allocator)
 	for e in entries {
 		if e.type == .Directory || !strings.has_suffix(e.name, ".fm") { continue }
 		if !filename_matches_os(e.name) { continue }
@@ -40,7 +40,7 @@ discover_src_tests :: proc(dir: string, allocator := context.temp_allocator) -> 
 		if !rok { continue }
 		text := string(data)
 		saw_test := false
-		for raw in strings.split_lines_iterator(&text) {
+		for raw in strings.lines_iterator(&text) {
 			line := strings.trim_space(raw)
 			if line == "" || strings.has_prefix(line, "//") { continue }
 			if strings.has_prefix(line, "@(test)") {
@@ -52,7 +52,7 @@ discover_src_tests :: proc(dir: string, allocator := context.temp_allocator) -> 
 			if saw_test {
 				if idx := strings.index_string(line, "::"); idx > 0 && strings.contains(line[idx:], "proc") {
 					ident := strings.trim_space(line[:idx])
-					if ident != "" { collections.array_alloc_append(&names, fmt.printf_alloc(context.temp_allocator, "tower.%s", fmt.value(ident))) }
+					if ident != "" { collections.append(&names, fmt.temp("tower.{}", ident)) }
 					saw_test = false
 				} else if !strings.has_prefix(line, "@") {
 					saw_test = false
@@ -60,8 +60,8 @@ discover_src_tests :: proc(dir: string, allocator := context.temp_allocator) -> 
 			}
 		}
 	}
-	slice.sort(collections.array_alloc_slice(&names))
-	return collections.array_alloc_slice(&names)
+	slice.sort(collections.to_slice(&names))
+	return collections.to_slice(&names)
 }
 
 @(private = "file")
@@ -77,17 +77,17 @@ filename_matches_os :: proc(name: string) -> bool {
 build_src_test_exe :: proc(o: toolbox.Build_Options) -> (exe: string, ok: bool) {
 	if !tower_prepare(o) { return "", false }
 	p := o.project
-	_ = os.make_directory_all_err("build")
-	exe = fmt.printf_alloc(context.temp_allocator, "build/test_src%s", fmt.value(EXE))
-	defs := collections.array_alloc_make(context.temp_allocator, string, 12)
-	collections.array_alloc_append_slice(&defs, toolbox.project_defines(p, target.OS, linked = false, lucide = lucide_subset_abs()))
-	collections.array_alloc_append(&defs, "TOOLKIT_BLOCKING_CHECK=true")
+	_ = os.make_directory_all("build")
+	exe = fmt.temp("build/test_src{}", EXE)
+	defs := collections.array_make(string, 12, context.temp_allocator)
+	collections.append_slice(&defs, toolbox.project_defines(p, target.OS, linked = false, lucide = lucide_subset_abs()))
+	collections.append(&defs, "TOOLKIT_BLOCKING_CHECK=true")
 	opts := toolbox.Formula_Build_Options{
 		pkg             = "src",
 		out             = exe,
 		root            = toolbox.toolkit_dir(p),
 		collections     = toolbox.project_collections(p),
-		defines         = collections.array_alloc_slice(&defs),
+		defines         = collections.to_slice(&defs),
 		test            = true,
 		link_native     = target.OS != .Windows,
 		link_vt         = .Vt in p.features,

@@ -23,11 +23,11 @@ remote :: #import "trame:remote"
 
 @(private = "file")
 shells :: proc(ids: ..string) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	strings.allocator_builder_append_string(&b, `{"data":[`)
-	for id, i in ids { fmt.printf_builder(&b, `%s{"id":%s,"title":"C:\\sh\\pwsh.exe","status":"running"}`, fmt.value(i > 0 ? "," : ""), fmt.value(tk_json.quote(id))) }
-	strings.allocator_builder_append_string(&b, `]}`)
-	return strings.allocator_builder_to_string(&b)
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&b, `{"data":[`)
+	for id, i in ids { fmt.write(&b, `{}{{"id":{},"title":"C:\\sh\\pwsh.exe","status":"running"}}`, i > 0 ? "," : "", tk_json.quote(id)) }
+	strings.builder_write_string(&b, `]}`)
+	return strings.to_string(&b)
 }
 
 // The panel opened on a server that has these shells.
@@ -311,7 +311,7 @@ leaving_a_server_lets_go_of_its_shells :: proc(t: ^testing.T) {
 	conn := to_slice(s.list)[0].conn
 	server_forget(app)
 	testing.expect_value(t, len(s.list), 0)
-	testing.expect(t, sync.atomic_load(&conn.stop), "its thread stops")
+	testing.expect(t, conn.stop.load(.Acquire), "its thread stops")
 	testing.expect_value(t, bench_count(.Action), 0)   // (it runs on, there)
 	testing.expect(t, !term_view_open(app, "a"), "no view left")
 	testing.expect(t, !s.open, "and no shell is made on the next server for this")
@@ -429,7 +429,7 @@ what_waits_for_a_first_socket_is_bounded :: proc(t: ^testing.T) {
 	bench_answer(app, bench_take(t, .Pty_List), 200, shells("a"))
 	s := to_slice(app.cx.terms.list)[0]
 	testing.expect_value(t, s.link, Term_Link.Connecting)
-	big := strings.repeat("x", TERM_OUT_MAX / 2 + 1, context.temp_allocator)
+	big := (strings.repeat("x", TERM_OUT_MAX / 2 + 1, context.temp_allocator) or_else "")
 	term_send(s, big)
 	term_send(s, big)
 	testing.expect_value(t, len(s.conn.out), len(big))
@@ -557,7 +557,7 @@ output_keeps_a_selection_on_its_text :: proc(t: ^testing.T) {
 	term_feed(s, "alpha\r\nbravo charlie\r\n")
 	drag_cells(s, {0, 1}, {4, 1})
 	testing.expect_value(t, term.selection_text(&s.view), "bravo")
-	for i in 0 ..< 3 * s.view.rows { term_feed(s, fmt.printf_alloc(context.temp_allocator, "line %d\r\n", fmt.value(i))) }
+	for i in 0 ..< 3 * s.view.rows { term_feed(s, fmt.temp("line {}\r\n", i)) }
 	testing.expect(t, term.has_selection(&s.view), "rows came: still selected")
 	testing.expect_value(t, term.selection_text(&s.view), "bravo")
 }
@@ -569,7 +569,7 @@ the_wheel_and_a_new_size_keep_a_selection :: proc(t: ^testing.T) {
 	app := bench_new()
 	open_shells(t, app, "a")
 	s := to_slice(app.cx.terms.list)[0]
-	for i in 0 ..< 60 { term_feed(s, fmt.printf_alloc(context.temp_allocator, "line %d\r\n", fmt.value(i))) }
+	for i in 0 ..< 60 { term_feed(s, fmt.temp("line {}\r\n", i)) }
 	built(app, s, 11)
 	drag_cells(s, {0, 2}, {6, 2})
 	before := term.selection_text(&s.view)
@@ -589,12 +589,12 @@ a_click_selects_nothing_and_select_all_takes_the_scrollback :: proc(t: ^testing.
 	app := bench_new()
 	open_shells(t, app, "a")
 	s := to_slice(app.cx.terms.list)[0]
-	for i in 0 ..< 60 { term_feed(s, fmt.printf_alloc(context.temp_allocator, "line %d\r\n", fmt.value(i))) }
+	for i in 0 ..< 60 { term_feed(s, fmt.temp("line {}\r\n", i)) }
 	drag_cells(s, {3, 3}, {3, 3})
 	testing.expect(t, !term.has_selection(&s.view), "a click")
 	term.select_all(&s.view)
 	all := term.selection_text(&s.view)
-	testing.expectf(t, strings.has_prefix(all, "line 0\n") && strings.contains(all, "line 59"), "all of it: %q", fmt.value(all))
+	testing.expectf(t, strings.has_prefix(all, "line 0\n") && strings.contains(all, "line 59"), "all of it: {:q}", all)
 	term.selection_drop(&s.view)
 	testing.expect(t, !term.has_selection(&s.view), "dropped")
 }
@@ -710,7 +710,7 @@ what_the_view_says_waits_for_its_point_of_the_frame :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	// (in the middle of a build: what was made in the frame's memory stays, and nothing moves)
-	kept := fmt.printf_alloc(context.temp_allocator, "frame %d", fmt.value(12))
+	kept := fmt.temp("frame {}", 12)
 	web_said(app, .Title, 0, transmute([]u8)string("A title"))
 	web_said(app, .Ready, 0, nil)
 	testing.expect_value(t, kept, "frame 12")
@@ -780,7 +780,7 @@ a_server_left_takes_the_page_with_it :: proc(t: ^testing.T) {
 	preview_set_url(app, tab, "http://a.local/secret")
 	preview_set_title(tab, "Of server A")
 	web_said(app, .Title, 0, transmute([]u8)string("late"))
-	collections.array_alloc_append(&tab.navs, 3)
+	collections.append(&tab.navs, 3)
 	server_forget(app)
 	p := &app.preview
 	testing.expect(t, !p.open, "closed")
@@ -796,9 +796,10 @@ a_server_left_takes_the_page_with_it :: proc(t: ^testing.T) {
 
 @(private = "file")
 bench_link :: proc(app: ^App) -> ^Browser_Link {
-	l := memory.allocator_new(context.allocator, Browser_Link)
+	l := (memory.new(Browser_Link, context.allocator) or_else nil)
 	l.conn = app.conn
-	l.socket, l.serial = 1, 1
+	l.socket.store(1, .Relaxed)
+	l.serial = 1
 	app.conn.browser = l
 	app.preview.open = true
 	tab := preview_front_made(app, &app.preview)
@@ -809,18 +810,18 @@ bench_link :: proc(app: ^App) -> ^Browser_Link {
 
 @(private = "file")
 sent :: proc(l: ^Browser_Link) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for o in to_slice(l.outbox) {
-		strings.allocator_builder_append_string(&b, o.text)
+		strings.builder_write_string(&b, o.text)
 		delete(o.text)
 	}
 	clear(&l.outbox)
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 @(private = "file")
 call :: proc(app: ^App, l: ^Browser_Link, id: int, name: string, socket: u64 = 1) {
-	browser_message(app, {l, socket}, fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%s,"arguments":{"url":"http://x"}}}`, fmt.value(id), fmt.value(tk_json.quote(name))))
+	browser_message(app, {l, socket}, fmt.temp(`{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":{},"arguments":{{"url":"http://x"}}}}}}`, id, tk_json.quote(name)))
 }
 
 @(test)
@@ -892,7 +893,7 @@ an_answer_goes_on_the_socket_of_its_call :: proc(t: ^testing.T) {
 	c := to_slice(app.browser.calls)[0]
 	testing.expect_value(t, c.to.socket, u64(1))
 	w := c.wait.(Wait_Script)
-	sync.atomic_store(&l.socket, 2)   // (the folder moved: another socket)
+	l.socket.store(2, .Release)   // (the folder moved: another socket)
 	browser_script_done(app, c.view, w.id, `"result"`)
 	testing.expect_value(t, sent(l), "")   // (the agent of that one did not ask)
 }
@@ -914,7 +915,7 @@ a_message_of_another_socket_is_not_served :: proc(t: ^testing.T) {
 	l := bench_link(app)
 	call(app, l, 1, "tabs_list", socket = 9)
 	testing.expect_value(t, sent(l), "")
-	other := memory.allocator_new(context.allocator, Browser_Link)
+	other := (memory.new(Browser_Link, context.allocator) or_else nil)
 	other.socket = 1
 	call(app, other, 1, "tabs_list")
 	testing.expect_value(t, len(other.outbox), 0)
@@ -964,7 +965,7 @@ the_preference_holds_at_once :: proc(t: ^testing.T) {
 	call(app, l, 1, "evaluate")
 	browser_tick(app)
 	testing.expect(t, app.conn.browser == nil, "turned off")
-	testing.expect(t, sync.atomic_load(&l.stop), "its thread stops")
+	testing.expect(t, l.stop.load(.Acquire), "its thread stops")
 	testing.expect_value(t, len(app.browser.calls), 0)
 }
 
@@ -1070,8 +1071,8 @@ a_save_keeps_the_item_it_just_wrote :: proc(t: ^testing.T) {
 an_empty_file_ends_the_wait :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	path := pjoin({os.get_env(context.temp_allocator, "TEMP"), "tower_empty_image_test.png"})
-	testing.expect(t, os.write_entire_file(path, []u8{}), "the file")
+	path := pjoin({os.get_env("TEMP", context.temp_allocator), "tower_empty_image_test.png"})
+	testing.expect(t, os.write_entire_file(path, []u8{}) == .None, "the file")
 	defer os.remove(path)
 	image_view_start(app, path)
 	image_view_wait(app)
@@ -1089,7 +1090,7 @@ what_was_chosen_does_not_cross_to_the_next_server :: proc(t: ^testing.T) {
 	app := bench_new()
 	pane := main_pane(app)
 	ui.text_edit_set(&pane.composer.area, "look at @a.txt")
-	collections.array_alloc_append(&pane.composer.mentions.chosen, Mention{.File, strings.clone_or_empty(context.allocator, "@a.txt"), strings.clone_or_empty(context.allocator, "file:///old/a.txt"), strings.clone_or_empty(context.allocator, "a.txt")})
+	collections.append(&pane.composer.mentions.chosen, Mention{.File, (strings.clone("@a.txt", context.allocator) or_else ""), (strings.clone("file:///old/a.txt", context.allocator) or_else ""), (strings.clone("a.txt", context.allocator) or_else "")})
 	server_forget(app)
 	testing.expect_value(t, len(pane.composer.mentions.chosen), 0)
 	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "look at @a.txt")
@@ -1122,8 +1123,8 @@ closing_stops_every_connection_and_shell :: proc(t: ^testing.T) {
 	l := bench_link(app)
 	threads_stop(app)
 	testing.expect(t, conn_stopped(first) && conn_stopped(second), "every connection")
-	testing.expect(t, sync.atomic_load(&to_slice(app.cx.terms.list)[0].conn.stop), "the shells' threads")
-	testing.expect(t, sync.atomic_load(&l.stop), "the browser's")
+	testing.expect(t, to_slice(app.cx.terms.list)[0].conn.stop.load(.Acquire), "the shells' threads")
+	testing.expect(t, l.stop.load(.Acquire), "the browser's")
 }
 
 // A shell's zoom is its grid's zone (the interface routes the zoom keys and Ctrl+wheel to it): nothing goes to the shell,
@@ -1132,7 +1133,7 @@ closing_stops_every_connection_and_shell :: proc(t: ^testing.T) {
 each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	tmp, _ := compat_temp_dir(context.temp_allocator)
-	file := pjoin({tmp, fmt.printf_alloc(context.temp_allocator, "tower_term_zoom_%d.txt", fmt.value(os.get_pid()))})
+	file := pjoin({tmp, fmt.temp("tower_term_zoom_{}.txt", os.pid())})
 	os.remove(file)
 	defer os.remove(file)
 	app := bench_new()

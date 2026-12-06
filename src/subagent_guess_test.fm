@@ -17,15 +17,15 @@ tk_json :: #import "trame:json"
 a_running_card_finds_its_session :: proc(t: ^testing.T) {
 	c: Chat
 	chat_reset(&c)
-	collections.array_alloc_append(&c.children, Session_Info{id = "ses_old", title = "Research formats and loaders", agent = "general", created = 1_000}); collections.array_alloc_append(&c.children, Session_Info{id = "ses_b", title = "Research interface type systems", agent = "general", created = 100_200}); collections.array_alloc_append(&c.children, Session_Info{id = "ses_a", title = "Research formats and loaders", agent = "general", created = 100_100}); collections.array_alloc_append(&c.children, Session_Info{id = "ses_a2", title = "Research formats and loaders", agent = "general", created = 200_000})
+	collections.append(&c.children, Session_Info{id = "ses_old", title = "Research formats and loaders", agent = "general", created = 1_000}); collections.append(&c.children, Session_Info{id = "ses_b", title = "Research interface type systems", agent = "general", created = 100_200}); collections.append(&c.children, Session_Info{id = "ses_a", title = "Research formats and loaders", agent = "general", created = 100_100}); collections.append(&c.children, Session_Info{id = "ses_a2", title = "Research formats and loaders", agent = "general", created = 200_000})
 	a := Part{kind = .Tool, tool_name = "subagent", sub_agent = "general", sub_desc = "Research formats and loaders", started_ms = 100_000}
 	b := Part{kind = .Tool, tool_name = "subagent", sub_agent = "general", sub_desc = "Research interface type systems", started_ms = 100_050}
 	testing.expect_value(t, sub_session_guess(&c, &a), "ses_a")   // (not the one made long before, nor the later one)
 	testing.expect_value(t, sub_session_guess(&c, &b), "ses_b")
 	// another call names ses_a already: this one is the next made after it started
-	parts := collections.array_alloc_make(context.temp_allocator, Part)
-	collections.array_alloc_append(&parts, Part{kind = .Tool, tool_name = "subagent", sub_session = "ses_a"})
-	collections.array_alloc_append(&c.messages, Message{id = "m1", kind = .Assistant, parts = parts})
+	parts := collections.array_make(Part, allocator = context.temp_allocator)
+	collections.append(&parts, Part{kind = .Tool, tool_name = "subagent", sub_session = "ses_a"})
+	collections.append(&c.messages, Message{id = "m1", kind = .Assistant, parts = parts})
 	subs_changed(&c)   // (as a page read does)
 	testing.expect_value(t, sub_session_guess(&c, &a), "ses_a2")
 	other := Part{kind = .Tool, tool_name = "subagent", sub_agent = "build", sub_desc = "Research interface type systems", started_ms = 100_050}
@@ -70,7 +70,7 @@ a_sub_agents_end_shows_and_nothing_is_read_again_meanwhile :: proc(t: ^testing.T
 	testing.expect_value(t, local_stats(app).out_tokens, 7)
 
 	page := `{"data":[{"id":"m2","type":"synthetic","text":"<subagent sessionID=\"child1\">all done</subagent>","description":"Look","metadata":{"source":"subagent","childID":"child1","state":"failed","agent":"general"},"time":{"created":5}}]}`
-	v2, _ := json.parse_value(context.temp_allocator, transmute([]u8)(page))
+	v2, _ := json.parse(transmute([]u8)(page), allocator = context.temp_allocator)
 	chat_load(app, pane, v2, false)
 	m := sub_result(c, "child1")
 	testing.expect(t, m != nil && m.text == "all done", "the result message of the page")
@@ -107,7 +107,7 @@ a_tool_call_says_when :: proc(t: ^testing.T) {
 	testing.expect_value(t, tool_when(&p, false, start + 60_000, true), "Started today 01:01:01, ended today 01:01:13")
 	testing.expect_value(t, tool_when(&p, true, start + 1_000, true), "Started today 01:01:01, running")
 	when_ := tool_when(&p, false, start + 2 * day, true)
-	testing.expectf(t, strings.contains(when_, ", 01:01:01") && !strings.contains(when_, "today"), "another day, its date: %s", fmt.value(when_))
+	testing.expectf(t, strings.contains(when_, ", 01:01:01") && !strings.contains(when_, "today"), "another day, its date: {}", when_)
 }
 
 // One place says how a sub-agent stands: a foreground call (an older session's) that returned while its session is still busy
@@ -121,7 +121,7 @@ a_returned_call_whose_session_is_busy_is_finishing :: proc(t: ^testing.T) {
 	bench_clear(app)
 	p := Part{kind = .Tool, tool_name = "subagent", status = .Done, sub_session = "child1", sub_agent = "general", started_ms = 1_000, ended_ms = 9_000}
 	testing.expect_value(t, sub_view(app, pane, "child1", &p).state, Sub_State.Done)
-	collections.map_alloc_set(&app.busy, "child1", true)
+	collections.set(&app.busy, "child1", true)
 	v := sub_view(app, pane, "child1", &p)
 	testing.expect_value(t, v.state, Sub_State.Finishing)
 	testing.expect(t, sub_live(v.state) && v.ended == 0, "finishing goes on: a lamp, its time still counted")
@@ -130,28 +130,28 @@ a_returned_call_whose_session_is_busy_is_finishing :: proc(t: ^testing.T) {
 	v2 := sub_view(app, pane, "child2", &bg)
 	testing.expect_value(t, v2.state, Sub_State.Running)
 	testing.expect_value(t, v2.result, "")   // (the server's word to the model is no result)
-	collections.map_alloc_set(&app.busy, "child2", true)
+	collections.set(&app.busy, "child2", true)
 	testing.expect_value(t, sub_view(app, pane, "child2", &bg).state, Sub_State.Running)
-	collections.map_alloc_delete_key(&app.busy, "child1")
-	collections.map_alloc_delete_key(&app.busy, "child2")
+	collections.remove(&app.busy, "child1")
+	collections.remove(&app.busy, "child2")
 }
 
 // Events of a sub-agent launched in the background (opencode 2.3.0): its call, which returns at once, and its session. `child`
 // names its session, `call` its call, `msg` the parent's message the call is in.
 @(private = "file")
 bg_launch :: proc(app: ^App, msg, call, child, desc: string, follow_up := false) {
-	resume := follow_up ? fmt.printf_alloc(context.temp_allocator, `,"sessionID":"%s"`, fmt.value(child)) : ""
-	bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.tool.called","created":10,"data":{"sessionID":"s","assistantMessageID":"%s","id":"%s","input":{"agent":"general","description":"%s","prompt":"go"%s}}}`, fmt.value(msg), fmt.value(call), fmt.value(desc), fmt.value(resume)))
-	bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.tool.progress","data":{"sessionID":"s","assistantMessageID":"%s","id":"%s","metadata":{"sessionID":"%s","status":"running"}}}`, fmt.value(msg), fmt.value(call), fmt.value(child)))
-	bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.tool.success","created":11,"data":{"sessionID":"s","assistantMessageID":"%s","id":"%s","content":[{"type":"text","text":"The subagent is working in the background (sessionID: %s)."}],"metadata":{"sessionID":"%s","status":"running"}}}`, fmt.value(msg), fmt.value(call), fmt.value(child), fmt.value(child)))
+	resume := follow_up ? fmt.temp(`,"sessionID":"{}"`, child) : ""
+	bench_event(app, fmt.temp(`{{"type":"session.tool.called","created":10,"data":{{"sessionID":"s","assistantMessageID":"{}","id":"{}","input":{{"agent":"general","description":"{}","prompt":"go"{}}}}}}}`, msg, call, desc, resume))
+	bench_event(app, fmt.temp(`{{"type":"session.tool.progress","data":{{"sessionID":"s","assistantMessageID":"{}","id":"{}","metadata":{{"sessionID":"{}","status":"running"}}}}}}`, msg, call, child))
+	bench_event(app, fmt.temp(`{{"type":"session.tool.success","created":11,"data":{{"sessionID":"s","assistantMessageID":"{}","id":"{}","content":[{{"type":"text","text":"The subagent is working in the background (sessionID: {})."}}],"metadata":{{"sessionID":"{}","status":"running"}}}}}}`, msg, call, child, child))
 }
 
 // A child's report, as the server admits it into the parent's inbox (SubagentCompletion.deliver): `state` is the tag's, the
 // metadata keeps the period's status.
 @(private = "file")
 bg_report :: proc(app: ^App, id, child, state, body: string) {
-	text := fmt.printf_alloc(context.temp_allocator, "<subagent sessionID=\"%s\" state=\"%s\" description=\"Look\">\n%s\n</subagent>", fmt.value(child), fmt.value(state), fmt.value(body))
-	bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.inbox.enqueued","created":20,"data":{"sessionID":"s","inboxID":"%s","item":{"type":"synthetic","delivery":"steer","payload":{"text":%s,"description":"Look","metadata":{"source":"subagent","childID":"%s","agent":"general","state":"completed"}}}}}`, fmt.value(id), fmt.value(tk_json.quote(text)), fmt.value(child)))
+	text := fmt.temp("<subagent sessionID=\"{}\" state=\"{}\" description=\"Look\">\n{}\n</subagent>", child, state, body)
+	bench_event(app, fmt.temp(`{{"type":"session.inbox.enqueued","created":20,"data":{{"sessionID":"s","inboxID":"{}","item":{{"type":"synthetic","delivery":"steer","payload":{{"text":{},"description":"Look","metadata":{{"source":"subagent","childID":"{}","agent":"general","state":"completed"}}}}}}}}}}`, id, tk_json.quote(text), child))
 }
 
 @(private = "file")

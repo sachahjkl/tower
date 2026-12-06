@@ -49,8 +49,8 @@ draw_io_hook: proc(what: string)
 draw_start :: proc(app: ^App, pane: ^Chat_Pane, ref: Image_Ref, from_viewer: bool) {
 	if app.draw.asking || ref.key == 0 || ref.data == "" { return }
 	h := os.heap_allocator()
-	j := memory.allocator_new(h, Draw_Job)
-	j^ = {app = app, pane = pane_index(app, pane), chat = strings.clone_or_empty(h, pane.chat.id), key = ref.key, name = strings.clone_or_empty(h, ref.name != "" ? ref.name : "image"), ref = image_ref_clone(ref, h), viewer = from_viewer}
+	j := (memory.new(Draw_Job, h) or_else nil)
+	j^ = {app = app, pane = pane_index(app, pane), chat = (strings.clone(pane.chat.id, h) or_else ""), key = ref.key, name = (strings.clone(ref.name != "" ? ref.name : "image", h) or_else ""), ref = image_ref_clone(ref, h), viewer = from_viewer}
 	app.draw = {asking = true, key = ref.key}
 	ui.task(&app.state, draw_decode, draw_decoded, j, draw_job_free)
 }
@@ -75,16 +75,16 @@ draw_decoded :: proc(data: rawptr, _: u64) {
 	app.draw = {}
 	h := os.heap_allocator()
 	if !j.ok || j.img.width == 0 || j.img.height == 0 {
-		ui.announce(&app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s cannot be drawn on: the image is unreadable"), fmt.value(j.name)))
+		ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("{} cannot be drawn on: the image is unreadable"), j.name))
 		draw_job_free(j)
 		return
 	}
 	// (the editor copies the pixels: the decode's go now)
-	opened := ui.mark_editor_dialog(&app.state, j.img.pixels, j.img.width, j.img.height, draw_options(), draw_done, j, fmt.printf_alloc(context.temp_allocator, i18n.tr("Draw on %s"), fmt.value(j.name)))
+	opened := ui.mark_editor_dialog(&app.state, j.img.pixels, j.img.width, j.img.height, draw_options(), draw_done, j, fmt.temp(i18n.tr("Draw on {}"), j.name))
 	image.destroy(&j.img, h)
 	image_ref_delete(&j.ref, h)
 	if !opened {
-		ui.announce(&app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s cannot be drawn on: the image is unreadable"), fmt.value(j.name)))
+		ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("{} cannot be drawn on: the image is unreadable"), j.name))
 		draw_job_free(j)
 	}
 }
@@ -94,9 +94,9 @@ draw_decoded :: proc(data: rawptr, _: u64) {
 @(private = "file")
 draw_options :: proc() -> ui.Mark_Editor_Options {
 	accent := theme_colors().hues[ui.Hue.Accent] >> 8
-	colors := collections.array_alloc_make(context.temp_allocator, u32, len(marks.COLORS) + 1)
-	collections.array_alloc_append(&colors, accent)
-	for c in marks.COLORS { if c != accent { collections.array_alloc_append(&colors, c) } }
+	colors := collections.array_make(u32, len(marks.COLORS) + 1, context.temp_allocator)
+	collections.append(&colors, accent)
+	for c in marks.COLORS { if c != accent { collections.append(&colors, c) } }
 	return {tool = marks.Tool.Rectangle, colors = to_slice(colors)}
 }
 
@@ -132,7 +132,7 @@ draw_encode :: proc(data: rawptr) {
 	b64 := base64_encode_alloc(file, h)
 	if b64 == "" { return }
 	defer delete(b64, h)
-	j.uri = (strings.concatenate(h, {"data:image/png;base64,", b64}) or_else "")
+	j.uri = (strings.concatenate({"data:image/png;base64,", b64}, h) or_else "")
 	j.bytes = len(file)
 }
 
@@ -148,15 +148,15 @@ draw_encoded :: proc(data: rawptr, _: u64) {
 	if pane.chat.id == j.chat {
 		for &a in to_slice(pane.composer.attachments) {
 			if a.ref.key != j.key { continue }
-			name := fmt.printf_alloc(context.allocator, "%s.png", fmt.value(stem))
+			name := fmt.to_string("{}.png", stem, allocator = context.allocator)
 			delete(a.name)
 			delete(a.uri)
-			a = {name = name, uri = strings.clone_or_empty(context.allocator, j.uri), size = j.bytes}
+			a = {name = name, uri = (strings.clone(j.uri, context.allocator) or_else ""), size = j.bytes}
 			a.ref = image_ref(a.uri, .Data_Url, "image/png", a.name)
 			return
 		}
 	}
-	a := Attachment{name = fmt.printf_alloc(context.allocator, "%s-marked.png", fmt.value(stem)), uri = strings.clone_or_empty(context.allocator, j.uri), size = j.bytes}
+	a := Attachment{name = fmt.to_string("{}-marked.png", stem, allocator = context.allocator), uri = (strings.clone(j.uri, context.allocator) or_else ""), size = j.bytes}
 	a.ref = image_ref(a.uri, .Data_Url, "image/png", a.name)
 	composer_take(app, pane, j.chat, a, "")
 }
@@ -171,7 +171,7 @@ draw_job_free :: proc(data: rawptr) {
 	delete(j.chat, h)
 	delete(j.name, h)
 	delete(j.uri, h)
-	memory.allocator_free(h, j)
+	memory.free(j, h)
 }
 
 // The pane whose composer takes what the viewer's picture becomes: the viewer's (its walk's), else the main view's.

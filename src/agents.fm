@@ -42,8 +42,8 @@ preset_command :: proc(p: Agent_Preset, found: Preset_Found) -> string { return 
 Agent_Edit :: struct {
 	index:   int,   // the entry edited (-1: a new one)
 	name, command, folder: ui.Line_Edit,
-	found:   [len(AGENT_PRESETS)]Preset_Found,   // (atomic: a chore writes them)
-	looking: bool,                               // (atomic) a look on the PATH is under way
+	found:   [len(AGENT_PRESETS)]Atomic(Preset_Found),   // (atomic: a chore writes them)
+	looking: Atomic(bool),                               // (atomic) a look on the PATH is under way
 }
 
 agent_edit_open :: proc(app: ^App, i: int) {
@@ -61,8 +61,8 @@ agent_edit_open :: proc(app: ^App, i: int) {
 		ui.line_edit_set(&e.command, p.command)
 		ui.line_edit_set(&e.folder, "")
 	}
-	if !sync.atomic_load(&e.looking) {
-		sync.atomic_store(&e.looking, true)
+	if !e.looking.load(.Acquire) {
+		e.looking.store(true, .Release)
 		tasks.add(&app.cx.chores, agent_presets_look, app)
 	}
 }
@@ -72,18 +72,18 @@ agent_edit_open :: proc(app: ^App, i: int) {
 agent_presets_look :: proc(data: rawptr) {
 	app := (^App)(data)
 	e := &app.agent_edit
-	path := os.get_env(context.temp_allocator, "PATH")
-	pathext := os.get_env(context.temp_allocator, "PATHEXT")
-	exists :: proc(path: string, user: rawptr) -> bool { return os.path_exists(path) }
+	path := os.get_env("PATH", context.temp_allocator)
+	pathext := os.get_env("PATHEXT", context.temp_allocator)
+	exists :: proc(path: string, user: rawptr) -> bool { return os.exists(path) }
 	_, npx := process.resolve_command("npx", path, pathext, target.OS == .Windows, exists, allocator = context.temp_allocator)
 	for p, i in AGENT_PRESETS {
 		_, ok := process.resolve_command(p.program, path, pathext, target.OS == .Windows, exists, allocator = context.temp_allocator)
 		found := ok ? Preset_Found.Found : .Missing
 		if !ok && npx && p.npx != "" { found = .Through_Npx }
-		sync.atomic_store(&e.found[i], found)
+		e.found[i].store(found, .Release)
 	}
-	sync.atomic_store(&e.looking, false)
-	memory.allocator_free_all(context.temp_allocator)
+	e.looking.store(false, .Release)
+	memory.free_all(context.temp_allocator)
 	ui.post(&app.state, proc(data: rawptr, word: u64) {}, nil)   // (a frame: the dialog says what was found)
 }
 
@@ -102,9 +102,9 @@ agent_view :: proc(v: ^ui.View, app: ^App) {
 		if ui.flow({em * ui.SPACE_2, em * ui.SPACE_2}, "###pf") {
 			command := strings.trim_space(ui.line_edit_string(&e.command))
 			for p, i in AGENT_PRESETS {
-				found := sync.atomic_load(&e.found[i])
+				found := e.found[i].load(.Acquire)
 				line := preset_command(p, found)
-				label := found == .Missing ? fmt.printf_alloc(context.temp_allocator, i18n.tr("%s (not found)"), fmt.value(p.label)) : p.label
+				label := found == .Missing ? fmt.temp(i18n.tr("{} (not found)"), p.label) : p.label
 				sig := ui.button(p.program, ui.text_shown(label), lucide.BOT, {face = command == line ? .Toggled : .Raised, height = math.round(em * BUTTON_COMPACT_H_EM)})
 				if sig.clicked {
 					ui.line_edit_set(&e.name, p.label)
@@ -147,14 +147,14 @@ agent_view :: proc(v: ^ui.View, app: ^App) {
 		ui.space(ui.PAGE_MARGIN)
 	}
 	if save && valid {
-		s := Server{name = strings.clone_or_empty(context.allocator, name), command = strings.clone_or_empty(context.allocator, command), folder = strings.clone_or_empty(context.allocator, strings.trim_space(ui.line_edit_string(&e.folder)))}
+		s := Server{name = (strings.clone(name, context.allocator) or_else ""), command = (strings.clone(command, context.allocator) or_else ""), folder = (strings.clone(strings.trim_space(ui.line_edit_string(&e.folder)), context.allocator) or_else "")}
 		i := e.index
 		if i >= 0 {
 			roster_forget(app, to_slice(app.servers)[i].name)   // (another command is another agent: its rows come with its list)
 			server_free(to_slice(app.servers)[i])
 			to_slice(app.servers)[i] = s
 		} else {
-			collections.array_alloc_append(&app.servers, s)
+			collections.append(&app.servers, s)
 			i = len(app.servers) - 1
 		}
 		servers_save(app)
@@ -199,7 +199,7 @@ agent_home_card :: proc(app: ^App, em: f32) {
 		info_line(app, "###h_link", i18n.tr("The agent stopped; restarting…"), em, ui.hue(.Yellow))
 		if a.end_text != "" {
 			ui.next({width = ui.fill(), font = app.mono, font_size = math.round(em * FS_SMALL), flags = {.Text_Wrap}, fg = ui.theme_color("weak text"), text_pad = 0})
-			ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###h_why", fmt.value(label_safe(last_lines(a.end_text, AGENT_END_LINES)))))
+			ui.paragraph(fmt.temp("{}###h_why", label_safe(last_lines(a.end_text, AGENT_END_LINES))))
 		}
 	case .Agent_Sign_In:
 		info_line(app, "###h_link", i18n.tr("Sign in first: run this command in a terminal, then try again."), em, ui.hue(.Yellow))
@@ -215,7 +215,7 @@ agent_home_card :: proc(app: ^App, em: f32) {
 		info_line(app, "###h_link", heading, em, ui.hue(.Red))
 		if a.end_text != "" {
 			ui.next({width = ui.fill(), font = app.mono, font_size = math.round(em * FS_SMALL), flags = {.Text_Wrap}, fg = ui.theme_color("weak text"), text_pad = 0})
-			ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###h_why", fmt.value(label_safe(last_lines(a.end_text, AGENT_END_LINES)))))
+			ui.paragraph(fmt.temp("{}###h_why", label_safe(last_lines(a.end_text, AGENT_END_LINES))))
 		}
 	case:
 		return

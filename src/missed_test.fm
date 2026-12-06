@@ -2,6 +2,7 @@
 
 
 #import "std:collections"
+#import "std:memory"
 #import "std:os"
 // What was missed (missed.odin) against what the program knows: the log is a projection of it, never a second truth. Each test
 // fails without what it tests.
@@ -27,7 +28,7 @@ MISSED_LIST :: `{"data":[
 
 @(private = "file")
 listed :: proc(app: ^App, body: string) {
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(body))
+	v, err := json.parse(transmute([]u8)(body), allocator = context.temp_allocator)
 	assert(err == nil)
 	sessions_load(app, v)
 }
@@ -35,22 +36,22 @@ listed :: proc(app: ^App, body: string) {
 // The list again, as the server would give it now: what this client knows of each session, without `without` (deleted).
 @(private = "file")
 relisted :: proc(app: ^App, without := "") {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	strings.allocator_builder_append_string(&b, `{"data":[`)
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&b, `{"data":[`)
 	n := 0
 	for s in to_slice(app.sessions) {
 		if s.id == without { continue }
-		if n > 0 { strings.allocator_builder_append_byte(&b, ',') }
-		fmt.printf_builder(&b, `{"id":"%s","title":"%s","parentID":"%s","outcome":"%s","time":{"created":1,"updated":%.0f,"idle":%.0f,"viewed":%.0f}}`, fmt.value(s.id), fmt.value(s.title), fmt.value(s.parent), fmt.value(s.outcome), fmt.value(s.updated), fmt.value(s.idle), fmt.value(s.viewed))
+		if n > 0 { strings.builder_write_byte(&b, ',') }
+		fmt.write(&b, `{{"id":"{}","title":"{}","parentID":"{}","outcome":"{}","time":{{"created":1,"updated":{:.0f},"idle":{:.0f},"viewed":{:.0f}}}}}`, s.id, s.title, s.parent, s.outcome, s.updated, s.idle, s.viewed)
 		n += 1
 	}
-	strings.allocator_builder_append_string(&b, "]}")
-	listed(app, strings.allocator_builder_to_string(&b))   // (the text is made before the list's memory is renewed)
+	strings.builder_write_string(&b, "]}")
+	listed(app, strings.to_string(&b))   // (the text is made before the list's memory is renewed)
 }
 
 @(private = "file")
 open_entry :: proc(app: ^App, kind: Missed_Kind, id: string, asker := "") -> ^notices.Entry {
-	return collections.map_alloc_get_or_zero(&missed_log(app).live, missed_key(app, kind, id, asker))
+	return (collections.get(&missed_log(app).live, missed_key(app, kind, id, asker)) or_else {})
 }
 
 // For every session, at every step of a random sequence of what happens: an end not acknowledged in the log is a run that
@@ -58,10 +59,9 @@ open_entry :: proc(app: ^App, kind: Missed_Kind, id: string, asker := "") -> ^no
 // session deleted has nothing left in the log. A second truth (an entry kept by the log on its own) breaks it at once.
 @(test)
 what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
-	temp: os.Growing_Arena
-	os.growing_arena_init(&temp)
-	defer os.growing_arena_destroy(&temp)
-	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = os.growing_arena_allocator(&temp); context = _ctx
+	temp := memory.growing_arena_make(os.heap_allocator())
+	defer memory.destroy(&temp)
+	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = memory.allocator(&temp); context = _ctx
 	app := bench_new()
 	pane := main_pane(app)
 	state := rand.random_from_seed(u64(20261112))
@@ -75,11 +75,11 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 		{"id":"c0","title":"C0","parentID":"r0","time":{"created":1,"updated":30,"idle":10,"viewed":10}},
 		{"id":"c1","title":"C1","parentID":"r2","time":{"created":1,"updated":20,"idle":10,"viewed":10}}
 	]}`)
-	perms := collections.array_alloc_make(context.temp_allocator, string)
-	forms := collections.array_alloc_make(context.temp_allocator, string)
+	perms := collections.array_make(string, allocator = context.temp_allocator)
+	forms := collections.array_make(string, allocator = context.temp_allocator)
 	pick :: proc(app: ^App, state: ^rand.Generator, roots_only := false) -> string {
-		ids := collections.array_alloc_make(context.temp_allocator, string)
-		for s in to_slice(app.sessions) { if !roots_only || s.parent == "" { collections.array_alloc_append(&ids, strings.clone_or_empty(context.temp_allocator, s.id)) } }
+		ids := collections.array_make(string, allocator = context.temp_allocator)
+		for s in to_slice(app.sessions) { if !roots_only || s.parent == "" { collections.append(&ids, (strings.clone(s.id, context.temp_allocator) or_else "")) } }
 		return to_slice(ids)[rand.int_max(len(ids), state)]
 	}
 	has_children :: proc(app: ^App, id: string) -> bool {
@@ -93,11 +93,11 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 		switch op {
 		case 0, 1:   // a run ends (the same session again: a new run)
 			id := pick(app, &state)
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.execution.started","data":{"sessionID":"%s"}}`, fmt.value(id)))
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.execution.%s","data":{"sessionID":"%s"}}`, fmt.value(ENDS[rand.int_max(3, &state)]), fmt.value(id)))
+			bench_event(app, fmt.temp(`{{"type":"session.execution.started","data":{{"sessionID":"{}"}}}}`, id))
+			bench_event(app, fmt.temp(`{{"type":"session.execution.{}","data":{{"sessionID":"{}"}}}}`, ENDS[rand.int_max(3, &state)], id))
 		case 2:      // another client saw it
 			id := pick(app, &state, roots_only = true)
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.viewed","data":{"sessionID":"%s","idle":%.0f}}`, fmt.value(id), fmt.value(find_session(app, id).idle)))
+			bench_event(app, fmt.temp(`{{"type":"session.viewed","data":{{"sessionID":"{}","idle":{:.0f}}}}}`, id, find_session(app, id).idle))
 		case 3:      // the list comes
 			relisted(app)
 		case 4:      // a session is deleted (the server cancels what it asked)
@@ -106,47 +106,47 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 			if has_children(app, id) { continue }
 			for {
 				gone := ""
-				for p in to_slice(app.permissions) { if p.session == id { gone = strings.clone_or_empty(context.temp_allocator, p.id); break } }
+				for p in to_slice(app.permissions) { if p.session == id { gone = (strings.clone(p.id, context.temp_allocator) or_else ""); break } }
 				if gone == "" { break }
-				bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"permission.replied","data":{"id":"%s"}}`, fmt.value(gone)))
+				bench_event(app, fmt.temp(`{{"type":"permission.replied","data":{{"id":"{}"}}}}`, gone))
 			}
 			for {
 				gone := ""
-				for f in to_slice(app.cx.forms) { if f.session == id { gone = strings.clone_or_empty(context.temp_allocator, f.id); break } }
+				for f in to_slice(app.cx.forms) { if f.session == id { gone = (strings.clone(f.id, context.temp_allocator) or_else ""); break } }
 				if gone == "" { break }
-				bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"form.cancelled","data":{"id":"%s"}}`, fmt.value(gone)))
+				bench_event(app, fmt.temp(`{{"type":"form.cancelled","data":{{"id":"{}"}}}}`, gone))
 			}
 			if id == pane.chat.id { chat_home(app) }
-			gid := strings.clone_or_empty(context.temp_allocator, id)
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.deleted","data":{"sessionID":"%s"}}`, fmt.value(gid)))
+			gid := (strings.clone(id, context.temp_allocator) or_else "")
+			bench_event(app, fmt.temp(`{{"type":"session.deleted","data":{{"sessionID":"{}"}}}}`, gid))
 			relisted(app, gid)
 			missed_sync(app)
 			for e in to_slice(missed_log(app).entries) {
 				if e.group == missed_group(app, gid) || e.key == missed_key(app, .Sub, gid) {
-					testing.expectf(t, false, "step %d: %s deleted, its entry %q stays", fmt.value(step), fmt.value(gid), fmt.value(e.key))
+					testing.expectf(t, false, "step {}: {} deleted, its entry {:q} stays", step, gid, e.key)
 					return
 				}
 			}
 		case 5:      // a permission is asked
 			next += 1
-			id := fmt.printf_alloc(context.temp_allocator, "p%d", fmt.value(next))
-			collections.array_alloc_append(&perms, id)
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"permission.asked","data":{"request":{"id":"%s","sessionID":"%s","action":"bash"}}}`, fmt.value(id), fmt.value(pick(app, &state))))
+			id := fmt.temp("p{}", next)
+			collections.append(&perms, id)
+			bench_event(app, fmt.temp(`{{"type":"permission.asked","data":{{"request":{{"id":"{}","sessionID":"{}","action":"bash"}}}}}}`, id, pick(app, &state)))
 		case 6:      // ... and answered
 			if len(perms) == 0 { continue }
 			i := rand.int_max(len(perms), &state)
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"permission.replied","data":{"id":"%s"}}`, fmt.value(to_slice(perms)[i])))
-			collections.array_alloc_unordered_remove(&perms, i)
+			bench_event(app, fmt.temp(`{{"type":"permission.replied","data":{{"id":"{}"}}}}`, to_slice(perms)[i]))
+			collections.unordered_remove(&perms, i)
 		case 7:      // a question is asked
 			next += 1
-			id := fmt.printf_alloc(context.temp_allocator, "f%d", fmt.value(next))
-			collections.array_alloc_append(&forms, id)
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"form.created","data":{"form":{"id":"%s","sessionID":"%s","title":"Which?","fields":[]}}}`, fmt.value(id), fmt.value(pick(app, &state))))
+			id := fmt.temp("f{}", next)
+			collections.append(&forms, id)
+			bench_event(app, fmt.temp(`{{"type":"form.created","data":{{"form":{{"id":"{}","sessionID":"{}","title":"Which?","fields":[]}}}}}}`, id, pick(app, &state)))
 		case 8:      // ... and cancelled
 			if len(forms) == 0 { continue }
 			i := rand.int_max(len(forms), &state)
-			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"form.cancelled","data":{"id":"%s"}}`, fmt.value(to_slice(forms)[i])))
-			collections.array_alloc_unordered_remove(&forms, i)
+			bench_event(app, fmt.temp(`{{"type":"form.cancelled","data":{{"id":"{}"}}}}`, to_slice(forms)[i]))
+			collections.unordered_remove(&forms, i)
 		case 9:      // the person opens a session, or goes home
 			if rand.int_max(3, &state) == 0 { chat_home(app) } else { open_chat(app, pick(app, &state, roots_only = true)) }
 		}
@@ -155,27 +155,27 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 		missed_sync(app)
 
 		log := missed_log(app)
-		asked := collections.map_alloc_make(context.temp_allocator, string, bool)
+		asked := collections.map_make(string, bool, allocator = context.temp_allocator)
 		for e in to_slice(log.entries) {
 			if e.state == .Acknowledged { continue }
 			if Missed_Kind(e.kind) == .End {
 				id, _, _ := missed_key_parts(app, e.key)
-				if find_session(app, id) == nil { testing.expectf(t, false, "step %d (op %d): an end of %s, a session not listed", fmt.value(step), fmt.value(op), fmt.value(id)); return }
+				if find_session(app, id) == nil { testing.expectf(t, false, "step {} (op {}): an end of {}, a session not listed", step, op, id); return }
 			}
 			if !missed_is_wait(e) { continue }
 			_, asker, _ := missed_key_parts(app, e.key)
-			collections.map_alloc_set(&asked, asker, true)
-			if s := find_session(app, asker); s != nil && s.parent != "" { collections.map_alloc_set(&asked, s.parent, true)}
+			collections.set(&asked, asker, true)
+			if s := find_session(app, asker); s != nil && s.parent != "" { collections.set(&asked, s.parent, true)}
 		}
 		waiting := sessions_waiting(app)
 		for &s in to_slice(app.sessions) {
 			end_open := open_entry(app, .End, s.id) != nil
 			if end_open != session_unseen(app, &s) {
-				testing.expectf(t, false, "step %d (op %d): %s: an open end %v, unseen %v", fmt.value(step), fmt.value(op), fmt.value(s.id), fmt.value(end_open), fmt.value(session_unseen(app, &s)))
+				testing.expectf(t, false, "step {} (op {}): {}: an open end {}, unseen {}", step, op, s.id, end_open, session_unseen(app, &s))
 				return
 			}
-			if (collections.map_alloc_has(&asked, s.id)) != (collections.map_alloc_has(&waiting, s.id)) {
-				testing.expectf(t, false, "step %d (op %d): %s: an open wait %v, waits %v", fmt.value(step), fmt.value(op), fmt.value(s.id), fmt.value(collections.map_alloc_has(&asked, s.id)), fmt.value(collections.map_alloc_has(&waiting, s.id)))
+			if (collections.has(&asked, s.id)) != (collections.has(&waiting, s.id)) {
+				testing.expectf(t, false, "step {} (op {}): {}: an open wait {}, waits {}", step, op, s.id, collections.has(&asked, s.id), collections.has(&waiting, s.id))
 				return
 			}
 		}
@@ -277,13 +277,13 @@ a_command_a_sub_agent_and_an_automation_run_that_end_are_missed :: proc(t: ^test
 	open_chat(app, "seen")
 	bench_clear(app)
 	// a command of the session, sent to the background, that ends
-	running, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"id":"sh_1","command":"cargo build --release","status":"running","metadata":{"sessionID":"seen"}}]}`))
+	running, _ := json.parse(transmute([]u8)(`{"data":[{"id":"sh_1","command":"cargo build --release","status":"running","metadata":{"sessionID":"seen"}}]}`), allocator = context.temp_allocator)
 	activity_shells_load(app, running, app.activity.dir)
-	jobs, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"shellID":"sh_1"}]}`))
+	jobs, _ := json.parse(transmute([]u8)(`{"data":[{"shellID":"sh_1"}]}`), allocator = context.temp_allocator)
 	activity_jobs_load(app, jobs, "seen")
-	none, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[]}`))
+	none, _ := json.parse(transmute([]u8)(`{"data":[]}`), allocator = context.temp_allocator)
 	activity_shells_load(app, none, app.activity.dir)
-	exited, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":{"id":"sh_1","status":"exited","exit":2}}`))
+	exited, _ := json.parse(transmute([]u8)(`{"data":{"id":"sh_1","status":"exited","exit":2}}`), allocator = context.temp_allocator)
 	activity_shell_load(app, exited, "sh_1")
 	if e := open_entry(app, .Shell, "sh_1"); testing.expect(t, e != nil, "the command's end") {
 		testing.expect_value(t, e.group, missed_group(app, "seen"))
@@ -322,10 +322,10 @@ acknowledging_closes_the_notification :: proc(t: ^testing.T) {
 	app := bench_new()
 	listed(app, MISSED_LIST)
 	missed_sync(app)
-	closed := collections.array_alloc_make(context.temp_allocator, platform.Notification_Id)
+	closed := collections.array_make(platform.Notification_Id, allocator = context.temp_allocator)
 	log := missed_log(app)
 	log.close_user = &closed
-	log.close_system = proc(user: rawptr, id: platform.Notification_Id) { collections.array_alloc_append((^collections.Array(platform.Notification_Id))(user), id) }
+	log.close_system = proc(user: rawptr, id: platform.Notification_Id) { collections.append((^collections.Array(platform.Notification_Id))(user), id) }
 	ended := missed_key(app, .End, "ended")
 	missed_system_set(app, ended, 41)
 	testing.expect_value(t, missed_system_of(app, ended), 41)
@@ -359,7 +359,7 @@ acknowledging_closes_the_notification :: proc(t: ^testing.T) {
 what_was_missed_is_each_servers :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	collections.array_alloc_append(&app.servers, Server{name = "Home"}); collections.array_alloc_append(&app.servers, Server{name = "Work"})
+	collections.append(&app.servers, Server{name = "Home"}); collections.append(&app.servers, Server{name = "Work"})
 	app.server = 0
 	listed(app, MISSED_LIST)
 	missed_sync(app)
@@ -396,7 +396,7 @@ MISSED_REPORT_PAGE :: `{"data":[
 @(test)
 a_report_is_what_the_run_did :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(MISSED_REPORT_PAGE))
+	v, err := json.parse(transmute([]u8)(MISSED_REPORT_PAGE), allocator = context.temp_allocator)
 	testing.expect(t, err == nil)
 	r: Missed_Report
 	defer missed_report_free(&r)
@@ -415,7 +415,7 @@ a_report_is_what_the_run_did :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, text_head("one\ntwo\nthree\nfour\nfive", 2), "one\ntwo")
 	// read again: what the first page said goes
-	again, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"id":"m9","type":"user","text":"Again"}]}`))
+	again, _ := json.parse(transmute([]u8)(`{"data":[{"id":"m9","type":"user","text":"Again"}]}`), allocator = context.temp_allocator)
 	missed_report_read(&r, again)
 	testing.expect_value(t, r.request, "Again")
 	testing.expect_value(t, r.answer, "")
@@ -480,7 +480,7 @@ a_report_goes_with_the_last_entry_of_its_session :: proc(t: ^testing.T) {
 @(test)
 an_excerpt_is_one_line_of_whole_characters :: proc(t: ^testing.T) {
 	testing.expect_value(t, missed_excerpt("  first line  \nsecond"), "first line")
-	long := strings.repeat("é", 150, context.temp_allocator)   // (300 bytes)
+	long := (strings.repeat("é", 150, context.temp_allocator) or_else "")   // (300 bytes)
 	cut := missed_excerpt(long)
 	testing.expect(t, len(cut) <= MISSED_EXCERPT && len(cut) == 200, "200 bytes: whole characters")
 }

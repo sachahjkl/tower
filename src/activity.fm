@@ -100,7 +100,7 @@ activity_reset :: proc(app: ^App) {
 	for _me in a.peeks.entries { if _me.state != .Occupied { continue }; k, p := _me.key, _me.value; delete(k); delete(p.text) }
 	clear(&a.peeks)
 	a.sel, a.reveal = 0, false
-	a.open = collections.map_alloc_get(&a.open_in, pane.chat.id) or_else false   // (the tray is each session's: open where it was left open)
+	a.open = collections.get(&a.open_in, pane.chat.id) or_else false   // (the tray is each session's: open where it was left open)
 	a.poll_ms = 0
 	todos_clear(a)
 	todos_from_known(a, pane.chat.id)
@@ -111,25 +111,25 @@ activity_reset :: proc(app: ^App) {
 // The list last known for `session`, as the session's while its pages are read again.
 @(private = "file")
 todos_from_known :: proc(a: ^Activity, session: string) {
-	known, ok := collections.map_alloc_get(&a.todos_known, session)
+	known, ok := collections.get(&a.todos_known, session)
 	if !ok { return }
-	for t in to_slice(known) { collections.array_alloc_append(&a.todos, Todo{strings.clone_or_empty(context.allocator, t.content), strings.clone_or_empty(context.allocator, t.status)}) }
+	for t in to_slice(known) { collections.append(&a.todos, Todo{(strings.clone(t.content, context.allocator) or_else ""), (strings.clone(t.status, context.allocator) or_else "")}) }
 }
 
 // The session's list is now `a.todos` (none: forgotten).
 @(private = "file")
 todos_remember :: proc(a: ^Activity, session: string) {
 	if session == "" { return }
-	if collections.map_alloc_has(&a.todos_known, session) {
-		key, known := collections.map_alloc_delete_key_kv(&a.todos_known, session)
+	if collections.has(&a.todos_known, session) {
+		key, known, _ := collections.remove_kv(&a.todos_known, session)
 		delete(key)
 		for t in to_slice(known) { delete(t.content); delete(t.status) }
 		delete(known)
 	}
 	if len(a.todos) == 0 { return }
-	list := collections.array_alloc_make(context.allocator, Todo, len(a.todos))
-	for t in to_slice(a.todos) { collections.array_alloc_append(&list, Todo{strings.clone_or_empty(context.allocator, t.content), strings.clone_or_empty(context.allocator, t.status)}) }
-	collections.map_alloc_set(&a.todos_known, strings.clone_or_empty(context.allocator, session), list)
+	list := collections.array_make(Todo, len(a.todos), context.allocator)
+	for t in to_slice(a.todos) { collections.append(&list, Todo{(strings.clone(t.content, context.allocator) or_else ""), (strings.clone(t.status, context.allocator) or_else "")}) }
+	collections.set(&a.todos_known, (strings.clone(session, context.allocator) or_else ""), list)
 }
 
 @(private = "file")
@@ -182,10 +182,10 @@ activity_keep_open :: proc(app: ^App) {
 	m := &app.activity.open_in
 	id := pane.chat.id
 	if !app.activity.open {
-		if key, ok := map_key_of(m, id); ok { collections.map_alloc_delete_key(m, id); delete(key) }
+		if key, ok := map_key_of(m, id); ok { collections.remove(m, id); delete(key) }
 		return
 	}
-	if !collections.map_alloc_has(m, id) { collections.map_alloc_set(m, strings.clone_or_empty(context.allocator, id), true) }
+	if !collections.has(m, id) { collections.set(m, (strings.clone(id, context.allocator) or_else ""), true) }
 }
 
 @(private = "file")
@@ -210,7 +210,7 @@ pane_dir :: proc(app: ^App, pane: ^Chat_Pane) -> string {
 }
 
 location_query :: proc(dir: string) -> string {
-	return dir != "" ? fmt.printf_alloc(context.temp_allocator, "location[directory]=%s", fmt.value(tk_http.component_encode(dir, context.temp_allocator))) : ""
+	return dir != "" ? fmt.temp("location[directory]={}", tk_http.component_encode(dir, context.temp_allocator)) : ""
 }
 
 // Whether what runs is to be read again at its pace. (A session whose folder is not known yet waits: read without one, the list
@@ -251,20 +251,20 @@ activity_read :: proc(app: ^App) {
 	pane := main_pane(app)
 	a := &app.activity
 	dir := chat_dir(app)
-	if dir != a.dir { delete(a.dir); a.dir = strings.clone_or_empty(context.allocator, dir) }
+	if dir != a.dir { delete(a.dir); a.dir = (strings.clone(dir, context.allocator) or_else "") }
 	q := location_query(dir)
 	if !flying(app, .Shell_List, dir) {
-		request(app, .Shell_List, "GET", q != "" ? fmt.printf_alloc(context.temp_allocator, "/api/shell?%s", fmt.value(q)) : "/api/shell", tag = dir)
+		request(app, .Shell_List, "GET", q != "" ? fmt.temp("/api/shell?{}", q) : "/api/shell", tag = dir)
 	}
 	if pane.chat.id != "" && !flying(app, .Job_List, pane.chat.id) {
 		// (no kind: the shells, and the Code Mode scripts, which hold a turn as a shell does)
-		request(app, .Job_List, "GET", fmt.printf_alloc(context.temp_allocator, "/api/experimental/job?sessionID=%s&status=running&descendants=true", fmt.value(pane.chat.id)), tag = pane.chat.id)
+		request(app, .Job_List, "GET", fmt.temp("/api/experimental/job?sessionID={}&status=running&descendants=true", pane.chat.id), tag = pane.chat.id)
 	}
 	for &j in to_slice(a.jobs) { if j.status == .Running { job_read(app, &j) } }
 	if !a.open { return }
 	for &s in to_slice(pane.chat.children) {
-		busy := collections.map_alloc_get(&app.busy, s.id) or_else false
-		_, known := collections.map_alloc_get(&a.peeks, s.id)
+		busy := collections.get(&app.busy, s.id) or_else false
+		_, known := collections.get(&a.peeks, s.id)
 		if flying(app, .Peek, s.id) || (known && !busy) { continue }   // (one that is over does not change)
 		peek_read(app, s.id)
 	}
@@ -274,18 +274,18 @@ activity_read :: proc(app: ^App) {
 job_read :: proc(app: ^App, j: ^Shell_Job) {
 	if flying(app, .Shell_Output, j.id) { return }
 	q := location_query(app.activity.dir)
-	request(app, .Shell_Output, "GET", fmt.printf_alloc(context.temp_allocator, "/api/shell/%s/output?cursor=%d&limit=%s%s%s", fmt.value(j.id), fmt.value(j.cursor), fmt.value(ACT_OUTPUT_CHUNK), fmt.value(q != "" ? "&" : ""), fmt.value(q)), tag = j.id)
+	request(app, .Shell_Output, "GET", fmt.temp("/api/shell/{}/output?cursor={}&limit={}{}{}", j.id, j.cursor, ACT_OUTPUT_CHUNK, q != "" ? "&" : "", q), tag = j.id)
 }
 
 @(private = "file")
 peek_read :: proc(app: ^App, id: string) {
 	if !caps_has(app, .Children) { return }
 	a := &app.activity
-	p, known := collections.map_alloc_get(&a.peeks, id)
+	p, known := collections.get(&a.peeks, id)
 	key := id
-	if !known { key = strings.clone_or_empty(context.allocator, id) }
-	collections.map_alloc_set(&a.peeks, key, p)
-	request(app, .Peek, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?limit=%s&order=desc", fmt.value(id), fmt.value(ACT_PEEK_MESSAGES)), tag = id)
+	if !known { key = (strings.clone(id, context.allocator) or_else "") }
+	collections.set(&a.peeks, key, p)
+	request(app, .Peek, "GET", fmt.temp("/api/session/{}/message?limit={}&order=desc", id, ACT_PEEK_MESSAGES), tag = id)
 }
 
 @(private = "file")
@@ -333,8 +333,8 @@ activity_jobs_load :: proc(app: ^App, v: json.Value, session: string) {
 				title := tk_json.text(it, "title")
 				k, _ := job_kind_of(kind)
 				if k == .Script { if p := moved_script_part(app, id); p != nil { if s := script_title(p); s != "" { title = s } } }
-				ms := Moved_Script{id = strings.clone_or_empty(context.allocator, id), title = strings.clone_or_empty(context.allocator, title), session = strings.clone_or_empty(context.allocator, tk_json.text(it, "sessionID")), kind = k, started = tk_json.number(it, "time", "started")}
-				collections.array_alloc_append(k == .Script ? &a.scripts : &a.gens, ms)
+				ms := Moved_Script{id = (strings.clone(id, context.allocator) or_else ""), title = (strings.clone(title, context.allocator) or_else ""), session = (strings.clone(tk_json.text(it, "sessionID"), context.allocator) or_else ""), kind = k, started = tk_json.number(it, "time", "started")}
+				collections.append(k == .Script ? &a.scripts : &a.gens, ms)
 			}
 		} else if id := tk_json.text(it, "shellID"); id != "" {   // (the other kinds name no shell)
 			if j := job_find(a, id); j != nil { j.background = true }
@@ -349,7 +349,7 @@ activity_jobs_load :: proc(app: ^App, v: json.Value, session: string) {
 jobs_sig :: proc(a: ^Activity) -> u64 {
 	h := u64(14695981039346656037)
 	mix :: proc(h: ^u64, s: string) { for c in transmute([]u8)s { h^ = (h^ ~ u64(c)) * 1099511628211 }; h^ = (h^ ~ 0xff) * 1099511628211 }
-	for &j in to_slice(a.jobs) { mix(&h, j.id); mix(&h, fmt.printf_alloc(context.temp_allocator, "%v%v%d", fmt.value(int(j.status)), fmt.value(j.background), fmt.value(j.exit))) }
+	for &j in to_slice(a.jobs) { mix(&h, j.id); mix(&h, fmt.temp("{}{}{}", int(j.status), j.background, j.exit)) }
 	for s in to_slice(a.scripts) { mix(&h, s.id) }
 	for s in to_slice(a.gens) { mix(&h, s.id) }
 	return h
@@ -405,7 +405,7 @@ background_load :: proc(app: ^App, v: json.Value) {
 	bg := &app.cx.background
 	for _me in bg.entries { if _me.state != .Occupied { continue }; k := _me.key; delete(k) }
 	clear(bg)
-	mark :: proc(bg: ^collections.Map(string, bool), id: string) { if id != "" && !collections.map_alloc_has(bg, id) { collections.map_alloc_set(bg, strings.clone_or_empty(context.allocator, id), true) } }
+	mark :: proc(bg: ^collections.Map(string, bool), id: string) { if id != "" && !collections.has(bg, id) { collections.set(bg, (strings.clone(id, context.allocator) or_else ""), true) } }
 	for it in to_slice(tk_json.array(v, "data")) {
 		if tk_json.text(it, "kind") == "subagent" { continue }   // (its child says it works: the lamp of a session that runs)
 		id := tk_json.text(it, "sessionID")
@@ -414,13 +414,13 @@ background_load :: proc(app: ^App, v: json.Value) {
 	}
 }
 
-session_in_background :: proc(app: ^App, id: string) -> bool { return collections.map_alloc_get(&app.cx.background, id) or_else false }
+session_in_background :: proc(app: ^App, id: string) -> bool { return collections.get(&app.cx.background, id) or_else false }
 
 // A command that holds its session's turn goes to the background: the session goes on, the command with it
 // (POST /api/session/:id/background moves every such tool of the session; one already there is left alone).
 background_session :: proc(app: ^App, session: string) {
 	if session == "" { return }
-	request(app, .Action, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/background", fmt.value(session)), tag = session)
+	request(app, .Action, "POST", fmt.temp("/api/session/{}/background", session), tag = session)
 	activity_poke(app)
 }
 
@@ -451,7 +451,7 @@ activity_shells_load :: proc(app: ^App, v: json.Value, dir: string) {
 		if id == "" { continue }
 		j := job_find(a, id)
 		if j == nil {
-			collections.array_alloc_append(&a.jobs, Shell_Job{id = strings.clone_or_empty(context.allocator, id), command = strings.clone_or_empty(context.allocator, tk_json.text(it, "command")), cwd = strings.clone_or_empty(context.allocator, tk_json.text(it, "cwd")), session = strings.clone_or_empty(context.allocator, tk_json.text(it, "metadata", "sessionID")), call = strings.clone_or_empty(context.allocator, tk_json.text(it, "metadata", "callID"))})
+			collections.append(&a.jobs, Shell_Job{id = (strings.clone(id, context.allocator) or_else ""), command = (strings.clone(tk_json.text(it, "command"), context.allocator) or_else ""), cwd = (strings.clone(tk_json.text(it, "cwd"), context.allocator) or_else ""), session = (strings.clone(tk_json.text(it, "metadata", "sessionID"), context.allocator) or_else ""), call = (strings.clone(tk_json.text(it, "metadata", "callID"), context.allocator) or_else "")})
 			j = &to_slice(a.jobs)[len(a.jobs) - 1]
 			job_read(app, j)
 		}
@@ -463,13 +463,13 @@ activity_shells_load :: proc(app: ^App, v: json.Value, dir: string) {
 	q := location_query(a.dir)
 	for &j in to_slice(a.jobs) {
 		if j.seen || j.status != .Running { continue }
-		request(app, .Shell_One, "GET", fmt.printf_alloc(context.temp_allocator, "/api/shell/%s%s%s", fmt.value(j.id), fmt.value(q != "" ? "?" : ""), fmt.value(q)), tag = j.id)
+		request(app, .Shell_One, "GET", fmt.temp("/api/shell/{}{}{}", j.id, q != "" ? "?" : "", q), tag = j.id)
 	}
 	for len(a.jobs) > ACT_JOBS_MAX {
 		at := 0
 		for &j, i in to_slice(a.jobs) { if j.status != .Running { at = i; break } }
 		job_free(&to_slice(a.jobs)[at])
-		collections.array_alloc_ordered_remove(&a.jobs, at)
+		collections.ordered_remove(&a.jobs, at)
 	}
 }
 
@@ -490,8 +490,8 @@ activity_output_load :: proc(app: ^App, v: json.Value, id: string) {
 	if j == nil { return }
 	out := tk_json.text(v, "data", "output")
 	if out != "" {
-		collections.array_alloc_append_slice(&j.tail, transmute([]u8)(out))
-		if over := len(j.tail) - ACT_TAIL_BYTES; over > 0 { collections.array_alloc_remove_range(&j.tail, 0, over) }
+		collections.append_slice(&j.tail, transmute([]u8)(out))
+		if over := len(j.tail) - ACT_TAIL_BYTES; over > 0 { collections.remove_range(&j.tail, 0, over) }
 		app.activity.jobs_ver += 1   // (the swarm's detail shows the tail)
 	}
 	if c := int(tk_json.number(v, "data", "cursor")); c > j.cursor { j.cursor = c }
@@ -516,10 +516,10 @@ activity_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) ->
 // The last things a sub-agent did: its tool calls in a line each, the end of what it wrote.
 activity_peek_load :: proc(app: ^App, v: json.Value, id: string) {
 	a := &app.activity
-	p, ok := collections.map_alloc_get_ptr(&a.peeks, id)
-	if !ok { return }
+	p := collections.get_ptr(&a.peeks, id)
+	if p == nil { return }
 	p.read_ms = ui.now_ms()
-	lines := collections.array_alloc_make(context.temp_allocator, string)
+	lines := collections.array_make(string, allocator = context.temp_allocator)
 	items := tk_json.array(v, "data")
 	#reverse for it in to_slice(items) {   // (newest first in the answer)
 		if tk_json.text(it, "type") != "assistant" { continue }
@@ -527,19 +527,19 @@ activity_peek_load :: proc(app: ^App, v: json.Value, id: string) {
 			switch tk_json.text(c, "type") {
 			case "text":
 				rest := tk_json.text(c, "text")
-				for line in strings.split_lines_iterator(&rest) {
-					if t := strings.trim_space(line); t != "" { collections.array_alloc_append(&lines, t) }
+				for line in strings.lines_iterator(&rest) {
+					if t := strings.trim_space(line); t != "" { collections.append(&lines, t) }
 				}
 			case "tool":
 				tmp: Part
 				tool_set_input(&tmp, tk_json.get(c, "state", "input"), context.temp_allocator)
-				collections.array_alloc_append(&lines, fmt.printf_alloc(context.temp_allocator, "› %s%s%s", fmt.value(tk_json.text(c, "name")), fmt.value(tmp.subject != "" ? "  " : ""), fmt.value(tmp.subject)))
+				collections.append(&lines, fmt.temp("› {}{}{}", tk_json.text(c, "name"), tmp.subject != "" ? "  " : "", tmp.subject))
 			}
 		}
 	}
 	first := max(0, len(lines) - ACT_PEEK_LINES)
 	delete(p.text)
-	p.text = (strings.join(context.allocator, to_slice(lines)[first:], "\n") or_else "")
+	p.text = (strings.join(to_slice(lines)[first:], "\n", context.allocator) or_else "")
 }
 
 // A long session's last todo list can be pages back, past what the conversation reads (its newest page). Those pages are read for
@@ -578,7 +578,7 @@ todos_scan_load :: proc(app: ^App, r: ^Request, v: json.Value) {
 		}
 	}
 	if best_at >= 0 {
-		for t in to_slice(tk_json.array(best, "state", "input", "todos")) { collections.array_alloc_append(&sc.todos, Todo{strings.clone_or_empty(context.allocator, tk_json.text(t, "content")), strings.clone_or_empty(context.allocator, tk_json.text(t, "status"))}) }
+		for t in to_slice(tk_json.array(best, "state", "input", "todos")) { collections.append(&sc.todos, Todo{(strings.clone(tk_json.text(t, "content"), context.allocator) or_else ""), (strings.clone(tk_json.text(t, "status"), context.allocator) or_else "")}) }
 		sc.found, sc.over = true, true
 		a.todos_sig = 0   // (read again: the list is there)
 		return
@@ -590,7 +590,7 @@ todos_scan_load :: proc(app: ^App, r: ^Request, v: json.Value) {
 		return
 	}
 	sc.busy = true
-	request(app, .Todo_Scan, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?limit=%d&cursor=%s", fmt.value(sc.session), fmt.value(app.prefs.page_size), fmt.value(tk_http.component_encode(next, context.temp_allocator))), tag = sc.session)
+	request(app, .Todo_Scan, "GET", fmt.temp("/api/session/{}/message?limit={}&cursor={}", sc.session, app.prefs.page_size, tk_http.component_encode(next, context.temp_allocator)), tag = sc.session)
 }
 
 // The todo list: the last call of the tool that writes it, in the pages read. Read again when the last messages change.
@@ -608,7 +608,7 @@ todos_update :: proc(app: ^App) {
 		#reverse for &p in to_slice(m.parts) {
 			if p.kind != .Tool || !strings.contains(p.tool_name, "todo") || !p.has_todos { continue }
 			todos_clear(a)
-			for t in p.todos { collections.array_alloc_append(&a.todos, Todo{strings.clone_or_empty(context.allocator, t.content), strings.clone_or_empty(context.allocator, t.status)}) }
+			for t in p.todos { collections.append(&a.todos, Todo{(strings.clone(t.content, context.allocator) or_else ""), (strings.clone(t.status, context.allocator) or_else "")}) }
 			todos_remember(a, c.id)
 			return
 		}
@@ -619,10 +619,10 @@ todos_update :: proc(app: ^App) {
 	sc := &a.scan
 	if sc.session != c.id || sc.gen != c.gen {
 		todo_scan_reset(sc)
-		sc.session, sc.gen = strings.clone_or_empty(context.allocator, c.id), c.gen
+		sc.session, sc.gen = (strings.clone(c.id, context.allocator) or_else ""), c.gen
 	}
 	if sc.found {
-		for t in to_slice(sc.todos) { collections.array_alloc_append(&a.todos, Todo{strings.clone_or_empty(context.allocator, t.content), strings.clone_or_empty(context.allocator, t.status)}) }
+		for t in to_slice(sc.todos) { collections.append(&a.todos, Todo{(strings.clone(t.content, context.allocator) or_else ""), (strings.clone(t.status, context.allocator) or_else "")}) }
 		todos_remember(a, c.id)
 	} else if sc.over {
 		todos_remember(a, c.id)   // (none: forgotten)
@@ -631,7 +631,7 @@ todos_update :: proc(app: ^App) {
 		if sc.busy || c.id == "" { return }
 		if c.older == "" { sc.over = true; todos_clear(a); todos_remember(a, c.id); return }
 		sc.busy = true
-		request(app, .Todo_Scan, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?limit=%d&cursor=%s", fmt.value(c.id), fmt.value(app.prefs.page_size), fmt.value(tk_http.component_encode(c.older, context.temp_allocator))), tag = c.id)
+		request(app, .Todo_Scan, "GET", fmt.temp("/api/session/{}/message?limit={}&cursor={}", c.id, app.prefs.page_size, tk_http.component_encode(c.older, context.temp_allocator)), tag = c.id)
 	}
 }
 
@@ -649,7 +649,7 @@ todos_done :: proc(a: ^Activity) -> (done: int, doing: string) {
 
 // `s` without what a terminal would act on: colour sequences, carriage returns.
 plain_output :: proc(s: string) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator, len(s))
+	b := strings.builder_make(len(s), context.temp_allocator)
 	i := 0
 	for i < len(s) {
 		c := s[i]
@@ -659,20 +659,20 @@ plain_output :: proc(s: string) -> string {
 			i += 1
 			continue
 		}
-		if c != '\r' { strings.allocator_builder_append_byte(&b, c) }
+		if c != '\r' { strings.builder_write_byte(&b, c) }
 		i += 1
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 // The last `n` lines of `s` that say something.
 tail_lines :: proc(s: string, n: int) -> []string {
-	all := strings.split_lines_alloc(context.temp_allocator, plain_output(s))
-	out := collections.array_alloc_make(context.temp_allocator, string)
+	all := (strings.split_lines(plain_output(s), context.temp_allocator) or_else nil)
+	out := collections.array_make(string, allocator = context.temp_allocator)
 	#reverse for l in all {
 		t := strings.trim_right_space(l)
 		if strings.trim_space(t) == "" { continue }
-		collections.array_alloc_inject_at(&out, 0, t)
+		collections.insert(&out, 0, t)
 		if len(out) == n { break }
 	}
 	return to_slice(out)
@@ -738,7 +738,7 @@ tool_rows :: proc(app: ^App, rows: ^collections.Array(Act_Row)) {
 	for &m in to_slice(c.messages)[first:] {
 		for &p in to_slice(m.parts) {
 			if script_call_running(&p) {
-				collections.array_alloc_append(rows, Act_Row{kind = .Script, id = p.tool_id, name = p.tool_name, title = script_title(&p), what = i18n.tr("in the conversation"), state = .Running, started = p.started_ms})
+				collections.append(rows, Act_Row{kind = .Script, id = p.tool_id, name = p.tool_name, title = script_title(&p), what = i18n.tr("in the conversation"), state = .Running, started = p.started_ms})
 				continue
 			}
 			if !shell_call_running(&p) { continue }
@@ -746,7 +746,7 @@ tool_rows :: proc(app: ^App, rows: ^collections.Array(Act_Row)) {
 			listed := false
 			for &j in to_slice(app.activity.jobs) { if j.command == command { listed = true } }
 			if listed { continue }
-			collections.array_alloc_append(rows, Act_Row{kind = .Tool, id = p.tool_id, name = "$", title = command != "" ? first_line(command) : p.subject, what = i18n.tr("in the conversation"), state = .Running, started = p.started_ms})
+			collections.append(rows, Act_Row{kind = .Tool, id = p.tool_id, name = "$", title = command != "" ? first_line(command) : p.subject, what = i18n.tr("in the conversation"), state = .Running, started = p.started_ms})
 		}
 	}
 }
@@ -755,33 +755,33 @@ tool_rows :: proc(app: ^App, rows: ^collections.Array(Act_Row)) {
 activity_rows :: proc(app: ^App) -> []Act_Row {
 	pane := main_pane(app)
 	a := &app.activity
-	rows := collections.array_alloc_make(context.temp_allocator, Act_Row)
+	rows := collections.array_make(Act_Row, allocator = context.temp_allocator)
 	agent :: proc(app: ^App, pane: ^Chat_Pane, rows: ^collections.Array(Act_Row), s: ^Session_Info) {
 		v := sub_view(app, pane, s.id)
 		preview := v.result
-		if p, ok := collections.map_alloc_get(&app.activity.peeks, s.id); ok && p.text != "" { preview = p.text }
+		if p, ok := collections.get(&app.activity.peeks, s.id); ok && p.text != "" { preview = p.text }
 		what := v.has_live ? v.live.activity : ""
 		name := v.agent != "" ? v.agent : "sub-agent"
-		collections.array_alloc_append(rows, Act_Row{kind = .Agent, id = s.id, name = name, title = v.desc != "" ? v.desc : s.title, what = what, preview = preview, state = v.state, started = v.started, ended = v.ended})
+		collections.append(rows, Act_Row{kind = .Agent, id = s.id, name = name, title = v.desc != "" ? v.desc : s.title, what = what, preview = preview, state = v.state, started = v.started, ended = v.ended})
 	}
 	running := sub_running(app, pane)
 	for i in to_slice(running.listed) { agent(app, pane, &rows, &to_slice(pane.chat.children)[i]) }
 	#reverse for &j in to_slice(a.jobs) {
 		if !job_ours(app, &j) || job_in_script(app, &j) { continue }
-		if j.status == .Running { collections.array_alloc_append(&rows, Act_Row{kind = .Shell, id = j.id, name = "$", title = first_line(j.command), what = j.background ? fmt.printf_alloc(context.temp_allocator, i18n.tr("in background · %s"), fmt.value(base_name(j.cwd))) : base_name(j.cwd), preview = string(to_slice(j.tail)), state = .Running, started = j.started}) }
+		if j.status == .Running { collections.append(&rows, Act_Row{kind = .Shell, id = j.id, name = "$", title = first_line(j.command), what = j.background ? fmt.temp(i18n.tr("in background · {}"), base_name(j.cwd)) : base_name(j.cwd), preview = string(to_slice(j.tail)), state = .Running, started = j.started}) }
 	}
 	for s in to_slice(a.scripts) {
-		collections.array_alloc_append(&rows, Act_Row{kind = .Moved, id = s.id, name = "execute", title = s.title, what = i18n.tr("in background"), state = .Running, started = s.started})
+		collections.append(&rows, Act_Row{kind = .Moved, id = s.id, name = "execute", title = s.title, what = i18n.tr("in background"), state = .Running, started = s.started})
 	}
 	tool_rows(app, &rows)
 	#reverse for &j in to_slice(a.jobs) {
 		if j.status == .Running || !job_ours(app, &j) || job_in_script(app, &j) { continue }
-		what := j.has_exit ? fmt.printf_alloc(context.temp_allocator, i18n.tr("exit %d"), fmt.value(j.exit)) : job_word(&j)
-		collections.array_alloc_append(&rows, Act_Row{kind = .Shell, id = j.id, name = "$", title = first_line(j.command), what = what, preview = string(to_slice(j.tail)), state = job_state(&j), started = j.started, ended = j.ended})
+		what := j.has_exit ? fmt.temp(i18n.tr("exit {}"), j.exit) : job_word(&j)
+		collections.append(&rows, Act_Row{kind = .Shell, id = j.id, name = "$", title = first_line(j.command), what = what, preview = string(to_slice(j.tail)), state = job_state(&j), started = j.started, ended = j.ended})
 	}
 	shown := 0
 	for &s in to_slice(pane.chat.children) {
-		if collections.map_alloc_has(&running.ids, s.id) { continue }
+		if collections.has(&running.ids, s.id) { continue }
 		if shown == ACT_FINISHED_SHOWN { break }
 		agent(app, pane, &rows, &s)
 		shown += 1
@@ -814,7 +814,7 @@ row_act :: proc(app: ^App, r: Act_Row) {
 	case .Shell:
 		same := a.opened == r.id
 		delete(a.opened)
-		a.opened = same ? "" : strings.clone_or_empty(context.allocator, r.id)
+		a.opened = same ? "" : (strings.clone(r.id, context.allocator) or_else "")
 		a.reveal = true
 		if r.state != .Running { swarm_mark_read(app, r.id) }   // (its output seen: the swarm's hide finished reads it)
 	case .Tool:
@@ -829,11 +829,11 @@ row_stop :: proc(app: ^App, r: Act_Row) {
 	case .Agent: interrupt_session(app, r.id)
 	case .Shell:
 		q := location_query(app.activity.dir)
-		request(app, .Action, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/shell/%s%s%s", fmt.value(r.id), fmt.value(q != "" ? "?" : ""), fmt.value(q)), tag = r.id)
+		request(app, .Action, "DELETE", fmt.temp("/api/shell/{}{}{}", r.id, q != "" ? "?" : "", q), tag = r.id)
 		activity_poke(app)
 	case .Tool, .Script: interrupt_session(app, pane.chat.id)
 	case .Moved:   // (the session goes on: only the script stops)
-		request(app, .Action, "POST", fmt.printf_alloc(context.temp_allocator, "/api/experimental/job/%s/cancel", fmt.value(r.id)), tag = r.id)
+		request(app, .Action, "POST", fmt.temp("/api/experimental/job/{}/cancel", r.id), tag = r.id)
 		activity_poke(app)
 	}
 }
@@ -906,19 +906,19 @@ activity_strip :: proc(app: ^App, em: f32) {
 			ui.space(ui.SPACE_1)
 		}
 		if agents > 0 {
-			text("a", fmt.printf_alloc(context.temp_allocator, i18n.tr(agents, "%d agent", "%d agents"), fmt.value(agents)), ui.theme_color("soft text"), note)
+			text("a", fmt.temp(i18n.tr(agents, "{} agent", "{} agents"), agents), ui.theme_color("soft text"), note)
 			ui.space(ui.SPACE_3)
 		}
 		if shells > 0 {
 			glyph(lucide.SQUARE_TERMINAL, ui.theme_color("weak text"), math.round(em * ICON_SMALL))
 			ui.space(ui.SPACE_1)
-			text("s", fmt.printf_alloc(context.temp_allocator, i18n.tr(shells, "%d command", "%d commands"), fmt.value(shells)), ui.theme_color("soft text"), note)
+			text("s", fmt.temp(i18n.tr(shells, "{} command", "{} commands"), shells), ui.theme_color("soft text"), note)
 			ui.space(ui.SPACE_3)
 		}
 		if open_todos {
 			glyph(lucide.LIST, ui.theme_color("weak text"), math.round(em * ICON_SMALL))
 			ui.space(ui.SPACE_1)
-			text("t", fmt.printf_alloc(context.temp_allocator, "%d/%d", fmt.value(done), fmt.value(len(a.todos))), ui.theme_color("soft text"), note)
+			text("t", fmt.temp("{}/{}", done, len(a.todos)), ui.theme_color("soft text"), note)
 			ui.space(ui.SPACE_2)
 			if doing != "" { text("d", doing, ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill()) }
 		}
@@ -962,8 +962,8 @@ activity_row :: proc(app: ^App, r: Act_Row, i: int, em: f32, now: f64) {
 	running := sub_live(r.state)
 	if running { animate(app) }
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, bg = selected ? list_row_ground(ui.theme_color("card background")) : nil})
-	ui.a11y({role = .Button, name = fmt.printf_alloc(context.temp_allocator, "%s, %s: %s", fmt.value(sub_state_label(r.state)), fmt.value(r.name), fmt.value(r.title))})
-	b := chosen_box({.Clickable, .Hot_Within}, fmt.printf_alloc(context.temp_allocator, "###row_%s", fmt.value(r.id)), selected, .List)
+	ui.a11y({role = .Button, name = fmt.temp("{}, {}: {}", sub_state_label(r.state), r.name, r.title)})
+	b := chosen_box({.Clickable, .Hot_Within}, fmt.temp("###row_{}", r.id), selected, .List)
 	d := ui.frame_new(Row_Draw)
 	d.selected = selected
 	b.custom = row_draw
@@ -1025,7 +1025,7 @@ activity_row :: proc(app: ^App, r: Act_Row, i: int, em: f32, now: f64) {
 		if ui.column(flags = {.Clip}, id = "###out") {
 			for l, k in lines {
 				ui.next({width = ui.fill(), height = ui.px(line_h), axis = .X, cross = .Center})
-				if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###o%d", fmt.value(k))) {
+				if ui.row(.Center, id = fmt.temp("###o{}", k)) {
 					ui.spacer(ui.px(math.round(em * (ui.CARD_PAD + 1.2))))   // (under the row's title: the inset, its mark and the gap)
 					text("x", ellipsize(l, ACT_LINE_CHARS), inked(b, ui.theme_color("soft text")), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
 					ui.space(ui.SPACE_2)
@@ -1039,7 +1039,7 @@ activity_row :: proc(app: ^App, r: Act_Row, i: int, em: f32, now: f64) {
 // One item of a todo list, whole: its text wraps, a list is there to be read.
 todo_row :: proc(app: ^App, t: Todo, k: int, em: f32) {
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-	if ui.row(id = fmt.printf_alloc(context.temp_allocator, "###td%d", fmt.value(k))) {
+	if ui.row(id = fmt.temp("###td{}", k)) {
 		ui.space(ui.CARD_PAD)
 		ui.next({width = ui.px(em * 1.2), height = ui.px(math.round(em * TODO_MARK_H_EM)), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###m") {
@@ -1053,7 +1053,7 @@ todo_row :: proc(app: ^App, t: Todo, k: int, em: f32) {
 		}
 		ui.space(ui.SPACE_1)
 		col := t.status == "in_progress" ? ui.theme_color("text") : t.status == "pending" ? ui.theme_color("soft text") : ui.theme_color("faint text")
-		runs := collections.array_alloc_make(context.temp_allocator, ui.Rich_Run)
+		runs := collections.array_make(ui.Rich_Run, allocator = context.temp_allocator)
 		ui.rich_links(t.content, {color = col}, &runs)
 		ui.next({width = ui.fill(), font_size = math.round(em * FS_NOTE), flags = {.Selectable}})
 		link_clicked(ui.rich_paragraph("###c", to_slice(runs)))
@@ -1071,9 +1071,9 @@ activity_todos :: proc(app: ^App, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.7)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###td_head") {
 		ui.space(ui.CARD_PAD)
-		caption_title("h", i18n.tr("TODO"), fmt.printf_alloc(context.temp_allocator, "%d/%d", fmt.value(done), fmt.value(len(a.todos))), em, ui.hue(.Green))
+		caption_title("h", i18n.tr("TODO"), fmt.temp("{}/{}", done, len(a.todos)), em, ui.hue(.Green))
 		ui.spacer(ui.fill())
-		labels := [3]string{i18n.tr("All"), fmt.printf_alloc(context.temp_allocator, i18n.tr("Active %d"), fmt.value(active)), fmt.printf_alloc(context.temp_allocator, i18n.tr("Done %d"), fmt.value(len(a.todos) - active))}   // (Todo_Filter's order)
+		labels := [3]string{i18n.tr("All"), fmt.temp(i18n.tr("Active {}"), active), fmt.temp(i18n.tr("Done {}"), len(a.todos) - active)}   // (Todo_Filter's order)
 		sel := int(a.todo_filter)
 		if ui.style({font = app.mono, font_size = math.round(em * FS_CAPTION)}) {
 			ui.next({height = ui.px(math.round(em * 1.4))})
@@ -1107,7 +1107,7 @@ activity_list :: proc(app: ^App, sb: ^ui.Box, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###act_head") {
 		ui.space(ui.CARD_PAD)
-		caption_title("h", i18n.tr("ACTIVITY"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%d running"), fmt.value(running)), em, ui.hue(.Cyan))
+		caption_title("h", i18n.tr("ACTIVITY"), fmt.temp(i18n.tr("{} running"), running), em, ui.hue(.Cyan))
 		ui.spacer(ui.fill())
 		if pane.conversation.column_w > em * ACT_KEYS_MIN_EM { text("k", i18n.tr("↑↓ move   Enter open   Del stop   "), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}) }
 		if hint_action("###act_close", i18n.tr("Esc close"), em, app.mono) { activity_close(app) }
@@ -1126,7 +1126,7 @@ activity_list :: proc(app: ^App, sb: ^ui.Box, em: f32) {
 	// the selected row in view (by the last layout: its rectangle is a frame old, a step is a row)
 	if a.reveal && len(rows) > 0 {
 		a.reveal = false
-		if rb := ui.prev_box(fmt.printf_alloc(context.temp_allocator, "###row_%s", fmt.value(rows[clamp(a.sel, 0, len(rows) - 1)].id))); rb != nil {
+		if rb := ui.prev_box(fmt.temp("###row_{}", rows[clamp(a.sel, 0, len(rows) - 1)].id)); rb != nil {
 			top := rb.rect.min.y - sb.rect.min.y + sb.view_off.y   // (in the content, as the last layout placed it)
 			_ = ui.view_reveal(sb, top, top + (rb.rect.max.y - rb.rect.min.y))
 		}

@@ -29,19 +29,19 @@ drafts_track :: proc(app: ^App, pane: ^Chat_Pane) {
 	text := ui.text_edit_string(&pane.composer.area)
 	if text == pane.composer.drafts_seen { return }
 	delete(pane.composer.drafts_seen)
-	pane.composer.drafts_seen = strings.clone_or_empty(context.allocator, text)
+	pane.composer.drafts_seen = (strings.clone(text, context.allocator) or_else "")
 	drafts_save_soon(app)
 }
 
 // Every session's text, those shown from their pane's composer, as JSON: {"<session id>": "<text>", ...} ("" is the home page).
 drafts_json :: proc(app: ^App) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	strings.allocator_builder_append_byte(&b, '{')
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_byte(&b, '{')
 	n := 0
-	put :: proc(b: ^strings.Allocator_Builder, n: ^int, id, text: string) {
+	put :: proc(b: ^strings.Builder, n: ^int, id, text: string) {
 		if strings.trim_space(text) == "" { return }
-		if n^ > 0 { strings.allocator_builder_append_byte(b, ',') }
-		fmt.printf_builder(b, "%s:%s", fmt.value(tk_json.quote(id)), fmt.value(tk_json.quote(text)))
+		if n^ > 0 { strings.builder_write_byte(b, ',') }
+		fmt.write(b, "{}:{}", tk_json.quote(id), tk_json.quote(text))
 		n^ += 1
 	}
 	for _me in app.drafts.entries { if _me.state != .Occupied { continue }; id, d := _me.key, _me.value; if !pane_shows_draft(app, id) { put(&b, &n, id, d.text) } }
@@ -57,8 +57,8 @@ drafts_json :: proc(app: ^App) -> string {
 		}
 		put(&b, &n, pane.chat.id, text)
 	}
-	strings.allocator_builder_append_byte(&b, '}')
-	return strings.allocator_builder_to_string(&b)
+	strings.builder_write_byte(&b, '}')
+	return strings.to_string(&b)
 }
 
 // To disk, by the drafts' worker: written beside, then put in place (a crash in the middle leaves the last whole one).
@@ -78,14 +78,14 @@ drafts_load :: proc(app: ^App) {
 }
 
 drafts_load_json :: proc(app: ^App, text: string) {
-	v, bad := json.parse_value(context.temp_allocator, transmute([]u8)(text))
+	v, bad := json.parse(transmute([]u8)(text), allocator = context.temp_allocator)
 	obj, ok := v.(json.Object)
-	if bad != nil || !ok { return }
-	for _me in obj.entries { if _me.state != .Occupied { continue }; id, t := _me.key, _me.value;
+	if bad.kind != .None || !ok { return }
+	for _me in json.object_entries(&obj) { if _me.state != .Occupied { continue }; id, t := _me.key, _me.value;
 		s, is_text := t.(string)
 		if !is_text || strings.trim_space(string(s)) == "" { continue }
-		if collections.map_alloc_has(&app.drafts, id) { continue }
-		collections.map_alloc_set(&app.drafts, strings.clone_or_empty(context.allocator, id), Draft{text = strings.clone_or_empty(context.allocator, string(s))})
+		if collections.has(&app.drafts, id) { continue }
+		collections.set(&app.drafts, (strings.clone(id, context.allocator) or_else ""), Draft{text = (strings.clone(string(s), context.allocator) or_else "")})
 	}
 	for &pane, i in app.panes { if pane_is_shown(app, i) { draft_enter(app, &pane) } }
 }
@@ -114,18 +114,18 @@ draft_leave :: proc(app: ^App, pane: ^Chat_Pane) {
 	text := ui.text_edit_string(&pane.composer.area)
 	empty := strings.trim_space(text) == "" && len(c.attachments) == 0 && len(c.mentions.chosen) == 0
 	if empty { draft_drop(app, pane.chat.id); return }
-	d, known := collections.map_alloc_get_ptr(&app.drafts, pane.chat.id)
-	if !known {
-		collections.map_alloc_set(&app.drafts, strings.clone_or_empty(context.allocator, pane.chat.id), {})
-		d = (collections.map_alloc_get_ptr(&app.drafts, pane.chat.id) or_else nil)
+	d := collections.get_ptr(&app.drafts, pane.chat.id)
+	if d == nil {
+		collections.set(&app.drafts, (strings.clone(pane.chat.id, context.allocator) or_else ""), {})
+		d = collections.get_ptr(&app.drafts, pane.chat.id)
 	}
 	// (joined, not replaced: nothing that waits there is lost, whatever put it there)
 	joined := drafts_join(d.text, text)
 	delete(d.text)
 	d.text = joined
-	collections.array_alloc_append_slice(&d.attachments, to_slice(c.attachments))
+	collections.append_slice(&d.attachments, to_slice(c.attachments))
 	clear(&c.attachments)
-	collections.array_alloc_append_slice(&d.mentions, to_slice(c.mentions.chosen))
+	collections.append_slice(&d.mentions, to_slice(c.mentions.chosen))
 	clear(&c.mentions.chosen)
 	ui.text_edit_set(&pane.composer.area, "")
 	drafts_save_soon(app)
@@ -138,8 +138,8 @@ composer_give :: proc(app: ^App, pane, to: ^Chat_Pane) {
 	if strings.trim_space(text) != "" || len(c.attachments) > 0 || len(c.mentions.chosen) > 0 {
 		oc := &to.composer
 		composer_append(&oc.area, text)
-		collections.array_alloc_append_slice(&oc.attachments, to_slice(c.attachments))
-		collections.array_alloc_append_slice(&oc.mentions.chosen, to_slice(c.mentions.chosen))
+		collections.append_slice(&oc.attachments, to_slice(c.attachments))
+		collections.append_slice(&oc.mentions.chosen, to_slice(c.mentions.chosen))
 		clear(&c.attachments)
 		clear(&c.mentions.chosen)
 		drafts_save_soon(app)
@@ -161,10 +161,10 @@ pane_also_showing :: proc(app: ^App, pane: ^Chat_Pane, chat := "") -> ^Chat_Pane
 drafts_join :: proc(a, b: string, allocator := context.allocator) -> string {
 	ta, tb := strings.trim_space(a), strings.trim_space(b)
 	switch {
-	case tb == "" || ta == tb: return strings.clone_or_empty(allocator, a)
-	case ta == "":             return strings.clone_or_empty(allocator, b)
+	case tb == "" || ta == tb: return (strings.clone(a, allocator) or_else "")
+	case ta == "":             return (strings.clone(b, allocator) or_else "")
 	}
-	return (strings.concatenate(allocator, {strings.trim_right_space(a), "\n\n", b}) or_else "")
+	return (strings.concatenate({strings.trim_right_space(a), "\n\n", b}, allocator) or_else "")
 }
 
 // `text` after what a composer holds, its caret and its selection where they were: the person may be typing in it. (Its undo
@@ -182,11 +182,11 @@ composer_append :: proc(area: ^ui.Text_Edit, text: string) {
 // After it changed: the session's draft, if it has one, is in the composer again.
 draft_enter :: proc(app: ^App, pane: ^Chat_Pane) {
 	c := &pane.composer
-	d, known := collections.map_alloc_get_ptr(&app.drafts, pane.chat.id)
-	if !known { return }
+	d := collections.get_ptr(&app.drafts, pane.chat.id)
+	if d == nil { return }
 	ui.text_edit_set(&pane.composer.area, d.text)
-	collections.array_alloc_append_slice(&c.attachments, to_slice(d.attachments))
-	collections.array_alloc_append_slice(&c.mentions.chosen, to_slice(d.mentions))
+	collections.append_slice(&c.attachments, to_slice(d.attachments))
+	collections.append_slice(&c.mentions.chosen, to_slice(d.mentions))
 	clear(&d.attachments)
 	clear(&d.mentions)
 	draft_drop(app, pane.chat.id)
@@ -202,18 +202,18 @@ composer_take :: proc(app: ^App, pane: ^Chat_Pane, chat: string, a: Maybe(Attach
 	}
 	c := &pane.composer
 	if chat == pane.chat.id {
-		if x, ok := a.?; ok { collections.array_alloc_append(&c.attachments, x) }
+		if x, ok := a.?; ok { collections.append(&c.attachments, x) }
 		if text != "" { area_insert(&pane.composer.area, text) }
 		return
 	}
-	d, known := collections.map_alloc_get_ptr(&app.drafts, chat)
-	if !known {
-		collections.map_alloc_set(&app.drafts, strings.clone_or_empty(context.allocator, chat), {})
-		d = (collections.map_alloc_get_ptr(&app.drafts, chat) or_else nil)
+	d := collections.get_ptr(&app.drafts, chat)
+	if d == nil {
+		collections.set(&app.drafts, (strings.clone(chat, context.allocator) or_else ""), {})
+		d = collections.get_ptr(&app.drafts, chat)
 	}
-	if x, ok := a.?; ok { collections.array_alloc_append(&d.attachments, x) }
+	if x, ok := a.?; ok { collections.append(&d.attachments, x) }
 	if text != "" {
-		joined := (strings.concatenate(context.allocator, {d.text, text}) or_else "")
+		joined := (strings.concatenate({d.text, text}, context.allocator) or_else "")
 		delete(d.text)
 		d.text = joined
 	}
@@ -237,7 +237,7 @@ draft_drop :: proc(app: ^App, id: string) {
 	draft_free(d)
 	delete(d.attachments)
 	delete(d.mentions)
-	collections.map_alloc_delete_key(&app.drafts, id)
+	collections.remove(&app.drafts, id)
 	delete(key)
 }
 

@@ -61,13 +61,13 @@ folder_choose :: proc(app: ^App, purpose: Folder_Purpose, session := "") {
 	if s := find_session(app, session); s != nil { start = s.directory }
 	// (the folders of the latest sessions: where one most often starts again)
 	folders := home_folders(app)
-	places := memory.allocator_make_slice(context.temp_allocator, platform.File_Place, int(len(folders)))
+	places := (memory.make_slice(platform.File_Place, int(len(folders)), context.temp_allocator) or_else nil)
 	for d, i in folders { places[i] = {path = d} }
-	j := memory.allocator_new(context.allocator, Folder_Job)
-	j^ = {app, purpose, strings.clone_or_empty(context.allocator, session)}
+	j := (memory.new(Folder_Job, context.allocator) or_else nil)
+	j^ = {app, purpose, (strings.clone(session, context.allocator) or_else "")}
 	ui.file_dialog(&app.state, .Folder, {owner = app.win, title = i18n.tr(FOLDER_TITLES[purpose]), start_dir = start, places = places, remember_id = purpose == .New_Session ? "new_session" : "session_move"}, proc(r: platform.Dialog_Result, user: rawptr) {
 		j := (^Folder_Job)(user)
-		defer { delete(j.session); memory.allocator_free(context.allocator, j) }
+		defer { delete(j.session); memory.free(j, context.allocator) }
 		if r.status == .Chosen && len(r.paths) > 0 { folder_chosen(j.app, j.purpose, j.session, r.paths[0]) }
 	}, j, source = folders_are_here(app) ? nil : server_files(app))
 }
@@ -81,10 +81,10 @@ folder_chosen :: proc(app: ^App, purpose: Folder_Purpose, session, path: string)
 	switch purpose {
 	case .New_Session:
 		delete(pane.chat.new_dir, pane.chat.alloc)
-		pane.chat.new_dir = strings.clone_or_empty(pane.chat.alloc, path)
+		pane.chat.new_dir = (strings.clone(path, pane.chat.alloc) or_else "")
 		pane.composer.focus_next = true
 	case .Move_Session:
-		request(app, .Session_Moved, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/move", fmt.value(session)), fmt.printf_alloc(context.temp_allocator, `{"directory":%s}`, fmt.value(tk_json.quote(path))), session)
+		request(app, .Session_Moved, "POST", fmt.temp("/api/session/{}/move", session), fmt.temp(`{{"directory":{}}}`, tk_json.quote(path)), session)
 	}
 }
 
@@ -95,7 +95,7 @@ folder_chosen :: proc(app: ^App, purpose: Folder_Purpose, session, path: string)
 server_files :: proc(app: ^App, location := "") -> ^ui.File_Source {
 	f := &app.server_files
 	delete(f.location)
-	f.location = strings.clone_or_empty(context.allocator, path_clean(location))
+	f.location = (strings.clone(path_clean(location), context.allocator) or_else "")
 	// (the browser calls with its copy of the source: `user` is what finds the App)
 	f.source = {user = app, generation = f.generation, separator = '/', list = server_files_list}
 	if f.location != "" {
@@ -121,7 +121,7 @@ server_files_end :: proc(app: ^App) {
 server_files_list :: proc(src: ^ui.File_Source, path: string, reply: ui.File_Reply) {
 	app := (^App)(src.user)
 	tag := server_files_wait(&app.server_files.list, reply)
-	request(app, .Server_Files_List, "GET", path != "" ? fmt.printf_alloc(context.temp_allocator, "/api/fs/list?path=%s", fmt.value(tk_http.component_encode(path, context.temp_allocator))) : "/api/fs/list", tag = tag)
+	request(app, .Server_Files_List, "GET", path != "" ? fmt.temp("/api/fs/list?path={}", tk_http.component_encode(path, context.temp_allocator)) : "/api/fs/list", tag = tag)
 }
 
 // `path` from the location ("": the location itself), false when it is not in it.
@@ -143,7 +143,7 @@ server_files_read :: proc(src: ^ui.File_Source, path: string, max: int, reply: u
 	}
 	tag := server_files_wait(&f.read, reply)
 	// (the server sends the whole file: the browser keeps the start it asked for)
-	request(app, .Server_File_Read, "GET", fmt.printf_alloc(context.temp_allocator, "/api/fs/read/%s?%s", fmt.value(path_escape(rel)), fmt.value(location_query(f.location))), tag = tag)
+	request(app, .Server_File_Read, "GET", fmt.temp("/api/fs/read/{}?{}", path_escape(rel), location_query(f.location)), tag = tag)
 }
 
 @(private = "file")
@@ -156,22 +156,22 @@ server_files_find :: proc(src: ^ui.File_Source, folder, query: string, limit: in
 		return
 	}
 	delete(f.found_in)
-	f.found_in = rel != "" ? (strings.concatenate(context.allocator, {rel, "/"}) or_else "") : ""
+	f.found_in = rel != "" ? (strings.concatenate({rel, "/"}, context.allocator) or_else "") : ""
 	tag := server_files_wait(&f.find, reply)
-	request(app, .Server_Files_Find, "GET", fmt.printf_alloc(context.temp_allocator, "/api/fs/find?%s&query=%s&limit=%d", fmt.value(location_query(f.location)), fmt.value(tk_http.component_encode(query, context.temp_allocator)), fmt.value(limit)), tag = tag)
+	request(app, .Server_Files_Find, "GET", fmt.temp("/api/fs/find?{}&query={}&limit={}", location_query(f.location), tk_http.component_encode(query, context.temp_allocator), limit), tag = tag)
 }
 
 // A path in the address of a request: each part escaped, the slashes kept.
 path_escape :: proc(p: string) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	rest := p
 	first := true
 	for part in strings.split_iterator(&rest, "/") {
-		if !first { strings.allocator_builder_append_byte(&b, '/') }
+		if !first { strings.builder_write_byte(&b, '/') }
 		first = false
-		strings.allocator_builder_append_string(&b, tk_http.component_encode(part, context.temp_allocator))
+		strings.builder_write_string(&b, tk_http.component_encode(part, context.temp_allocator))
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 // `reply` waits, in the place of the one before; the tag of its request.
@@ -179,13 +179,13 @@ path_escape :: proc(p: string) -> string {
 server_files_wait :: proc(w: ^Server_Files_Wait, reply: ui.File_Reply) -> string {
 	w.reply, w.waiting = reply, true
 	w.asked += 1
-	return fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(w.asked))
+	return fmt.temp("{}", w.asked)
 }
 
 // Whether `r` answers the reply that waits: the latest asked. It waits no more.
 @(private = "file")
 server_files_answers :: proc(w: ^Server_Files_Wait, r: ^Request) -> bool {
-	if !w.waiting || r.tag != fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(w.asked)) { return false }
+	if !w.waiting || r.tag != fmt.temp("{}", w.asked) { return false }
 	w.waiting = false
 	return true
 }
@@ -211,9 +211,9 @@ server_files_list_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	f := &app.server_files
 	if !server_files_answers(&f.list, r) { return }
 	items := tk_json.array(v, "data")
-	entries := memory.allocator_make_slice(context.temp_allocator, ui.File_Entry, int(len(items)))
+	entries := (memory.make_slice(ui.File_Entry, int(len(items)), context.temp_allocator) or_else nil)
 	for it, i in to_slice(items) {
-		p, _ := strings.replace_all(context.temp_allocator, tk_json.text(it, "path"), `\`, "/")
+		p, _ := strings.replace_all(tk_json.text(it, "path"), `\`, "/", context.temp_allocator)
 		entries[i] = {name = filepath.base_name(strings.trim_right(p, "/")), kind = tk_json.text(it, "type") == "directory" ? .Folder : .File, size = -1}
 	}
 	ui.file_reply_listed(f.list.reply, entries)
@@ -240,11 +240,11 @@ server_file_read_on_fail :: proc(app: ^App, r: ^Request, failure: Failure, messa
 server_files_find_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	f := &app.server_files
 	if !server_files_answers(&f.find, r) { return }
-	entries := collections.array_alloc_make(context.temp_allocator, ui.File_Entry, len(tk_json.array(v, "data")))
+	entries := collections.array_make(ui.File_Entry, len(tk_json.array(v, "data")), context.temp_allocator)
 	for it in to_slice(tk_json.array(v, "data")) {
 		p := path_clean(tk_json.text(it, "path"))
 		if !strings.has_prefix(p, f.found_in) || len(p) == len(f.found_in) { continue }
-		collections.array_alloc_append(&entries, ui.File_Entry{name = p[len(f.found_in):], kind = tk_json.text(it, "type") == "directory" ? .Folder : .File, size = -1})
+		collections.append(&entries, ui.File_Entry{name = p[len(f.found_in):], kind = tk_json.text(it, "type") == "directory" ? .Folder : .File, size = -1})
 	}
 	ui.file_reply_found(f.find.reply, to_slice(entries))
 }

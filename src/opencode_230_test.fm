@@ -21,7 +21,7 @@ a_freeform_input_reads_as_text_whatever_cuts_its_fragments :: proc(t: ^testing.T
 		s: Input_Stream
 		input_stream_add(&s, whole[:cut], context.temp_allocator)
 		input_stream_add(&s, whole[cut:], context.temp_allocator)
-		testing.expectf(t, s.state == .Closed && string(to_slice(s.text)) == want, "cut at %d: %v %q", fmt.value(cut), fmt.value(int(s.state)), fmt.value(string(to_slice(s.text))))
+		testing.expectf(t, s.state == .Closed && string(to_slice(s.text)) == want, "cut at {}: {} {:q}", cut, int(s.state), string(to_slice(s.text)))
 	}
 	byte_by_byte: Input_Stream
 	for i in 0 ..< len(whole) { input_stream_add(&byte_by_byte, whole[i:i + 1], context.temp_allocator) }
@@ -195,7 +195,7 @@ a_streaming_answer_shows_the_speed_of_its_ended_steps :: proc(t: ^testing.T) {
 	bench_clear(app)
 	c := &pane.chat
 	started :: proc(app: ^App, id: string, at: int) {
-		bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.step.started","created":%d,"data":{"sessionID":"s","assistantMessageID":"%s","agent":"build","model":{"id":"opus","providerID":"p"},"started":%d}}`, fmt.value(at), fmt.value(id), fmt.value(at)))
+		bench_event(app, fmt.temp(`{{"type":"session.step.started","created":{},"data":{{"sessionID":"s","assistantMessageID":"{}","agent":"build","model":{{"id":"opus","providerID":"p"}},"started":{}}}}}`, at, id, at))
 	}
 	started(app, "a1", 1000)
 	testing.expect_value(t, find_message(c, "a1").run_rate, 0)   // (the first step: nothing ended before it)
@@ -218,7 +218,7 @@ a_streaming_answer_shows_the_speed_of_its_ended_steps :: proc(t: ^testing.T) {
 	started(app, "a4", 12100)
 	a4 := find_message(c, "a4")
 	testing.expect(t, a4.run_floor)
-	testing.expectf(t, abs(a4.run_rate - (200.0 + 400 + 520) / (2 + 2 + 5.2)) < 1e-9, "run rate %v", fmt.value(a4.run_rate))
+	testing.expectf(t, abs(a4.run_rate - (200.0 + 400 + 520) / (2 + 2 + 5.2)) < 1e-9, "run rate {}", a4.run_rate)
 }
 
 // The stream's MCP events: kept once each (delivery is at least once), at most MCP_EVENTS_KEPT, gone with the server.
@@ -227,10 +227,10 @@ mcp_events_are_kept_once_and_bounded :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	ev :: proc(app: ^App, sub, id: string, data := `{"job":"build","ok":true}`, truncated := false) {
-		bench_event(app, (strings.concatenate(context.temp_allocator, {
+		bench_event(app, (strings.concatenate({
 			`{"type":"experimental.mcp.event","created":5,"data":{"id":"`, sub, `","server":"ci","name":"job.done","eventId":"`, id,
 			`","timestamp":"2026-11-16T10:00:00Z","data":`, data, `,"cursor":"c1"`, truncated ? `,"truncated":true` : "", "}}",
-		}) or_else ""))
+		}, context.temp_allocator) or_else ""))
 	}
 	ev(app, "sub1", "e1")
 	ev(app, "sub1", "e1")
@@ -243,10 +243,10 @@ mcp_events_are_kept_once_and_bounded :: proc(t: ^testing.T) {
 	ev(app, "sub2", "e1", truncated = true)   // (another subscription: another event)
 	testing.expect_value(t, len(app.mcp_events), 2)
 	testing.expect(t, to_slice(app.mcp_events)[1].truncated)
-	long := strings.repeat("x", 4 * MCP_EVENT_DATA_CHARS, context.temp_allocator)
-	ev(app, "sub1", "big", fmt.printf_alloc(context.temp_allocator, "%q", fmt.value(long)))
+	long := (strings.repeat("x", 4 * MCP_EVENT_DATA_CHARS, context.temp_allocator) or_else "")
+	ev(app, "sub1", "big", fmt.temp("{:q}", long))
 	testing.expect(t, len(to_slice(app.mcp_events)[2].data) < len(long), "cut on arrival")
-	for i in 0 ..< MCP_EVENTS_KEPT { ev(app, "sub3", fmt.printf_alloc(context.temp_allocator, "n%d", fmt.value(i))) }
+	for i in 0 ..< MCP_EVENTS_KEPT { ev(app, "sub3", fmt.temp("n{}", i)) }
 	testing.expect_value(t, len(app.mcp_events), MCP_EVENTS_KEPT)
 	testing.expect_value(t, to_slice(app.mcp_events)[0].event_id, "n0")
 	mcp_events_forget(app)
@@ -264,12 +264,12 @@ an_mcp_wake_up_reads_as_its_event :: proc(t: ^testing.T) {
 	bench_clear(app)
 	wake := "MCP server ci sent a job.done event (id e1, at 2026-11-16T10:00:00Z) this session watches. This isn't from the user: use it as information.\nSome events before it were skipped: the server couldn't replay them all.\n````json\n{\"log\":\"a ``` b\",\"ok\":true}\n````"
 	stopped := "Watching ci job.done stopped: closed"
-	page := (strings.concatenate(context.temp_allocator, {
-		`{"data":[{"id":"w1","type":"synthetic","text":`, fmt.printf_alloc(context.temp_allocator, "%q", fmt.value(wake)),
+	page := (strings.concatenate({
+		`{"data":[{"id":"w1","type":"synthetic","text":`, fmt.temp("{:q}", wake),
 		`,"description":"ci job.done","metadata":{"source":"mcp.event","server":"ci","event":"job.done","eventID":"e1"},"time":{"created":1}},`,
-		`{"id":"w2","type":"synthetic","text":`, fmt.printf_alloc(context.temp_allocator, "%q", fmt.value(stopped)),
+		`{"id":"w2","type":"synthetic","text":`, fmt.temp("{:q}", stopped),
 		`,"description":"ci job.done watch stopped","metadata":{"source":"mcp.event","server":"ci","event":"job.done"},"time":{"created":2}}]}`,
-	}) or_else "")
+	}, context.temp_allocator) or_else "")
 	chat_load(app, pane, json_of(page), false)
 	c := &pane.chat
 	m := find_message(c, "w1")
@@ -285,7 +285,7 @@ an_mcp_wake_up_reads_as_its_event :: proc(t: ^testing.T) {
 
 @(private = "file")
 json_of :: proc(s: string) -> json.Value {
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(s))
+	v, err := json.parse(transmute([]u8)(s), allocator = context.temp_allocator)
 	assert(err == nil, s)
 	return v
 }

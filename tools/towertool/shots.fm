@@ -87,8 +87,8 @@ click :: proc(s: ^Snap, name: string) { if s.ok { step(s, cdp.click_name(s.dt, n
 @(private = "file")
 mouse :: proc(s: ^Snap, kind: string, x, y: f64, press := false, button := "left") {
 	if !s.ok { return }
-	extra := press ? fmt.printf_alloc(context.temp_allocator, `,"button":"%s","buttons":%d,"clickCount":1`, fmt.value(button), fmt.value(kind == "mousePressed" ? (button == "left" ? 1 : 2) : 0)) : ""
-	_, done := cdp.call(s.dt, "Input.dispatchMouseEvent", fmt.printf_alloc(context.temp_allocator, `{"type":"%s","x":%f,"y":%f%s}`, fmt.value(kind), fmt.value(x), fmt.value(y), fmt.value(extra)))
+	extra := press ? fmt.temp(`,"button":"{}","buttons":{},"clickCount":1`, button, kind == "mousePressed" ? (button == "left" ? 1 : 2) : 0) : ""
+	_, done := cdp.call(s.dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"{}","x":{:f},"y":{:f}{}}}`, kind, x, y, extra))
 	step(s, done)
 }
 
@@ -129,7 +129,7 @@ scroll_to :: proc(s: ^Snap, text: string, at: f64) {
 		film_wheel(s.dt, x, y, scroll_notches(d))
 		idle(s)
 	}
-	_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: could not bring into view: %s\n", fmt.value(text)))
+	_ = os.write_standard_error(fmt.temp("shots: could not bring into view: {}\n", text))
 	s.ok = false
 }
 
@@ -149,7 +149,7 @@ click_exact :: proc(s: ^Snap, text: string, n: int, button := "left") {
 		}
 		seen += 1
 	}
-	_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: no box %d reading %s\n", fmt.value(n), fmt.value(text)))
+	_ = os.write_standard_error(fmt.temp("shots: no box {} reading {}\n", n, text))
 	s.ok = false
 }
 
@@ -356,31 +356,31 @@ session_title :: proc(id: string) -> string {
 
 @(private = "file")
 take :: proc(s: ^Shots, p: Picture) -> bool {
-	args := collections.array_alloc_make(context.temp_allocator, string)
+	args := collections.array_make(string, allocator = context.temp_allocator)
 	common := SHOT_ARGS
-	collections.array_alloc_append_slice(&args, common[:])
-	if s.font_dir != "" { collections.array_alloc_append(&args, fmt.printf_alloc(context.temp_allocator, "--font-dir=%s", fmt.value(s.font_dir))) }
+	collections.append_slice(&args, common[:])
+	if s.font_dir != "" { collections.append(&args, fmt.temp("--font-dir={}", s.font_dir)) }
 	session := p.session != "" ? p.session : TOUR_SESSION_ID
-	collections.array_alloc_append(&args, fmt.printf_alloc(context.temp_allocator, "--session=%s", fmt.value(session)))
-	if p.extra != "" { collections.array_alloc_append(&args, p.extra) }
-	if p.theme != "" { collections.array_alloc_append(&args, "--pref"); collections.array_alloc_append(&args, fmt.printf_alloc(context.temp_allocator, "appearance.theme=%s", fmt.value(p.theme))) }
-	if p.mode != "" { collections.array_alloc_append(&args, "--pref"); collections.array_alloc_append(&args, fmt.printf_alloc(context.temp_allocator, "appearance.mode=%s", fmt.value(p.mode))) }
-	if p.style != "" { collections.array_alloc_append(&args, "--pref"); collections.array_alloc_append(&args, fmt.printf_alloc(context.temp_allocator, "appearance.finish=%s", fmt.value(p.style))) }
+	collections.append(&args, fmt.temp("--session={}", session))
+	if p.extra != "" { collections.append(&args, p.extra) }
+	if p.theme != "" { collections.append(&args, "--pref"); collections.append(&args, fmt.temp("appearance.theme={}", p.theme)) }
+	if p.mode != "" { collections.append(&args, "--pref"); collections.append(&args, fmt.temp("appearance.mode={}", p.mode)) }
+	if p.style != "" { collections.append(&args, "--pref"); collections.append(&args, fmt.temp("appearance.finish={}", p.style)) }
 	switch p.image {
 	case "":
-	case "docs": collections.array_alloc_append(&args, fmt.printf_alloc(context.temp_allocator, "--image=%s/conversation.webp", fmt.value(s.docs)))
+	case "docs": collections.append(&args, fmt.temp("--image={}/conversation.webp", s.docs))
 	case:
-		image, err := os.get_absolute_path(p.image, context.temp_allocator)
+		image, err := os.absolute_path(p.image, context.temp_allocator)
 		if err != .None { return false }
-		collections.array_alloc_append(&args, fmt.printf_alloc(context.temp_allocator, "--image=%s", fmt.value(image)))
+		collections.append(&args, fmt.temp("--image={}", image))
 	}
 
-	app, started := launch(&s.live, p.name, ..collections.array_alloc_slice(&args))
+	app, started := launch(&s.live, p.name, ..collections.to_slice(&args))
 	if !started { return false }
 	defer app_end(&app)
 	dt := &app.dt
-	if !cdp.wait_for(dt, session_title(session), SHOT_LIMIT) { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: %s: the session does not show\n", fmt.value(p.name))); return false }
-	if _, quiet := cdp.call(dt, "Toolkit.waitIdle", fmt.printf_alloc(context.temp_allocator, `{"timeout":%d}`, fmt.value(int(time.duration_milliseconds(SHOT_LIMIT))))); !quiet { return false }
+	if !cdp.wait_for(dt, session_title(session), SHOT_LIMIT) { _ = os.write_standard_error(fmt.temp("shots: {}: the session does not show\n", p.name)); return false }
+	if _, quiet := cdp.call(dt, "Toolkit.waitIdle", fmt.temp(`{{"timeout":{}}}`, int(time.duration_milliseconds(SHOT_LIMIT)))); !quiet { return false }
 
 	snap := Snap{dt = dt, ok = true}
 	if p.ready != nil { p.ready(&snap) }
@@ -390,65 +390,65 @@ take :: proc(s: ^Shots, p: Picture) -> bool {
 	}
 	idle(&snap)   // (what hover lit goes out)
 	if !snap.ok {   // (what the window showed then, for whoever reads why)
-		frame := fmt.printf_alloc(context.temp_allocator, "%s/%s-failed.png", fmt.value(LIVE_DIR), fmt.value(p.name))
+		frame := fmt.temp("{}/{}-failed.png", LIVE_DIR, p.name)
 		cdp.shot(dt, frame)
-		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: %s failed: %s\n", fmt.value(p.name), fmt.value(frame)))
+		_ = os.write_standard_error(fmt.temp("shots: {} failed: {}\n", p.name, frame))
 		return false
 	}
 
 	// (the frame as the program gives it, then in WebP where it is kept)
-	frame := fmt.printf_alloc(context.temp_allocator, "%s/%s.png", fmt.value(LIVE_DIR), fmt.value(p.name))
+	frame := fmt.temp("{}/{}.png", LIVE_DIR, p.name)
 	if !cdp.shot(dt, frame) { return false }
-	if !toolbox.webp_encode(s.encoder, frame, fmt.printf_alloc(context.temp_allocator, "%s/%s.webp", fmt.value(s.docs), fmt.value(p.name))) { return false }
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "saved %s\n", fmt.value(p.name)))
+	if !toolbox.webp_encode(s.encoder, frame, fmt.temp("{}/{}.webp", s.docs, p.name)) { return false }
+	_ = os.write_standard_output(fmt.temp("saved {}\n", p.name))
 	return true
 }
 
 run_shots :: proc(args: []string) -> cli.Exit {
 	// (the settings page shows its folder: a picture names one of nobody's tree, the same at each run)
-	s := Shots{live = {exe = SHOTS_EXE, settings = fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(shots_temp_root()), fmt.value(SHOTS_SETTINGS))}, docs = SHOTS_DOCS}
+	s := Shots{live = {exe = SHOTS_EXE, settings = fmt.temp("{}/{}", shots_temp_root(), SHOTS_SETTINGS)}, docs = SHOTS_DOCS}
 	gt, built := "", false
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
-		if i + 1 >= len(args) { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: what is %s?\n", fmt.value(a))); return .Usage }
+		if i + 1 >= len(args) { _ = os.write_standard_error(fmt.temp("shots: what is {}?\n", a)); return .Usage }
 		i += 1
 		value := args[i]
 		switch a {
-		case "--only":     s.only = strings.split_alloc(context.temp_allocator, value, ",")
+		case "--only":     s.only = (strings.split(value, ",", context.temp_allocator) or_else nil)
 		case "--exe":      s.live.exe, built = value, true
 		case "--toolkit":  gt = value
 		case "--out":      s.docs = value
 		case "--font-dir": s.font_dir = value
 		case:
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: what is %s?\n", fmt.value(a)))
+			_ = os.write_standard_error(fmt.temp("shots: what is {}?\n", a))
 			return .Usage
 		}
 	}
 	if !make_folder(s.docs) || !make_folder(LIVE_DIR) { return .Failed }
-	absolute, err := os.get_absolute_path(s.docs, context.temp_allocator)   // (the viewer opens one of them, from a folder of its own)
-	if err != .None { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: %s: %d\n", fmt.value(s.docs), fmt.value(int(err)))); return .Failed }
+	absolute, err := os.absolute_path(s.docs, context.temp_allocator)   // (the viewer opens one of them, from a folder of its own)
+	if err != .None { _ = os.write_standard_error(fmt.temp("shots: {}: {}\n", s.docs, int(err))); return .Failed }
 	s.docs = absolute
 	encoder, why := toolbox.webp_encoder("build")
-	if why != "" { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: no WebP encoder: %s\n", fmt.value(why))); return .Failed }
+	if why != "" { _ = os.write_standard_error(fmt.temp("shots: no WebP encoder: {}\n", why)); return .Failed }
 	s.encoder = encoder
 	if !built {   // (the pictures' build: the demo's server in place of a real one)
 		o := build_options()
 		o.program = s.live.exe
 		if gt != "" { o.toolkit = gt }
-		defines := collections.array_alloc_make(context.temp_allocator, string)
-		collections.array_alloc_append_slice(&defines, o.defines)
-		collections.array_alloc_append(&defines, SHOTS_DEFINE)
-		o.defines = collections.array_alloc_slice(&defines)
+		defines := collections.array_make(string, allocator = context.temp_allocator)
+		collections.append_slice(&defines, o.defines)
+		collections.append(&defines, SHOTS_DEFINE)
+		o.defines = collections.to_slice(&defines)
 		if !tower_build(o) { return .Failed }
 	}
 	// (one that fails is taken once more, said, and does not stop the others: a run says every picture that failed twice)
 	pictures := PICTURES
-	failed := collections.array_alloc_make(context.temp_allocator, string)
+	failed := collections.array_make(string, allocator = context.temp_allocator)
 	for p in pictures {
 		if !wanted(p, s.only) || take(&s, p) { continue }
-		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: %s again (its log: %s/%s.log)\n", fmt.value(p.name), fmt.value(LIVE_DIR), fmt.value(p.name)))
-		if !take(&s, p) { collections.array_alloc_append(&failed, p.name) }
+		_ = os.write_standard_error(fmt.temp("shots: {} again (its log: {}/{}.log)\n", p.name, LIVE_DIR, p.name))
+		if !take(&s, p) { collections.append(&failed, p.name) }
 	}
-	if failed.count > 0 { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "shots: failed: %s\n", fmt.value((strings.join(context.temp_allocator, collections.array_alloc_slice(&failed), ", ") or_else "")))); return .Failed }
+	if failed.count > 0 { _ = os.write_standard_error(fmt.temp("shots: failed: {}\n", (strings.join(collections.to_slice(&failed), ", ", context.temp_allocator) or_else ""))); return .Failed }
 	return .Done
 }

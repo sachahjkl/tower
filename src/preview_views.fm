@@ -62,17 +62,17 @@ web_start :: proc(app: ^App, t: ^Preview_Tab) {
 	}
 	host := app.previews.host
 	if host.open == nil { return }   // (no window: nothing to put it in)
-	v := memory.allocator_new(context.allocator, Web_View)
+	v := (memory.new(Web_View, context.allocator) or_else nil)
 	v.app, v.tab = app, t
 	v.parent = preview_window(app, t)
 	v.native = host.open(app, v, v.parent)
 	if v.native == nil {
-		memory.allocator_free(context.allocator, v)
-		web_state_set(t, Web_Failed{strings.clone_or_empty(context.allocator, i18n.tr("the WebView2 runtime did not start"))})
+		memory.free(v, context.allocator)
+		web_state_set(t, Web_Failed{(strings.clone(i18n.tr("the WebView2 runtime did not start"), context.allocator) or_else "")})
 		return
 	}
 	t.view = v
-	collections.array_alloc_append(&app.previews.views, v)
+	collections.append(&app.previews.views, v)
 	web_state_set(t, Web_Creating{})
 	preview_touch(app, t)
 	if preview_tab_shown(app, t) {
@@ -91,7 +91,7 @@ web_close :: proc(app: ^App, t: ^Preview_Tab) {
 		v.gone = true
 		web_events_drop(v)
 		delete(v.events)
-		for w, i in to_slice(app.previews.views) { if w == v { collections.array_alloc_ordered_remove(&app.previews.views, i); break } }
+		for w, i in to_slice(app.previews.views) { if w == v { collections.ordered_remove(&app.previews.views, i); break } }
 		t.view = nil
 	}
 	web_state_set(t, nil)
@@ -113,9 +113,9 @@ web_navigate :: proc(app: ^App, t: ^Preview_Tab, url: string) -> (reached: strin
 	from: string
 	reached, from = preview_reach(app, url)
 	delete(t.mapped)
-	t.mapped = strings.clone_or_empty(context.allocator, from)
+	t.mapped = (strings.clone(from, context.allocator) or_else "")
 	t.asked = true
-	if t.url == "" { t.url = strings.clone_or_empty(context.allocator, reached) }
+	if t.url == "" { t.url = (strings.clone(reached, context.allocator) or_else "") }
 	if t.view == nil { web_start(app, t) }
 	if v := t.view; v != nil { app.previews.host.navigate(v.native, reached) }
 	return
@@ -131,7 +131,7 @@ preview_reach :: proc(app: ^App, url: string) -> (reached, from: string) {
 	base := app.conn.http.base
 	slo, shi, sok := url_host_span(base)
 	if !sok || shi <= slo { return url, "" }
-	return (strings.concatenate(context.temp_allocator, {url[:lo], base[slo:shi], url[hi:]}) or_else ""), url[lo:hi]
+	return (strings.concatenate({url[:lo], base[slo:shi], url[hi:]}, context.temp_allocator) or_else ""), url[lo:hi]
 }
 
 // The translated host of the page shown, while it is on the server's host (a page that went elsewhere by its own
@@ -192,15 +192,15 @@ preview_front :: proc(p: ^Preview) -> ^Preview_Tab {
 @(private = "file")
 preview_tab_make :: proc(app: ^App) -> ^Preview_Tab {
 	app.previews.tabs_made += 1
-	t := memory.allocator_new(context.allocator, Preview_Tab)
-	t.id = fmt.printf_alloc(context.allocator, "tab_00000000-0000-4000-8000-%012x", fmt.value(app.previews.tabs_made))
+	t := (memory.new(Preview_Tab, context.allocator) or_else nil)
+	t.id = fmt.to_string("tab_00000000-0000-4000-8000-{:012x}", app.previews.tabs_made, allocator = context.allocator)
 	return t
 }
 
 // The tab in front, one made if the session has none: an address bar has to have something to write in. It costs no view.
 preview_front_made :: proc(app: ^App, p: ^Preview) -> ^Preview_Tab {
 	if len(p.tabs) == 0 {
-		collections.array_alloc_append(&p.tabs, preview_tab_make(app))
+		collections.append(&p.tabs, preview_tab_make(app))
 		p.front = 0
 	}
 	return preview_front(p)
@@ -217,7 +217,7 @@ preview_tab_shown :: proc(app: ^App, t: ^Preview_Tab) -> bool { return preview_f
 // A new tab, with nothing in it and so no view until it is given an address.
 preview_tab_add :: proc(app: ^App, p: ^Preview, front := true) -> ^Preview_Tab {
 	t := preview_tab_make(app)
-	collections.array_alloc_append(&p.tabs, t)
+	collections.append(&p.tabs, t)
 	if front { preview_tab_front(app, p, t) }
 	return t
 }
@@ -258,7 +258,7 @@ tab_free :: proc(app: ^App, t: ^Preview_Tab) {
 	delete(t.navs)
 	delete(t.url); delete(t.title); delete(t.id); delete(t.mapped)
 	ui.line_edit_destroy(&t.field)
-	memory.allocator_free(context.allocator, t)
+	memory.free(t, context.allocator)
 }
 
 // Its neighbour takes its place, the next one or else the one before; the last of a session closes the panel, for that session.
@@ -268,7 +268,7 @@ preview_tab_close :: proc(app: ^App, p: ^Preview, t: ^Preview_Tab) {
 	if at < 0 { return }
 	in_front := at == p.front
 	tab_free(app, t)
-	collections.array_alloc_ordered_remove(&p.tabs, at)
+	collections.ordered_remove(&p.tabs, at)
 	if len(p.tabs) == 0 {
 		p.front = 0
 		if p == &app.preview { preview_close(app) } else { p.open = false }
@@ -359,10 +359,10 @@ preview_key :: proc(app: ^App) -> (key: string, known: bool) {
 // The Preview of `key`, shown or parked, made if it has none.
 preview_entry :: proc(app: ^App, key: string) -> ^Preview {
 	if key == app.preview.key { return &app.preview }
-	if e, parked := collections.map_alloc_get(&app.previews.by_session, key); parked { return e }
-	e := memory.allocator_new(context.allocator, Preview)
-	e.key = strings.clone_or_empty(context.allocator, key)
-	collections.map_alloc_set(&app.previews.by_session, e.key, e)
+	if e, parked := collections.get(&app.previews.by_session, key); parked { return e }
+	e := (memory.new(Preview, context.allocator) or_else nil)
+	e.key = (strings.clone(key, context.allocator) or_else "")
+	collections.set(&app.previews.by_session, e.key, e)
 	return e
 }
 
@@ -405,12 +405,12 @@ preview_switch :: proc(app: ^App, key: string) {
 	if t := preview_front(old); t != nil { tab_leave(app, t) }
 	preview_park(app)
 
-	if e, parked := collections.map_alloc_get(&app.previews.by_session, key); parked {
-		collections.map_alloc_delete_key(&app.previews.by_session, key)
+	if e, parked := collections.get(&app.previews.by_session, key); parked {
+		collections.remove(&app.previews.by_session, key)
 		app.preview = e^
-		memory.allocator_free(context.allocator, e)
+		memory.free(e, context.allocator)
 	} else {
-		app.preview = {key = strings.clone_or_empty(context.allocator, key)}
+		app.preview = {key = (strings.clone(key, context.allocator) or_else "")}
 	}
 	p := &app.preview
 	p.shown = false
@@ -442,9 +442,9 @@ preview_park :: proc(app: ^App) {
 		return
 	}
 	old.due_new, old.due_front, old.due_close = false, nil, nil
-	e := memory.allocator_new(context.allocator, Preview)
+	e := (memory.new(Preview, context.allocator) or_else nil)
 	e^ = old^
-	collections.map_alloc_set(&app.previews.by_session, e.key, e)
+	collections.set(&app.previews.by_session, e.key, e)
 }
 
 // A tab with a view, its page loaded again from its address if the limit took the last one.
@@ -498,16 +498,16 @@ preview_session_gone :: proc(app: ^App, id: string) {
 		app.preview.gone = true
 		return
 	}
-	e, parked := collections.map_alloc_get(&app.previews.by_session, id)
+	e, parked := collections.get(&app.previews.by_session, id)
 	if !parked { return }
-	collections.map_alloc_delete_key(&app.previews.by_session, id)
+	collections.remove(&app.previews.by_session, id)
 	preview_free(app, e)
-	memory.allocator_free(context.allocator, e)
+	memory.free(e, context.allocator)
 }
 
 // The home page's prompt made this session: what was open beside it was opened for it, and stays with it.
 preview_adopt :: proc(app: ^App, id: string) {
 	p := &app.preview
-	if p.key != "" || collections.map_alloc_has(&app.previews.by_session, id) { return }
-	p.key = strings.clone_or_empty(context.allocator, id)
+	if p.key != "" || collections.has(&app.previews.by_session, id) { return }
+	p.key = (strings.clone(id, context.allocator) or_else "")
 }

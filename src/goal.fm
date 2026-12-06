@@ -30,8 +30,8 @@ goal_read :: proc(app: ^App, pane: ^Chat_Pane) {
 	id := pane.chat.id
 	if id == "" || flying(app, .Goal, id) || !caps_has(app, .Goal) { return }
 	q := location_query(pane_dir(app, pane))
-	path := q != "" ? fmt.printf_alloc(context.temp_allocator, "/api/rpc/opencode.goal/get?%s", fmt.value(q)) : "/api/rpc/opencode.goal/get"
-	request(app, .Goal, "POST", path, fmt.printf_alloc(context.temp_allocator, `{"input":{"sessionID":%s}}`, fmt.value(tk_json.quote(id))), tag = id, pane = pane)
+	path := q != "" ? fmt.temp("/api/rpc/opencode.goal/get?{}", q) : "/api/rpc/opencode.goal/get"
+	request(app, .Goal, "POST", path, fmt.temp(`{{"input":{{"sessionID":{}}}}}`, tk_json.quote(id)), tag = id, pane = pane)
 }
 
 // What the server said of a session's goal (null: none), in each pane that shows that session.
@@ -47,7 +47,7 @@ chat_goal_set :: proc(c: ^Chat, v: json.Value) {
 		c.goal, c.has_goal = {}, false
 		return
 	}
-	g := Goal{objective = strings.clone_or_empty(c.alloc, tk_json.text(v, "objective")), reason = strings.clone_or_empty(c.alloc, tk_json.text(v, "reason"))}
+	g := Goal{objective = (strings.clone(tk_json.text(v, "objective"), c.alloc) or_else ""), reason = (strings.clone(tk_json.text(v, "reason"), c.alloc) or_else "")}
 	switch tk_json.text(v, "status") {
 	case "paused":   g.status = .Paused
 	case "complete": g.status = .Complete
@@ -60,7 +60,7 @@ chat_goal_set :: proc(c: ^Chat, v: json.Value) {
 // `/goal <what>` for the session shown.
 @(private = "file")
 goal_command :: proc(app: ^App, pane: ^Chat_Pane, what: string) {
-	outgoing_command(app, pane, fmt.printf_alloc(context.temp_allocator, "/goal %s", fmt.value(what)), "goal", what)
+	outgoing_command(app, pane, fmt.temp("/goal {}", what), "goal", what)
 	goal_read(app, pane)
 }
 
@@ -86,7 +86,7 @@ goal_strip :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		text("o", g.objective, ui.theme_color("soft text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill())
 		if g.max_rounds > 0 {
 			ui.space(ui.SPACE_2)
-			text("r", fmt.printf_alloc(context.temp_allocator, i18n.tr("round %d/%d"), fmt.value(g.rounds), fmt.value(g.max_rounds)), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
+			text("r", fmt.temp(i18n.tr("round {}/{}"), g.rounds, g.max_rounds), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
 		}
 		ui.space(ui.SPACE_4)
 		switch g.status {
@@ -96,7 +96,7 @@ goal_strip :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		}
 		ui.space(ui.SPACE_4)
 		if hint_action("###g_change", "change", em, app.mono, lucide.PENCIL) {
-			ui.text_edit_set(&pane.composer.area, fmt.printf_alloc(context.temp_allocator, "/goal %s", fmt.value(g.objective)))
+			ui.text_edit_set(&pane.composer.area, fmt.temp("/goal {}", g.objective))
 			pane.composer.focus_next = true
 		}
 		ui.space(ui.SPACE_4)
@@ -133,7 +133,7 @@ goal_reason_line :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		groove(across = true)
 	}
 	ui.next({width = ui.fill(), font_size = math.round(em * FS_NOTE), flags = {.Text_Wrap}, fg = over ? ui.theme_color("faint text") : ui.theme_color("weak text"), text_pad = 0, text_align = .Center})
-	ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###goal_reason", fmt.value(label_safe(why))))
+	ui.paragraph(fmt.temp("{}###goal_reason", label_safe(why)))
 	ui.space(ui.SPACE_4)
 }
 
@@ -147,19 +147,19 @@ reason_and_reset :: proc(reason: string, clock24: bool) -> (text: string, resets
 		if !looks_iso(text[i:]) { continue }
 		t, used := parse_iso8601_utc(text[i:])
 		if used == 0 { continue }
-		ms := f64(time.time_to_unix_nano(t)) / NS_PER_MS
+		ms := f64(i64(time.instant_to_unix_nanoseconds(t))) / NS_PER_MS
 		// (the parser stops inside a fraction of milliseconds: ".000Z" leaves "0Z")
 		for i + used < len(text) && (text[i + used] >= '0' && text[i + used] <= '9' || text[i + used] == 'Z') { used += 1 }
 		before := strings.trim_right_space(text[:i])
 		after := text[i + used:]
 		// "Resets at <time>." as a sentence of its own: the sentence goes, the line over the reason says the time
-		if lower := strings.to_lower_alloc(context.temp_allocator, before); strings.has_suffix(lower, "resets at") {
+		if lower := (strings.to_lower(before, context.temp_allocator) or_else ""); strings.has_suffix(lower, "resets at") {
 			start := len(before) - len("resets at")
 			after = strings.trim_prefix(after, ".")
-			text = strings.trim_space((strings.concatenate(context.temp_allocator, {strings.trim_right_space(text[:start]), after}) or_else ""))
+			text = strings.trim_space((strings.concatenate({strings.trim_right_space(text[:start]), after}, context.temp_allocator) or_else ""))
 			return text, ms
 		}
-		text = (strings.concatenate(context.temp_allocator, {text[:i], clock_text(ms, clock24), after}) or_else "")
+		text = (strings.concatenate({text[:i], clock_text(ms, clock24), after}, context.temp_allocator) or_else "")
 		resets_ms = ms
 		i += 1
 	}

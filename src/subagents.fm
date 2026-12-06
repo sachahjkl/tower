@@ -133,7 +133,7 @@ state_mark :: proc(id: string, st: Sub_State, size: f32 = 0) {
 	b.custom_user = d
 	if ui.parent(b) {
 		ui.next({width = ui.fill(), height = ui.fill(), font = the_app.icons, font_size = math.round(sz * 0.7), fg = ink, text_align = .Center, text_pad = 0})
-		ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.printf_alloc(context.temp_allocator, "%s###sign", fmt.value(sign)))
+		ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###sign", sign))
 	}
 }
 
@@ -163,16 +163,16 @@ sub_index :: proc(c: ^Chat) -> ^Sub_Index {
 	x := &c.subs
 	if x.made && x.at == c.subs_seq { return x }
 	a := arena_renew(&c.subs_arena)
-	x.results = collections.map_alloc_make(a, string, int)
-	x.calls = collections.map_alloc_make(a, string, int)
-	x.claimed = collections.map_alloc_make(a, string, bool)
+	x.results = collections.map_make(string, int, allocator = a)
+	x.calls = collections.map_make(string, int, allocator = a)
+	x.claimed = collections.map_make(string, bool, allocator = a)
 	for &m, i in to_slice(c.messages) {
-		if m.kind == .Synthetic && m.sub_child != "" { collections.map_alloc_set(&x.results, strings.clone_or_empty(a, m.sub_child), i)}   // (the last one wins)
+		if m.kind == .Synthetic && m.sub_child != "" { collections.set(&x.results, (strings.clone(m.sub_child, a) or_else ""), i)}   // (the last one wins)
 		for &p in to_slice(m.parts) {
 			if p.sub_session == "" { continue }
-			key := strings.clone_or_empty(a, p.sub_session)
-			collections.map_alloc_set(&x.claimed, key, true)
-			if sub_call_launches(&p) { collections.map_alloc_set(&x.calls, key, i)}
+			key := (strings.clone(p.sub_session, a) or_else "")
+			collections.set(&x.claimed, key, true)
+			if sub_call_launches(&p) { collections.set(&x.calls, key, i)}
 		}
 	}
 	x.made, x.at = true, c.subs_seq
@@ -194,16 +194,16 @@ sub_call_launches :: proc(p: ^Part) -> bool {
 // after what: a report is delivered after the step of its call, a follow-up call is in a step after the report it answers.
 sub_awaited :: proc(c: ^Chat, child: string) -> bool {
 	x := sub_index(c)
-	call, launched := collections.map_alloc_get(&x.calls, child)
+	call, launched := collections.get(&x.calls, child)
 	if !launched { return false }
-	report, reported := collections.map_alloc_get(&x.results, child)
+	report, reported := collections.get(&x.results, child)
 	return !reported || call > report
 }
 
 // The result message of a sub-agent in the session shown (nil: none yet).
 sub_result :: proc(c: ^Chat, child: string) -> ^Message {
 	if child == "" { return nil }
-	if i, ok := collections.map_alloc_get(&sub_index(c).results, child); ok { return &to_slice(c.messages)[i] }
+	if i, ok := collections.get(&sub_index(c).results, child); ok { return &to_slice(c.messages)[i] }
 	return nil
 }
 
@@ -247,7 +247,7 @@ sub_view :: proc(app: ^App, pane: ^Chat_Pane, child: string, p: ^Part = nil) -> 
 		if st, ok := state_of_word(m.sub_state); ok { v.state = st }
 		if m.text != "" { v.result = m.text }
 		if v.desc == "" { v.desc = m.sub_desc }
-		if v.agent == "" { v.agent = strings.to_lower_alloc(context.temp_allocator, m.sub_agent) }
+		if v.agent == "" { v.agent = (strings.to_lower(m.sub_agent, context.temp_allocator) or_else "") }
 		if m.sub_running {
 			// (it went idle, its own background work goes on: its final report is still to come)
 			v.state, v.work_runs, v.ended = .Running, true, 0
@@ -260,8 +260,8 @@ sub_view :: proc(app: ^App, pane: ^Chat_Pane, child: string, p: ^Part = nil) -> 
 		v.state, v.work_runs, v.ended = .Running, false, 0
 		v.result = ""   // (that report answered an earlier call)
 	}
-	if l, ok := collections.map_alloc_get(&c.live, child); ok { v.live, v.has_live = l, true }
-	if collections.map_alloc_get(&app.busy, child) or_else false {
+	if l, ok := collections.get(&c.live, child); ok { v.live, v.has_live = l, true }
+	if collections.get(&app.busy, child) or_else false {
 		v.state = call_done && v.state == .Done ? .Finishing : .Running
 		v.ended = 0
 	}
@@ -286,15 +286,15 @@ Nav :: struct {
 }
 
 // Opens a session from the sidebar: no way back but its parent.
-open_root :: proc(app: ^App, id: string) { collections.array_alloc_append(&app.nav.steps, Nav_Step{.Root, strings.clone_or_empty(context.allocator, id)}) }
+open_root :: proc(app: ^App, id: string) { collections.append(&app.nav.steps, Nav_Step{.Root, (strings.clone(id, context.allocator) or_else "")}) }
 
 // Opens the sub-agent `child` of the session shown; Back comes here again.
 drill_down :: proc(app: ^App, child: string) {
 	if child == "" { return }
-	collections.array_alloc_append(&app.nav.steps, Nav_Step{.Drill, strings.clone_or_empty(context.allocator, child)})
+	collections.append(&app.nav.steps, Nav_Step{.Drill, (strings.clone(child, context.allocator) or_else "")})
 }
 
-go_back :: proc(app: ^App) { collections.array_alloc_append(&app.nav.steps, Nav_Step{kind = .Back}) }
+go_back :: proc(app: ^App) { collections.append(&app.nav.steps, Nav_Step{kind = .Back}) }
 
 // What was asked for during the frame, in order.
 nav_apply :: proc(app: ^App) {
@@ -308,7 +308,7 @@ nav_apply :: proc(app: ^App) {
 			open_chat(app, st.id)
 		case .Drill:
 			if st.id != pane.chat.id {
-				if pane.chat.id != "" { collections.array_alloc_append(&app.nav.drilled, strings.clone_or_empty(context.allocator, pane.chat.id)) }
+				if pane.chat.id != "" { collections.append(&app.nav.drilled, (strings.clone(pane.chat.id, context.allocator) or_else "")) }
 				open_chat(app, st.id)
 			}
 		case .Back:
@@ -352,7 +352,7 @@ nav_mark :: proc(app: ^App) {
 	p := &to_slice(nav.visited)[nav.at]
 	if p.id != pane.chat.id || p.id == "" { return }
 	delete(p.msg)
-	p.msg, p.dy, p.bottom = strings.clone_or_empty(context.allocator, pane.chat.view_msg), pane.chat.view_dy, chat_following(pane)
+	p.msg, p.dy, p.bottom = (strings.clone(pane.chat.view_msg, context.allocator) or_else ""), pane.chat.view_dy, chat_following(pane)
 }
 
 // Where one has been, as in a browser: every session opened and the home page ("") go here, whichever way they were reached (the
@@ -362,14 +362,14 @@ nav_visit :: proc(app: ^App, from, id: string) {
 	nav := &app.nav
 	if nav.moving { return }
 	nav_mark(app)
-	if len(nav.visited) == 0 { collections.array_alloc_append(&nav.visited, Nav_Place{id = strings.clone_or_empty(context.allocator, from)}); nav.at = 0 }
+	if len(nav.visited) == 0 { collections.append(&nav.visited, Nav_Place{id = (strings.clone(from, context.allocator) or_else "")}); nav.at = 0 }
 	if to_slice(nav.visited)[nav.at].id == id { return }
-	for len(nav.visited) > nav.at + 1 { nav_place_free(collections.array_alloc_pop_or_zero(&nav.visited)) }
-	collections.array_alloc_append(&nav.visited, Nav_Place{id = strings.clone_or_empty(context.allocator, id)})
+	for len(nav.visited) > nav.at + 1 { nav_place_free((collections.pop(&nav.visited) or_else {})) }
+	collections.append(&nav.visited, Nav_Place{id = (strings.clone(id, context.allocator) or_else "")})
 	nav.at += 1
 	if len(nav.visited) > NAV_HISTORY_MAX {
 		nav_place_free(to_slice(nav.visited)[0])
-		collections.array_alloc_ordered_remove(&nav.visited, 0)
+		collections.ordered_remove(&nav.visited, 0)
 		nav.at -= 1
 	}
 }
@@ -384,7 +384,7 @@ nav_step :: proc(app: ^App, d: int) {
 	if !nav_can(app, d) { return }
 	nav_mark(app)
 	app.nav.at += d
-	collections.array_alloc_append(&app.nav.steps, Nav_Step{.History, strings.clone_or_empty(context.allocator, to_slice(app.nav.visited)[app.nav.at].id)})
+	collections.append(&app.nav.steps, Nav_Step{.History, (strings.clone(to_slice(app.nav.visited)[app.nav.at].id, context.allocator) or_else "")})
 }
 
 // The view goes back to where it was in the place reached (messages does it, once the message is there and laid out). (The same
@@ -405,7 +405,7 @@ nav_restore :: proc(app: ^App, id: string) {
 
 // The conversation's scroll bar is held.
 scrollbar_held :: proc(app: ^App, sb: ^ui.Box) -> bool {
-	owner, held := collections.map_alloc_get(&app.state.sb_owner, ui.active_key())
+	owner, held := collections.get(&app.state.sb_owner, ui.active_key())
 	return held && owner == sb.key
 }
 
@@ -414,14 +414,14 @@ nav_forget :: proc(app: ^App, id: string) {
 	nav := &app.nav
 	drop :: proc(nav: ^Nav, i: int) {
 		nav_place_free(to_slice(nav.visited)[i])
-		collections.array_alloc_ordered_remove(&nav.visited, i)
+		collections.ordered_remove(&nav.visited, i)
 		if i <= nav.at && nav.at > 0 { nav.at -= 1 }
 	}
-	gone := strings.clone_or_empty(context.temp_allocator, id)   // (it may be one of them)
+	gone := (strings.clone(id, context.temp_allocator) or_else "")   // (it may be one of them)
 	for i := len(nav.visited) - 1; i >= 0; i -= 1 { if to_slice(nav.visited)[i].id == gone { drop(nav, i) } }
 	for i := len(nav.visited) - 1; i > 0; i -= 1 { if to_slice(nav.visited)[i].id == to_slice(nav.visited)[i - 1].id { drop(nav, i) } }
 	for i := len(app.nav.drilled) - 1; i >= 0; i -= 1 {
-		if to_slice(app.nav.drilled)[i] == gone { delete(to_slice(app.nav.drilled)[i]); collections.array_alloc_ordered_remove(&app.nav.drilled, i) }
+		if to_slice(app.nav.drilled)[i] == gone { delete(to_slice(app.nav.drilled)[i]); collections.ordered_remove(&app.nav.drilled, i) }
 	}
 }
 
@@ -445,11 +445,11 @@ back_target :: proc(app: ^App) -> string {
 nav_back :: proc(app: ^App) {
 	pane := main_pane(app)
 	if len(app.nav.drilled) > 0 {
-		id := collections.array_alloc_pop_or_zero(&app.nav.drilled)
+		id := (collections.pop(&app.nav.drilled) or_else {})
 		defer delete(id)
 		open_chat(app, id)
 	} else if p := pane.chat.self.parent; p != "" {
-		open_chat(app, strings.clone_or_empty(context.temp_allocator, p))
+		open_chat(app, (strings.clone(p, context.temp_allocator) or_else ""))
 	}
 }
 
@@ -471,7 +471,7 @@ subagent_card :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f3
 	open := part_open(app, part_id)
 	running := sub_live(v.state)
 	if running { animate(app) }
-	if ui.card("", id = fmt.printf_alloc(context.temp_allocator, "###sa_%s", fmt.value(pid)), o = calm_card()) {
+	if ui.card("", id = fmt.temp("###sa_{}", pid), o = calm_card()) {
 		card_head(app, pane, &v, part_id, open, running, em)
 		if open { card_body(app, pane, &v, p, pid, running, em) }
 	}
@@ -487,7 +487,7 @@ sub_session_guess :: proc(c: ^Chat, p: ^Part) -> string {
 	for &s in to_slice(c.children) {
 		if s.title != p.sub_desc || (p.sub_agent != "" && s.agent != "" && s.agent != p.sub_agent) { continue }
 		if p.started_ms > 0 && s.created + SUB_GUESS_SLACK_MS < p.started_ms { continue }   // (made before the call: another one's)
-		if collections.map_alloc_has(&sub_index(c).claimed, s.id) { continue }   // (a call of the conversation names it as its own already)
+		if collections.has(&sub_index(c).claimed, s.id) { continue }   // (a call of the conversation names it as its own already)
 		if best == nil || s.created < best.created { best = &s }
 	}
 	return best != nil ? best.id : ""
@@ -502,7 +502,7 @@ card_head :: proc(app: ^App, pane: ^Chat_Pane, v: ^Sub_View, part_id: string, op
 	name := v.agent != "" ? v.agent : "sub-agent"
 	desc := v.desc != "" ? v.desc : i18n.tr("(no description)")
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-	ui.a11y({role = .Button, name = fmt.printf_alloc(context.temp_allocator, "%s, %s: %s", fmt.value(sub_state_label(v.state)), fmt.value(name), fmt.value(desc))})
+	ui.a11y({role = .Button, name = fmt.temp("{}, {}: {}", sub_state_label(v.state), name, desc)})
 	head := ui.build_box({.Clickable, .Focusable, .Hot_Within}, "###head")
 	head.custom = card_head_draw
 	hs := ui.signal(head)
@@ -564,7 +564,7 @@ card_lines :: proc(app: ^App, v: ^Sub_View, name, desc: string, open, running: b
 state_when :: proc(st: Sub_State, started, end: f64) -> string {
 	d := duration_text(started, end)
 	if st == .Running || st == .Starting { return d }
-	return d != "" ? fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(sub_state_label(st)), fmt.value(d)) : sub_state_label(st)
+	return d != "" ? fmt.temp("{} · {}", sub_state_label(st), d) : sub_state_label(st)
 }
 
 // A card opened: what its session says, its prompt (`p`'s), its result.
@@ -588,7 +588,7 @@ card_body :: proc(app: ^App, pane: ^Chat_Pane, v: ^Sub_View, p: ^Part, pid: stri
 				section_label("re", v.state == .Failed ? i18n.tr("ERROR") : i18n.tr("RESULT"), em)
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})   // (as the prompt: in the card, no box of its own)
 				if ui.column(id = "###result") {
-					id := fmt.printf_alloc(context.temp_allocator, "%s_res", fmt.value(pid))
+					id := fmt.temp("{}_res", pid)
 					markdown.view(md_doc(&pane.chat, id), id, v.result, md_config(app, ui.theme_color("soft text"), pane), math.round(em * FS_LABEL))
 				}
 				ui.space(ui.SPACE_2)
@@ -602,15 +602,15 @@ card_body :: proc(app: ^App, pane: ^Chat_Pane, v: ^Sub_View, p: ^Part, pid: stri
 
 // The quiet line of a card, when it has something to say: what it does now, the model, tool calls, tokens, cost.
 card_meta :: proc(v: ^Sub_View, running: bool) -> string {
-	parts := collections.array_alloc_make(context.temp_allocator, string)
-	if running && v.has_live && v.live.activity != "" { collections.array_alloc_append(&parts, v.live.activity) }
-	if v.work_runs { collections.array_alloc_append(&parts, i18n.tr("its background work runs")) }
-	if v.model != "" { collections.array_alloc_append(&parts, short_model(v.model)) }
-	if v.live.tools > 0 { collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr(v.live.tools, "%d tools", "%d tools"), fmt.value(v.live.tools))) }
+	parts := collections.array_make(string, allocator = context.temp_allocator)
+	if running && v.has_live && v.live.activity != "" { collections.append(&parts, v.live.activity) }
+	if v.work_runs { collections.append(&parts, i18n.tr("its background work runs")) }
+	if v.model != "" { collections.append(&parts, short_model(v.model)) }
+	if v.live.tools > 0 { collections.append(&parts, fmt.temp(i18n.tr(v.live.tools, "{} tools", "{} tools"), v.live.tools)) }
 	tin, tout, cost := sub_totals(v)
-	if tin + tout > 0 { collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s in"), fmt.value(kfmt(tin)))); collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s out"), fmt.value(kfmt(tout)))) }
-	if cost > 0 { collections.array_alloc_append(&parts, dollars(cost)) }
-	return (strings.join(context.temp_allocator, to_slice(parts), " · ") or_else "")
+	if tin + tout > 0 { collections.append(&parts, fmt.temp(i18n.tr("{} in"), kfmt(tin))); collections.append(&parts, fmt.temp(i18n.tr("{} out"), kfmt(tout))) }
+	if cost > 0 { collections.append(&parts, dollars(cost)) }
+	return (strings.join(to_slice(parts), " · ", context.temp_allocator) or_else "")
 }
 
 // "claude-sonnet-5-5" from "anthropic/claude-sonnet-5-5".
@@ -651,15 +651,15 @@ Sub_Fact :: struct { id, key, value: string }
 @(private = "file")
 sub_fact_rows :: proc(app: ^App, v: ^Sub_View) -> []Sub_Fact {
 	s := v.session
-	out := collections.array_alloc_make(context.temp_allocator, Sub_Fact)
-	collections.array_alloc_append(&out, Sub_Fact{"###f1", i18n.tr("session"), s.id})
-	collections.array_alloc_append(&out, Sub_Fact{"###f2", i18n.tr("title"), s.title})
-	collections.array_alloc_append(&out, Sub_Fact{"###f3", i18n.tr("started"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s  (%s ago)"), fmt.value(clock_text(s.created, app.prefs.clock24)), fmt.value(duration_text(s.created, now_epoch_ms())))})
-	if s.idle > 0 { collections.array_alloc_append(&out, Sub_Fact{"###f4", i18n.tr("finished"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%s  after %s"), fmt.value(clock_text(s.idle, app.prefs.clock24)), fmt.value(duration_text(s.created, s.idle)))}) }
-	if s.outcome != "" { collections.array_alloc_append(&out, Sub_Fact{"###f5", i18n.tr("outcome"), s.outcome}) }
-	collections.array_alloc_append(&out, Sub_Fact{"###f6", i18n.tr("tokens"), fmt.printf_alloc(context.temp_allocator, i18n.tr("in %s · out %s · reasoning %s · cache read %s · cache write %s"), fmt.value(kfmt(s.tokens_in)), fmt.value(kfmt(s.tokens_out)), fmt.value(kfmt(s.reasoning)), fmt.value(kfmt(s.cache_read)), fmt.value(kfmt(s.cache_write)))})
-	if s.cost > 0 { collections.array_alloc_append(&out, Sub_Fact{"###f7", i18n.tr("cost"), dollars(s.cost, 4)}) }
-	if v.has_live && v.live.steps + v.live.tools > 0 { collections.array_alloc_append(&out, Sub_Fact{"###f8", i18n.tr("seen live"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%d steps · %d tool calls"), fmt.value(v.live.steps), fmt.value(v.live.tools))}) }
+	out := collections.array_make(Sub_Fact, allocator = context.temp_allocator)
+	collections.append(&out, Sub_Fact{"###f1", i18n.tr("session"), s.id})
+	collections.append(&out, Sub_Fact{"###f2", i18n.tr("title"), s.title})
+	collections.append(&out, Sub_Fact{"###f3", i18n.tr("started"), fmt.temp(i18n.tr("{}  ({} ago)"), clock_text(s.created, app.prefs.clock24), duration_text(s.created, now_epoch_ms()))})
+	if s.idle > 0 { collections.append(&out, Sub_Fact{"###f4", i18n.tr("finished"), fmt.temp(i18n.tr("{}  after {}"), clock_text(s.idle, app.prefs.clock24), duration_text(s.created, s.idle))}) }
+	if s.outcome != "" { collections.append(&out, Sub_Fact{"###f5", i18n.tr("outcome"), s.outcome}) }
+	collections.append(&out, Sub_Fact{"###f6", i18n.tr("tokens"), fmt.temp(i18n.tr("in {} · out {} · reasoning {} · cache read {} · cache write {}"), kfmt(s.tokens_in), kfmt(s.tokens_out), kfmt(s.reasoning), kfmt(s.cache_read), kfmt(s.cache_write))})
+	if s.cost > 0 { collections.append(&out, Sub_Fact{"###f7", i18n.tr("cost"), dollars(s.cost, 4)}) }
+	if v.has_live && v.live.steps + v.live.tools > 0 { collections.append(&out, Sub_Fact{"###f8", i18n.tr("seen live"), fmt.temp(i18n.tr("{} steps · {} tool calls"), v.live.steps, v.live.tools)}) }
 	return to_slice(out)
 }
 
@@ -678,7 +678,7 @@ subagent_card_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part,
 		}
 	}
 	if v.prompt != "" { mono_well_text(t, v.prompt, PROMPT_LINES_MAX) }
-	if v.result != "" { md_text(t, app, fmt.printf_alloc(context.temp_allocator, "%s_res", fmt.value(pid)), v.result) }
+	if v.result != "" { md_text(t, app, fmt.temp("{}_res", pid), v.result) }
 }
 
 ////////////////////////////////
@@ -691,7 +691,7 @@ subagent_result :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 	if m.sub_running { st = .Unknown }
 	open := part_open(app, m.id)
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-	if ui.column(id = fmt.printf_alloc(context.temp_allocator, "###sr_%s", fmt.value(m.id))) {
+	if ui.column(id = fmt.temp("###sr_{}", m.id)) {
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center})
 		hb := ui.build_box({.Clickable, .Focusable, .Hot_Within}, "###head")
 		hb.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
@@ -721,12 +721,12 @@ subagent_result :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 		}
 		if open && m.text != "" {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-			if rail_row(fmt.printf_alloc(context.temp_allocator, "###srb_%s", fmt.value(m.id)), ui.with_alpha(ui.theme_color("weak text"), 0.4)) {
+			if rail_row(fmt.temp("###srb_{}", m.id), ui.with_alpha(ui.theme_color("weak text"), 0.4)) {
 				ui.space(ui.SPACE_4)
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 				if ui.column() {
 					ui.space(ui.SPACE_1)
-					id := fmt.printf_alloc(context.temp_allocator, "%s_sr", fmt.value(m.id))
+					id := fmt.temp("{}_sr", m.id)
 					markdown.view(md_doc(&pane.chat, id), id, m.text, md_config(app, ui.theme_color("soft text"), pane), math.round(em * FS_LABEL))
 					ui.space(ui.SPACE_1)
 				}
@@ -770,9 +770,9 @@ subagent_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 					ui.spacer(ui.fill())
 				}
 				parent := c.parent_title != "" ? c.parent_title : s.parent
-				text("p", fmt.printf_alloc(context.temp_allocator, i18n.tr("launched by “%s”"), fmt.value(parent)), ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE), height = ui.px(em * 1.4)}, ui.fill())
+				text("p", fmt.temp(i18n.tr("launched by “{}”"), parent), ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE), height = ui.px(em * 1.4)}, ui.fill())
 				end := s.idle > 0 && !sub_live(st) ? s.idle : now_epoch_ms()
-				facts := s.cost > 0 ? fmt.printf_alloc(context.temp_allocator, i18n.tr("started %s · %s · %s in · %s out · %s"), fmt.value(clock_text(s.created, app.prefs.clock24)), fmt.value(duration_text(s.created, end)), fmt.value(kfmt(s.tokens_in + s.cache_read)), fmt.value(kfmt(s.tokens_out)), fmt.value(dollars(s.cost))) : fmt.printf_alloc(context.temp_allocator, i18n.tr("started %s · %s · %s in · %s out"), fmt.value(clock_text(s.created, app.prefs.clock24)), fmt.value(duration_text(s.created, end)), fmt.value(kfmt(s.tokens_in + s.cache_read)), fmt.value(kfmt(s.tokens_out)))
+				facts := s.cost > 0 ? fmt.temp(i18n.tr("started {} · {} · {} in · {} out · {}"), clock_text(s.created, app.prefs.clock24), duration_text(s.created, end), kfmt(s.tokens_in + s.cache_read), kfmt(s.tokens_out), dollars(s.cost)) : fmt.temp(i18n.tr("started {} · {} · {} in · {} out"), clock_text(s.created, app.prefs.clock24), duration_text(s.created, end), kfmt(s.tokens_in + s.cache_read), kfmt(s.tokens_out))
 				text("f", facts, ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.3)}, ui.fill())
 			}
 			ui.space(ui.SPACE_2)
@@ -803,15 +803,15 @@ sub_running :: proc(app: ^App, pane: ^Chat_Pane) -> ^Sub_Running {
 	now := [3]u64{c.subs_seq, app.cx.marks_ver, c.children_ver}
 	if r.made && r.at == now { return r }
 	a := arena_renew(&c.running_arena)
-	r.listed = collections.array_alloc_make(a, int)
-	r.ids = collections.map_alloc_make(a, string, bool)
+	r.listed = collections.array_make(int, allocator = a)
+	r.ids = collections.map_make(string, bool, allocator = a)
 	r.unlisted = 0
 	for &s, i in to_slice(c.children) {
-		if sub_live(sub_view(app, pane, s.id).state) { collections.array_alloc_append(&r.listed, i); collections.map_alloc_set(&r.ids, s.id, true)}
+		if sub_live(sub_view(app, pane, s.id).state) { collections.append(&r.listed, i); collections.set(&r.ids, s.id, true)}
 	}
 	for _me in sub_index(c).claimed.entries { if _me.state != .Occupied { continue }; id := _me.key;
-		if collections.map_alloc_has(&c.child_ids, id) || collections.map_alloc_has(&r.ids, id) { continue }
-		if sub_live(sub_view(app, pane, id).state) { collections.map_alloc_set(&r.ids, id, true); r.unlisted += 1 }
+		if collections.has(&c.child_ids, id) || collections.has(&r.ids, id) { continue }
+		if sub_live(sub_view(app, pane, id).state) { collections.set(&r.ids, id, true); r.unlisted += 1 }
 	}
 	r.made, r.at = true, now
 	r.computed += 1
@@ -820,8 +820,8 @@ sub_running :: proc(app: ^App, pane: ^Chat_Pane) -> ^Sub_Running {
 
 // The sub-agents of the session shown that run now, of its list of children.
 active_children :: proc(app: ^App, pane: ^Chat_Pane) -> collections.Array(^Session_Info) {
-	list := collections.array_alloc_make(context.temp_allocator, ^Session_Info)
-	for i in to_slice(sub_running(app, pane).listed) { collections.array_alloc_append(&list, &to_slice(pane.chat.children)[i]) }
+	list := collections.array_make(^Session_Info, allocator = context.temp_allocator)
+	for i in to_slice(sub_running(app, pane).listed) { collections.append(&list, &to_slice(pane.chat.children)[i]) }
 	return list
 }
 
@@ -833,9 +833,9 @@ SUBAGENTS_MENU :: "subagents_menu"
 subagents_tool :: proc(app: ^App, pane: ^Chat_Pane) {
 	c := &pane.chat
 	if len(c.children) == 0 { return }
-	past := fmt.printf_alloc(context.temp_allocator, i18n.tr(len(c.children), "%d past sub-agents", "%d past sub-agents"), fmt.value(len(c.children)))
+	past := fmt.temp(i18n.tr(len(c.children), "{} past sub-agents", "{} past sub-agents"), len(c.children))
 	if active := len(sub_running(app, pane).listed); active > 0 {
-		ui.toolbar_tool("subs", {label = fmt.printf_alloc(context.temp_allocator, i18n.tr("%d active"), fmt.value(active)), icon = lucide.BOT, words = true, priority = 3, dot = .Pulse, badge_intent = .Warning, menu = SUBAGENTS_MENU, tip = fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(fmt.printf_alloc(context.temp_allocator, i18n.tr("%d active"), fmt.value(active))), fmt.value(past))})
+		ui.toolbar_tool("subs", {label = fmt.temp(i18n.tr("{} active"), active), icon = lucide.BOT, words = true, priority = 3, dot = .Pulse, badge_intent = .Warning, menu = SUBAGENTS_MENU, tip = fmt.temp("{} · {}", fmt.temp(i18n.tr("{} active"), active), past)})
 	} else {
 		ui.toolbar_tool("subs", {label = past, icon = lucide.BOT, menu = SUBAGENTS_MENU})
 	}
@@ -848,20 +848,20 @@ subagents_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	active := active_children(app, pane)
 	if ui.menu(SUBAGENTS_MENU, em * 32) {
 		if len(active) > 0 {
-			ui.menu_heading(fmt.printf_alloc(context.temp_allocator, i18n.tr("Active now (%d)"), fmt.value(len(active))))
+			ui.menu_heading(fmt.temp(i18n.tr("Active now ({})"), len(active)))
 			for s in to_slice(active) {
 				v := sub_view(app, pane, s.id)
 				what := v.has_live && v.live.activity != "" ? v.live.activity : s.agent
-				if ui.menu_item(fmt.printf_alloc(context.temp_allocator, "▶  %s  —  %s", fmt.value(label_safe(ellipsize(s.title, MENU_TITLE_CHARS))), fmt.value(label_safe(ellipsize(what, MENU_ACTIVITY_CHARS)))), duration_text(s.created, now_epoch_ms())).clicked { drill_down(app, s.id) }
+				if ui.menu_item(fmt.temp("▶  {}  —  {}", label_safe(ellipsize(s.title, MENU_TITLE_CHARS)), label_safe(ellipsize(what, MENU_ACTIVITY_CHARS))), duration_text(s.created, now_epoch_ms())).clicked { drill_down(app, s.id) }
 			}
 			ui.menu_separator()
 		}
-		ui.menu_heading(fmt.printf_alloc(context.temp_allocator, i18n.tr("Finished (%d)"), fmt.value(len(c.children) - len(active))))
+		ui.menu_heading(fmt.temp(i18n.tr("Finished ({})"), len(c.children) - len(active)))
 		shown := 0
 		running := sub_running(app, pane)
 		for &s in to_slice(c.children) {
-			if collections.map_alloc_has(&running.ids, s.id) { continue }
-			if shown == FINISHED_SHOWN { ui.menu_item(fmt.printf_alloc(context.temp_allocator, i18n.tr(len(c.children) - len(active) - shown, "… and %d more", "… and %d more"), fmt.value(len(c.children) - len(active) - shown)), disabled = true); break }
+			if collections.has(&running.ids, s.id) { continue }
+			if shown == FINISHED_SHOWN { ui.menu_item(fmt.temp(i18n.tr(len(c.children) - len(active) - shown, "… and {} more", "… and {} more"), len(c.children) - len(active) - shown), disabled = true); break }
 			v := sub_view(app, pane, s.id)
 			mark := "·"
 			#partial switch v.state {
@@ -870,7 +870,7 @@ subagents_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			case .Cancelled: mark = "■"
 			}
 			end := v.ended > 0 ? v.ended : s.updated
-			if ui.menu_item(fmt.printf_alloc(context.temp_allocator, "%s  %s · %s", fmt.value(mark), fmt.value(label_safe(ellipsize(s.title, MENU_FINISHED_CHARS))), fmt.value(label_safe(s.agent))), duration_text(s.created, end)).clicked { drill_down(app, s.id) }
+			if ui.menu_item(fmt.temp("{}  {} · {}", mark, label_safe(ellipsize(s.title, MENU_FINISHED_CHARS)), label_safe(s.agent)), duration_text(s.created, end)).clicked { drill_down(app, s.id) }
 			shown += 1
 		}
 	}
@@ -906,7 +906,7 @@ active_strip :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		for s in to_slice(active) {
 			v := sub_view(app, pane, s.id)
 			ui.next({width = ui.children_sum(), height = ui.px(math.round(em * BUTTON_COMPACT_H_EM)), axis = .X, cross = .Center})
-			b := ui.build_box({.Clickable, .Focusable}, fmt.printf_alloc(context.temp_allocator, "###act_%s", fmt.value(s.id)))
+			b := ui.build_box({.Clickable, .Focusable}, fmt.temp("###act_{}", s.id))
 			b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 				draw_bevel(dc, b.rect, BUTTON_RADIUS * ui.scale(), ui.theme_color("button background"), b.hot_t, b.active_t)
 			}
@@ -921,7 +921,7 @@ active_strip :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 				text("t", ellipsize(s.title, CHIP_TITLE_CHARS), ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)})
 				ui.space(ui.SPACE_2)
 				what := duration_text(s.created, now)
-				if v.has_live && v.live.activity != "" { what = fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(ellipsize(v.live.activity, CHIP_ACTIVITY_CHARS)), fmt.value(what)) }
+				if v.has_live && v.live.activity != "" { what = fmt.temp("{} · {}", ellipsize(v.live.activity, CHIP_ACTIVITY_CHARS), what) }
 				text("w", what, ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
 				ui.space(ui.SPACE_2)
 			}
@@ -935,21 +935,21 @@ active_strip :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 
 // The children of `id` among the loaded sessions (indices into app.sessions, newest first).
 children_of :: proc(app: ^App, id: string, kids: collections.Map(string, collections.Array(int))) -> []int {
-	if list, ok := collections.map_alloc_get(&kids, id); ok { return to_slice(list) }
+	if list, ok := collections.get(&kids, id); ok { return to_slice(list) }
 	return nil
 }
 
 // A small disclosure + count beside a session that has sub-agents; returns whether its list is open.
 sub_toggle :: proc(app: ^App, id: string, n: int, running: int, em: f32) -> bool {
 	k := hash.fnv64a(transmute([]u8)id)
-	open := collections.map_alloc_get(&app.sidebar.sub_open, k) or_else false
+	open := collections.get(&app.sidebar.sub_open, k) or_else false
 	ui.next({width = ui.children_sum(), height = ui.px(math.round(em * PILL_H_EM)), axis = .X, cross = .Center})
 	b := ui.build_box({.Clickable}, "###subt")
 	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 		draw_well(dc, b.rect, PILL_RADIUS, ui.theme_color(b.hot_t > FADE_VISIBLE ? "card background" : "well"))
 	}
 	sig := ui.signal(b)
-	if sig.clicked { collections.map_alloc_set(&app.sidebar.sub_open, k, !open)}
+	if sig.clicked { collections.set(&app.sidebar.sub_open, k, !open)}
 	if ui.parent(b) {
 		ui.space(ui.SPACE_2)
 		if running > 0 {
@@ -957,11 +957,11 @@ sub_toggle :: proc(app: ^App, id: string, n: int, running: int, em: f32) -> bool
 			lamp("###l", ui.hue(.Yellow), 1, pulse = true, size = em * 0.7)
 			animate(the_app)
 			ui.space(ui.SPACE_1)
-			text("r", fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(running)), ui.hue(.Yellow), ui.Style_Mod{font = the_app.mono_bold, font_size = math.round(em * FS_CAPTION)})
-			text("n", fmt.printf_alloc(context.temp_allocator, "/%d", fmt.value(n)), ui.theme_color("faint text"), ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_CAPTION)})
+			text("r", fmt.temp("{}", running), ui.hue(.Yellow), ui.Style_Mod{font = the_app.mono_bold, font_size = math.round(em * FS_CAPTION)})
+			text("n", fmt.temp("/{}", n), ui.theme_color("faint text"), ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_CAPTION)})
 		} else {
 			glyph(lucide.BOT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 0.9)
-			text("n", fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(n)), ui.theme_color("faint text"), ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_CAPTION)})
+			text("n", fmt.temp("{}", n), ui.theme_color("faint text"), ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_CAPTION)})
 		}
 		glyph(open ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 0.9)
 		ui.space(ui.SPACE_1)

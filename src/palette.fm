@@ -81,8 +81,8 @@ Chooser_Kind :: enum { Agents, Models }
 palette_start :: proc(app: ^App) {
 	p := &app.palette
 	if ui.palette_has(&p.pal, &p.sessions) { return }
-	for c, i in COMMANDS { if c.enabled != nil { collections.array_alloc_append(&p.gated, i) } }
-	collections.array_alloc_resize(&p.enabled, len(p.gated))
+	for c, i in COMMANDS { if c.enabled != nil { collections.append(&p.gated, i) } }
+	collections.resize(&p.enabled, len(p.gated))
 	palette_table_keep(app)
 	palette_commands_give(app)
 	prefs_page.palette_settings_add(&p.pal, &p.settings, &app.cfg_prefs, &app.settings.prefs,
@@ -143,7 +143,7 @@ palette_destroy :: proc(app: ^App) {
 palette_show :: proc(app: ^App, typed := "") {
 	p := &app.palette
 	delete(p.due_typed)
-	p.due, p.due_close, p.due_typed = true, false, strings.clone_or_empty(context.allocator, typed)
+	p.due, p.due_close, p.due_typed = true, false, (strings.clone(typed, context.allocator) or_else "")
 }
 
 palette_hide :: proc(app: ^App) {
@@ -280,18 +280,18 @@ palette_table_keep :: proc(app: ^App) {
 		p.made, p.language, changed, remade = true, language, true, true
 		mem.growing_arena_clear(&p.table_arena)
 		a := arena_alloc(&p.table_arena)
-		table := mem.allocator_make_slice(a, ui.Command, int(len(COMMANDS)))
+		table := (mem.make_slice(ui.Command, int(len(COMMANDS)), a) or_else nil)
 		for &c, i in COMMANDS {
 			// (in English: the palette says them in the language in use, and finds them by their English too)
 			// (a command with a state on or off is a switch: its row has the mark, and choosing it keeps the palette)
 			// (its id: the usage memory's key, and the keymap's for the person's own key)
 			// (its arguments: the palette's form asks for them, palette_run gives them to `take`)
-			table[i] = {id = c.id, label = c.title, group = c.group, icon = c.icon, tags = strings.fields_alloc(a, c.tags), keys = c.keys, scope = c.scope, toggle = c.checked != nil, arguments = c.arguments}
+			table[i] = {id = c.id, label = c.title, group = c.group, icon = c.icon, tags = (strings.fields(c.tags, a) or_else nil), keys = c.keys, scope = c.scope, toggle = c.checked != nil, arguments = c.arguments}
 		}
 		p.table = table
 		// (before the first commands_keys: a person's key on an id not known yet takes no chord)
 		ui.keymap_known(&app.keymap, table)
-		collections.array_alloc_resize(&p.disabled, len(COMMANDS))
+		collections.resize(&p.disabled, len(COMMANDS))
 	}
 	for ci, k in to_slice(p.gated) {
 		on := COMMANDS[ci].enabled(app)
@@ -307,12 +307,12 @@ palette_table_keep :: proc(app: ^App) {
 	if changed || p.details == nil || pane.chat.id != p.detail_id || title != p.detail_title {
 		delete(p.detail_id)
 		delete(p.detail_title)
-		p.detail_id, p.detail_title = strings.clone_or_empty(context.allocator, pane.chat.id), strings.clone_or_empty(context.allocator, title)
+		p.detail_id, p.detail_title = (strings.clone(pane.chat.id, context.allocator) or_else ""), (strings.clone(title, context.allocator) or_else "")
 		mem.growing_arena_clear(&p.details_arena)
 		a := arena_alloc(&p.details_arena)
-		p.details = mem.allocator_make_slice(a, string, int(len(COMMANDS)))
+		p.details = (mem.make_slice(string, int(len(COMMANDS)), a) or_else nil)
 		if title != "" {
-			said := fmt.printf_alloc(a, i18n.tr("Session · %s"), fmt.value(ellipsize(title, PALETTE_SESSION_CHARS)))
+			said := fmt.to_string(i18n.tr("Session · {}"), ellipsize(title, PALETTE_SESSION_CHARS), allocator = a)
 			for &c, i in COMMANDS { if c.group == "Session" { p.details[i] = said } }
 		}
 		changed = true
@@ -324,14 +324,14 @@ palette_table_keep :: proc(app: ^App) {
 		clear(&p.offered_table)
 		for &c, i in COMMANDS {
 			if !command_offered(app, &c) { continue }
-			collections.array_alloc_append(&p.offered, i)
-			collections.array_alloc_append(&p.offered_table, p.table[i])
+			collections.append(&p.offered, i)
+			collections.append(&p.offered_table, p.table[i])
 		}
 		changed, remade = true, true
 	}
 	if changed {
-		collections.array_alloc_resize(&p.offered_disabled, len(p.offered))
-		collections.array_alloc_resize(&p.offered_details, len(p.offered))
+		collections.resize(&p.offered_disabled, len(p.offered))
+		collections.resize(&p.offered_details, len(p.offered))
 		for ci, k in to_slice(p.offered) { to_slice(p.offered_disabled)[k], to_slice(p.offered_details)[k] = to_slice(p.disabled)[ci], p.details[ci] }
 		p.version += 1
 	}
@@ -346,8 +346,8 @@ palette_table_keep :: proc(app: ^App) {
 // Set the model's list (Command.choices): the models the server lists, "provider/name", their value `provider/id`
 // (model_key), in the temp allocator. The palette reads it once when the form's step opens and keeps a copy.
 model_choices :: proc(app: ^App) -> (labels, values: []string) {
-	labels = mem.allocator_make_slice(context.temp_allocator, string, int(len(app.models)))
-	values = mem.allocator_make_slice(context.temp_allocator, string, int(len(app.models)))
+	labels = (mem.make_slice(string, int(len(app.models)), context.temp_allocator) or_else nil)
+	values = (mem.make_slice(string, int(len(app.models)), context.temp_allocator) or_else nil)
 	for m, i in to_slice(app.models) {
 		labels[i] = model_label(m)
 		values[i] = model_key(m.provider, m.id)
@@ -357,7 +357,7 @@ model_choices :: proc(app: ^App) -> (labels, values: []string) {
 
 // What a model is called wherever it shows (the form's list, the chooser, the composer's button): "provider/name",
 // the id for a model with no name (temp). The name alone is not enough: two providers serve models of one name.
-model_label :: proc(m: Model_Info) -> string { return fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(m.provider), fmt.value(m.name != "" ? m.name : m.id)) }
+model_label :: proc(m: Model_Info) -> string { return fmt.temp("{}/{}", m.provider, m.name != "" ? m.name : m.id) }
 
 // The model `key` (model_key) set for `pane`; a key no model has: nothing.
 model_choose :: proc(app: ^App, pane: ^Chat_Pane, key: string) {
@@ -383,7 +383,7 @@ palette_commands_give :: proc(app: ^App) {
 			c := offered_command((^App)(user), index)
 			if c == nil || c.initial == nil { return "", false }
 			value, ok := c.initial((^App)(user), argument)
-			return strings.clone_or_empty(allocator, value), ok
+			return (strings.clone(value, allocator) or_else ""), ok
 		},
 		// (read for the rows in view, at each build: a switch's state is not versioned)
 		checked = proc(user: rawptr, index: int) -> bool {
@@ -415,7 +415,7 @@ palette_run :: proc(app: ^App, c: ui.Palette_Choice) {
 		return
 	}
 	if c.source == &p.server {
-		ui.text_edit_set(&pane.composer.area, fmt.printf_alloc(context.temp_allocator, "/%s ", fmt.value(c.id)))
+		ui.text_edit_set(&pane.composer.area, fmt.temp("/{} ", c.id))
 		pane.composer.focus_next = true
 	} else if c.source == &p.sessions {
 		if .Alt in c.mods { session_pin_toggle(app, c.id) } else { open_root(app, c.id) }
@@ -446,11 +446,11 @@ server_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palet
 	a: ui.Palette_Answer
 	al := ui.palette_answer_allocator(&a)
 	all := slash_entries(app)
-	a.items = mem.allocator_make_slice(al, ui.Palette_Item, int(len(all)))
+	a.items = (mem.make_slice(ui.Palette_Item, int(len(all)), al) or_else nil)
 	server := i18n.tr("Server")
 	for s, i in all {
 		group := i < len(CLIENT_COMMANDS) ? APP_TITLE : server
-		a.items[i] = ui.palette_item_clone({id = s.name, title = fmt.printf_alloc(context.temp_allocator, "/%s", fmt.value(s.name)), detail = s.description, icon = lucide.SQUARE_TERMINAL, group = group}, al)
+		a.items[i] = ui.palette_item_clone({id = s.name, title = fmt.temp("/{}", s.name), detail = s.description, icon = lucide.SQUARE_TERMINAL, group = group}, al)
 	}
 	ui.palette_answer(q, &a)
 }
@@ -475,14 +475,14 @@ Sessions_Job :: struct {
 @(private = "file")
 sessions_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palette_Question) {
 	app := (^App)(src.user)
-	job := mem.allocator_new(context.allocator, Sessions_Job)
+	job := (mem.new(Sessions_Job, context.allocator) or_else nil)
 	job.q = q
 	al := ui.palette_answer_allocator(&job.answer)
-	job.untitled = strings.clone_or_empty(al, i18n.tr("Untitled"))
-	lines := collections.array_alloc_make(al, Session_Line, len(app.sessions))
+	job.untitled = (strings.clone(i18n.tr("Untitled"), al) or_else "")
+	lines := collections.array_make(Session_Line, len(app.sessions), al)
 	for &s in to_slice(app.sessions) {
 		if s.parent != "" { continue }
-		collections.array_alloc_append(&lines, Session_Line{strings.clone_or_empty(al, s.id), strings.clone_or_empty(al, s.title), strings.clone_or_empty(al, s.directory), s.archived > 0, session_pinned(app, s.id)})
+		collections.append(&lines, Session_Line{(strings.clone(s.id, al) or_else ""), (strings.clone(s.title, al) or_else ""), (strings.clone(s.directory, al) or_else ""), s.archived > 0, session_pinned(app, s.id)})
 	}
 	job.lines = to_slice(lines)
 	ui.task(&app.state, sessions_work, sessions_done, job, sessions_lost)
@@ -493,7 +493,7 @@ sessions_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Pal
 sessions_work :: proc(data: rawptr) {
 	job := (^Sessions_Job)(data)
 	al := ui.palette_answer_allocator(&job.answer)
-	items := mem.allocator_make_slice(al, ui.Palette_Item, int(len(job.lines)))
+	items := (mem.make_slice(ui.Palette_Item, int(len(job.lines)), al) or_else nil)
 	for l, i in job.lines {
 		// (an archived one is found too, marked by its icon: the toolkit's rows have no dimmed state that can still be chosen)
 		items[i] = {id = l.id, title = l.title != "" ? l.title : job.untitled, detail = base_name(l.directory), icon = l.archived ? lucide.ARCHIVE : l.pinned ? lucide.PIN : lucide.MESSAGE_SQUARE}
@@ -506,7 +506,7 @@ sessions_work :: proc(data: rawptr) {
 sessions_done :: proc(data: rawptr, _: u64) {
 	job := (^Sessions_Job)(data)
 	_ = ui.palette_answer(job.q, &job.answer)
-	mem.allocator_free(context.allocator, job)
+	mem.free(job, context.allocator)
 }
 
 // The window went before the answer came: the question ends with none (from any thread).
@@ -515,7 +515,7 @@ sessions_lost :: proc(data: rawptr) {
 	job := (^Sessions_Job)(data)
 	ui.palette_answer_free(&job.answer)
 	ui.palette_question_drop(job.q)
-	mem.allocator_free(context.allocator, job)
+	mem.free(job, context.allocator)
 }
 
 // A query that is a session's id (or its opencode:// link): one item, which opens it on whichever server has it. Any other
@@ -525,7 +525,7 @@ jump_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palette
 	a: ui.Palette_Answer
 	if id := session_id_of(q.query); id != "" {
 		al := ui.palette_answer_allocator(&a)
-		a.items = mem.allocator_make_slice(al, ui.Palette_Item, int(1))
+		a.items = (mem.make_slice(ui.Palette_Item, int(1), al) or_else nil)
 		// (the query as a tag: a pasted link is found though the title says the id alone)
 		a.items[0] = ui.palette_item_clone({id = id, title = id, detail = i18n.tr("Open on the server that has it"), icon = lucide.MESSAGE_SQUARE, tags = {strings.trim_space(q.query)}}, al)
 	}
@@ -540,7 +540,7 @@ sessions_mark :: proc(src: ^ui.Palette_Source, id: string) -> bool { return id =
 // `#` The agents (and the model's key); the chooser's models
 
 // A model's id in the palette: its provider and its id.
-model_key :: proc(provider, id: string) -> string { return fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(provider), fmt.value(id)) }
+model_key :: proc(provider, id: string) -> string { return fmt.temp("{}/{}", provider, id) }
 
 @(private = "file")
 agents_source :: proc(app: ^App, prefix: ui.Palette_Prefix) -> ui.Palette_Source {
@@ -570,7 +570,7 @@ models_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palet
 	a: ui.Palette_Answer
 	al := ui.palette_answer_allocator(&a)
 	labels, values := model_choices(app)
-	a.items = mem.allocator_make_slice(al, ui.Palette_Item, int(len(values)))
+	a.items = (mem.make_slice(ui.Palette_Item, int(len(values)), al) or_else nil)
 	for m, i in to_slice(app.models) {
 		size := ""
 		if m.ctx_len > 0 { size, _ = strings.replace(kfmt(m.ctx_len), ".0", "", 1, context.temp_allocator) }   // (1M, 128k)
@@ -593,10 +593,10 @@ agents_read :: proc(p: ^ui.Command_Palette, src: ^ui.Palette_Source, q: ui.Palet
 	app := (^App)(src.user)
 	a: ui.Palette_Answer
 	al := ui.palette_answer_allocator(&a)
-	items := collections.array_alloc_make(al, ui.Palette_Item, len(app.agents))
+	items := collections.array_make(ui.Palette_Item, len(app.agents), al)
 	for ag in to_slice(app.agents) {
 		if ag.mode == "subagent" { continue }
-		collections.array_alloc_append(&items, ui.palette_item_clone({id = ag.id, title = ag.name != "" ? ag.name : ag.id, detail = ag.description, icon = lucide.BOT}, al))
+		collections.append(&items, ui.palette_item_clone({id = ag.id, title = ag.name != "" ? ag.name : ag.id, detail = ag.description, icon = lucide.BOT}, al))
 	}
 	a.items = to_slice(items)
 	ui.palette_answer(q, &a)

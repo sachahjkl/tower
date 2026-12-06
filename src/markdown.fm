@@ -18,11 +18,11 @@ i18n :: #import "trame:i18n"
 
 // The doc of a Markdown text of the conversation, by the id it is built under: one per id, read again when its text is another.
 md_doc :: proc(c: ^Chat, id: string) -> ^markdown.Doc {
-	if d, ok := collections.map_alloc_get(&c.markdown, id); ok { return d }
-	if c.markdown.entries == nil { c.markdown = collections.map_alloc_make(c.alloc, string, ^markdown.Doc) }
-	d := memory.allocator_new(c.alloc, markdown.Doc)
+	if d, ok := collections.get(&c.markdown, id); ok { return d }
+	if c.markdown.entries == nil { c.markdown = collections.map_make(string, ^markdown.Doc, allocator = c.alloc) }
+	d := (memory.new(markdown.Doc, c.alloc) or_else nil)
 	d.alloc = c.alloc
-	collections.map_alloc_set(&c.markdown, strings.clone_or_empty(c.alloc, id), d)
+	collections.set(&c.markdown, (strings.clone(id, c.alloc) or_else ""), d)
 	return d
 }
 
@@ -68,7 +68,7 @@ md_table_copy :: proc(user: rawptr, t: ^markdown.Table, source: []string, size: 
 	ui.next({width = ui.px(size), height = ui.px(size)})
 	sig := ui.button("copy", icon = lucide.COPY, o = {face = .Raised})
 	if sig.clicked {
-		_ = platform.clipboard_set(app.win, {text = (strings.join(context.temp_allocator, source, "\n") or_else ""), html = markdown.table_html(t)})
+		_ = platform.clipboard_set(app.win, {text = (strings.join(source, "\n", context.temp_allocator) or_else ""), html = markdown.table_html(t)})
 		ui.announce(&app.announcer, .Good, i18n.tr("Table copied"))
 	}
 	if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(i18n.tr("Copy the table (pastes as a table)")) } }
@@ -83,7 +83,7 @@ md_text :: proc(t: ^Copy_Text, app: ^App, id, src: string) {
 	markdown.read(&d, src)
 	item :: proc(k: markdown.Block_Kind) -> bool { return k == .Bullet || k == .Number }
 	inline :: proc(s: string) -> string {
-		runs := collections.array_alloc_make(context.temp_allocator, ui.Rich_Run)
+		runs := collections.array_make(ui.Rich_Run, allocator = context.temp_allocator)
 		markdown.inline_runs(s, {}, &runs)
 		return ui.rich_text(to_slice(runs))
 	}
@@ -94,7 +94,7 @@ md_text :: proc(t: ^Copy_Text, app: ^App, id, src: string) {
 		case .Code:
 			code := markdown.block_text(&d, n)
 			if to_slice(d.blocks)[n].lang != "mermaid" { copy_box(t, code); break }
-			bid := fmt.printf_alloc(context.temp_allocator, "###%s_b%d", fmt.value(id), fmt.value(n))
+			bid := fmt.temp("###{}_b{}", id, n)
 			// (the whole text for a count needs no layout: the text is there either way. Only a reveal asks whether the diagram
 			// shows, which is laid out then, as the build lays it out)
 			if !t.whole || t.reveal >= 0 {
@@ -110,14 +110,14 @@ md_text :: proc(t: ^Copy_Text, app: ^App, id, src: string) {
 			copy_box(t, code)
 		case .Table:
 			// (markdown's table_of: the cells of each line, the line of dashes under the first one left out)
-			rows := collections.array_alloc_make(context.temp_allocator, []string)
+			rows := collections.array_make([]string, allocator = context.temp_allocator)
 			for l in markdown.block_lines(&d, n) {
-				cells := strings.split_alloc(context.temp_allocator, strings.trim_suffix(strings.trim_prefix(strings.trim_space(l), "|"), "|"), "|")
+				cells := (strings.split(strings.trim_suffix(strings.trim_prefix(strings.trim_space(l), "|"), "|"), "|", context.temp_allocator) or_else nil)
 				for &c in cells { c = strings.trim_space(c) }
 				sep := len(cells) > 0
-				for c in cells { if strings.trim_cutset(c, ":- ") != "" || c == "" { sep = false } }
+				for c in cells { if strings.trim(c, ":- ") != "" || c == "" { sep = false } }
 				if sep && len(rows) == 1 { continue }
-				collections.array_alloc_append(&rows, cells)
+				collections.append(&rows, cells)
 			}
 			cols := 0
 			for r in to_slice(rows) { cols = max(cols, len(r)) }
@@ -138,7 +138,7 @@ link_clicked :: proc(res: ui.Rich_Result) {
 // Links come from the model or the server, and the system runs what it is handed (a program, a batch file, a share): only
 // what a browser or a mail client is for.
 link_allowed :: proc(url: string) -> bool {
-	u := strings.to_lower_alloc(context.temp_allocator, url)
+	u := (strings.to_lower(url, context.temp_allocator) or_else "")
 	return strings.has_prefix(u, "http://") || strings.has_prefix(u, "https://") || strings.has_prefix(u, "mailto:")
 }
 
@@ -158,7 +158,7 @@ link_open :: proc(url: string, system := false) {
 		// (what an agent serves here is what the panel is for)
 		local := strings.contains(url, "://localhost") || strings.contains(url, "://127.0.0.1")
 		if local && !system { preview_open(the_app, url) } else { media_open_target(url, .Url) }
-	} else { ui.announce(&the_app.announcer, .Warn, fmt.printf_alloc(context.temp_allocator, i18n.tr("Link not opened: %s"), fmt.value(ellipsize(url, TOAST_TITLE_CHARS)))) }
+	} else { ui.announce(&the_app.announcer, .Warn, fmt.temp(i18n.tr("Link not opened: {}"), ellipsize(url, TOAST_TITLE_CHARS))) }
 }
 
 // Code in a sunken well, under a header with its language and a copy button. `runs`: the code highlighted (else one run

@@ -40,22 +40,22 @@ FAKE_AGENT_ENV :: "TOWER_FAKE_ACP"
 @(init, private = "file")
 fake_agent_init :: proc "contextless" () {
 	context = Context{allocator = os.heap_allocator(), temp_allocator = os.heap_allocator()}
-	script, is_agent := os.lookup_env(context.temp_allocator, FAKE_AGENT_ENV)
+	script, is_agent := os.lookup_env(FAKE_AGENT_ENV, context.temp_allocator)
 	if !is_agent { return }
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-	os.exit_process(fake_agent_serve(strings.clone_or_empty(context.allocator, script)))
+	os.exit(fake_agent_serve((strings.clone(script, context.allocator) or_else "")))
 }
 
 @(private = "file")
-fake_send :: proc(text: string) { _, _ = os.write_string(os.stdout, (strings.concatenate(context.temp_allocator, {text, "\n"}) or_else "")) }
+fake_send :: proc(text: string) { _, _ = os.write_string(os.stdout, (strings.concatenate({text, "\n"}, context.temp_allocator) or_else "")) }
 
 @(private = "file")
 fake_update :: proc(sid, update: string) {
-	fake_send(fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%s,"update":%s}}`, fmt.value(tk_json.quote(sid)), fmt.value(update)))
+	fake_send(fmt.temp(`{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":{},"update":{}}}}}`, tk_json.quote(sid), update))
 }
 
 @(private = "file")
-fake_reply :: proc(id, result: string) { fake_send(fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":%s,"result":%s}`, fmt.value(id), fmt.value(result))) }
+fake_reply :: proc(id, result: string) { fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":{},"result":{}}}`, id, result)) }
 
 @(private = "file")
 fake_agent_serve :: proc(script: string) -> int {
@@ -71,12 +71,12 @@ fake_agent_serve :: proc(script: string) -> int {
 		if nl < 0 {
 			n, err := os.read(os.stdin, chunk[:])
 			if err != nil || n <= 0 { return 0 }
-			collections.array_alloc_append_slice(&buf, chunk[:n])
+			collections.append_slice(&buf, chunk[:n])
 			continue
 		}
-		line := strings.clone_or_empty(context.temp_allocator, string(to_slice(buf)[:nl]))
-		collections.array_alloc_remove_range(&buf, 0, nl + 1)
-		v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(line))
+		line := (strings.clone(string(to_slice(buf)[:nl]), context.temp_allocator) or_else "")
+		collections.remove_range(&buf, 0, nl + 1)
+		v, _ := json.parse(transmute([]u8)(line), allocator = context.temp_allocator)
 		id := tk_json.to_text(tk_json.get(v, "id"))
 		switch tk_json.text(v, "method") {
 		case "initialize":
@@ -92,7 +92,7 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"}}`)
 			} else if script == "v2" {
 				asked := int(tk_json.number(v, "params", "protocolVersion"))
-				fake_reply(id, fmt.printf_alloc(context.temp_allocator, `{"protocolVersion":%d,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake-v2","version":"2.0"}}`, fmt.value(asked >= 2 ? 2 : 1)))
+				fake_reply(id, fmt.temp(`{{"protocolVersion":{},"agentCapabilities":{{"loadSession":false}},"agentInfo":{{"name":"fake-v2","version":"2.0"}}}}`, asked >= 2 ? 2 : 1))
 			} else if script == "crash" {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"fake","version":"1.0"}}`)
 			} else {
@@ -100,14 +100,14 @@ fake_agent_serve :: proc(script: string) -> int {
 			}
 		case "session/new":
 			if script == "claude" {
-				fake_reply(id, fmt.printf_alloc(context.temp_allocator, `{"sessionId":"ses_fake","modes":{"currentModeId":"auto","availableModes":[{"id":"default","name":"Manual"},{"id":"auto","name":"Auto"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"default","options":[{"value":"default","name":"Default (recommended)"},{"value":"opus","name":"Opus 5.5"}]},%s]}`, fmt.value(fake_claude_effort(effort))))
+				fake_reply(id, fmt.temp(`{{"sessionId":"ses_fake","modes":{{"currentModeId":"auto","availableModes":[{{"id":"default","name":"Manual"}},{{"id":"auto","name":"Auto"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"default","options":[{{"value":"default","name":"Default (recommended)"}},{{"value":"opus","name":"Opus 5.5"}}]}},{}]}}`, fake_claude_effort(effort)))
 			} else if script == "pro" {
-				fake_reply(id, fmt.printf_alloc(context.temp_allocator, `{"sessionId":"ses_fake","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan","description":"Plans first"}]},"models":{"currentModelId":"gemini-pro","availableModels":[{"modelId":"gemini-pro","name":"Gemini Pro"},{"modelId":"gemini-flash","name":"Gemini Flash"}]},"configOptions":%s}`, fmt.value(fake_effort(effort))))
+				fake_reply(id, fmt.temp(`{{"sessionId":"ses_fake","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan","description":"Plans first"}}]}},"models":{{"currentModelId":"gemini-pro","availableModels":[{{"modelId":"gemini-pro","name":"Gemini Pro"}},{{"modelId":"gemini-flash","name":"Gemini Flash"}}]}},"configOptions":{}}}`, fake_effort(effort)))
 				fake_update("ses_fake", `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review the changes","input":{"hint":"what to review"}}]}`)
 			} else if script == "rest" {
-				fake_reply(id, fmt.printf_alloc(context.temp_allocator, `{"sessionId":"ses_fake","configOptions":%s}`, fmt.value(fake_rest_options(model, speed, model_cfg, web_search))))
+				fake_reply(id, fmt.temp(`{{"sessionId":"ses_fake","configOptions":{}}}`, fake_rest_options(model, speed, model_cfg, web_search)))
 			} else if script == "auth" {
-				fake_send(fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}`, fmt.value(id)))
+				fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":{},"error":{{"code":-32000,"message":"Authentication required"}}}}`, id))
 			} else {
 				fake_reply(id, `{"sessionId":"ses_fake"}`)
 			}
@@ -117,27 +117,27 @@ fake_agent_serve :: proc(script: string) -> int {
 			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replayed answer"}}`)
 			fake_reply(id, "{}")
 		case "session/set_mode":
-			mode = strings.clone_or_empty(context.allocator, tk_json.text(v, "params", "modeId"))
+			mode = (strings.clone(tk_json.text(v, "params", "modeId"), context.allocator) or_else "")
 			fake_reply(id, "{}")
 		case "session/set_model":
-			model = strings.clone_or_empty(context.allocator, tk_json.text(v, "params", "modelId"))
+			model = (strings.clone(tk_json.text(v, "params", "modelId"), context.allocator) or_else "")
 			fake_reply(id, "{}")
 		case "session/set_config_option":
 			cid := tk_json.text(v, "params", "configId")
 			if script == "rest" {
 				switch cid {
-				case "model":        model = strings.clone_or_empty(context.allocator, tk_json.text(v, "params", "value"))
-				case "speed":        speed = strings.clone_or_empty(context.allocator, tk_json.text(v, "params", "value"))
-				case "model_config": model_cfg = strings.clone_or_empty(context.allocator, tk_json.text(v, "params", "value"))
+				case "model":        model = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
+				case "speed":        speed = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
+				case "model_config": model_cfg = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
 				case "web_search":   web_search = tk_json.boolean(v, "params", "value")
 				}
-				fake_reply(id, fmt.printf_alloc(context.temp_allocator, `{"configOptions":%s}`, fmt.value(fake_rest_options(model, speed, model_cfg, web_search))))
+				fake_reply(id, fmt.temp(`{{"configOptions":{}}}`, fake_rest_options(model, speed, model_cfg, web_search)))
 			} else {
-				effort = strings.clone_or_empty(context.allocator, tk_json.text(v, "params", "value"))
+				effort = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
 				if script == "claude" {
-					fake_reply(id, fmt.printf_alloc(context.temp_allocator, `{"configOptions":[%s]}`, fmt.value(fake_claude_effort(effort))))
+					fake_reply(id, fmt.temp(`{{"configOptions":[{}]}}`, fake_claude_effort(effort)))
 				} else {
-					fake_reply(id, fmt.printf_alloc(context.temp_allocator, `{"configOptions":%s}`, fmt.value(fake_effort(effort))))
+					fake_reply(id, fmt.temp(`{{"configOptions":{}}}`, fake_effort(effort)))
 				}
 			}
 		case "session/prompt":
@@ -168,8 +168,8 @@ fake_agent_serve :: proc(script: string) -> int {
 					fake_update(sid, `{"sessionUpdate":"session_message","messageId":"toolu_3:reply","senderSessionId":"ses_child","recipientSessionId":"ses_fake","content":[{"type":"text","text":"<tools-used-before-summary>Bash</tools-used-before-summary>\n"},{"type":"text","text":"Found 3 tests"}]}`)
 				}
 				if questions {
-					fake_send(fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{"mode":"form","sessionId":%s,"toolCallId":"toolu_4","message":"Which framework?","requestedSchema":{"type":"object","properties":{"question_0_custom":{"type":"string","title":"Other","description":"Type your own answer"},"question_0":{"type":"string","title":"Framework","oneOf":[{"const":"odin","title":"odin"},{"const":"rust","title":"rust","description":"The other one"}]}}}}}`, fmt.value(tk_json.quote(sid))))
-					prompt_id = strings.clone_or_empty(context.allocator, id)
+					fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{{"mode":"form","sessionId":{},"toolCallId":"toolu_4","message":"Which framework?","requestedSchema":{{"type":"object","properties":{{"question_0_custom":{{"type":"string","title":"Other","description":"Type your own answer"}},"question_0":{{"type":"string","title":"Framework","oneOf":[{{"const":"odin","title":"odin"}},{{"const":"rust","title":"rust","description":"The other one"}}]}}}}}}}}}}`, tk_json.quote(sid)))
+					prompt_id = (strings.clone(id, context.allocator) or_else "")
 				} else {
 					fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer: none"}}`)
 					fake_reply(id, `{"stopReason":"end_turn"}`)
@@ -177,21 +177,21 @@ fake_agent_serve :: proc(script: string) -> int {
 				continue
 			}
 			if script == "pro" {
-				b := strings.allocator_builder_make(context.temp_allocator)
-				strings.allocator_builder_append_string(&b, "got:")
+				b := strings.builder_make(allocator = context.temp_allocator)
+				strings.builder_write_string(&b, "got:")
 				for block in to_slice(tk_json.array(v, "params", "prompt")) {
 					kind := tk_json.text(block, "type")
 					what := ""
 					switch kind {
 					case "text":          what = tk_json.text(block, "text")
-					case "image":         what = fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(tk_json.text(block, "mimeType")), fmt.value(tk_json.text(block, "data")))
+					case "image":         what = fmt.temp("{} {}", tk_json.text(block, "mimeType"), tk_json.text(block, "data"))
 					case "resource_link": what = tk_json.text(block, "uri")
-					case "resource":      what = fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(tk_json.text(block, "resource", "mimeType")), fmt.value(tk_json.text(block, "resource", "blob")))
+					case "resource":      what = fmt.temp("{} {}", tk_json.text(block, "resource", "mimeType"), tk_json.text(block, "resource", "blob"))
 					}
-					fmt.printf_builder(&b, " [%s %s]", fmt.value(kind), fmt.value(what))
+					fmt.write(&b, " [{} {}]", kind, what)
 				}
-				fmt.printf_builder(&b, " mode=%s model=%s effort=%s", fmt.value(mode), fmt.value(model), fmt.value(effort))
-				fake_update(tk_json.text(v, "params", "sessionId"), fmt.printf_alloc(context.temp_allocator, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}`, fmt.value(tk_json.quote(strings.allocator_builder_to_string(&b)))))
+				fmt.write(&b, " mode={} model={} effort={}", mode, model, effort)
+				fake_update(tk_json.text(v, "params", "sessionId"), fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}`, tk_json.quote(strings.to_string(&b))))
 				fake_reply(id, `{"stopReason":"end_turn"}`)
 				continue
 			}
@@ -204,7 +204,7 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_update(sid, `{"sessionUpdate":"background_task_update","taskId":"bg_1","command":"cargo test","status":"running","output":"running 4 tests\n"}`)
 				fake_update(sid, `{"sessionUpdate":"background_task_update","taskId":"bg_1","status":"completed","exitCode":0,"output":"ok\n"}`)
 				fake_update(sid, `{"sessionUpdate":"compaction_update","status":"completed"}`)
-				fake_update(sid, fmt.printf_alloc(context.temp_allocator, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"speed=%s cfg=%s web=%v"}}`, fmt.value(speed), fmt.value(model_cfg), fmt.value(web_search)))
+				fake_update(sid, fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"speed={} cfg={} web={}"}}}}`, speed, model_cfg, web_search))
 				fake_reply(id, `{"stopReason":"max_tokens"}`)
 				continue
 			}
@@ -226,12 +226,12 @@ fake_agent_serve :: proc(script: string) -> int {
 					// Prompt 1: stream a response and hold session/prompt open (as agy acp does while timers/subagents run).
 					fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"bg_sched","name":"schedule","status":"running","rawInput":{"DurationSeconds":30}}`)
 					fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"waiting on background"}}`)
-					prompt_id = strings.clone_or_empty(context.allocator, id)
+					prompt_id = (strings.clone(id, context.allocator) or_else "")
 				} else {
 					// Prompt 2 arrives while Prompt 1 is still pending: agy acp resolves Prompt 1 immediately, then runs Prompt 2.
 					fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
 					prompt_id = ""
-					fake_update(sid, fmt.printf_alloc(context.temp_allocator, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"follow-up got: %s"}}`, fmt.value(text)))
+					fake_update(sid, fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"follow-up got: {}"}}}}`, text))
 					fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"bg_sched","status":"completed","rawOutput":"timer_done"}`)
 					fake_reply(id, `{"stopReason":"end_turn"}`)
 				}
@@ -248,13 +248,13 @@ fake_agent_serve :: proc(script: string) -> int {
 			fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List the files","kind":"execute","status":"pending","rawInput":{"command":"ls"}}`)
 			fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a.txt"}}]}`)
 			fake_update(sid, `{"sessionUpdate":"plan","entries":[{"content":"Read a.txt","priority":"high","status":"completed"},{"content":"Write b.txt","priority":"medium","status":"pending"}]}`)
-			fake_send(fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":%s,"toolCall":{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{"path":"/tmp/b.txt"}]},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}`, fmt.value(tk_json.quote(sid))))
-			prompt_id = strings.clone_or_empty(context.allocator, id)
+			fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{{"sessionId":{},"toolCall":{{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{{"path":"/tmp/b.txt"}}]}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}`, tk_json.quote(sid)))
+			prompt_id = (strings.clone(id, context.allocator) or_else "")
 		case "":
 			// an answer: the question's (claude), the permission's (chat)
 			if tk_json.integer(v, "id") == 901 && prompt_id != "" {
-				text := fmt.printf_alloc(context.temp_allocator, "answer: %s %s", fmt.value(tk_json.text(v, "result", "action")), fmt.value(tk_json.to_text(tk_json.get(v, "result", "content"))))
-				fake_update("ses_fake", fmt.printf_alloc(context.temp_allocator, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%s}}`, fmt.value(tk_json.quote(text))))
+				text := fmt.temp("answer: {} {}", tk_json.text(v, "result", "action"), tk_json.to_text(tk_json.get(v, "result", "content")))
+				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}`, tk_json.quote(text)))
 				fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
 				prompt_id = ""
 				continue
@@ -263,16 +263,16 @@ fake_agent_serve :: proc(script: string) -> int {
 			if tk_json.text(v, "result", "outcome", "outcome") == "cancelled" {
 				fake_reply(prompt_id, `{"stopReason":"cancelled"}`)
 			} else {
-				fake_update("ses_fake", fmt.printf_alloc(context.temp_allocator, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done: %s"}}`, fmt.value(tk_json.text(v, "result", "outcome", "optionId"))))
+				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"done: {}"}}}}`, tk_json.text(v, "result", "outcome", "optionId")))
 				fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
 			}
 			prompt_id = ""
 		case "session/cancel":
 			// (the client answers the permission with cancelled: the turn ends there)
 		case:
-			if id != "null" && id != "" { fake_send(fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}`, fmt.value(id))) }
+			if id != "null" && id != "" { fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":{},"error":{{"code":-32601,"message":"no"}}}}`, id)) }
 		}
-		memory.allocator_free_all(context.temp_allocator)
+		memory.free_all(context.temp_allocator)
 	}
 }
 
@@ -283,21 +283,21 @@ CLAUDE_INITIALIZE :: `{"protocolVersion":1,"agentCapabilities":{"_meta":{"claude
 // Claude's level of thought: its first value is "default".
 @(private = "file")
 fake_claude_effort :: proc(current: string) -> string {
-	return fmt.printf_alloc(context.temp_allocator, `{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":%s,"options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`, fmt.value(tk_json.quote(current)))
+	return fmt.temp(`{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":{},"options":[{{"value":"default","name":"Default"}},{{"value":"low","name":"Low"}},{{"value":"high","name":"High"}}]}}`, tk_json.quote(current))
 }
 
 // The level of thought as a config option of category thought_level, set to `current`.
 @(private = "file")
 fake_effort :: proc(current: string) -> string {
-	return fmt.printf_alloc(context.temp_allocator, `[{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":%s,"options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]`, fmt.value(tk_json.quote(current)))
+	return fmt.temp(`[{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":{},"options":[{{"value":"low","name":"Low"}},{{"value":"medium","name":"Medium"}},{{"value":"high","name":"High"}}]}}]`, tk_json.quote(current))
 }
 
 @(private = "file")
 fake_rest_options :: proc(model, speed, model_cfg: string, web_search: bool) -> string {
-	return fmt.printf_alloc(context.temp_allocator, `[{"id":"model","name":"Model","category":"model","type":"select","currentValue":%s,"options":[{"value":"gemini-pro","name":"Gemini Pro"}]},` +
-		`{"id":"speed","name":"Speed","category":"speed","type":"select","currentValue":%s,"options":[{"value":"flex","name":"Flex"},{"value":"normal","name":"Normal"},{"value":"fast","name":"Fast"}]},` +
-		`{"id":"model_config","name":"Context window","category":"model_config","type":"select","currentValue":%s,"options":[{"value":"standard","name":"200K"},{"value":"1m","name":"1M"}]},` +
-		`{"id":"web_search","name":"Web search","category":"tools","type":"boolean","currentValue":%v}]`, fmt.value(tk_json.quote(model)), fmt.value(tk_json.quote(speed)), fmt.value(tk_json.quote(model_cfg)), fmt.value(web_search))
+	return fmt.temp(`[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":{},"options":[{{"value":"gemini-pro","name":"Gemini Pro"}}]}},` +
+		`{{"id":"speed","name":"Speed","category":"speed","type":"select","currentValue":{},"options":[{{"value":"flex","name":"Flex"}},{{"value":"normal","name":"Normal"}},{{"value":"fast","name":"Fast"}}]}},` +
+		`{{"id":"model_config","name":"Context window","category":"model_config","type":"select","currentValue":{},"options":[{{"value":"standard","name":"200K"}},{{"value":"1m","name":"1M"}}]}},` +
+		`{{"id":"web_search","name":"Web search","category":"tools","type":"boolean","currentValue":{}}}]`, tk_json.quote(model), tk_json.quote(speed), tk_json.quote(model_cfg), web_search)
 }
 
 // An App of the bench (no window) connected to the fake agent running a script.
@@ -311,11 +311,11 @@ fake_agent_app :: proc(script: string) -> ^App {
 
 @(private = "file")
 fake_agent_connect :: proc(app: ^App, script: string, name := "Fake") {
-	env := collections.array_alloc_make(context.temp_allocator, string)
+	env := collections.array_make(string, allocator = context.temp_allocator)
 	here, _ := os.environ_list(context.temp_allocator)
-	for e in here { if !strings.has_prefix(e, FAKE_AGENT_ENV + "=") { collections.array_alloc_append(&env, e) } }
-	collections.array_alloc_append(&env, fmt.printf_alloc(context.temp_allocator, "%s=%s", fmt.value(FAKE_AGENT_ENV), fmt.value(script)))
-	dir, _ := os.get_working_directory(context.temp_allocator)
+	for e in here { if !strings.has_prefix(e, FAKE_AGENT_ENV + "=") { collections.append(&env, e) } }
+	collections.append(&env, fmt.temp("{}={}", FAKE_AGENT_ENV, script))
+	dir, _ := os.working_directory(context.temp_allocator)
 	s := Server{name = name, command = process.executable_path(), folder = dir}
 	c := acp_conn_make(app, s, to_slice(env))
 	app.conn = c
@@ -326,13 +326,13 @@ fake_agent_connect :: proc(app: ^App, script: string, name := "Fake") {
 // The posts run until the condition holds, within a bound (a test never waits for a fixed time).
 @(private = "file")
 settle :: proc(t: ^testing.T, app: ^App, done: proc(app: ^App) -> bool, what: string, loc := #caller_location) -> bool {
-	start := os.tick_now()
-	for os.tick_since(start) < 15 * time.Second {
+	start := time.monotonic_now()
+	for time.monotonic_since(start) < 15 * time.Second {
 		ui.drain_posts(&app.state, max(int))
 		if done(app) { return true }
-		threads.sleep_milliseconds(i64(2 * time.Millisecond) / 1_000_000)
+		threads.sleep(2 * time.Millisecond)
 	}
-	testing.expectf(t, false, "%s: not within the bound", fmt.value(what), loc = loc)
+	testing.expectf(t, false, "{}: not within the bound", what, loc = loc)
 	return false
 }
 
@@ -348,13 +348,13 @@ fake_agent_end :: proc(t: ^testing.T, app: ^App) {
 
 @(private = "file")
 shown_text :: proc(app: ^App) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for &m in to_slice(main_pane(app).chat.messages) {
-		if m.kind == .User { fmt.printf_builder(&b, "[user %s]", fmt.value(m.text)) }
+		if m.kind == .User { fmt.write(&b, "[user {}]", m.text) }
 		for &p in to_slice(m.parts) {
 			switch p.kind {
-			case .Text:      fmt.printf_builder(&b, "[text %s]", fmt.value(string(to_slice(p.text))))
-			case .Reasoning: fmt.printf_builder(&b, "[thinking %s]", fmt.value(string(to_slice(p.text))))
+			case .Text:      fmt.write(&b, "[text {}]", string(to_slice(p.text)))
+			case .Reasoning: fmt.write(&b, "[thinking {}]", string(to_slice(p.text)))
 			case .Tool:
 				st := "Unknown"
 				switch p.status {
@@ -364,11 +364,11 @@ shown_text :: proc(app: ^App) -> string {
 				case .Error:   st = "Error"
 				case .Unknown: st = "Unknown"
 				}
-				fmt.printf_builder(&b, "[%s %s %s]", fmt.value(p.tool_name), fmt.value(st), fmt.value(p.output))
+				fmt.write(&b, "[{} {} {}]", p.tool_name, st, p.output)
 			}
 		}
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 // A prompt from the home page: a session made by session/new, the prompt sent, the turn streamed as Tower's events
@@ -383,11 +383,11 @@ an_agent_answers_a_prompt_with_its_calls_and_a_permission :: proc(t: ^testing.T)
 	outgoing_composer(app, pane, "hi", "")
 	settle(t, app, proc(app: ^App) -> bool { return len(app.permissions) == 1 }, "the permission")
 	text := shown_text(app)
-	testing.expectf(t, strings.contains(text, "[user hi]"), "the prompt shows: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "[thinking Looking at the folder.]"), "the thinking: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "[text Hello world]"), "the text, its pieces joined: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "[bash Done a.txt]"), "the call, its output: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "[todowrite Done"), "the plan as a todo list: %s", fmt.value(text))
+	testing.expectf(t, strings.contains(text, "[user hi]"), "the prompt shows: {}", text)
+	testing.expectf(t, strings.contains(text, "[thinking Looking at the folder.]"), "the thinking: {}", text)
+	testing.expectf(t, strings.contains(text, "[text Hello world]"), "the text, its pieces joined: {}", text)
+	testing.expectf(t, strings.contains(text, "[bash Done a.txt]"), "the call, its output: {}", text)
+	testing.expectf(t, strings.contains(text, "[todowrite Done"), "the plan as a todo list: {}", text)
 	testing.expect(t, pane.chat.busy, "it runs")
 	p := to_slice(app.permissions)[0]
 	testing.expect_value(t, p.session, pane.chat.id)
@@ -399,7 +399,7 @@ an_agent_answers_a_prompt_with_its_calls_and_a_permission :: proc(t: ^testing.T)
 	// (the page read again at the run's end: Messages, answered from what was kept)
 	settle(t, app, proc(app: ^App) -> bool { return main_pane(app).chat.loaded && !main_pane(app).chat.loading && app.pending == 0 }, "the page")
 	text = shown_text(app)
-	testing.expectf(t, strings.contains(text, "[user hi]") && strings.contains(text, "[text Hello world]") && strings.contains(text, "done: yes"), "the page says it all: %s", fmt.value(text))
+	testing.expectf(t, strings.contains(text, "[user hi]") && strings.contains(text, "[text Hello world]") && strings.contains(text, "done: yes"), "the page says it all: {}", text)
 	testing.expect_value(t, len(app.sessions), 1)
 	testing.expect_value(t, app.conn.acp.unsupported, 0)
 	testing.expect_value(t, app.cx.refused, 0)
@@ -430,7 +430,7 @@ pro_prompt :: proc(t: ^testing.T, app: ^App, text: string) -> string {
 		c := &main_pane(app).chat
 		return len(c.messages) > before && !c.busy && strings.has_prefix(last_answer(app), "got:") && app.pending == 0
 	}, "the answer")
-	return strings.clone_or_empty(context.temp_allocator, last_answer(app))
+	return (strings.clone(last_answer(app), context.temp_allocator) or_else "")
 }
 
 // The modes, the models and the level of thought that a session announces are the composer's agents, models and
@@ -443,7 +443,7 @@ an_agent_s_modes_models_and_levels_are_the_composer_s :: proc(t: ^testing.T) {
 	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
 	testing.expect(t, !caps_has(app, .Agents) && !caps_has(app, .Models), "nothing before a session announces it")
 	got := pro_prompt(t, app, "hi")
-	testing.expectf(t, strings.contains(got, "mode=default model=gemini-pro effort=medium"), "its defaults: %s", fmt.value(got))
+	testing.expectf(t, strings.contains(got, "mode=default model=gemini-pro effort=medium"), "its defaults: {}", got)
 	settle(t, app, proc(app: ^App) -> bool { return len(app.agents) == 2 && len(app.models) == 2 }, "the lists")
 	testing.expect(t, caps_has(app, .Agents) && caps_has(app, .Models), "the pickers are offered")
 	testing.expect_value(t, to_slice(app.agents)[1].id, "plan")
@@ -464,7 +464,7 @@ an_agent_s_modes_models_and_levels_are_the_composer_s :: proc(t: ^testing.T) {
 		return c.agent == "plan" && c.model == "gemini-flash" && c.variant == "high" && app.pending == 0
 	}, "the session's own values")
 	got = pro_prompt(t, app, "again")
-	testing.expectf(t, strings.contains(got, "mode=plan model=gemini-flash effort=high"), "set on the agent: %s", fmt.value(got))
+	testing.expectf(t, strings.contains(got, "mode=plan model=gemini-flash effort=high"), "set on the agent: {}", got)
 	testing.expect_value(t, app.conn.acp.unsupported, 0)
 	testing.expect_value(t, app.cx.refused, 0)
 	fake_agent_end(t, app)
@@ -500,21 +500,21 @@ an_agent_takes_images_files_and_mentions :: proc(t: ^testing.T) {
 	app := fake_agent_app("pro")
 	settle(t, app, proc(app: ^App) -> bool { return online(app) && caps_has(app, .Attachments) }, "initialize")
 	pane := main_pane(app)
-	collections.array_alloc_append(&pane.composer.attachments, attachment_of("data:image/png;base64,iVBORw0KGgo=", "a.png"))
-	collections.array_alloc_append(&pane.composer.attachments, attachment_of("data:application/pdf;base64,JVBERi0=", "b.pdf"))
-	collections.array_alloc_append(&pane.composer.mentions.chosen, Mention{.File, strings.clone_or_empty(context.allocator, "@c.txt"), strings.clone_or_empty(context.allocator, "file:///tmp/c.txt"), strings.clone_or_empty(context.allocator, "c.txt")})
+	collections.append(&pane.composer.attachments, attachment_of("data:image/png;base64,iVBORw0KGgo=", "a.png"))
+	collections.append(&pane.composer.attachments, attachment_of("data:application/pdf;base64,JVBERi0=", "b.pdf"))
+	collections.append(&pane.composer.mentions.chosen, Mention{.File, (strings.clone("@c.txt", context.allocator) or_else ""), (strings.clone("file:///tmp/c.txt", context.allocator) or_else ""), (strings.clone("c.txt", context.allocator) or_else "")})
 	got := pro_prompt(t, app, "look at @c.txt")
-	testing.expectf(t, strings.contains(got, "[text look at @c.txt]"), "the text: %s", fmt.value(got))
-	testing.expectf(t, strings.contains(got, "[image image/png iVBORw0KGgo=]"), "the image: %s", fmt.value(got))
-	testing.expectf(t, strings.contains(got, "[resource application/pdf JVBERi0=]"), "the file: %s", fmt.value(got))
-	testing.expectf(t, strings.contains(got, "[resource_link file:///tmp/c.txt]"), "the mention: %s", fmt.value(got))
+	testing.expectf(t, strings.contains(got, "[text look at @c.txt]"), "the text: {}", got)
+	testing.expectf(t, strings.contains(got, "[image image/png iVBORw0KGgo=]"), "the image: {}", got)
+	testing.expectf(t, strings.contains(got, "[resource application/pdf JVBERi0=]"), "the file: {}", got)
+	testing.expectf(t, strings.contains(got, "[resource_link file:///tmp/c.txt]"), "the mention: {}", got)
 	// (the @ list: the folder this test runs in, from the disk)
 	m := &pane.composer.mentions
 	m.open = true
 	delete(m.query)
-	m.query = strings.clone_or_empty(context.allocator, "acp_test")
-	dir, _ := os.get_working_directory(context.temp_allocator)
-	request(app, .Mention_Files, "GET", fmt.printf_alloc(context.temp_allocator, "/api/fs/find?%s&query=acp_test&type=file&limit=10", fmt.value(location_query(dir))), reading = &m.read, pane = pane)
+	m.query = (strings.clone("acp_test", context.allocator) or_else "")
+	dir, _ := os.working_directory(context.temp_allocator)
+	request(app, .Mention_Files, "GET", fmt.temp("/api/fs/find?{}&query=acp_test&type=file&limit=10", location_query(dir)), reading = &m.read, pane = pane)
 	settle(t, app, proc(app: ^App) -> bool { return len(main_pane(app).composer.mentions.hits) > 0 }, "the @ list")
 	testing.expect_value(t, to_slice(m.hits)[0].label, "src/acp_test.fm")
 	testing.expect_value(t, app.cx.refused, 0)
@@ -525,8 +525,8 @@ an_agent_takes_images_files_and_mentions :: proc(t: ^testing.T) {
 // The parts of a conversation's tool calls, by name (temp).
 @(private = "file")
 tool_parts :: proc(app: ^App, name: string) -> []^Part {
-	out := collections.array_alloc_make(context.temp_allocator, ^Part)
-	for &m in to_slice(main_pane(app).chat.messages) { for &p in to_slice(m.parts) { if p.kind == .Tool && p.tool_name == name { collections.array_alloc_append(&out, &p) } } }
+	out := collections.array_make(^Part, allocator = context.temp_allocator)
+	for &m in to_slice(main_pane(app).chat.messages) { for &p in to_slice(m.parts) { if p.kind == .Tool && p.tool_name == name { collections.append(&out, &p) } } }
 	return to_slice(out)
 }
 
@@ -544,7 +544,7 @@ claude_code_s_tools_terminal_and_sub_agents :: proc(t: ^testing.T) {
 	// (dismissed: the turn ends; the question has its own test)
 	form_dismiss(app, to_slice(app.cx.forms)[0])
 	settle(t, app, proc(app: ^App) -> bool { return !main_pane(app).chat.busy && strings.has_prefix(last_answer(app), "answer:") && app.pending == 0 }, "the turn's end")
-	testing.expectf(t, strings.contains(last_answer(app), "answer: decline"), "a dismissal declines: %s", fmt.value(last_answer(app)))
+	testing.expectf(t, strings.contains(last_answer(app), "answer: decline"), "a dismissal declines: {}", last_answer(app))
 	bash := tool_parts(app, "bash")
 	testing.expect_value(t, len(bash), 1)
 	if len(bash) == 1 { testing.expect_value(t, bash[0].output, "a.txt\nb.txt\n") }
@@ -570,17 +570,17 @@ claude_code_s_tools_terminal_and_sub_agents :: proc(t: ^testing.T) {
 	child := find_child(&pane.chat, "ses_child")
 	testing.expect_value(t, child.parent, "ses_fake")
 	testing.expect_value(t, child.title, "Find the tests")
-	testing.expect(t, !(collections.map_alloc_get(&app.busy, "ses_child") or_else false), "the child's run ended")
+	testing.expect(t, !(collections.get(&app.busy, "ses_child") or_else false), "the child's run ended")
 	// (its own page: the task it got, then its text)
 	sync_lock_and_page :: proc(app: ^App) -> string {
 		a := app.conn.acp
-		sync.mutex_lock(&a.lock)
-		defer sync.mutex_unlock(&a.lock)
+		sync.lock(&a.lock)
+		defer sync.unlock(&a.lock)
 		for s in to_slice(a.sessions) { if s.id == "ses_child" { return acp_page(a, s) } }
 		return ""
 	}
 	page := sync_lock_and_page(app)
-	testing.expectf(t, strings.contains(page, "Find the tests") && strings.contains(page, "Found 3 tests"), "the child's page: %s", fmt.value(page))
+	testing.expectf(t, strings.contains(page, "Find the tests") && strings.contains(page, "Found 3 tests"), "the child's page: {}", page)
 	testing.expect_value(t, app.conn.acp.unsupported, 0)
 	testing.expect_value(t, app.cx.refused, 0)
 	fake_agent_end(t, app)
@@ -611,9 +611,9 @@ claude_code_s_questions_are_forms :: proc(t: ^testing.T) {
 	}
 	body, problem, _ := form_answer(f)
 	testing.expect_value(t, problem, "")
-	request(app, .Form_Reply, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/form/%s/reply", fmt.value(f.session), fmt.value(f.id)), body, f.id)
+	request(app, .Form_Reply, "POST", fmt.temp("/api/session/{}/form/{}/reply", f.session, f.id), body, f.id)
 	settle(t, app, proc(app: ^App) -> bool { return len(app.cx.forms) == 0 && !main_pane(app).chat.busy && strings.has_prefix(last_answer(app), "answer:") && app.pending == 0 }, "the answer")
-	testing.expectf(t, strings.contains(last_answer(app), `answer: accept {"question_0":"rust"}`), "the answer: %s", fmt.value(last_answer(app)))
+	testing.expectf(t, strings.contains(last_answer(app), `answer: accept {"question_0":"rust"}`), "the answer: {}", last_answer(app))
 	testing.expect_value(t, app.cx.refused, 0)
 	fake_agent_end(t, app)
 }
@@ -664,7 +664,7 @@ stop_cancels_the_turn_and_its_permission :: proc(t: ^testing.T) {
 	stop_run(app, pane)
 	settle(t, app, proc(app: ^App) -> bool { return !main_pane(app).chat.busy && len(app.permissions) == 0 }, "the stop")
 	text := shown_text(app)
-	testing.expectf(t, !strings.contains(text, "done:"), "no option was chosen: %s", fmt.value(text))
+	testing.expectf(t, !strings.contains(text, "done:"), "no option was chosen: {}", text)
 	settle(t, app, proc(app: ^App) -> bool { return app.pending == 0 }, "the page")
 	msgs := main_pane(app).chat.messages
 	testing.expect_value(t, to_slice(msgs)[len(msgs) - 1].finish, "cancelled")
@@ -680,7 +680,7 @@ a_sign_in_shows_its_command :: proc(t: ^testing.T) {
 	settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize")
 	outgoing_composer(app, main_pane(app), "hi", "")
 	settle(t, app, proc(app: ^App) -> bool { return app.link == .Agent_Sign_In && app.pending == 0 }, "the sign-in")
-	testing.expectf(t, strings.has_suffix(app.conn.acp.login, " --login"), "the command: %q", fmt.value(app.conn.acp.login))
+	testing.expectf(t, strings.has_suffix(app.conn.acp.login, " --login"), "the command: {:q}", app.conn.acp.login)
 	testing.expect_value(t, link_word(app), "sign-in needed")
 	testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "hi")
 	fake_agent_end(t, app)
@@ -710,7 +710,7 @@ an_agent_that_ends_says_why :: proc(t: ^testing.T) {
 	outgoing_composer(app, main_pane(app), "hi 3", "")
 	settle(t, app, proc(app: ^App) -> bool { return app.link == .Agent_Ended }, "crash 3 suspended")
 	testing.expect(t, app.conn.acp.suspended, "suspended after 3 crashes")
-	testing.expectf(t, strings.contains(app.conn.acp.end_text, "the model went away"), "its words: %q", fmt.value(app.conn.acp.end_text))
+	testing.expectf(t, strings.contains(app.conn.acp.end_text, "the model went away"), "its words: {:q}", app.conn.acp.end_text)
 	testing.expect(t, !main_pane(app).chat.busy, "no run goes on")
 	c := app.conn
 	settle(t, app, proc(app: ^App) -> bool { return app.conn.holders == 1 }, "its hold let go")
@@ -841,7 +841,7 @@ nothing_unanswerable :: proc(t: ^testing.T, script: string) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app, s := bench_app(t)
 	// (the tab of the agent, as "Add an agent" makes it: the picture shows it)
-	collections.array_alloc_append(&app.servers, Server{name = "Antigravity", command = "agy acp"})
+	collections.append(&app.servers, Server{name = "Antigravity", command = "agy acp"})
 	app.server = len(app.servers) - 1
 	fake_agent_connect(app, script, "Antigravity")
 	chat_home(app)
@@ -877,7 +877,7 @@ nothing_unanswerable :: proc(t: ^testing.T, script: string) {
 		ui.palette_close(&app.palette.pal)
 		ui.shortcuts_sheet_close(&app.palette.sheet)
 		session.frames(s, 2)
-		testing.expectf(t, app.cx.refused == 0, "%s: a request outside the agent's caps (%v)", fmt.value(c.id), fmt.value(int(app.cx.refused_last)))
+		testing.expectf(t, app.cx.refused == 0, "{}: a request outside the agent's caps ({})", c.id, int(app.cx.refused_last))
 		app.cx.refused = 0
 	}
 	testing.expect_value(t, app.conn.acp.unsupported, 0)
@@ -909,11 +909,11 @@ a_follow_up_prompt_works_while_an_earlier_prompt_is_open :: proc(t: ^testing.T) 
 		return !main_pane(app).chat.busy && strings.contains(shown_text(app), "follow-up got: second message") && app.pending == 0
 	}, "prompt 2 resolved and turn ended")
 	text := shown_text(app)
-	testing.expectf(t, strings.contains(text, "[user start background]"), "prompt 1 shown: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "[user second message]"), "prompt 2 shown: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "waiting on background"), "answer 1 shown: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "follow-up got: second message"), "answer 2 shown: %s", fmt.value(text))
-	testing.expectf(t, strings.contains(text, "[schedule Done timer_done]"), "background tool finished: %s", fmt.value(text))
+	testing.expectf(t, strings.contains(text, "[user start background]"), "prompt 1 shown: {}", text)
+	testing.expectf(t, strings.contains(text, "[user second message]"), "prompt 2 shown: {}", text)
+	testing.expectf(t, strings.contains(text, "waiting on background"), "answer 1 shown: {}", text)
+	testing.expectf(t, strings.contains(text, "follow-up got: second message"), "answer 2 shown: {}", text)
+	testing.expectf(t, strings.contains(text, "[schedule Done timer_done]"), "background tool finished: {}", text)
 	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
 	testing.expect_value(t, app.conn.acp.unsupported, 0)
 	testing.expect_value(t, app.cx.refused, 0)

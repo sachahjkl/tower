@@ -78,8 +78,8 @@ detail_initial :: proc(app: ^App, _: string) -> (string, bool) {
 }
 
 detail_choices :: proc(_: ^App, _: string) -> (labels, values: []string) {
-	labels = memory.allocator_make_slice(context.temp_allocator, string, int(len(Detail_Level)))
-	values = memory.allocator_make_slice(context.temp_allocator, string, int(len(Detail_Level)))
+	labels = (memory.make_slice(string, int(len(Detail_Level)), context.temp_allocator) or_else nil)
+	values = (memory.make_slice(string, int(len(Detail_Level)), context.temp_allocator) or_else nil)
 	for lvl, i in Detail_Level {
 		labels[i] = i18n.tr(DETAIL_WORDS[lvl])
 		values[i] = DETAIL_NAMES[lvl]
@@ -98,14 +98,14 @@ detail_tool :: proc(app: ^App) {
 	set := lvl != .Standard
 	word := i18n.tr(DETAIL_WORDS[lvl])
 	ui.toolbar_tool("detail", {
-		label     = fmt.printf_alloc(context.temp_allocator, i18n.tr("Detail: %s"), fmt.value(word)),
+		label     = fmt.temp(i18n.tr("Detail: {}"), word),
 		bar_label = i18n.tr(DETAIL_SHORT[lvl]),
 		icon      = lucide.LAYERS_2,
 		words     = set,
 		priority  = set ? 2 : 0,
 		menu      = DETAIL_MENU,
 		command   = {id = "conversation.detail"},
-		tip       = fmt.printf_alloc(context.temp_allocator, i18n.tr("Detail: %s (%s)"), fmt.value(word), fmt.value(i18n.tr(DETAIL_DETAIL[lvl]))),
+		tip       = fmt.temp(i18n.tr("Detail: {} ({})"), word, i18n.tr(DETAIL_DETAIL[lvl])),
 	})
 }
 
@@ -142,7 +142,7 @@ tool_group_default_open :: proc(app: ^App, grp: ^Tool_Group) -> bool {
 
 // Expansion key for group `group_idx` of message `msg_id` (remembered in App.expanded for the session).
 tool_group_key :: proc(msg_id: string, group_idx: int) -> string {
-	return fmt.printf_alloc(context.temp_allocator, "tg_%s_%d", fmt.value(msg_id), fmt.value(group_idx))
+	return fmt.temp("tg_{}_{}", msg_id, group_idx)
 }
 
 ////////////////////////////////
@@ -231,22 +231,22 @@ message_tool_groups :: proc(pane: ^Chat_Pane, m: ^Message, detail: Detail_Level)
 	alloc := c.alloc.procedure != nil ? c.alloc : context.allocator
 	if cache.chat_gen != c.gen || cache.by_msg.allocator.procedure == nil {
 		cache.chat_gen = c.gen
-		cache.by_msg = collections.map_alloc_make(alloc, u64, Tool_Groups)
+		cache.by_msg = collections.map_make(u64, Tool_Groups, allocator = alloc)
 	}
 	key := m.id != "" ? hash.fnv64a(transmute([]u8)m.id) : u64(uintptr(m))
-	entry, found := collections.map_alloc_get_ptr(&cache.by_msg, key)
-	if found && entry.made && entry.at_changes == c.changes && entry.at_detail == detail { return entry }
+	entry := collections.get_ptr(&cache.by_msg, key)
+	if entry != nil && entry.made && entry.at_changes == c.changes && entry.at_detail == detail { return entry }
 
 	sig := message_tools_sig(m)
-	if found && entry.made && entry.at_detail == detail && entry.parts_sig == sig {
+	if entry != nil && entry.made && entry.at_detail == detail && entry.parts_sig == sig {
 		entry.at_changes = c.changes
 		return entry
 	}
-	if !found {
-		collections.map_alloc_set(&cache.by_msg, key, {})
-		entry = (collections.map_alloc_get_ptr(&cache.by_msg, key) or_else nil)
+	if entry == nil {
+		collections.set(&cache.by_msg, key, {})
+		entry = collections.get_ptr(&cache.by_msg, key)
 	}
-	if entry.items.allocator.procedure == nil { entry.items = collections.array_alloc_make(alloc, Tool_Group) }
+	if entry.items.allocator.procedure == nil { entry.items = collections.array_make(Tool_Group, allocator = alloc) }
 	clear(&entry.items)
 	build_tool_groups(m, detail, &entry.items)
 	entry.made = true
@@ -309,7 +309,7 @@ build_tool_groups :: proc(m: ^Message, detail: Detail_Level, out: ^collections.A
 			case has_done:      grp.status = .Done
 			case:               grp.status = .Unknown
 			}
-			collections.array_alloc_append(out, grp)
+			collections.append(out, grp)
 		}
 		i = j
 	}
@@ -352,47 +352,47 @@ tool_group_subject_short :: proc(p: ^Part) -> string {
 tool_group_summary :: proc(grp: ^Tool_Group, m: ^Message, detail: Detail_Level) -> (label, sub: string) {
 	count := grp.end - grp.start
 	if detail == .Compact {
-		label = fmt.printf_alloc(context.temp_allocator, i18n.tr(count, "%d tool call", "%d tool calls"), fmt.value(count))
+		label = fmt.temp(i18n.tr(count, "{} tool call", "{} tool calls"), count)
 		if grp.running && grp.active_idx >= 0 {
 			ap := &to_slice(m.parts)[grp.active_idx]
 			short := tool_group_subject_short(ap)
-			sub = short != "" ? fmt.printf_alloc(context.temp_allocator, "%s  %s", fmt.value(ap.tool_name), fmt.value(short)) : ap.tool_name
+			sub = short != "" ? fmt.temp("{}  {}", ap.tool_name, short) : ap.tool_name
 			return
 		}
-		b := strings.allocator_builder_make(context.temp_allocator)
+		b := strings.builder_make(allocator = context.temp_allocator)
 		for i in 0 ..< grp.name_count {
-			if i > 0 { strings.allocator_builder_append_string(&b, ", ") }
-			strings.allocator_builder_append_string(&b, grp.names[i])
+			if i > 0 { strings.builder_write_string(&b, ", ") }
+			strings.builder_write_string(&b, grp.names[i])
 		}
-		if grp.more_names > 0 { fmt.printf_builder(&b, ", +%d", fmt.value(grp.more_names)) }
-		sub = strings.allocator_builder_to_string(&b)
+		if grp.more_names > 0 { fmt.write(&b, ", +{}", grp.more_names) }
+		sub = strings.to_string(&b)
 		return
 	}
 
 	// Standard: category breakdown ("3 reads · 2 searches", "4 reads", "2 shells").
-	parts := collections.array_alloc_make(context.temp_allocator, string)
-	if n := grp.kinds[.Read];   n > 0 { collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "%d read", "%d reads"), fmt.value(n))) }
-	if n := grp.kinds[.Search]; n > 0 { collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "%d search", "%d searches"), fmt.value(n))) }
-	if n := grp.kinds[.Shell];  n > 0 { collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "%d shell", "%d shells"), fmt.value(n))) }
-	if n := grp.kinds[.Todo];   n > 0 { collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "%d todo", "%d todos"), fmt.value(n))) }
+	parts := collections.array_make(string, allocator = context.temp_allocator)
+	if n := grp.kinds[.Read];   n > 0 { collections.append(&parts, fmt.temp(i18n.tr(n, "{} read", "{} reads"), n)) }
+	if n := grp.kinds[.Search]; n > 0 { collections.append(&parts, fmt.temp(i18n.tr(n, "{} search", "{} searches"), n)) }
+	if n := grp.kinds[.Shell];  n > 0 { collections.append(&parts, fmt.temp(i18n.tr(n, "{} shell", "{} shells"), n)) }
+	if n := grp.kinds[.Todo];   n > 0 { collections.append(&parts, fmt.temp(i18n.tr(n, "{} todo", "{} todos"), n)) }
 	if n := grp.kinds[.Other];  n > 0 {
 		if grp.name_count == 1 && grp.more_names == 0 && grp.names[0] != "" {
-			collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, "%d %s", fmt.value(n), fmt.value(grp.names[0])))
+			collections.append(&parts, fmt.temp("{} {}", n, grp.names[0]))
 		} else {
-			collections.array_alloc_append(&parts, fmt.printf_alloc(context.temp_allocator, i18n.tr(n, "%d tool", "%d tools"), fmt.value(n)))
+			collections.append(&parts, fmt.temp(i18n.tr(n, "{} tool", "{} tools"), n))
 		}
 	}
-	label = len(parts) > 0 ? (strings.join(context.temp_allocator, to_slice(parts), " · ") or_else "") : fmt.printf_alloc(context.temp_allocator, i18n.tr(count, "%d tool", "%d tools"), fmt.value(count))
+	label = len(parts) > 0 ? (strings.join(to_slice(parts), " · ", context.temp_allocator) or_else "") : fmt.temp(i18n.tr(count, "{} tool", "{} tools"), count)
 
 	if grp.running && grp.active_idx >= 0 {
 		ap := &to_slice(m.parts)[grp.active_idx]
 		short := tool_group_subject_short(ap)
-		sub = short != "" ? fmt.printf_alloc(context.temp_allocator, "%s  %s", fmt.value(ap.tool_name), fmt.value(short)) : ap.tool_name
+		sub = short != "" ? fmt.temp("{}  {}", ap.tool_name, short) : ap.tool_name
 		return
 	}
 
 	// Short preview of up to TOOL_GROUP_SUBJECTS_MAX distinct targets.
-	preview := collections.array_alloc_make(context.temp_allocator, string)
+	preview := collections.array_make(string, allocator = context.temp_allocator)
 	more := false
 	for k in grp.start ..< grp.end {
 		s := tool_group_subject_short(&to_slice(m.parts)[k])
@@ -401,15 +401,15 @@ tool_group_summary :: proc(grp: ^Tool_Group, m: ^Message, detail: Detail_Level) 
 		for existing in to_slice(preview) { if existing == s { seen = true; break } }
 		if seen { continue }
 		if len(preview) < TOOL_GROUP_SUBJECTS_MAX {
-			collections.array_alloc_append(&preview, s)
+			collections.append(&preview, s)
 		} else {
 			more = true
 			break
 		}
 	}
 	if len(preview) > 0 {
-		joined := (strings.join(context.temp_allocator, to_slice(preview), ", ") or_else "")
-		sub = more ? fmt.printf_alloc(context.temp_allocator, "%s, …", fmt.value(joined)) : joined
+		joined := (strings.join(to_slice(preview), ", ", context.temp_allocator) or_else "")
+		sub = more ? fmt.temp("{}, …", joined) : joined
 	}
 	return
 }
@@ -426,9 +426,9 @@ tool_group_when :: proc(grp: ^Tool_Group, now: f64, clock24: bool) -> string {
 	o := timefmt.Clock_Options{hours12 = !clock24, seconds = true}
 	off := timefmt.local_offset_minutes()
 	start := timefmt.moment(grp.started_ms, now, off, o)
-	if grp.running { return fmt.printf_alloc(context.temp_allocator, i18n.tr("Started %s, running"), fmt.value(start)) }
-	if grp.ended_ms <= 0 { return fmt.printf_alloc(context.temp_allocator, i18n.tr("Started %s"), fmt.value(start)) }
-	return fmt.printf_alloc(context.temp_allocator, i18n.tr("Started %s, ended %s"), fmt.value(start), fmt.value(timefmt.moment(grp.ended_ms, now, off, o)))
+	if grp.running { return fmt.temp(i18n.tr("Started {}, running"), start) }
+	if grp.ended_ms <= 0 { return fmt.temp(i18n.tr("Started {}"), start) }
+	return fmt.temp(i18n.tr("Started {}, ended {}"), start, timefmt.moment(grp.ended_ms, now, off, o))
 }
 
 // A collapsible group of consecutive routine tool calls on the timeline: its header sits on the shared rail with the
@@ -443,7 +443,7 @@ tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, grp: ^Tool_Gro
 	label, sub := tool_group_summary(grp, m, app.prefs.detail)
 
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-	if ui.row(id = fmt.printf_alloc(context.temp_allocator, "###%s", fmt.value(gkey))) {
+	if ui.row(id = fmt.temp("###{}", gkey)) {
 		ui.next({width = ui.px(math.round(em * 1.5)), height = ui.px(head_h)})
 		gb := ui.build_box({}, "###rail")
 		rd := ui.frame_new(Rail_Draw)
@@ -454,8 +454,8 @@ tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, grp: ^Tool_Gro
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column(id = "###col") {
 			ui.next({width = ui.fill(), height = ui.px(head_h), axis = .X, cross = .Center, cursor = .Hand})
-			ui.a11y({role = .Button, name = sub != "" ? fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(label), fmt.value(sub)) : label})
-			hb := ui.build_box({.Clickable, .Focusable}, fmt.printf_alloc(context.temp_allocator, "###tgh_%s_%d", fmt.value(m.id), fmt.value(group_idx)))
+			ui.a11y({role = .Button, name = sub != "" ? fmt.temp("{} · {}", label, sub) : label})
+			hb := ui.build_box({.Clickable, .Focusable}, fmt.temp("###tgh_{}_{}", m.id, group_idx))
 			hb.custom = part_head_draw
 			hs := ui.signal(hb)
 			if hs.clicked { part_toggle(app, pane, gkey, hb, def_open) }
@@ -475,12 +475,12 @@ tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, grp: ^Tool_Gro
 				}
 				ui.space(ui.SPACE_2)
 				if grp.has_error {
-					text("err", fmt.printf_alloc(context.temp_allocator, i18n.tr(grp.errors, "%d error", "%d errors"), fmt.value(grp.errors)), ui.theme_color("bad text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_CAPTION)})
+					text("err", fmt.temp(i18n.tr(grp.errors, "{} error", "{} errors"), grp.errors), ui.theme_color("bad text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_CAPTION)})
 					ui.space(ui.SPACE_2)
 				}
 				if took := tool_group_elapsed(grp, now_epoch_ms()); took != "" {
 					ui.next({width = ui.text_size(0), height = ui.pct(1), fg = grp.running ? ui.theme_color("soft text") : ui.theme_color("faint text"), font = app.mono, font_size = math.round(em * FS_CAPTION), text_pad = 0})
-					tk := ui.signal(ui.build_box({.Draw_Text, .Clickable}, fmt.printf_alloc(context.temp_allocator, "%s###tk", fmt.value(took))))
+					tk := ui.signal(ui.build_box({.Draw_Text, .Clickable}, fmt.temp("{}###tk", took)))
 					if tk.clicked { part_toggle(app, pane, gkey, hb, def_open) }
 					if ui.hovered_for(tk) { if ui.tooltip() { ui.tooltip_text(tool_group_when(grp, now_epoch_ms(), app.prefs.clock24)) } }
 					ui.space(ui.SPACE_2)
@@ -491,9 +491,9 @@ tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, grp: ^Tool_Gro
 			if open {
 				for j in grp.start ..< grp.end {
 					p := &to_slice(m.parts)[j]
-					pid := fmt.printf_alloc(context.temp_allocator, "%s_%d", fmt.value(m.id), fmt.value(j))
+					pid := fmt.temp("{}_{}", m.id, j)
 					tool_part(app, pane, p, pid, em, j > grp.start, j + 1 < grp.end)
-					ctx_check(app, ui.prev_box(fmt.printf_alloc(context.temp_allocator, "###tp_%s", fmt.value(pid))), .Tool, m.id, j, pane = pane)
+					ctx_check(app, ui.prev_box(fmt.temp("###tp_{}", pid)), .Tool, m.id, j, pane = pane)
 				}
 			}
 		}

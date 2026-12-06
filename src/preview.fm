@@ -160,7 +160,7 @@ preview_forget :: proc(app: ^App) {
 	preview_tabs_clear(app, p)
 	for _me in app.previews.by_session.entries { if _me.state != .Occupied { continue }; e := _me.value;
 		preview_free(app, e)
-		memory.allocator_free(context.allocator, e)
+		memory.free(e, context.allocator)
 	}
 	clear(&app.previews.by_session)
 }
@@ -171,9 +171,9 @@ preview_forget :: proc(app: ^App) {
 // (On the window's message loop, maybe in a build: it only keeps it. `ctrl`: read now, the key is down now.)
 web_event_add :: proc(v: ^Web_View, kind: Web_Event_Kind, id: u64, data: []u8, ctrl := false) {
 	if v.gone { return }
-	own := memory.allocator_make_slice(context.allocator, u8, int(len(data)))
+	own := (memory.make_slice(u8, int(len(data)), context.allocator) or_else nil)
 	copy(own, data)
-	collections.array_alloc_append(&v.events, Web_Event{kind, id, own, ctrl})
+	collections.append(&v.events, Web_Event{kind, id, own, ctrl})
 	host.host_settle(&v.app.window)
 }
 
@@ -211,7 +211,7 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 			t.placed = {}
 		}
 	case .Failed:
-		web_state_set(t, Web_Failed{strings.clone_or_empty(context.allocator, s)})
+		web_state_set(t, Web_Failed{(strings.clone(s, context.allocator) or_else "")})
 		clear(&t.navs)
 		browser_calls_fail(app, v, s)
 	case .Source:    preview_set_url(app, t, s)
@@ -233,13 +233,13 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 @(private = "file")
 preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
 	for n in to_slice(t.navs) { if n == nav { return } }
-	collections.array_alloc_append(&t.navs, nav)
+	collections.append(&t.navs, nav)
 	browser_nav_started(app, t.view, nav)
 }
 
 @(private = "file")
 preview_nav_ended :: proc(app: ^App, t: ^Preview_Tab, nav: u64, ok: bool) {
-	for n, i in to_slice(t.navs) { if n == nav { collections.array_alloc_ordered_remove(&t.navs, i); break } }
+	for n, i in to_slice(t.navs) { if n == nav { collections.ordered_remove(&t.navs, i); break } }
 	preview_page_focus(app, t)
 	browser_page_loaded(app, t, nav, ok)
 }
@@ -256,10 +256,10 @@ preview_address :: proc(s: string) -> string {
 	switch {
 	case t == "": return ""
 	case strings.contains(t, "://"), strings.has_prefix(t, "about:"), strings.has_prefix(t, "data:"): return t
-	case len(t) > 2 && t[1] == ':': return fmt.printf_alloc(context.temp_allocator, "file:///%s", fmt.value(t))
-	case strings.has_prefix(t, "localhost"), strings.has_prefix(t, "127.0.0.1"): return fmt.printf_alloc(context.temp_allocator, "http://%s", fmt.value(t))
+	case len(t) > 2 && t[1] == ':': return fmt.temp("file:///{}", t)
+	case strings.has_prefix(t, "localhost"), strings.has_prefix(t, "127.0.0.1"): return fmt.temp("http://{}", t)
 	}
-	return fmt.printf_alloc(context.temp_allocator, "https://%s", fmt.value(t))
+	return fmt.temp("https://{}", t)
 }
 
 // The state of the window the panel is in: its focus is there.
@@ -268,13 +268,13 @@ preview_state :: proc(app: ^App) -> ^ui.State { return view_state(app, PREVIEW_V
 // The web view's news (on the interface's thread, between two frames).
 preview_set_url :: proc(app: ^App, t: ^Preview_Tab, url: string) {
 	delete(t.url)
-	t.url = strings.clone_or_empty(context.allocator, url)
+	t.url = (strings.clone(url, context.allocator) or_else "")
 	if !preview_tab_shown(app, t) || ui.focus_key_of(preview_state(app)) != app.preview.addr_key { ui.line_edit_set(&t.field, url) }
 }
 
 preview_set_title :: proc(t: ^Preview_Tab, title: string) {
 	delete(t.title)
-	t.title = strings.clone_or_empty(context.allocator, title)
+	t.title = (strings.clone(title, context.allocator) or_else "")
 }
 
 // The browser tabs of a session, above its address: the toolkit's Underline strip over the panel's surface,
@@ -283,7 +283,7 @@ preview_set_title :: proc(t: ^Preview_Tab, title: string) {
 @(private = "file")
 preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
 	if len(p.tabs) == 0 { return }
-	labels := memory.allocator_make_slice(context.temp_allocator, string, int(len(p.tabs)))
+	labels := (memory.make_slice(string, int(len(p.tabs)), context.temp_allocator) or_else nil)
 	for t, i in to_slice(p.tabs) {
 		title := t.title != "" ? t.title : t.url != "" ? t.url : i18n.tr("New tab")
 		labels[i] = label_safe(ellipsize(title, PREVIEW_TAB_TITLE_MOST))
@@ -301,12 +301,12 @@ preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
 						em := ui.font_size()
 						ui.space(ui.SPACE_2)
 						ui.next({width = ui.tab_title_width(tc.label), height = ui.pct(1)})
-						_ = ui.build_box({.Draw_Text}, fmt.printf_alloc(context.temp_allocator, "%s###t", fmt.value(tc.label)))
+						_ = ui.build_box({.Draw_Text}, fmt.temp("{}###t", tc.label))
 						ui.space(ui.SPACE_1)
 						ui.a11y({role = .Button, name = i18n.tr("Close this tab")})
 						sz := math.round(em * GLYPH_BUTTON_EM * 0.85)
 						ui.next({width = ui.px(sz), height = ui.px(sz)})
-						if ui.button(fmt.printf_alloc(context.temp_allocator, "pv_tab_x_%d", fmt.value(tc.index)), icon = lucide.X, o = {face = .Ghost, tip = i18n.tr("Close this tab")}).clicked {
+						if ui.button(fmt.temp("pv_tab_x_{}", tc.index), icon = lucide.X, o = {face = .Ghost, tip = i18n.tr("Close this tab")}).clicked {
 							p.due_close = to_slice(p.tabs)[tc.index]
 						}
 						ui.space(ui.SPACE_1)
@@ -385,9 +385,9 @@ preview_bar :: proc(app: ^App, t: ^Preview_Tab, em: f32) {
 			if mapped := preview_mapped_shown(app, t); mapped != "" {
 				ui.space(ui.SPACE_1)
 				ui.next({width = ui.text_size(em * 0.4), height = ui.px(math.round(em * 1.3)), font_size = math.round(em * FS_CAPTION), radius = math.round(em * 0.3), bg = ui.with_alpha(ui.hue(.Accent), 0.16), fg = ui.hue(.Accent)})
-				b := ui.build_box({.Draw_Text, .Draw_Background, .No_Text_Trunc}, fmt.printf_alloc(context.temp_allocator, "%s###pv_mapped", fmt.value(i18n.tr("on the server"))))
+				b := ui.build_box({.Draw_Text, .Draw_Background, .No_Text_Trunc}, fmt.temp("{}###pv_mapped", i18n.tr("on the server")))
 				if ui.hovered_for(ui.signal(b)) {
-					if ui.tooltip() { ui.tooltip_text(fmt.printf_alloc(context.temp_allocator, i18n.tr("%s is the server's machine: opened at its address"), fmt.value(mapped))) }
+					if ui.tooltip() { ui.tooltip_text(fmt.temp(i18n.tr("{} is the server's machine: opened at its address"), mapped)) }
 				}
 				ui.space(ui.SPACE_1)
 			}
@@ -423,7 +423,7 @@ preview_view :: proc(v: ^ui.View, app: ^App) {
 			failed := false
 			switch w in t.web {
 			case Web_Failed:
-				msg, failed = fmt.printf_alloc(context.temp_allocator, i18n.tr("The page could not start: %s"), fmt.value(w.why)), true
+				msg, failed = fmt.temp(i18n.tr("The page could not start: {}"), w.why), true
 			case Web_Creating:
 				msg = i18n.tr("Starting the web view…")
 			case Web_Ready:

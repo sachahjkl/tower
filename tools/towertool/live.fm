@@ -52,66 +52,67 @@ App :: struct {
 	log:      string,
 	settings: string,
 	own_state: bool,   // its state and cache in `settings` too (crash reports, caches): a picture's program writes nothing of the person's
-	started:  time.Time,
+	started:  time.Instant,
 	session:  toolbox.Program_Session,   // (Linux: the program on a desktop of its own, app_linux.odin)
 }
 
 @(private = "file")
 expect :: proc(l: ^Live, ok: bool, what: string) {
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%s %s\n", fmt.value(ok ? "  ok  " : "  FAIL"), fmt.value(what)))
+	fmt.println("{} {}", ok ? "  ok  " : "  FAIL", what)
 	if !ok { l.failed += 1 }
 }
 
 // The ids of `now` that `before` does not have. What was there before is nobody's business here.
 new_ids :: proc(before, now: []string) -> []string {
-	out := collections.array_alloc_make(context.temp_allocator, string)
+	out := collections.array_make(string, allocator = context.temp_allocator)
 	next: for id in now {
 		for b in before {
 			if b == id { continue next }
 		}
-		collections.array_alloc_append(&out, id)
+		collections.append(&out, id)
 	}
-	return collections.array_alloc_slice(&out)
+	return collections.to_slice(&out)
 }
 
 // "pty abc" and "session def" lines: what the snapshot holds.
 snapshot_text :: proc(ptys, sessions: []string) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	for id in ptys { fmt.printf_builder(&b, "pty %s\n", fmt.value(id)) }
-	for id in sessions { fmt.printf_builder(&b, "session %s\n", fmt.value(id)) }
-	return strings.allocator_builder_to_string(&b)
+	b := strings.builder_make(allocator = context.temp_allocator)
+	for id in ptys { fmt.writeln(&b, "pty {}", id) }
+	for id in sessions { fmt.writeln(&b, "session {}", id) }
+	return strings.to_string(&b)
 }
 
 snapshot_read :: proc(text: string) -> (ptys, sessions: []string) {
-	p := collections.array_alloc_make(context.temp_allocator, string)
-	s := collections.array_alloc_make(context.temp_allocator, string)
-	for line in strings.split_lines_alloc(context.temp_allocator, text) {
-		if strings.has_prefix(line, "pty ") { collections.array_alloc_append(&p, line[len("pty "):]) }
-		if strings.has_prefix(line, "session ") { collections.array_alloc_append(&s, line[len("session "):]) }
+	p := collections.array_make(string, allocator = context.temp_allocator)
+	s := collections.array_make(string, allocator = context.temp_allocator)
+	lines, _ := strings.split_lines(text, context.temp_allocator)
+	for line in lines {
+		if strings.has_prefix(line, "pty ") { collections.append(&p, line[len("pty "):]) }
+		if strings.has_prefix(line, "session ") { collections.append(&s, line[len("session "):]) }
 	}
-	return collections.array_alloc_slice(&p), collections.array_alloc_slice(&s)
+	return collections.to_slice(&p), collections.to_slice(&s)
 }
 
 // The ids in what the server lists: {"data":[...]} or the array itself.
 ids_of :: proc(body: string) -> []string {
-	out := collections.array_alloc_make(context.temp_allocator, string)
-	v, err := json.parse_value(context.temp_allocator, transmute([]byte)body)
+	out := collections.array_make(string, allocator = context.temp_allocator)
+	v, err := json.parse(body, allocator = context.temp_allocator)
 	if err.kind != .None { return nil }
 	list, is_list := v.(json.Array)
 	if !is_list {
 		list = tk_json.array(v, "data")
 	}
 	for item in json.array_slice(&list) {
-		if id := tk_json.text(item, "id"); id != "" { collections.array_alloc_append(&out, id) }
+		if id := tk_json.text(item, "id"); id != "" { collections.append(&out, id) }
 	}
-	return collections.array_alloc_slice(&out)
+	return collections.to_slice(&out)
 }
 
 // The server's list of sessions is the whole server's, whatever folder is asked for: what is not of `dir` is none of ours, and
 // must never reach what removes. (Its shells are the folder's.)
 ids_in :: proc(body, dir: string) -> []string {
-	out := collections.array_alloc_make(context.temp_allocator, string)
-	v, err := json.parse_value(context.temp_allocator, transmute([]byte)body)
+	out := collections.array_make(string, allocator = context.temp_allocator)
+	v, err := json.parse(body, allocator = context.temp_allocator)
 	if err.kind != .None { return nil }
 	list, is_list := v.(json.Array)
 	if !is_list {
@@ -119,45 +120,45 @@ ids_in :: proc(body, dir: string) -> []string {
 	}
 	for item in json.array_slice(&list) {
 		folder := tk_json.text(item, "location", "directory")
-		if id := tk_json.text(item, "id"); id != "" && folder == dir { collections.array_alloc_append(&out, id) }
+		if id := tk_json.text(item, "id"); id != "" && folder == dir { collections.append(&out, id) }
 	}
-	return collections.array_alloc_slice(&out)
+	return collections.to_slice(&out)
 }
 
 location :: proc(l: ^Live) -> string {
-	return fmt.printf_alloc(context.temp_allocator, "location[directory]=%s", fmt.value(tk_loc.percent_encode(l.dir, context.temp_allocator)))
+	return fmt.temp("location[directory]={}", tk_loc.percent_encode(l.dir, context.temp_allocator))
 }
 
 api_list :: proc(l: ^Live, what: string) -> (ids: []string, ok: bool) {
 	limit := what == "session" ? "&limit=200" : ""
-	status, body, got := http_at(l.server, "GET", fmt.printf_alloc(context.temp_allocator, "/api/%s?%s%s", fmt.value(what), fmt.value(location(l)), fmt.value(limit)), l.auth)
+	status, body, got := http_at(l.server, "GET", fmt.temp("/api/{}?{}{}", what, location(l), limit), l.auth)
 	if !got || status != 200 {
-		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%s on 127.0.0.1:%d: %s, status %d: %s\n", fmt.value(what), fmt.value(l.server.port), fmt.value(got ? "answered" : "no answer"), fmt.value(status), fmt.value(body[:min(len(body), 200)])))
+		fmt.eprintln("{} on 127.0.0.1:{}: {}, status {}: {}", what, l.server.port, got ? "answered" : "no answer", status, body[:min(len(body), 200)])
 		return nil, false
 	}
 	return what == "session" ? ids_in(body, l.dir) : ids_of(body), true
 }
 
 api_delete :: proc(l: ^Live, what, id: string) -> bool {
-	status, _, got := http_at(l.server, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/%s/%s?%s", fmt.value(what), fmt.value(id), fmt.value(location(l))), l.auth)
+	status, _, got := http_at(l.server, "DELETE", fmt.temp("/api/{}/{}?{}", what, id, location(l)), l.auth)
 	return got && status >= 200 && status < 300
 }
 
 live_setup :: proc(l: ^Live, args: []string) -> bool {
 	l.exe, l.session, l.dir = tower_project().program, DEMO_SESSION, DEMO_DIR
-	home := os.get_env(context.temp_allocator, "USERPROFILE")
-	if home == "" { home = os.get_env(context.temp_allocator, "HOME") }
-	text := read_text(fmt.printf_alloc(context.temp_allocator, "%s/.local/state/opencode/service.json", fmt.value(home)))
+	home := os.get_env("USERPROFILE", context.temp_allocator)
+	if home == "" { home = os.get_env("HOME", context.temp_allocator) }
+	text := read_text(fmt.temp("{}/.local/state/opencode/service.json", home))
 	text = strings.trim_prefix(text, "\uFEFF")
-	root, err := json.parse_value(context.temp_allocator, transmute([]byte)text)
-	if err.kind != .None { _ = os.write_standard_error("live: no local server: service.json is not there\n"); return false }
+	root, err := json.parse(text, allocator = context.temp_allocator)
+	if err.kind != .None { fmt.eprintln("live: no local server: service.json is not there"); return false }
 	s_url := tk_json.text(root, "url")
 	s_password := tk_json.text(root, "password")
 	l.url, l.password = s_url, s_password
 	sa, serr := net.parse_socket_address(strings.trim_prefix(strings.trim_right(s_url, "/"), "http://"))
-	if serr != .None { _ = os.write_standard_error("live: the server is not on plain HTTP here\n"); return false }
+	if serr != .None { fmt.eprintln("live: the server is not on plain HTTP here"); return false }
 	l.server = net.Endpoint{address = net.IP4_LOOPBACK, port = int(sa.port)}
-	l.url = fmt.printf_alloc(context.temp_allocator, "http://127.0.0.1:%d", fmt.value(l.server.port))
+	l.url = fmt.temp("http://127.0.0.1:{}", l.server.port)
 	l.auth = basic_auth("opencode", s_password)
 	return true
 }
@@ -165,47 +166,47 @@ live_setup :: proc(l: ^Live, args: []string) -> bool {
 // A copy with nothing of the user's: its settings in a folder of its own. What it says goes to a file, kept. The start
 // itself is the system's (app_start: app_linux.odin, app_windows.odin).
 launch :: proc(l: ^Live, name: string, args: ..string) -> (app: App, ok: bool) {
-	here, _ := os.get_working_directory(context.temp_allocator)
+	here, _ := os.working_directory(context.temp_allocator)
 	// (one folder per start: a program that still closes holds its folder's single instance)
-	app.settings = l.settings != "" ? fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(l.settings), fmt.value(name)) : fmt.printf_alloc(context.temp_allocator, "%s/%s/settings_%s", fmt.value(here), fmt.value(LIVE_DIR), fmt.value(name))
+	app.settings = l.settings != "" ? fmt.temp("{}/{}", l.settings, name) : fmt.temp("{}/{}/settings_{}", here, LIVE_DIR, name)
 	app.own_state = l.settings != ""
-	app.log = fmt.printf_alloc(context.temp_allocator, "%s/%s.log", fmt.value(LIVE_DIR), fmt.value(name))
-	cmd := collections.array_alloc_make(context.temp_allocator, string)
-	collections.array_alloc_append(&cmd, l.exe); collections.array_alloc_append(&cmd, "--size=1460x920"); collections.array_alloc_append(&cmd, "--pref"); collections.array_alloc_append(&cmd, "browser.tools=false"); collections.array_alloc_append(&cmd, "--pref"); collections.array_alloc_append(&cmd, "notify.finished=off")
-	collections.array_alloc_append_slice(&cmd, args)
-	return app, app_start(&app, collections.array_alloc_slice(&cmd))
+	app.log = fmt.temp("{}/{}.log", LIVE_DIR, name)
+	cmd := collections.array_make(string, allocator = context.temp_allocator)
+	collections.append(&cmd, l.exe); collections.append(&cmd, "--size=1460x920"); collections.append(&cmd, "--pref"); collections.append(&cmd, "browser.tools=false"); collections.append(&cmd, "--pref"); collections.append(&cmd, "notify.finished=off")
+	collections.append_slice(&cmd, args)
+	return app, app_start(&app, collections.to_slice(&cmd))
 }
 
 @(private = "file")
 close_app :: proc(l: ^Live, app: ^App) {
-	state, _ := os.process_wait(app.process, 0)
+	state, _ := os.process_wait(&app.process, 0)
 	expect(l, !state.exited, "the program is still alive")
-	if state.exited { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "        it ended with code %d: see %s\n", fmt.value(state.exit_code), fmt.value(app.log))) }
+	if state.exited { fmt.println("        it ended with code {}: see {}", state.exit_code, app.log) }
 	app_end(app)
 }
 
 app_end :: proc(app: ^App) {
 	cdp.close(&app.dt)
 	app_stop(app)
-	if app.settings != "" { _ = os.remove_tree(app.settings) }   // (a program in WSL has its own, there)
+	if app.settings != "" { _ = os.remove_all(app.settings) }   // (a program in WSL has its own, there)
 }
 
 // Until the program's output holds `text`, at most `limit`: what the program says of a thing the window does not show.
 log_wait :: proc(log, text: string, limit: time.Duration) -> bool {
-	deadline := time.tick_add(os.tick_now(), limit)
+	deadline := time.monotonic_advance(time.monotonic_now(), limit)
 	for {
 		if data, ok := read_bytes(context.temp_allocator, log); ok && strings.contains(string(data), text) { return true }
-		if os.tick_diff(os.tick_now(), deadline) <= 0 { return false }
-		threads.sleep_milliseconds(i64(POLL) / 1_000_000)
+		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
+		threads.sleep(POLL)
 	}
 }
 
 @(private = "file")
 reconnects :: proc(p: ^Proxy, dt: ^cdp.Client, was: int) -> bool {
-	begun := time.now()
+	begun := time.monotonic_now()
 	for proxy_opened(p) <= was {
-		if time.time_diff(begun, time.now()) > BACK_LIMIT { return false }
-		threads.sleep_milliseconds(i64(POLL) / 1_000_000)
+		if time.monotonic_since(begun) > BACK_LIMIT { return false }
+		threads.sleep(POLL)
 	}
 	return cdp.wait_for(dt, "connected", BACK_LIMIT)
 }
@@ -214,10 +215,10 @@ reconnects :: proc(p: ^Proxy, dt: ^cdp.Client, was: int) -> bool {
 // (gt:http's stream tests; src/http_test.odin: the stream asks for STREAM_SILENCE): the limit itself is tested there, its effect here.
 @(private = "file")
 scenario_link :: proc(l: ^Live) {
-	_ = os.write_standard_output("=== the link\n")
+	fmt.println("=== the link")
 	p, ok := proxy_start(l.server)
 	if !ok { expect(l, false, "the proxy"); return }
-	app, started := launch(l, "link", fmt.printf_alloc(context.temp_allocator, "--session=%s", fmt.value(l.session)), fmt.printf_alloc(context.temp_allocator, "--url=http://127.0.0.1:%d", fmt.value(p.port)), fmt.printf_alloc(context.temp_allocator, "--password=%s", fmt.value(l.password)))
+	app, started := launch(l, "link", fmt.temp("--session={}", l.session), fmt.temp("--url=http://127.0.0.1:{}", p.port), fmt.temp("--password={}", l.password))
 	if !started { expect(l, false, "the program answers"); return }
 	dt := &app.dt
 	expect(l, cdp.wait_for(dt, "connected", STEP_LIMIT), "connected through the proxy")
@@ -245,16 +246,16 @@ DIFF_FRAME_MAX :: 16.0   // ms of a frame's build: a 60 Hz budget, whatever the 
 
 // The text of a big patch: a changed line every third one.
 big_patch :: proc(rows: int) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	fmt.printf_builder(&b, "@@ -1,%d +1,%d @@\n", fmt.value(rows), fmt.value(rows))
+	b := strings.builder_make(allocator = context.temp_allocator)
+	fmt.writeln(&b, "@@ -1,{} +1,{} @@", rows, rows)
 	for i in 0 ..< rows {
 		if i % 3 == 0 {
-			fmt.printf_builder(&b, "-old line number %d of the file\n+new line number %d of the file\n", fmt.value(i), fmt.value(i))
+			fmt.writeln(&b, "-old line number {} of the file\n+new line number {} of the file", i, i)
 		} else {
-			fmt.printf_builder(&b, " the same line %d\n", fmt.value(i))
+			fmt.writeln(&b, " the same line {}", i)
 		}
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 @(private = "file")
@@ -267,47 +268,47 @@ frame_p95 :: proc(dt: ^cdp.Client) -> f64 {
 // Scrolled, turned, a text dragged over, closed: a diff no one would read, so that one that is read is nothing.
 @(private = "file")
 scenario_diff :: proc(l: ^Live) {
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%v %v %v\n", fmt.value("=== a diff of"), fmt.value(DIFF_ROWS), fmt.value("lines")))
+	fmt.println("{} {} {}", "=== a diff of", DIFF_ROWS, "lines")
 	path := LIVE_DIR + "/big.patch"
-	if !os.write_entire_file(path, transmute([]byte)big_patch(DIFF_ROWS)) { expect(l, false, "the patch is written"); return }
-	app, started := launch(l, "diff", fmt.printf_alloc(context.temp_allocator, "--diff=%s", fmt.value(path)))
+	if os.write_entire_file(path, transmute([]byte)big_patch(DIFF_ROWS)) != .None { expect(l, false, "the patch is written"); return }
+	app, started := launch(l, "diff", fmt.temp("--diff={}", path))
 	if !started { expect(l, false, "the program answers"); return }
 	defer close_app(l, &app)
 	dt := &app.dt
-	begun := time.now()
+	begun := time.monotonic_now()
 	expect(l, cdp.wait_for(dt, "big.patch", STEP_LIMIT), "the view opens")
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "        open and at rest, from the start: %d ms\n", fmt.value(int(time.duration_milliseconds(time.time_diff(app.started, time.now()))))))
+	fmt.println("        open and at rest, from the start: {} ms", int(time.duration_milliseconds(time.instant_difference(app.started, time.instant_now()))))
 	_ = begun
 	r, _ := cdp.call(dt, "Toolkit.state")
 	w, h := tk_json.number(r, "width"), tk_json.number(r, "height")
 	// (speed is measured on what is published only: a dev build's frames say how it was compiled)
 	mode, known := toolbox.build_mode_of(l.exe)
 	timed := known && mode == .Release
-	if !timed { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "        (%s is no release build: its frames are not measured; build release to measure them)\n", fmt.value(l.exe))) }
+	if !timed { fmt.println("        ({} is no release build: its frames are not measured; build release to measure them)", l.exe) }
 	frame_p95(dt)
 	for _ in 0 ..< 40 {
-		cdp.call(dt, "Input.dispatchMouseEvent", fmt.printf_alloc(context.temp_allocator, `{"type":"mouseWheel","x":%d,"y":%d,"deltaX":0,"deltaY":1500}`, fmt.value(int(w / 2)), fmt.value(int(h / 2))))
-		threads.sleep_milliseconds(i64(POLL / 2) / 1_000_000)
+		cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mouseWheel","x":{},"y":{},"deltaX":0,"deltaY":1500}}`, int(w / 2), int(h / 2)))
+		threads.sleep(POLL / 2)
 	}
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
 	stacked := frame_p95(dt)
-	if timed { expect(l, stacked >= 0 && stacked < DIFF_FRAME_MAX, fmt.printf_alloc(context.temp_allocator, "stacked, scrolled: 95 %% of the frames under %.1f ms", fmt.value(stacked))) }
+	if timed { expect(l, stacked >= 0 && stacked < DIFF_FRAME_MAX, fmt.temp("stacked, scrolled: 95 % of the frames under {:.1f} ms", stacked)) }
 	cdp.call(dt, "Toolkit.click", `{"text":"Split","index":0,"count":1,"button":"left"}`)
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
 	frame_p95(dt)
 	for _ in 0 ..< 40 {
-		cdp.call(dt, "Input.dispatchMouseEvent", fmt.printf_alloc(context.temp_allocator, `{"type":"mouseWheel","x":%d,"y":%d,"deltaX":0,"deltaY":-1500}`, fmt.value(int(w / 2)), fmt.value(int(h / 2))))
-		threads.sleep_milliseconds(i64(POLL / 2) / 1_000_000)
+		cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mouseWheel","x":{},"y":{},"deltaX":0,"deltaY":-1500}}`, int(w / 2), int(h / 2)))
+		threads.sleep(POLL / 2)
 	}
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
 	split := frame_p95(dt)
-	if timed { expect(l, split >= 0 && split < DIFF_FRAME_MAX, fmt.printf_alloc(context.temp_allocator, "split, scrolled: 95 %% of the frames under %.1f ms", fmt.value(split))) }
+	if timed { expect(l, split >= 0 && split < DIFF_FRAME_MAX, fmt.temp("split, scrolled: 95 % of the frames under {:.1f} ms", split)) }
 	y := int(h * 0.5)
-	cdp.call(dt, "Input.dispatchMouseEvent", fmt.printf_alloc(context.temp_allocator, `{"type":"mouseMoved","x":%d,"y":%d}`, fmt.value(int(w * 0.62)), fmt.value(y)))
-	cdp.call(dt, "Input.dispatchMouseEvent", fmt.printf_alloc(context.temp_allocator, `{"type":"mousePressed","x":%d,"y":%d,"button":"left","buttons":1,"clickCount":1}`, fmt.value(int(w * 0.62)), fmt.value(y)))
-	cdp.call(dt, "Input.dispatchMouseEvent", fmt.printf_alloc(context.temp_allocator, `{"type":"mouseMoved","x":%d,"y":%d,"buttons":1}`, fmt.value(int(w * 0.8)), fmt.value(y + int(h * 0.15))))
-	cdp.call(dt, "Input.dispatchMouseEvent", fmt.printf_alloc(context.temp_allocator, `{"type":"mouseReleased","x":%d,"y":%d,"button":"left","buttons":0,"clickCount":1}`, fmt.value(int(w * 0.8)), fmt.value(y + int(h * 0.15))))
+	cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mouseMoved","x":{},"y":{}}}`, int(w * 0.62), y))
+	cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mousePressed","x":{},"y":{},"button":"left","buttons":1,"clickCount":1}}`, int(w * 0.62), y))
+	cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mouseMoved","x":{},"y":{},"buttons":1}}`, int(w * 0.8), y + int(h * 0.15)))
+	cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mouseReleased","x":{},"y":{},"button":"left","buttons":0,"clickCount":1}}`, int(w * 0.8), y + int(h * 0.15)))
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":3000}`)
 	cdp.shot(dt, LIVE_DIR + "/diff_selected.png")
 	cdp.key(dt, "Escape")
@@ -316,8 +317,8 @@ scenario_diff :: proc(l: ^Live) {
 
 @(private = "file")
 scenario_password :: proc(l: ^Live) {
-	_ = os.write_standard_output("=== a wrong password\n")
-	app, started := launch(l, "password", fmt.printf_alloc(context.temp_allocator, "--url=%s", fmt.value(l.url)), "--password=wrong-on-purpose")
+	fmt.println("=== a wrong password")
+	app, started := launch(l, "password", fmt.temp("--url={}", l.url), "--password=wrong-on-purpose")
 	if !started { expect(l, false, "the program answers"); return }
 	expect(l, cdp.wait_for(&app.dt, "auth refused", STEP_LIMIT), "it says so")
 	close_app(l, &app)
@@ -326,10 +327,10 @@ scenario_password :: proc(l: ^Live) {
 // A real turn of a real model, the one thing here that takes the time it takes.
 @(private = "file")
 scenario_prompt :: proc(l: ^Live) {
-	_ = os.write_standard_output("=== a real prompt, in a session of its own\n")
+	fmt.println("=== a real prompt, in a session of its own")
 	before, listed := api_list(l, "session")
 	if !listed { expect(l, false, "the server lists its sessions"); return }
-	app, started := launch(l, "prompt", fmt.printf_alloc(context.temp_allocator, "--session=%s", fmt.value(l.session)))
+	app, started := launch(l, "prompt", fmt.temp("--session={}", l.session))
 	if !started { expect(l, false, "the program answers"); return }
 	dt := &app.dt
 	expect(l, cdp.wait_for(dt, "connected", STEP_LIMIT), "connected")
@@ -343,18 +344,18 @@ scenario_prompt :: proc(l: ^Live) {
 
 	fresh: []string
 	messages := 0
-	begun := time.now()
-	for time.time_diff(begun, time.now()) < TURN_LIMIT && messages < TURN_MESSAGES {
+	begun := time.monotonic_now()
+	for time.monotonic_since(begun) < TURN_LIMIT && messages < TURN_MESSAGES {
 		now, _ := api_list(l, "session")
 		fresh = new_ids(before, now)
 		if len(fresh) > 0 {
-			status, body, got := http_at(l.server, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?%s", fmt.value(fresh[0]), fmt.value(location(l))), l.auth)
+			status, body, got := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 			if got && status == 200 { messages = len(ids_of(body)) }
 		}
-		threads.sleep_milliseconds(i64(POLL * 4) / 1_000_000)
+		threads.sleep(POLL * 4)
 	}
-	expect(l, len(fresh) == 1, fmt.printf_alloc(context.temp_allocator, "one session after a double Enter (%d)", fmt.value(len(fresh))))
-	expect(l, messages >= TURN_MESSAGES, fmt.printf_alloc(context.temp_allocator, "the model answered (%d messages)", fmt.value(messages)))
+	expect(l, len(fresh) == 1, fmt.temp("one session after a double Enter ({})", len(fresh)))
+	expect(l, messages >= TURN_MESSAGES, fmt.temp("the model answered ({} messages)", messages))
 	close_app(l, &app)
 }
 
@@ -366,14 +367,14 @@ BROWSER_ASK :: "Use the tools of the MCP server named preview, not any other bro
 // real turn of a model, and a turn with tools takes its time.)
 @(private = "file")
 scenario_browser :: proc(l: ^Live) {
-	_ = os.write_standard_output("=== an agent's page, in its own session\n")
+	fmt.println("=== an agent's page, in its own session")
 	before, listed := api_list(l, "session")
 	if !listed { expect(l, false, "the server lists its sessions"); return }
-	app, started := launch(l, "browser", fmt.printf_alloc(context.temp_allocator, "--session=%s", fmt.value(l.session)), "--pref", "browser.tools=true", "--search=Python clock")
+	app, started := launch(l, "browser", fmt.temp("--session={}", l.session), "--pref", "browser.tools=true", "--search=Python clock")
 	if !started { expect(l, false, "the program answers"); return }
 	dt := &app.dt
 	expect(l, cdp.wait_for(dt, "connected", STEP_LIMIT), "connected")
-	expect(l, log_wait(app.log, fmt.printf_alloc(context.temp_allocator, "%s%s", fmt.value(TOOLS_LISTED), fmt.value(l.dir)), STEP_LIMIT), "the server listed the agents' tools")
+	expect(l, log_wait(app.log, fmt.temp("{}{}", TOOLS_LISTED, l.dir), STEP_LIMIT), "the server listed the agents' tools")
 	cdp.key(dt, "ctrl+n")
 	expect(l, cdp.wait_name(dt, "composer", STEP_LIMIT), "a new session's composer")
 	public_model(dt)
@@ -382,11 +383,11 @@ scenario_browser :: proc(l: ^Live) {
 	cdp.key(dt, "Enter")
 
 	fresh: []string
-	begun := time.now()
-	for time.time_diff(begun, time.now()) < TURN_LIMIT && len(fresh) == 0 {
+	begun := time.monotonic_now()
+	for time.monotonic_since(begun) < TURN_LIMIT && len(fresh) == 0 {
 		now, _ := api_list(l, "session")
 		fresh = new_ids(before, now)
-		threads.sleep_milliseconds(i64(POLL) / 1_000_000)
+		threads.sleep(POLL)
 	}
 	expect(l, len(fresh) == 1, "the prompt made a session")
 	if len(fresh) != 1 { close_app(l, &app); return }
@@ -396,13 +397,13 @@ scenario_browser :: proc(l: ^Live) {
 
 	body := ""
 	done := false
-	for time.time_diff(begun, time.now()) < BROWSER_TURN_LIMIT && !done {
-		status, text, got := http_at(l.server, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?%s", fmt.value(fresh[0]), fmt.value(location(l))), l.auth)
+	for time.monotonic_since(begun) < BROWSER_TURN_LIMIT && !done {
+		status, text, got := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 		if got && status == 200 { body = text; done = strings.contains(body, "done") && strings.contains(body, "focusedTabID") }
-		threads.sleep_milliseconds(i64(POLL * 4) / 1_000_000)
+		threads.sleep(POLL * 4)
 	}
 	expect(l, strings.contains(body, "focusedTabID"), "the agent had the tools: what tabs_list says is ours")
-	if !strings.contains(body, "focusedTabID") { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "        what it said: %s\n", fmt.value(tool_words(body)))) }
+	if !strings.contains(body, "focusedTabID") { fmt.println("        what it said: {}", tool_words(body)) }
 	expect(l, strings.contains(body, "example.com"), "it opened the page")
 	expect(l, done, "it finished its turn")
 	expect(l, !cdp.has(dt, "Example Domain"), "the session shown has not its page")
@@ -418,24 +419,24 @@ scenario_browser :: proc(l: ^Live) {
 // A real agent, and another folder shown while it works: its tools stay, the next call of its turn is answered.
 @(private = "file")
 scenario_folders :: proc(l: ^Live) {
-	_ = os.write_standard_output("=== an agent's tools, another folder shown\n")
-	here, _ := os.get_working_directory(context.temp_allocator)
-	other := fmt.printf_alloc(context.temp_allocator, "%s/%s/other_folder", fmt.value(here), fmt.value(LIVE_DIR))
+	fmt.println("=== an agent's tools, another folder shown")
+	here, _ := os.working_directory(context.temp_allocator)
+	other := fmt.temp("{}/{}/other_folder", here, LIVE_DIR)
 	if !make_folder(other) { expect(l, false, "a folder"); return }
-	where_ := fmt.printf_alloc(context.temp_allocator, "location[directory]=%s", fmt.value(tk_loc.percent_encode(other, context.temp_allocator)))
-	status, made, got := http_at(l.server, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session?%s", fmt.value(where_)), l.auth, fmt.printf_alloc(context.temp_allocator, `{"title":"towertool other folder","location":{"directory":%q}}`, fmt.value(other)))
-	v, _ := json.parse_value(context.temp_allocator, transmute([]byte)made)
+	where_ := fmt.temp("location[directory]={}", tk_loc.percent_encode(other, context.temp_allocator))
+	status, made, got := http_at(l.server, "POST", fmt.temp("/api/session?{}", where_), l.auth, fmt.temp(`{{"title":"towertool other folder","location":{{"directory":{:q}}}}}`, other))
+	v, _ := json.parse(made, allocator = context.temp_allocator)
 	id := tk_json.text(v, "data", "id")
 	if !got || status != 200 || id == "" { expect(l, false, "a session in another folder"); return }
-	defer { _, _, _ = http_at(l.server, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/session/%s?%s", fmt.value(id), fmt.value(where_)), l.auth) }
+	defer { _, _, _ = http_at(l.server, "DELETE", fmt.temp("/api/session/{}?{}", id, where_), l.auth) }
 	before, listed := api_list(l, "session")
 	if !listed { expect(l, false, "the server lists its sessions"); return }
-	app, started := launch(l, "folders", fmt.printf_alloc(context.temp_allocator, "--session=%s", fmt.value(l.session)), "--pref", "browser.tools=true", "--search=towertool other")
+	app, started := launch(l, "folders", fmt.temp("--session={}", l.session), "--pref", "browser.tools=true", "--search=towertool other")
 	if !started { expect(l, false, "the program answers"); return }
 	dt := &app.dt
 	expect(l, cdp.wait_for(dt, "connected", STEP_LIMIT), "connected")
 	expect(l, cdp.wait_for(dt, "towertool other folder", STEP_LIMIT), "the other folder's session is in the list")
-	expect(l, log_wait(app.log, fmt.printf_alloc(context.temp_allocator, "%s%s", fmt.value(TOOLS_LISTED), fmt.value(l.dir)), STEP_LIMIT), "the server listed the agents' tools")
+	expect(l, log_wait(app.log, fmt.temp("{}{}", TOOLS_LISTED, l.dir), STEP_LIMIT), "the server listed the agents' tools")
 	cdp.key(dt, "ctrl+n")
 	expect(l, cdp.wait_name(dt, "composer", STEP_LIMIT), "a new session's composer")
 	public_model(dt)
@@ -443,41 +444,41 @@ scenario_folders :: proc(l: ^Live) {
 	cdp.type_text(dt, BROWSER_ASK + "Then run this shell command: Start-Sleep -Seconds 25. Then call preview_tabs_list. Then reply with the single word: done")
 	cdp.key(dt, "Enter")
 	fresh: []string
-	begun := time.now()
-	for time.time_diff(begun, time.now()) < TURN_LIMIT && len(fresh) == 0 {
+	begun := time.monotonic_now()
+	for time.monotonic_since(begun) < TURN_LIMIT && len(fresh) == 0 {
 		now, _ := api_list(l, "session")
 		fresh = new_ids(before, now)
-		threads.sleep_milliseconds(i64(POLL) / 1_000_000)
+		threads.sleep(POLL)
 	}
 	expect(l, len(fresh) == 1, "the prompt made a session")
 	if len(fresh) != 1 { close_app(l, &app); return }
 	body := ""
 	opened := false
-	for time.time_diff(begun, time.now()) < BROWSER_TURN_LIMIT && !opened {
-		status2, text, ok := http_at(l.server, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?%s", fmt.value(fresh[0]), fmt.value(location(l))), l.auth)
+	for time.monotonic_since(begun) < BROWSER_TURN_LIMIT && !opened {
+		status2, text, ok := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 		if ok && status2 == 200 { body = text; opened = strings.contains(body, "Start-Sleep") }
-		threads.sleep_milliseconds(i64(POLL) / 1_000_000)
+		threads.sleep(POLL)
 	}
 	expect(l, opened, "it opened its page and went on to its command")
 	cdp.call(dt, "Toolkit.click", `{"text":"towertool other folder","index":0,"count":1,"button":"left"}`)
 	expect(l, cdp.wait_for(dt, "other_folder", STEP_LIMIT), "the other folder is shown while it works")
 	done := false
-	for time.time_diff(begun, time.now()) < BROWSER_TURN_LIMIT && !done {
-		status2, text, ok := http_at(l.server, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/message?%s", fmt.value(fresh[0]), fmt.value(location(l))), l.auth)
+	for time.monotonic_since(begun) < BROWSER_TURN_LIMIT && !done {
+		status2, text, ok := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 		if ok && status2 == 200 { body = text; done = strings.contains(body, "focusedTabID") }
-		threads.sleep_milliseconds(i64(POLL * 4) / 1_000_000)
+		threads.sleep(POLL * 4)
 	}
 	expect(l, done, "its next call was answered, the other folder shown")
-	if !done { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "        the end of what it said: %s\n", fmt.value(body[max(0, len(body) - 600):]))) }
+	if !done { fmt.println("        the end of what it said: {}", body[max(0, len(body) - 600):]) }
 	close_app(l, &app)
 }
 
 // What an agent called and said, short: what a failure is about.
 tool_words :: proc(body: string) -> string {
-	v, err := json.parse_value(context.temp_allocator, transmute([]byte)body)
+	v, err := json.parse(body, allocator = context.temp_allocator)
 	if err.kind != .None { return body[:min(len(body), 400)] }
 	data := tk_json.array(v, "data")
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for m in json.array_slice(&data) {
 		content := tk_json.array(m, "content")
 		for c in json.array_slice(&content) {
@@ -486,32 +487,32 @@ tool_words :: proc(body: string) -> string {
 			case "tool":
 				name := tk_json.text(c, "name")
 				out := tk_json.text(c, "state", "content")
-				fmt.printf_builder(&b, "[tool %s: %s] ", fmt.value(name), fmt.value(out[:min(len(out), 160)]))
+				fmt.write(&b, "[tool {}: {}] ", name, out[:min(len(out), 160)])
 			case "text":
 				text := tk_json.text(c, "text")
-				fmt.printf_builder(&b, "[text %s] ", fmt.value(text[:min(len(text), 300)]))
+				fmt.write(&b, "[text {}] ", text[:min(len(text), 300)])
 			}
 		}
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 clean_now :: proc(l: ^Live) -> cli.Exit {
 	text := read_text(SNAPSHOT)
-	if text == "" && !os.path_exists(SNAPSHOT) { _ = os.write_standard_output("clean: no snapshot, nothing touched\n"); return .Done }
+	if text == "" && !os.exists(SNAPSHOT) { fmt.println("clean: no snapshot, nothing touched"); return .Done }
 	before_ptys, before_sessions := snapshot_read(text)
 	ptys, ok_ptys := api_list(l, "pty")
 	sessions, ok_sessions := api_list(l, "session")
-	if !ok_ptys || !ok_sessions { _ = os.write_standard_error("clean: no answer from the server, the snapshot is kept\n"); return .Failed }
+	if !ok_ptys || !ok_sessions { fmt.eprintln("clean: no answer from the server, the snapshot is kept"); return .Failed }
 	failed := 0
 	for id in new_ids(before_ptys, ptys) {
 		ok := api_delete(l, "pty", id)
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "clean: shell %s %s\n", fmt.value(id), fmt.value(ok ? "removed" : "NOT removed")))
+		fmt.println("clean: shell {} {}", id, ok ? "removed" : "NOT removed")
 		if !ok { failed += 1 }
 	}
 	for id in new_ids(before_sessions, sessions) {
 		ok := api_delete(l, "session", id)
-		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "clean: session %s %s\n", fmt.value(id), fmt.value(ok ? "removed" : "NOT removed")))
+		fmt.println("clean: session {} {}", id, ok ? "removed" : "NOT removed")
 		if !ok { failed += 1 }
 	}
 	if failed > 0 { return .Failed }
@@ -521,11 +522,11 @@ clean_now :: proc(l: ^Live) -> cli.Exit {
 
 // What is there now: what clean will leave alone.
 snapshot_take :: proc(l: ^Live) -> bool {
-	if os.path_exists(SNAPSHOT) { _ = os.write_standard_error("a snapshot is there from a run that did not end: towertool clean first\n"); return false }
+	if os.exists(SNAPSHOT) { fmt.eprintln("a snapshot is there from a run that did not end: towertool clean first"); return false }
 	ptys, ok_ptys := api_list(l, "pty")
 	sessions, ok_sessions := api_list(l, "session")
-	if !ok_ptys || !ok_sessions { _ = os.write_standard_error("no answer from the server\n"); return false }
-	return os.write_entire_file(SNAPSHOT, transmute([]byte)snapshot_text(ptys, sessions))
+	if !ok_ptys || !ok_sessions { fmt.eprintln("no answer from the server"); return false }
+	return os.write_entire_file(SNAPSHOT, transmute([]byte)snapshot_text(ptys, sessions)) == .None
 }
 
 run_clean :: proc(args: []string) -> cli.Exit {
@@ -546,16 +547,16 @@ run_live :: proc(args: []string) -> cli.Exit {
 		case only == "":
 			only = args[i]
 		case:
-			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "live: what is %s?\n", fmt.value(args[i])))
+			fmt.eprintln("live: what is {}?", args[i])
 			return .Usage
 		}
 	}
-	if only != "" && only != "link" && only != "password" && only != "prompt" && only != "diff" && only != "browser" && only != "folders" { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "live: no scenario %s\n", fmt.value(only))); return .Usage }
-	if !os.path_exists(l.exe) { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "live: no %s: towertool check builds it\n", fmt.value(l.exe))); return .Failed }
+	if only != "" && only != "link" && only != "password" && only != "prompt" && only != "diff" && only != "browser" && only != "folders" { fmt.eprintln("live: no scenario {}", only); return .Usage }
+	if !os.exists(l.exe) { fmt.eprintln("live: no {}: towertool check builds it", l.exe); return .Failed }
 	if !make_folder(LIVE_DIR) { return .Failed }
 	if !snapshot_take(&l) { return .Failed }
 
-	begun := time.now()
+	begun := time.monotonic_now()
 	if only == "" || only == "link" { scenario_link(&l) }
 	if only == "" || only == "password" { scenario_password(&l) }
 	if only == "" || only == "prompt" { scenario_prompt(&l) }
@@ -563,6 +564,6 @@ run_live :: proc(args: []string) -> cli.Exit {
 	if only == "browser" { scenario_browser(&l) }
 	if only == "folders" { scenario_folders(&l) }
 	cleaned := clean_now(&l)
-	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "live: %d failed, in %d s\n", fmt.value(l.failed), fmt.value(int(time.duration_seconds(time.time_diff(begun, time.now()))))))
+	fmt.println("live: {} failed, in {} s", l.failed, int(time.duration_seconds(time.monotonic_since(begun))))
 	return toolbox.ended(l.failed == 0 && cleaned == .Done)
 }

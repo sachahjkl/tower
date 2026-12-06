@@ -25,7 +25,7 @@ CLIENT_COMMANDS := [3]Slash{
 
 // The client's commands, then the server's: what `/` and the palette's `>` list (temp memory, the descriptions translated).
 slash_entries :: proc(app: ^App) -> []Slash {
-	out := memory.allocator_make_slice(context.temp_allocator, Slash, int(len(CLIENT_COMMANDS) + len(app.cx.slash)))
+	out := (memory.make_slice(Slash, int(len(CLIENT_COMMANDS) + len(app.cx.slash)), context.temp_allocator) or_else nil)
 	for c, i in CLIENT_COMMANDS { out[i] = {c.name, i18n.tr(c.description)} }
 	copy(out[len(CLIENT_COMMANDS):], to_slice(app.cx.slash))
 	return out
@@ -56,7 +56,7 @@ client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string) -> bool {
 // The server's commands read (stream_up): the composer's `/` list and the palette's (its version moves).
 slash_load :: proc(app: ^App, list: []Slash) {
 	slash_forget(app)
-	collections.array_alloc_append_slice(&app.cx.slash, list)
+	collections.append_slice(&app.cx.slash, list)
 	app.cx.have_slash = true
 }
 
@@ -88,10 +88,10 @@ slash_word :: proc(text: string, cursor: int) -> (query: string, ok: bool) {
 // The commands that match `query`, best first (indices into slash_entries), at most MENTION_ROWS.
 slash_matches :: proc(app: ^App, pane: ^Chat_Pane, query: string) -> []int {
 	hits := ui.rank(query, slash_entries(app), proc(s: ^Slash, _: rawptr) -> ui.Rank_Entry { return {label = s.name} }, match = ui.rank_fuzzy, cache = &pane.composer.slash_pick.search)
-	out := collections.array_alloc_make(context.temp_allocator, int)
+	out := collections.array_make(int, allocator = context.temp_allocator)
 	for h in hits {
 		if len(out) == MENTION_ROWS { break }
-		collections.array_alloc_append(&out, h.index)
+		collections.append(&out, h.index)
 	}
 	return to_slice(out)
 }
@@ -111,7 +111,7 @@ slash_track :: proc(app: ^App, pane: ^Chat_Pane) {
 	}
 	if query != p.query {
 		delete(p.query)
-		p.query = strings.clone_or_empty(context.allocator, query)
+		p.query = (strings.clone(query, context.allocator) or_else "")
 		p.sel, p.dismissed = 0, false
 	}
 	if p.dismissed { return }
@@ -130,7 +130,7 @@ slash_shown :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 slash_choose :: proc(app: ^App, pane: ^Chat_Pane, at: int) {
 	a := &pane.composer.area
 	a.mark = 0   // (what was typed goes: `/` and the word)
-	area_insert(a, (strings.concatenate(context.temp_allocator, {"/", slash_entries(app)[at].name, " "}) or_else ""))
+	area_insert(a, (strings.concatenate({"/", slash_entries(app)[at].name, " "}, context.temp_allocator) or_else ""))
 	pane.composer.slash_pick.open = false
 	pane.composer.focus_next = true
 }
@@ -156,9 +156,9 @@ slash_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	p := &pane.composer.slash_pick
 	if !slash_shown(app, pane) { return }
 	hits := slash_matches(app, pane, p.query)
-	rows := memory.allocator_make_slice(context.temp_allocator, Completion_Row, int(len(hits)))
+	rows := (memory.make_slice(Completion_Row, int(len(hits)), context.temp_allocator) or_else nil)
 	all := slash_entries(app)
-	for at, k in hits { rows[k] = {lucide.SQUARE_TERMINAL, (strings.concatenate(context.temp_allocator, {"/", all[at].name}) or_else ""), all[at].description} }
+	for at, k in hits { rows[k] = {lucide.SQUARE_TERMINAL, (strings.concatenate({"/", all[at].name}, context.temp_allocator) or_else ""), all[at].description} }
 	clicked: int
 	clicked, p.list = completion_list(app, "###slash_list", rows, p.sel, em)
 	if clicked >= 0 { slash_choose(app, pane, hits[clicked]) }
@@ -168,8 +168,8 @@ slash_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 // What the answers to its requests do (net.odin REQ_FACTS)
 
 slash_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
-	list := collections.array_alloc_make(context.temp_allocator, Slash)
-	for it in to_slice(tk_json.array(v, "data")) { collections.array_alloc_append(&list, Slash{strings.clone_or_empty(context.allocator, tk_json.text(it, "name")), strings.clone_or_empty(context.allocator, tk_json.text(it, "description"))}) }
+	list := collections.array_make(Slash, allocator = context.temp_allocator)
+	for it in to_slice(tk_json.array(v, "data")) { collections.append(&list, Slash{(strings.clone(tk_json.text(it, "name"), context.allocator) or_else ""), (strings.clone(tk_json.text(it, "description"), context.allocator) or_else "")}) }
 	slash_load(app, to_slice(list))
 	outgoing_catalog(app)
 }

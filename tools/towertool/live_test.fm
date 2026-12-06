@@ -83,19 +83,19 @@ the_program_says_when_its_tools_are_listed :: proc(t: ^testing.T) {
 	client_src := read_text("src/client_mcp.fm")
 	const_src := read_text("src/constants.fm")
 	testing.expect(t, strings.contains(const_src, `BROWSER_NAME        :: "preview"`), "browser MCP server is named preview")
-	testing.expect(t, strings.contains(client_src, `"%s: tools listed for %s"`), "the program logs <server>: tools listed for <folder>")
+	testing.expect(t, strings.contains(client_src, `"{}: tools listed for {}"`), "the program logs <server>: tools listed for <folder>")
 }
 
 // What the program says is waited for in its log, under a bound: a line there ends the wait at once, none ends it at the bound.
 @(test)
 a_log_is_read_until_it_says_so :: proc(t: ^testing.T) {
-	log := fmt.printf_alloc(context.temp_allocator, "%s/program.log", fmt.value(testkit.temp_folder(t, "towertool-log")))
-	testing.expect(t, os.write_entire_file(log, transmute([]byte)string("start\n" + TOOLS_LISTED + "/tmp/demo\n")))
-	begun := os.tick_now()
+	log := fmt.temp("{}/program.log", testkit.temp_folder(t, "towertool-log"))
+	testing.expect(t, os.write_entire_file(log, transmute([]byte)string("start\n" + TOOLS_LISTED + "/tmp/demo\n")) == .None)
+	begun := time.monotonic_now()
 	testing.expect(t, log_wait(log, TOOLS_LISTED + "/tmp/demo", time.Minute), "the line is there")
-	testing.expect(t, os.tick_since(begun) < time.Second, "found at once, not at the bound")
+	testing.expect(t, time.monotonic_since(begun) < time.Second, "found at once, not at the bound")
 	testing.expect(t, !log_wait(log, TOOLS_LISTED + "/tmp/other", NEVER_LIMIT), "another folder's is not")
-	testing.expect(t, !log_wait(fmt.printf_alloc(context.temp_allocator, "%s.none", fmt.value(log)), "start", NEVER_LIMIT), "nor a log not written")
+	testing.expect(t, !log_wait(fmt.temp("{}.none", log), "start", NEVER_LIMIT), "nor a log not written")
 }
 
 // The proxy on real sockets, nothing to wait for: a connection goes through, and drop ends it at once.
@@ -104,26 +104,27 @@ the_proxy_passes_and_cuts :: proc(t: ^testing.T) {
 	ctx := context
 	ctx.allocator = os.heap_allocator()
 	context = ctx
-	listener, err := socket.listen_tcp({address = net.IP4_LOOPBACK, port = 0})
+	listener, err := socket.tcp_listen({address = net.IP4_LOOPBACK, port = 0})
 	testing.expect(t, err == .None)
-	defer socket.close(listener)
-	target, _ := socket.bound_endpoint(listener)
+	defer socket.close(&listener)
+	bound_addr, _ := socket.local_address(listener)
+	target := net.Endpoint{address = bound_addr.address, port = int(bound_addr.port)}
 	p, ok := proxy_start(target)
 	testing.expect(t, ok)
-	client, dial_err := socket.dial_tcp_from_endpoint(net.Endpoint{address = net.IP4_LOOPBACK, port = p.port})
+	client, dial_err := socket.tcp_connect(net.Socket_Address{address = net.IP4_LOOPBACK, port = u16(p.port)})
 	testing.expect(t, dial_err == .None)
-	defer socket.close(client)
-	server, _, accept_err := socket.accept_tcp(listener)
+	defer socket.close(&client)
+	server, _, accept_err := socket.tcp_accept(listener)
 	testing.expect(t, accept_err == .None)
-	defer socket.close(server)
+	defer socket.close(&server)
 
-	_, _ = socket.send_tcp(client, transmute([]byte)string("ping"))
+	_, _ = socket.tcp_write(client, transmute([]byte)string("ping"))
 	buf: [8]byte
-	n, _ := socket.recv_tcp(server, buf[:])
+	n, _ := socket.tcp_read(server, buf[:])
 	testing.expect_value(t, string(buf[:n]), "ping")
 	testing.expect_value(t, proxy_opened(p), 1)
 
 	proxy_drop(p)
-	n, _ = socket.recv_tcp(client, buf[:])
+	n, _ = socket.tcp_read(client, buf[:])
 	testing.expect_value(t, n, 0)
 }

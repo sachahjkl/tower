@@ -8,6 +8,7 @@
 // what waits for its time comes when the test pumps it. No server: each test has its App and its thread, nothing is shared. Each case
 // here is a defect that once happened or could: what it checks fails without its fix.
 
+#import "base:intrinsics"
 #import "base:runtime"
 tasks :: #import "trame:tasks"
 base64 :: #import "std:encoding/base"
@@ -35,7 +36,7 @@ BENCH_TRANSPORT := Transport{call = bench_call, fetch = bench_fetch, close = ben
 
 // Kept for the test: it ends it with bench_answer or bench_lost.
 bench_call :: proc(c: ^Conn, r: ^Request) -> bool {
-	collections.array_alloc_append(&bench_sent, r)
+	collections.append(&bench_sent, r)
 	return false
 }
 
@@ -45,7 +46,7 @@ bench_fetch :: proc(c: ^Conn, method, path, body: string, allocator: Allocator) 
 }
 
 bench_close :: proc(c: ^Conn) {
-	for x, i in to_slice(bench_conns) { if x == c { collections.array_alloc_unordered_remove(&bench_conns, i); break } }
+	for x, i in to_slice(bench_conns) { if x == c { collections.unordered_remove(&bench_conns, i); break } }
 }
 
 @(thread_local) bench_pool_ms: i64             // the clock of the bench's pools
@@ -54,7 +55,7 @@ bench_close :: proc(c: ^Conn) {
 // A connection of the bench: requests reach bench_sent as they are made.
 bench_conn :: proc(app: ^App) -> ^Conn {
 	c := conn_make(app, {}, BENCH_TRANSPORT, 0, &bench_pool_ms)
-	collections.array_alloc_append(&bench_conns, c)
+	collections.append(&bench_conns, c)
 	return c
 }
 
@@ -75,10 +76,9 @@ bench_drain :: proc(app: ^App) { ui.drain_posts(&app.state, max(int)) }
 @(private = "file")
 bench_new_destroy :: proc(app: ^App) {
 	if app == nil { return }
-	end_temp: os.Growing_Arena
-	os.growing_arena_init(&end_temp)
-	defer os.growing_arena_destroy(&end_temp)
-	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = os.growing_arena_allocator(&end_temp); context = _ctx
+	end_temp := mem.growing_arena_make(os.heap_allocator())
+	defer mem.destroy(&end_temp)
+	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = mem.allocator(&end_temp); context = _ctx
 	ui.views_destroy(&app.program_views)
 	threads_stop(app)
 	updates_stop(app)
@@ -94,17 +94,16 @@ bench_new_destroy :: proc(app: ^App) {
 
 // An App as far as the answers need it: no window, no fonts, the toolkit's state only for what it holds (toasts, find, its clock, its posts).
 bench_new :: proc() -> ^App {
-	setup_temp: os.Growing_Arena
-	os.growing_arena_init(&setup_temp)
-	defer os.growing_arena_destroy(&setup_temp)
-	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = os.growing_arena_allocator(&setup_temp); context = _ctx
+	setup_temp := mem.growing_arena_make(os.heap_allocator())
+	defer mem.destroy(&setup_temp)
+	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = mem.allocator(&setup_temp); context = _ctx
 	slot := bench_new_pos % BENCH_NEW_KEEP
 	bench_new_pos += 1
 	if old := bench_new_ring[slot]; old != nil {
 		bench_new_ring[slot] = nil
 		bench_new_destroy(old)
 	}
-	app := mem.allocator_new(context.allocator, App)
+	app := (mem.new(App, context.allocator) or_else nil)
 	bench_new_ring[slot] = app
 	pane := main_pane(app)
 	bench_system_doors()   // (no test starts a program on the person's desktop: system_open.odin)
@@ -134,10 +133,10 @@ bench_new :: proc() -> ^App {
 bench_take :: proc(t: ^testing.T, kind: Req_Kind, loc := #caller_location) -> ^Request {
 	bench_pump()
 	for r, i in to_slice(bench_sent) {
-		if r.kind == kind { collections.array_alloc_ordered_remove(&bench_sent, i); return r }
+		if r.kind == kind { collections.ordered_remove(&bench_sent, i); return r }
 	}
-	testing.expectf(t, false, "no %v request", fmt.value(int(kind)), loc = loc)
-	r := mem.allocator_new(context.allocator, Request)
+	testing.expectf(t, false, "no {} request", int(kind), loc = loc)
+	r := (mem.new(Request, context.allocator) or_else nil)
 	r.kind = kind
 	return r
 }
@@ -159,14 +158,14 @@ bench_clear :: proc(app: ^App) {
 // Its answer comes back as a worker brings it: read (unless no longer wanted), posted, run.
 bench_answer :: proc(app: ^App, r: ^Request, status: int, body: string) {
 	r.status, r.ok = status, true
-	r.resp = strings.clone_or_empty(context.allocator, body)
+	r.resp = (strings.clone(body, context.allocator) or_else "")
 	bench_finish(app, r)
 }
 
 // The server was not reached.
 bench_lost :: proc(app: ^App, r: ^Request) {
 	r.ok = false
-	r.resp = strings.clone_or_empty(context.allocator, "connection refused")
+	r.resp = (strings.clone("connection refused", context.allocator) or_else "")
 	bench_finish(app, r)
 }
 
@@ -188,7 +187,7 @@ bench_event :: proc(app: ^App, text: string) {
 @(private = "file")
 attach :: proc(app: ^App, name: string) {
 	pane := main_pane(app)
-	collections.array_alloc_append(&pane.composer.attachments, Attachment{name = strings.clone_or_empty(context.allocator, name), uri = strings.clone_or_empty(context.allocator, "data:image/png;base64,AAAA")})
+	collections.append(&pane.composer.attachments, Attachment{name = (strings.clone(name, context.allocator) or_else ""), uri = (strings.clone("data:image/png;base64,AAAA", context.allocator) or_else "")})
 }
 
 @(private = "file")
@@ -199,7 +198,7 @@ show :: proc(app: ^App, id: string) {
 
 @(private = "file")
 page :: proc(items: ..string) -> string {
-	return fmt.printf_alloc(context.temp_allocator, `{"data":[%s],"cursor":{"next":""}}`, fmt.value((strings.join(context.temp_allocator, items, ",") or_else "")))
+	return fmt.temp(`{{"data":[{}],"cursor":{{"next":""}}}}`, (strings.join(items, ",", context.temp_allocator) or_else ""))
 }
 
 @(private = "file")
@@ -290,9 +289,9 @@ a_server_left_leaves_nothing_behind :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	pane := main_pane(app)
-	slash_load(app, []Slash{{strings.clone_or_empty(context.allocator, "old"), strings.clone_or_empty(context.allocator, "")}})
+	slash_load(app, []Slash{{(strings.clone("old", context.allocator) or_else ""), (strings.clone("", context.allocator) or_else "")}})
 	show(app, "s")
-	collections.array_alloc_append(&app.activity.jobs, Shell_Job{id = strings.clone_or_empty(context.allocator, "j"), status = .Running})
+	collections.append(&app.activity.jobs, Shell_Job{id = (strings.clone("j", context.allocator) or_else ""), status = .Running})
 	app.activity.open = true
 	find_show(app, pane, "needle")   // (never built: no view yet, the text waits)
 	testing.expect_value(t, pane.conversation.find_waits, "needle")
@@ -352,7 +351,7 @@ bench_clear_but :: proc(app: ^App, kind: Req_Kind) {
 	for i := len(bench_sent) - 1; i >= 0; i -= 1 {
 		r := to_slice(bench_sent)[i]
 		if r.kind == kind { continue }
-		collections.array_alloc_ordered_remove(&bench_sent, i)
+		collections.ordered_remove(&bench_sent, i)
 		request_free(r)
 		app.pending -= 1
 	}
@@ -394,7 +393,7 @@ what_failed_comes_back_whole :: proc(t: ^testing.T) {
 	pane := main_pane(app)
 	show(app, "s")
 	attach(app, "alone.png")
-	collections.array_alloc_append(&pane.composer.mentions.chosen, Mention{.File, strings.clone_or_empty(context.allocator, "@f"), strings.clone_or_empty(context.allocator, "file:///f"), strings.clone_or_empty(context.allocator, "f")})
+	collections.append(&pane.composer.mentions.chosen, Mention{.File, (strings.clone("@f", context.allocator) or_else ""), (strings.clone("file:///f", context.allocator) or_else ""), (strings.clone("f", context.allocator) or_else "")})
 	submit_prompt(app, pane)
 	testing.expect_value(t, len(pane.composer.attachments), 0)
 	bench_lost(app, bench_take(t, .Prompt))
@@ -414,11 +413,11 @@ a_prompt_body_made_on_its_thread_is_the_same :: proc(t: ^testing.T) {
 	show(app, "s")
 	text := "look at \"this\" \\ café \U0001F600 @f.txt and @explore\nthen a line"
 	ui.text_edit_set(&pane.composer.area, text)
-	uri := (strings.concatenate(context.temp_allocator, {"data:image/png;base64,", strings.repeat("iVBORw0KGgo+/=", 200_000, context.temp_allocator)}) or_else "")
-	collections.array_alloc_append(&pane.composer.attachments, Attachment{name = strings.clone_or_empty(context.allocator, "shôt \"1\".png"), uri = strings.clone_or_empty(context.allocator, uri)})
+	uri := (strings.concatenate({"data:image/png;base64,", (strings.repeat("iVBORw0KGgo+/=", 200_000, context.temp_allocator) or_else "")}, context.temp_allocator) or_else "")
+	collections.append(&pane.composer.attachments, Attachment{name = (strings.clone("shôt \"1\".png", context.allocator) or_else ""), uri = (strings.clone(uri, context.allocator) or_else "")})
 	attach(app, "two.png")
-	collections.array_alloc_append(&pane.composer.mentions.chosen, Mention{.File, strings.clone_or_empty(context.allocator, "@f.txt"), strings.clone_or_empty(context.allocator, "file:///d/f.txt"), strings.clone_or_empty(context.allocator, "f.txt")})
-	collections.array_alloc_append(&pane.composer.mentions.chosen, Mention{.Agent, strings.clone_or_empty(context.allocator, "@explore"), strings.clone_or_empty(context.allocator, "explore"), strings.clone_or_empty(context.allocator, "")})
+	collections.append(&pane.composer.mentions.chosen, Mention{.File, (strings.clone("@f.txt", context.allocator) or_else ""), (strings.clone("file:///d/f.txt", context.allocator) or_else ""), (strings.clone("f.txt", context.allocator) or_else "")})
+	collections.append(&pane.composer.mentions.chosen, Mention{.Agent, (strings.clone("@explore", context.allocator) or_else ""), (strings.clone("explore", context.allocator) or_else ""), (strings.clone("", context.allocator) or_else "")})
 	submit_prompt(app, pane)
 	if !testing.expect_value(t, len(app.cx.outgoing), 1) { return }
 	o := to_slice(app.cx.outgoing)[0]
@@ -473,7 +472,7 @@ a_command_that_failed_comes_back :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	pane := main_pane(app)
-	slash_load(app, []Slash{{strings.clone_or_empty(context.allocator, "review"), strings.clone_or_empty(context.allocator, "")}})
+	slash_load(app, []Slash{{(strings.clone("review", context.allocator) or_else ""), (strings.clone("", context.allocator) or_else "")}})
 	show(app, "s")
 	ui.text_edit_set(&pane.composer.area, "/review the rest")
 	attach(app, "stays.png")
@@ -537,7 +536,7 @@ what_is_late_for_a_chat_left_is_dropped :: proc(t: ^testing.T) {
 	bench_answer(app, r, 200, `{"data":{"id":"imported"}}`)
 	testing.expect_value(t, len(app.nav.steps), 0)
 
-	collections.array_alloc_append(&app.activity.jobs, Shell_Job{id = strings.clone_or_empty(context.allocator, "j"), status = .Running})
+	collections.append(&app.activity.jobs, Shell_Job{id = (strings.clone("j", context.allocator) or_else ""), status = .Running})
 	request(app, .Shell_Output, "GET", "/o", tag = "j")
 	old := bench_take(t, .Shell_Output)
 	old.gen -= 1
@@ -679,13 +678,13 @@ a_moved_server_gives_the_place_back_when_it_has_the_session :: proc(t: ^testing.
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	pane := main_pane(app)
-	app.cx.reopen = {id = strings.clone_or_empty(context.allocator, "s"), msg = strings.clone_or_empty(context.allocator, "m"), dy = 12}
+	app.cx.reopen = {id = (strings.clone("s", context.allocator) or_else ""), msg = (strings.clone("m", context.allocator) or_else ""), dy = 12}
 	request(app, .Sessions, "GET", "/s")
 	bench_answer(app, bench_take(t, .Sessions), 200, `{"data":[{"id":"t"}]}`)
 	testing.expect_value(t, pane.chat.id, "")
 	testing.expect_value(t, app.cx.reopen.id, "")
 
-	app.cx.reopen = {id = strings.clone_or_empty(context.allocator, "s"), msg = strings.clone_or_empty(context.allocator, "m"), dy = 12}
+	app.cx.reopen = {id = (strings.clone("s", context.allocator) or_else ""), msg = (strings.clone("m", context.allocator) or_else ""), dy = 12}
 	request(app, .Sessions, "GET", "/s")
 	bench_answer(app, bench_take(t, .Sessions), 200, `{"data":[{"id":"s"}]}`)
 	testing.expect_value(t, pane.chat.id, "s")
@@ -725,7 +724,7 @@ a_deferred_read_comes_after_the_last_asking_and_not_never :: proc(t: ^testing.T)
 at_rest_nothing_wakes_the_window :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	collections.array_alloc_append(&app.servers, Server{local = false})
+	collections.append(&app.servers, Server{local = false})
 	deferred_tick(app)
 	testing.expect_value(t, app.state.wake_ms, 0)
 	children_soon(app)
@@ -740,7 +739,7 @@ what_runs_wakes_its_next_reading :: proc(t: ^testing.T) {
 	pane := main_pane(app)
 	show(app, "s")
 	pane.chat.have_self = true
-	collections.array_alloc_append(&app.activity.jobs, Shell_Job{id = strings.clone_or_empty(context.allocator, "j"), status = .Running})
+	collections.append(&app.activity.jobs, Shell_Job{id = (strings.clone("j", context.allocator) or_else ""), status = .Running})
 	activity_tick(app)
 	bench_clear(app)
 	testing.expect(t, activity_in_ms(app) > 0)
@@ -847,8 +846,8 @@ back_goes_nowhere_that_is_gone :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	show(app, "parent")
-	collections.array_alloc_append(&app.nav.drilled, strings.clone_or_empty(context.allocator, "parent"))
-	collections.array_alloc_append(&app.nav.drilled, strings.clone_or_empty(context.allocator, "deleted"))
+	collections.append(&app.nav.drilled, (strings.clone("parent", context.allocator) or_else ""))
+	collections.append(&app.nav.drilled, (strings.clone("deleted", context.allocator) or_else ""))
 	show(app, "child")
 	nav_forget(app, "deleted")
 	testing.expect_value(t, len(app.nav.drilled), 1)
@@ -902,8 +901,8 @@ a_late_list_of_runs_does_not_undo_the_stream :: proc(t: ^testing.T) {
 parts_say_only_what_they_know :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	a := context.temp_allocator
-	v, _ := json.parse_value(a, transmute([]u8)(`{"id":"a","type":"assistant","time":{"created":1},"content":[
-		{"type":"reasoning","text":"first"},{"type":"tool","id":"t","name":"x","state":{"status":"a word from the future"}},{"type":"reasoning","text":"second"}]}`))
+	v, _ := json.parse(transmute([]u8)(`{"id":"a","type":"assistant","time":{"created":1},"content":[
+		{"type":"reasoning","text":"first"},{"type":"tool","id":"t","name":"x","state":{"status":"a word from the future"}},{"type":"reasoning","text":"second"}]}`), allocator = a)
 	m := message_from_json(v, a)
 	testing.expect(t, to_slice(m.parts)[0].done, "followed by something")
 	testing.expect_value(t, to_slice(m.parts)[1].status, Tool_Status.Unknown)
@@ -932,7 +931,7 @@ a_job_ends_only_when_the_server_says_it_does_not_know_it :: proc(t: ^testing.T) 
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	show(app, "s")
-	collections.array_alloc_append(&app.activity.jobs, Shell_Job{id = strings.clone_or_empty(context.allocator, "j"), status = .Running})
+	collections.append(&app.activity.jobs, Shell_Job{id = (strings.clone("j", context.allocator) or_else ""), status = .Running})
 	request(app, .Shell_One, "GET", "/j", tag = "j")
 	bench_lost(app, bench_take(t, .Shell_One))
 	testing.expect_value(t, to_slice(app.activity.jobs)[0].status, Job_Status.Running)
@@ -998,10 +997,10 @@ a_view_going_back_gives_up :: proc(t: ^testing.T) {
 the_scroll_bar_held_is_the_reader_moving :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	sb := mem.allocator_new(context.allocator, ui.Box)
+	sb := (mem.new(ui.Box, context.allocator) or_else nil)
 	sb.key = 7
 	bar := ui.Key(8)
-	collections.map_alloc_set(&app.state.sb_owner, bar, sb.key)
+	collections.set(&app.state.sb_owner, bar, sb.key)
 	testing.expect(t, !scrollbar_held(app, sb))
 	app.state.active_key[.Left] = bar
 	testing.expect(t, scrollbar_held(app, sb))
@@ -1071,19 +1070,19 @@ ctrl_p_is_the_files_alone :: proc(t: ^testing.T) {
 the_stream_coming_back_renews_the_shells_sockets :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator()   ; context = _ctx }// (the App keeps what it made, as the program does, till it ends)
 	app := bench_new()
-	here, there := mem.allocator_new(context.allocator, Term_Conn), mem.allocator_new(context.allocator, Term_Conn)
+	here, there := (mem.new(Term_Conn, context.allocator) or_else nil), (mem.new(Term_Conn, context.allocator) or_else nil)
 	other := bench_conn(app)
-	collections.array_alloc_append(&app.cx.terms.list, new_clone(Term{server = app.conn, conn = here})); collections.array_alloc_append(&app.cx.terms.list, new_clone(Term{server = other, conn = there}))
+	collections.append(&app.cx.terms.list, new_clone(Term{server = app.conn, conn = here})); collections.append(&app.cx.terms.list, new_clone(Term{server = other, conn = there}))
 	app.link = .Connecting
 	stream_up(app)
-	testing.expect(t, !here.renew, "a first connection has nothing to renew")
+	testing.expect(t, !here.renew.load(.Acquire), "a first connection has nothing to renew")
 	app.link = .Retrying
 	stream_up(app)
-	testing.expect(t, here.renew, "the socket of this server's shell")
-	testing.expect(t, !there.renew, "not another server's")
-	here.renew = false
+	testing.expect(t, here.renew.load(.Acquire), "the socket of this server's shell")
+	testing.expect(t, !there.renew.load(.Acquire), "not another server's")
+	here.renew.store(false, .Release)
 	stream_up(app)
-	testing.expect(t, !here.renew, "still up: nothing happened")
+	testing.expect(t, !here.renew.load(.Acquire), "still up: nothing happened")
 }
 
 // A session opened: what was on the screen stays until its first page, for a moment; never for a window with nothing to keep.
@@ -1109,7 +1108,7 @@ what_was_shown_stays_while_a_first_page_comes :: proc(t: ^testing.T) {
 @(test)
 a_sessions_rules_read_as_a_preset :: proc(t: ^testing.T) {
 	of :: proc(text: string) -> Approval {
-		v, err := json.parse_value(context.temp_allocator, transmute([]u8)(text))
+		v, err := json.parse(transmute([]u8)(text), allocator = context.temp_allocator)
 		assert(err == nil, text)
 		return approval_of(v)
 	}
@@ -1117,7 +1116,7 @@ a_sessions_rules_read_as_a_preset :: proc(t: ^testing.T) {
 	testing.expect_value(t, of(`[]`), Approval.Configured)
 	for m in Approval {
 		if m == .Configured || m == .Custom { continue }
-		testing.expectf(t, of(APPROVAL_RULES[m]) == m, "%v reads as itself", fmt.value(int(m)))
+		testing.expectf(t, of(APPROVAL_RULES[m]) == m, "{} reads as itself", int(m))
 	}
 	testing.expect_value(t, of(`[{"action":"shell","resource":"*","effect":"allow"}]`), Approval.Custom)
 	testing.expect_value(t, of(`[{"action":"*","resource":"*","effect":"allow"},{"action":"shell","resource":"rm *","effect":"ask"}]`), Approval.Custom)
@@ -1132,7 +1131,7 @@ the_approval_mode_is_the_servers :: proc(t: ^testing.T) {
 	pane := main_pane(app)
 	show(app, "s")
 	// the session shown, as the server describes it (no rules of its own)
-	self, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":{"id":"s","title":"t"}}`))
+	self, _ := json.parse(transmute([]u8)(`{"data":{"id":"s","title":"t"}}`), allocator = context.temp_allocator)
 	self_load(app, pane, self, 0)
 	testing.expect_value(t, approval_shown(app, pane), Approval.Configured)
 	approval_set(app, "s", .Allow_All)
@@ -1175,13 +1174,13 @@ a_new_session_starts_with_the_default_approvals :: proc(t: ^testing.T) {
 a_projects_icon_is_set_on_the_server :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	dir := fmt.printf_alloc(context.temp_allocator, "%s/tower_project_icon", fmt.value(fsx.temp_dir(context.temp_allocator)))
+	dir := fmt.temp("{}/tower_project_icon", fsx.temp_dir(context.temp_allocator))
 	fsx.make_dirs(dir)
 	defer fsx.remove_tree(dir)
 	// a real image, larger than the icon's side: what goes is a PNG of PROJECT_ICON_SIDE at most, its proportions kept
-	big := mem.allocator_make_slice(context.temp_allocator, u8, int(600 * 300 * 4))
+	big := (mem.make_slice(u8, int(600 * 300 * 4), context.temp_allocator) or_else nil)
 	for i in 0 ..< 600 * 300 { big[i * 4], big[i * 4 + 3] = 200, 255 }
-	jpg_like := fmt.printf_alloc(context.temp_allocator, "%s/wide.png", fmt.value(dir))
+	jpg_like := fmt.temp("{}/wide.png", dir)
 	_ = os.write_entire_file(jpg_like, png.encode(big, 600, 300, allocator = context.temp_allocator))
 	project_icon_set_file(app, "p1", jpg_like)
 	testing.expect(t, wait_for(proc(data: rawptr) -> bool { return ui.posts_pending(&(^App)(data).state) }, app), "the file read by its task")
@@ -1196,7 +1195,7 @@ a_projects_icon_is_set_on_the_server :: proc(t: ^testing.T) {
 		w, h, ok := png_size(sent)
 		testing.expect(t, ok && w == PROJECT_ICON_SIDE && h == PROJECT_ICON_SIDE / 2, "made the icon's size, its proportions kept")
 	}
-	txt := fmt.printf_alloc(context.temp_allocator, "%s/notes.txt", fmt.value(dir))
+	txt := fmt.temp("{}/notes.txt", dir)
 	_ = os.write_entire_file(txt, transmute([]u8)string("hello"))
 	project_icon_set_file(app, "p1", txt)
 	testing.expect(t, wait_for(proc(data: rawptr) -> bool { return ui.posts_pending(&(^App)(data).state) }, app), "the file read by its task")
@@ -1204,7 +1203,7 @@ a_projects_icon_is_set_on_the_server :: proc(t: ^testing.T) {
 	testing.expect_value(t, bench_count(.Project_Icon), 0)   // (no image: nothing sent)
 	project_icon_remove(app, "p1")
 	testing.expect_value(t, bench_take(t, .Project_Icon).body, `{"icon":{"override":""}}`)
-	v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`[{"id":"p1","icon":{"url":"data:image/png;base64,AA","override":"data:image/png;base64,BB"}},{"id":"p2","icon":{"url":"data:image/png;base64,AA","override":""}}]`))
+	v, _ := json.parse(transmute([]u8)(`[{"id":"p1","icon":{"url":"data:image/png;base64,AA","override":"data:image/png;base64,BB"}},{"id":"p2","icon":{"url":"data:image/png;base64,AA","override":""}}]`), allocator = context.temp_allocator)
 	projects_load(app, v)
 	testing.expect(t, project_icon_overridden(app, "p1"), "p1: the user's own")
 	testing.expect(t, !project_icon_overridden(app, "p2"), "p2: the one found in the project")
@@ -1224,20 +1223,20 @@ the_tray_shows_the_sessions_commands_only :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	show(app, "s")
-	app.activity.dir = strings.clone_or_empty(context.allocator, "/w")
-	shells, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[
+	app.activity.dir = (strings.clone("/w", context.allocator) or_else "")
+	shells, _ := json.parse(transmute([]u8)(`{"data":[
 		{"id":"a","status":"running","command":"ours","cwd":"/w","metadata":{"sessionID":"s"},"time":{"started":1}},
 		{"id":"b","status":"running","command":"theirs","cwd":"/w","metadata":{"sessionID":"other"},"time":{"started":1}},
-		{"id":"c","status":"running","command":"nobody's","cwd":"/w","metadata":{},"time":{"started":1}}]}`))
+		{"id":"c","status":"running","command":"nobody's","cwd":"/w","metadata":{},"time":{"started":1}}]}`), allocator = context.temp_allocator)
 	activity_shells_load(app, shells, "/w")
 	testing.expect_value(t, len(app.activity.jobs), 3)
 	ours := collections.Map(string, bool){}
 	defer delete(ours)
-	for &j in to_slice(app.activity.jobs) { collections.map_alloc_set(&ours, j.id, job_ours(app, &j) )}
-	testing.expect(t, collections.map_alloc_get_or_zero(&ours, "a") && !collections.map_alloc_get_or_zero(&ours, "b") && collections.map_alloc_get_or_zero(&ours, "c"), "the session's and the unclaimed")
+	for &j in to_slice(app.activity.jobs) { collections.set(&ours, j.id, job_ours(app, &j) )}
+	testing.expect(t, (collections.get(&ours, "a") or_else {}) && !(collections.get(&ours, "b") or_else {}) && (collections.get(&ours, "c") or_else {}), "the session's and the unclaimed")
 	_, shells_counted := activity_counts(app)
 	testing.expect_value(t, shells_counted, 2)   // (the line over the composer counts the same ones)
-	jobs, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"kind":"shell","id":"a","sessionID":"s","status":"running","shellID":"a","command":"ours","time":{"started":1}}]}`))
+	jobs, _ := json.parse(transmute([]u8)(`{"data":[{"kind":"shell","id":"a","sessionID":"s","status":"running","shellID":"a","command":"ours","time":{"started":1}}]}`), allocator = context.temp_allocator)
 	activity_jobs_load(app, jobs, "s")
 	for &j in to_slice(app.activity.jobs) { testing.expect_value(t, j.background, j.id == "a") }
 }
@@ -1292,15 +1291,15 @@ the_goal_shows_over_the_composer :: proc(t: ^testing.T) {
 the_sessions_with_commands_in_the_background :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	collections.array_alloc_append(&app.sessions, Session_Info{id = "root"}); collections.array_alloc_append(&app.sessions, Session_Info{id = "child", parent = "root"}); collections.array_alloc_append(&app.sessions, Session_Info{id = "other"})
+	collections.append(&app.sessions, Session_Info{id = "root"}); collections.append(&app.sessions, Session_Info{id = "child", parent = "root"}); collections.append(&app.sessions, Session_Info{id = "other"})
 	sessions_changed(app)
 	defer { clear(&app.sessions); sessions_changed(app) }
-	v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"kind":"shell","id":"j","sessionID":"child","status":"running","shellID":"j","command":"sleep 9","time":{"started":1}}]}`))
+	v, _ := json.parse(transmute([]u8)(`{"data":[{"kind":"shell","id":"j","sessionID":"child","status":"running","shellID":"j","command":"sleep 9","time":{"started":1}}]}`), allocator = context.temp_allocator)
 	background_load(app, v)
 	testing.expect(t, session_in_background(app, "child"))
 	testing.expect(t, session_in_background(app, "root"), "its parent")
 	testing.expect(t, !session_in_background(app, "other"))
-	none, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[]}`))
+	none, _ := json.parse(transmute([]u8)(`{"data":[]}`), allocator = context.temp_allocator)
 	background_load(app, none)
 	testing.expect(t, !session_in_background(app, "root"), "all ended")
 	delete(app.cx.background)
@@ -1316,7 +1315,7 @@ a_shell_call_in_the_background :: proc(t: ^testing.T) {
 	bg, running := part_background(app, &fg)
 	testing.expect(t, !bg && !running, "in the foreground")
 	moved := test_tool("shell", `{"command":"sleep 9"}`, "Command moved to the background (shell ID: sh_42).\nOutput is streaming to: x")
-	collections.array_alloc_append(&app.activity.jobs, Shell_Job{id = strings.clone_or_empty(context.allocator, "sh_42"), status = .Running, background = true})
+	collections.append(&app.activity.jobs, Shell_Job{id = (strings.clone("sh_42", context.allocator) or_else ""), status = .Running, background = true})
 	bg, running = part_background(app, &moved)
 	testing.expect(t, bg && running, "in the background, running")
 	to_slice(app.activity.jobs)[0].status = .Exited
@@ -1340,18 +1339,18 @@ a_script_in_the_background :: proc(t: ^testing.T) {
 	plain := test_tool("execute", `{"code":"return 1"}`, status = .Running)
 	testing.expect(t, !script_call_running(&plain), "an inline script (no full_codemode) cannot move")
 	movable := plain
-	meta, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"background":true}`))
+	meta, _ := json.parse(transmute([]u8)(`{"background":true}`), allocator = context.temp_allocator)
 	tool_set_meta(&movable, meta, context.temp_allocator)
 	testing.expect(t, script_call_running(&movable), "a full_codemode script holds the turn")
 	bg, running := part_background(app, &movable)
 	testing.expect(t, !bg && !running, "in the foreground")
 	moved := test_tool("execute", `{"code":"await tools.shell({command:'sleep 99'})"}`, "Script cm_7 is still running; its result will arrive in this session.")
 	testing.expect_value(t, moved.moved_script, "cm_7")
-	jobs, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","title":"Code Mode script","time":{"started":1}}]}`))
+	jobs, _ := json.parse(transmute([]u8)(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","title":"Code Mode script","time":{"started":1}}]}`), allocator = context.temp_allocator)
 	activity_jobs_load(app, jobs, "s")
 	bg, running = part_background(app, &moved)
 	testing.expect(t, bg && running, "in the background, running")
-	none, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[]}`))
+	none, _ := json.parse(transmute([]u8)(`{"data":[]}`), allocator = context.temp_allocator)
 	activity_jobs_load(app, none, "s")
 	bg, running = part_background(app, &moved)
 	testing.expect(t, bg && !running, "in the background, finished")
@@ -1366,26 +1365,26 @@ a_scripts_work_in_the_tray :: proc(t: ^testing.T) {
 	app := bench_new()
 	show(app, "s")
 	pane := main_pane(app)
-	parts := collections.array_alloc_make(context.allocator, Part)
+	parts := collections.array_make(Part, allocator = context.allocator)
 	script := test_tool("execute", `{"code":"await tools.shell({command:'make'})"}`, status = .Running)
 	script.tool_id = "call_x"
-	collections.array_alloc_append(&parts, script)
-	collections.array_alloc_append(&pane.chat.messages, Message{id = "m1", kind = .Assistant, parts = parts})
-	app.activity.dir = strings.clone_or_empty(context.allocator, "/w")
-	shells, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[
+	collections.append(&parts, script)
+	collections.append(&pane.chat.messages, Message{id = "m1", kind = .Assistant, parts = parts})
+	app.activity.dir = (strings.clone("/w", context.allocator) or_else "")
+	shells, _ := json.parse(transmute([]u8)(`{"data":[
 		{"id":"sh_1","status":"running","command":"make","cwd":"/w","metadata":{"sessionID":"s","callID":"call_x"},"time":{"started":1}},
-		{"id":"sh_2","status":"running","command":"!serve","cwd":"/w","metadata":{"sessionID":"s","callID":"call_y"},"time":{"started":1}}]}`))
+		{"id":"sh_2","status":"running","command":"!serve","cwd":"/w","metadata":{"sessionID":"s","callID":"call_y"},"time":{"started":1}}]}`), allocator = context.temp_allocator)
 	activity_shells_load(app, shells, "/w")
 	_, commands := activity_counts(app)
 	testing.expect_value(t, commands, 1)   // (the person's own command; not the script's)
 	// the script's call timed out and left its command running: a job, a command of the tray
-	jobs, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"kind":"shell","id":"j","sessionID":"s","status":"running","shellID":"sh_1","command":"make","time":{"started":1}}]}`))
+	jobs, _ := json.parse(transmute([]u8)(`{"data":[{"kind":"shell","id":"j","sessionID":"s","status":"running","shellID":"sh_1","command":"make","time":{"started":1}}]}`), allocator = context.temp_allocator)
 	activity_jobs_load(app, jobs, "s")
 	_, commands = activity_counts(app)
 	testing.expect_value(t, commands, 2)
 	// the script went to the background: its job is a command, with what its call says it does
 	to_slice(to_slice(pane.chat.messages)[0].parts)[0] = test_tool("execute", `{"code":"await tools.shell({command:'make'})"}`, "Script cm_7 is still running; its result will arrive in this session.")
-	moved, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","title":"Code Mode script","time":{"started":5}}]}`))
+	moved, _ := json.parse(transmute([]u8)(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","title":"Code Mode script","time":{"started":5}}]}`), allocator = context.temp_allocator)
 	activity_jobs_load(app, moved, "s")
 	_, commands = activity_counts(app)
 	testing.expect_value(t, commands, 3)
@@ -1395,8 +1394,8 @@ a_scripts_work_in_the_tray :: proc(t: ^testing.T) {
 		testing.expect_value(t, to_slice(app.activity.scripts)[0].started, 5.0)
 	}
 	// the sidebar's lamp: a script at rest lights it; a sub-agent's job does not (its child's run says it)
-	lamp, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","time":{"started":5}},
-		{"kind":"subagent","id":"k","sessionID":"other","status":"running","childSessionID":"c","agent":"a","description":"d","time":{"started":5}}]}`))
+	lamp, _ := json.parse(transmute([]u8)(`{"data":[{"kind":"codemode","id":"cm_7","sessionID":"s","status":"running","time":{"started":5}},
+		{"kind":"subagent","id":"k","sessionID":"other","status":"running","childSessionID":"c","agent":"a","description":"d","time":{"started":5}}]}`), allocator = context.temp_allocator)
 	background_load(app, lamp)
 	testing.expect(t, session_in_background(app, "s"), "a script lights the lamp")
 	testing.expect(t, !session_in_background(app, "other"), "a sub-agent's job does not")
@@ -1415,7 +1414,7 @@ the_drafts_survive_a_restart :: proc(t: ^testing.T) {
 	ui.text_edit_set(&pane.composer.area, "for a")
 	show(app, "b")
 	ui.text_edit_set(&pane.composer.area, "   ")
-	saved := strings.clone_or_empty(context.temp_allocator, drafts_json(app))
+	saved := (strings.clone(drafts_json(app), context.temp_allocator) or_else "")
 	testing.expect(t, strings.contains(saved, `"a":"for a"`), saved)
 	testing.expect(t, !strings.contains(saved, `"b"`), "an empty text is not kept")
 
@@ -1471,7 +1470,7 @@ the_thinking_level_goes_with_the_model :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	pane := main_pane(app)
-	collections.array_alloc_append(&app.models, Model_Info{id = strings.clone_or_empty(context.allocator, "opus"), provider = strings.clone_or_empty(context.allocator, "p"), efforts = strings.clone_or_empty(context.allocator, "low, high")}); collections.array_alloc_append(&app.models, Model_Info{id = strings.clone_or_empty(context.allocator, "m2"), provider = strings.clone_or_empty(context.allocator, "p"), efforts = strings.clone_or_empty(context.allocator, "high")})
+	collections.append(&app.models, Model_Info{id = (strings.clone("opus", context.allocator) or_else ""), provider = (strings.clone("p", context.allocator) or_else ""), efforts = (strings.clone("low, high", context.allocator) or_else "")}); collections.append(&app.models, Model_Info{id = (strings.clone("m2", context.allocator) or_else ""), provider = (strings.clone("p", context.allocator) or_else ""), efforts = (strings.clone("high", context.allocator) or_else "")})
 	show(app, "s")
 	load_messages(app, pane, "s")
 	bench_answer(app, bench_take(t, .Messages), 200, page(`{"id":"a1","type":"assistant","agent":"build","model":{"id":"opus","providerID":"p","variant":"high"},"time":{"created":1,"completed":2},"content":[]}`))
@@ -1586,16 +1585,16 @@ a_goal_s_reset_time_is_said_for_a_person :: proc(t: ^testing.T) {
 	text, at := reason_and_reset(reason, true)
 	testing.expect_value(t, text, "The session failed: You've hit your 5-hour limit · resets 12:20pm (Europe/Paris)")
 	testing.expect_value(t, at, 1794309600000.0)   // (2026-11-10 11:20 UTC)
-	testing.expect_value(t, reset_text(at, at - 42 * 60_000 - 5_000, true), fmt.printf_alloc(context.temp_allocator, "  ·  resets at %s  ·  in 43 min", fmt.value(clock_text(at, true))))
-	testing.expect_value(t, reset_text(at, at - 65 * 60_000, true), fmt.printf_alloc(context.temp_allocator, "  ·  resets at %s  ·  in 1h 05", fmt.value(clock_text(at, true))))
-	testing.expect_value(t, reset_text(at, at + 1, true), fmt.printf_alloc(context.temp_allocator, "  ·  limit reset at %s", fmt.value(clock_text(at, true))))
+	testing.expect_value(t, reset_text(at, at - 42 * 60_000 - 5_000, true), fmt.temp("  ·  resets at {}  ·  in 43 min", clock_text(at, true)))
+	testing.expect_value(t, reset_text(at, at - 65 * 60_000, true), fmt.temp("  ·  resets at {}  ·  in 1h 05", clock_text(at, true)))
+	testing.expect_value(t, reset_text(at, at + 1, true), fmt.temp("  ·  limit reset at {}", clock_text(at, true)))
 	// another day: its date, and the time left in days
 	later := at + 3 * 86_400_000
 	testing.expect(t, strings.has_prefix(reset_text(later, at, true), "  ·  resets on Nov 13 at ") || strings.has_prefix(reset_text(later, at, true), "  ·  resets on Nov 14 at "), reset_text(later, at, true))
 	testing.expect(t, strings.has_suffix(reset_text(later, at, true), "  ·  in 3d 00h"), reset_text(later, at, true))
 	// a time in the middle of a sentence: the local clock's, in its place
 	text, at = reason_and_reset("Paused until 2026-11-10T11:20:00Z by the user.", true)
-	testing.expect_value(t, text, fmt.printf_alloc(context.temp_allocator, "Paused until %s by the user.", fmt.value(clock_text(1794309600000, true))))
+	testing.expect_value(t, text, fmt.temp("Paused until {} by the user.", clock_text(1794309600000, true)))
 	testing.expect_value(t, at, 1794309600000.0)
 	text, at = reason_and_reset("The session failed: no time here.", true)
 	testing.expect_value(t, text, "The session failed: no time here.")
@@ -1607,7 +1606,7 @@ a_goal_s_reset_time_is_said_for_a_person :: proc(t: ^testing.T) {
 archiving_asks_the_server_and_shows_at_once :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	collections.array_alloc_append(&app.sessions, Session_Info{id = "s1", title = "One"})
+	collections.append(&app.sessions, Session_Info{id = "s1", title = "One"})
 	sessions_changed(app)
 	session_archive(app, "s1", true)
 	r := bench_take(t, .Action)
@@ -1616,7 +1615,7 @@ archiving_asks_the_server_and_shows_at_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.body, `{"archived":true}`)
 	testing.expect(t, session_is_archived(app, "s1"), "at once")
 	// the list says it as the server keeps it
-	v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(`{"data":[{"id":"s1","title":"One","time":{"created":1,"updated":2,"archived":3}}]}`))
+	v, _ := json.parse(transmute([]u8)(`{"data":[{"id":"s1","title":"One","time":{"created":1,"updated":2,"archived":3}}]}`), allocator = context.temp_allocator)
 	sessions_load(app, v)
 	testing.expect(t, session_is_archived(app, "s1"), "time.archived")
 	session_archive(app, "s1", false)
@@ -1630,7 +1629,7 @@ archiving_asks_the_server_and_shows_at_once :: proc(t: ^testing.T) {
 the_servers_archive_and_unarchive_move_the_session_at_once :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	collections.array_alloc_append(&app.sessions, Session_Info{id = "s1", title = "One", archived = 3})
+	collections.append(&app.sessions, Session_Info{id = "s1", title = "One", archived = 3})
 	sessions_changed(app)
 	bench_event(app, `{"type":"session.unarchived","created":9,"data":{"sessionID":"s1"}}`)
 	testing.expect(t, !session_is_archived(app, "s1"), "brought back")
@@ -1653,21 +1652,21 @@ the_servers_archive_and_unarchive_move_the_session_at_once :: proc(t: ^testing.T
 // Until `done` says so, or REST_BOUND passed.
 @(private = "file")
 wait_for :: proc(done: proc(data: rawptr) -> bool, data: rawptr) -> bool {
-	start := os.tick_now()
+	start := time.monotonic_now()
 	for !done(data) {
-		if os.tick_since(start) > REST_BOUND { return false }
+		if time.monotonic_since(start) > REST_BOUND { return false }
 		thread.yield()
 	}
 	return true
 }
 
-@(private = "file") later_calls: i32   // (atomic) what later_call was given
+@(private = "file") later_calls: Atomic(i32)   // (atomic) what later_call was given
 @(private = "file") later_joined: int  // the threads joined when that connection closed
 
 @(private = "file")
 later_call :: proc(c: ^Conn, r: ^Request) -> bool {
-	r.status, r.ok, r.resp = 200, true, strings.clone_or_empty(context.allocator, "")
-	sync.atomic_add(&later_calls, 1)
+	r.status, r.ok, r.resp = 200, true, (strings.clone("", context.allocator) or_else "")
+	_ = later_calls.add(1, .Acq_Rel)
 	return true
 }
 
@@ -1690,7 +1689,7 @@ a_request_later_waits_in_a_queue_not_in_a_thread :: proc(t: ^testing.T) {
 	testing.expect_value(t, st.waiting, 1)   // (on the queue's condition: with a clock of its own it waits for a poke, not a time)
 	look :: proc(c: ^Conn, clock: ^i64, at: i64) -> bool {
 		looks := tasks.counts(&c.pool).looks
-		sync.atomic_store(clock, at)
+		intrinsics.atomic_store(clock, at)
 		tasks.poke(&c.pool)
 		Seen :: struct { c: ^Conn, looks: int }
 		seen := Seen{c, looks}
@@ -1701,10 +1700,10 @@ a_request_later_waits_in_a_queue_not_in_a_thread :: proc(t: ^testing.T) {
 		}, &seen)
 	}
 	testing.expect(t, look(c, &clock, 499), "the worker looked")
-	testing.expect_value(t, sync.atomic_load(&later_calls), 0)
+	testing.expect_value(t, later_calls.load(.Acquire), 0)
 	testing.expect_value(t, tasks.counts(&c.pool).timed, 1)
 	testing.expect(t, look(c, &clock, 500), "the worker looked again")
-	testing.expect_value(t, sync.atomic_load(&later_calls), 1)
+	testing.expect_value(t, later_calls.load(.Acquire), 1)
 	testing.expect_value(t, tasks.counts(&c.pool).timed, 0)
 	// (the worker rests once its answer is posted)
 	testing.expect(t, tasks.wait_rest(&c.pool, REST_BOUND), "it rests again")
@@ -1728,7 +1727,7 @@ a_connection_let_go_is_freed_when_its_requests_ended :: proc(t: ^testing.T) {
 	app := bench_new()
 	held_joined = -1
 	answered :: proc(c: ^Conn, r: ^Request) -> bool {
-		r.status, r.ok, r.resp = 200, true, strings.clone_or_empty(context.allocator, `{"data":[]}`)
+		r.status, r.ok, r.resp = 200, true, (strings.clone(`{"data":[]}`, context.allocator) or_else "")
 		return true
 	}
 	c := conn_make(app, {}, Transport{call = answered, fetch = bench_fetch, close = proc(c: ^Conn) { held_joined = tasks.counts(&c.pool).threads }}, CONN_WORKERS)
@@ -1761,7 +1760,7 @@ an_answer_for_a_conversation_left_is_not_read :: proc(t: ^testing.T) {
 	load_messages(app, pane, "a")
 	r := bench_take(t, .Messages)
 	show(app, "b")
-	r.status, r.ok, r.resp = 200, true, strings.clone_or_empty(context.allocator, page(`{"id":"m","type":"user","text":"from a","time":{"created":1}}`))
+	r.status, r.ok, r.resp = 200, true, (strings.clone(page(`{"id":"m","type":"user","text":"from a","time":{"created":1}}`), context.allocator) or_else "")
 	request_finish(r)
 	testing.expect(t, r.dropped, "dropped by its worker")
 	testing.expect(t, r.read_in == nil && r.value == nil, "its answer was not parsed")
@@ -1801,10 +1800,10 @@ a_failure_runs_the_procedure_its_kind_registers :: proc(t: ^testing.T) {
 an_event_records_its_toast_without_an_interface :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	ui.use(nil)
-	app := mem.allocator_new(context.allocator, App)
+	app := (mem.new(App, context.allocator) or_else nil)
 	pane := main_pane(app)
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "s")
+	pane.chat.id = (strings.clone("s", pane.chat.alloc) or_else "")
 	bench_event(app, `{"type":"session.execution.failed","data":{"sessionID":"s"}}`)
 	if testing.expect_value(t, len(app.cx.effects), 1) {
 		e, is := to_slice(app.cx.effects)[0].(Effect_Toast)

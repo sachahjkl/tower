@@ -21,11 +21,11 @@ tk_http :: #import "trame:http"
 
 @(private = "file")
 shells_json :: proc(ids: ..string) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	strings.allocator_builder_append_string(&b, `{"data":[`)
-	for id, i in ids { fmt.printf_builder(&b, `%s{"id":%s,"title":"sh","status":"running"}`, fmt.value(i > 0 ? "," : ""), fmt.value(tk_json.quote(id))) }
-	strings.allocator_builder_append_string(&b, `]}`)
-	return strings.allocator_builder_to_string(&b)
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&b, `{"data":[`)
+	for id, i in ids { fmt.write(&b, `{}{{"id":{},"title":"sh","status":"running"}}`, i > 0 ? "," : "", tk_json.quote(id)) }
+	strings.builder_write_string(&b, `]}`)
+	return strings.to_string(&b)
 }
 
 @(private = "file")
@@ -74,7 +74,7 @@ told_after_drag :: proc(t: ^testing.T, stop: int) -> bool {
 a_drag_ends_with_the_shell_told_its_size_whenever_it_stops :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	for stop := 0; stop < 150; stop += 10 {
-		testing.expectf(t, told_after_drag(t, stop), "the last step %d ms after the first", fmt.value(stop))
+		testing.expectf(t, told_after_drag(t, stop), "the last step {} ms after the first", stop)
 	}
 }
 
@@ -107,7 +107,7 @@ the_close_of_a_shell_needs_no_build :: proc(t: ^testing.T) {
 	app := bench_new()
 	shells_open(t, app, "a")
 	s := &app.cx.terms
-	id := strings.clone_or_empty(context.temp_allocator, to_slice(s.list)[0].id)
+	id := (strings.clone(to_slice(s.list)[0].id, context.temp_allocator) or_else "")
 	s.close_due = to_slice(s.list)[0]
 	terms_close_due(app)
 	testing.expect(t, s.close_due == nil)
@@ -122,16 +122,16 @@ output_that_starts_with_a_zero_is_output :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.cursor, i64(6))
 	testing.expect(t, !term_frame(&c, "\x00{\"cursor\":42}"), "where it stands is not output")
 	testing.expect_value(t, c.cursor, i64(42))
-	memory.allocator_free_all(context.temp_allocator)
+	memory.free_all(context.temp_allocator)
 }
 
 @(private = "file")
 go_to_session :: proc(app: ^App, id: string) {
 	pane := main_pane(app)
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, id)
+	pane.chat.id = (strings.clone(id, pane.chat.alloc) or_else "")
 	pane.chat.have_self = true
-	pane.chat.self.parent = strings.clone_or_empty(pane.chat.alloc, "")
+	pane.chat.self.parent = (strings.clone("", pane.chat.alloc) or_else "")
 	preview_follow(app)
 }
 
@@ -139,13 +139,13 @@ go_to_session :: proc(app: ^App, id: string) {
 a_tab_the_limit_took_before_its_address_loads_what_was_asked :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
-	app.win = memory.allocator_new(context.allocator, platform.Window)
+	app.win = (memory.new(platform.Window, context.allocator) or_else nil)
 	go_to_session(app, "a")
 	preview_show(app)
 	tab := preview_front(&app.preview)
 	preview_commit(app, tab, "http://slow.local/")
 	for i in 0 ..< PREVIEW_VIEWS_MOST {
-		go_to_session(app, fmt.printf_alloc(context.temp_allocator, "x%d", fmt.value(i)))
+		go_to_session(app, fmt.temp("x{}", i))
 		preview_show(app)
 		other := preview_front(&app.preview)
 		preview_go(app, other, "http://x.local/")
@@ -166,7 +166,7 @@ what_is_typed_in_the_panel_stays_through_a_redirect :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	pane := main_pane(app)
-	app.win = memory.allocator_new(context.allocator, platform.Window)
+	app.win = (memory.new(platform.Window, context.allocator) or_else nil)
 	pane.chat.id = "a"
 	preview_follow(app)
 	preview_show(app)
@@ -212,7 +212,7 @@ FAKE_SOCKET := Ws_Ops{
 	},
 	close = proc(s: ^tk_http.Socket) {},
 	send = proc(s: ^tk_http.Socket, data: []u8) -> tk_http.Error {
-		collections.array_alloc_append(&fake.sent, strings.clone_or_empty(context.allocator, string(data)))
+		collections.append(&fake.sent, (strings.clone(string(data), context.allocator) or_else ""))
 		return .None
 	},
 	// All that happens on the interface's thread during one read.
@@ -222,8 +222,8 @@ FAKE_SOCKET := Ws_Ops{
 		fake.reads += 1
 		switch fake.reads {
 		case 1:
-			tool_call(app, {l, l.socket}, "7", "evaluate", nil, "")
-			if fake.move { pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "B") }
+			tool_call(app, {l, l.socket.load(.Acquire)}, "7", "evaluate", nil, "")
+			if fake.move { pane.chat.self.directory = (strings.clone("B", pane.chat.alloc) or_else "") }
 			browser_follow(app)
 		case 2:
 			v := preview_front(&app.preview).view
@@ -241,20 +241,20 @@ FAKE_SOCKET := Ws_Ops{
 answers_sent :: proc(move: bool) -> int {
 	app := bench_new()
 	pane := main_pane(app)
-	app.win = memory.allocator_new(context.allocator, platform.Window)
+	app.win = (memory.new(platform.Window, context.allocator) or_else nil)
 	app.prefs.browser_tools = true
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "a")
+	pane.chat.id = (strings.clone("a", pane.chat.alloc) or_else "")
 	pane.chat.have_self = true
-	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "A")
+	pane.chat.self.directory = (strings.clone("A", pane.chat.alloc) or_else "")
 	preview_follow(app)
 	preview_show(app)
 	tab := preview_front(&app.preview)
 	preview_go(app, tab, "http://a.local/")
 	web_event_add(tab.view, .Ready, 0, nil)
 	web_events_drain(app)
-	l := memory.allocator_new(context.allocator, Browser_Link)
+	l := (memory.new(Browser_Link, context.allocator) or_else nil)
 	l.app, l.ws, l.conn = app, FAKE_SOCKET, app.conn
-	l.dir = strings.clone_or_empty(context.allocator, "A")
+	l.dir = (strings.clone("A", context.allocator) or_else "")
 	app.conn.browser = l
 	fake = {app = app, l = l, move = move}
 	conn_hold(app.conn)   // (as browser_start does: the thread lets go at its end)

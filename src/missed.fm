@@ -138,13 +138,13 @@ missed_scope :: proc(app: ^App) -> string {
 
 // The key of an entry (temp memory). `asker`: a wait's session.
 missed_key :: proc(app: ^App, kind: Missed_Kind, id: string, asker := "") -> string {
-	if asker != "" { return (strings.concatenate(context.temp_allocator, {missed_scope(app), MISSED_SCOPE, MISSED_PREFIX[kind], ":", id, MISSED_ASKER, asker}) or_else "") }
-	return (strings.concatenate(context.temp_allocator, {missed_scope(app), MISSED_SCOPE, MISSED_PREFIX[kind], ":", id}) or_else "")
+	if asker != "" { return (strings.concatenate({missed_scope(app), MISSED_SCOPE, MISSED_PREFIX[kind], ":", id, MISSED_ASKER, asker}, context.temp_allocator) or_else "") }
+	return (strings.concatenate({missed_scope(app), MISSED_SCOPE, MISSED_PREFIX[kind], ":", id}, context.temp_allocator) or_else "")
 }
 
 // The group of a root session (temp memory).
 missed_group :: proc(app: ^App, root: string) -> string {
-	return (strings.concatenate(context.temp_allocator, {missed_scope(app), MISSED_SCOPE, root}) or_else "")
+	return (strings.concatenate({missed_scope(app), MISSED_SCOPE, root}, context.temp_allocator) or_else "")
 }
 
 // What follows the server's name in a key or a group; ok false: another server's.
@@ -225,7 +225,7 @@ missed_put :: proc(app: ^App, kind: Missed_Kind, key, root, title, text: string,
 }
 
 @(private = "file")
-missed_is_open :: proc(log: ^notices.Log, key: string) -> bool { return collections.map_alloc_get_or_zero(&log.live, key) != nil }
+missed_is_open :: proc(log: ^notices.Log, key: string) -> bool { return (collections.get(&log.live, key) or_else {}) != nil }
 
 ////////////////////////////////
 // What happens
@@ -250,8 +250,8 @@ missed_run_ended :: proc(app: ^App, sid, word: string) -> (key: string) {
 		missed_put(app, .Sub, key, root, "Sub-agent", missed_sub_text(app, sid), st, now)
 	}
 	m := &app.missed
-	if collections.map_alloc_has(&m.automation_runs, sid) {
-		k, run := collections.map_alloc_delete_key_kv(&m.automation_runs, sid)
+	if collections.has(&m.automation_runs, sid) {
+		k, run, _ := collections.remove_kv(&m.automation_runs, sid)
 		if !screen { missed_put(app, .Automation, missed_key(app, .Automation, run.id), root, "Automation run", run.text, st, now) }
 		delete(k); delete(run.id); delete(run.text)
 	}
@@ -271,7 +271,7 @@ missed_end_title :: proc(st: Sub_State) -> string {
 @(private = "file")
 missed_sub_text :: proc(app: ^App, sid: string) -> string {
 	pane := main_pane(app)
-	if p, ok := collections.map_alloc_get(&app.activity.peeks, sid); ok && p.text != "" { return p.text }
+	if p, ok := collections.get(&app.activity.peeks, sid); ok && p.text != "" { return p.text }
 	if is_child(&pane.chat, sid) { return sub_view(app, pane, sid).result }
 	return ""
 }
@@ -284,12 +284,12 @@ missed_inbox :: proc(app: ^App, sid: string, d: json.Value) {
 	if text == "" { text = tk_json.text(d, "item", "metadata", "automation", "name") }
 	if text == "" { text = tk_json.text(d, "item", "payload", "text") }
 	m := &app.missed
-	if old, ok := collections.map_alloc_get(&m.automation_runs, sid); ok {
+	if old, ok := collections.get(&m.automation_runs, sid); ok {
 		delete(old.id); delete(old.text)
-		collections.map_alloc_set(&m.automation_runs, sid, {strings.clone_or_empty(context.allocator, id), strings.clone_or_empty(context.allocator, missed_excerpt(text))})
+		collections.set(&m.automation_runs, sid, {(strings.clone(id, context.allocator) or_else ""), (strings.clone(missed_excerpt(text), context.allocator) or_else "")})
 		return
 	}
-	collections.map_alloc_set(&m.automation_runs, strings.clone_or_empty(context.allocator, sid), {strings.clone_or_empty(context.allocator, id), strings.clone_or_empty(context.allocator, missed_excerpt(text))})
+	collections.set(&m.automation_runs, (strings.clone(sid, context.allocator) or_else ""), {(strings.clone(id, context.allocator) or_else ""), (strings.clone(missed_excerpt(text), context.allocator) or_else "")})
 }
 
 // A command of the background ended (the tray's reading of the session shown). `session`: whose ("": the session shown).
@@ -316,10 +316,10 @@ missed_visit :: proc(app: ^App, id: string) {
 	if id == "" { return }
 	log := missed_log(app)
 	group := missed_group(app, session_root(app, id))
-	keys := collections.array_alloc_make(context.temp_allocator, string)
+	keys := collections.array_make(string, allocator = context.temp_allocator)
 	for e in to_slice(log.entries) {
 		if e.state == .Acknowledged || e.group != group { continue }
-		if k := Missed_Kind(e.kind); k == .Shell || k == .Automation || k == .Sub { collections.array_alloc_append(&keys, e.key) }
+		if k := Missed_Kind(e.kind); k == .Shell || k == .Automation || k == .Sub { collections.append(&keys, e.key) }
 	}
 	for k in to_slice(keys) { notices.acknowledge(log, k) }
 }
@@ -342,7 +342,7 @@ missed_sync :: proc(app: ^App) {
 	if m.synced && !m.due && m.sessions_ver == cx.sessions_ver && m.marks_ver == cx.marks_ver && m.shown == pane.chat.id && m.server == app.server { return }
 	m.synced, m.due = true, false
 	m.sessions_ver, m.marks_ver, m.server = cx.sessions_ver, cx.marks_ver, app.server
-	if m.shown != pane.chat.id { delete(m.shown); m.shown = strings.clone_or_empty(context.allocator, pane.chat.id) }
+	if m.shown != pane.chat.id { delete(m.shown); m.shown = (strings.clone(pane.chat.id, context.allocator) or_else "") }
 	log := missed_log(app)
 
 	// the ends: the server's mark, session by session
@@ -363,28 +363,28 @@ missed_sync :: proc(app: ^App) {
 
 	// the waits: what app.permissions and app.cx.forms hold
 	now := now_epoch_ms()
-	waiting := collections.map_alloc_make(context.temp_allocator, string, bool, len(app.permissions) + len(app.cx.forms))
+	waiting := collections.map_make(string, bool, len(app.permissions) + len(app.cx.forms), context.temp_allocator)
 	for &p in to_slice(app.permissions) {
 		if p.session == "" { continue }
 		key := missed_key(app, .Permission, p.id, p.session)
-		collections.map_alloc_set(&waiting, key, true)
+		collections.set(&waiting, key, true)
 		if !missed_is_open(log, key) { missed_put(app, .Permission, key, session_root(app, p.session), "Permission", permission_line(&p), .Unknown, now) }
 	}
 	for f in to_slice(app.cx.forms) {
 		if f.session == "" { continue }   // (no session: the conversation shows it)
 		key := missed_key(app, .Question, f.id, f.session)
-		collections.map_alloc_set(&waiting, key, true)
+		collections.set(&waiting, key, true)
 		if !missed_is_open(log, key) { missed_put(app, .Question, key, session_root(app, f.session), "Question", form_line(f), .Unknown, now) }
 	}
 	// a wait gone from them was answered; one not read yet since the stream came up may still be on its way
 	if app.sessions_loaded && online(app) && !cx.waits_unread {
-		gone := collections.array_alloc_make(context.temp_allocator, string)
+		gone := collections.array_make(string, allocator = context.temp_allocator)
 		for e in to_slice(log.entries) {
-			if e.state == .Acknowledged || !missed_is_wait(e) || collections.map_alloc_has(&waiting, e.key) { continue }
+			if e.state == .Acknowledged || !missed_is_wait(e) || collections.has(&waiting, e.key) { continue }
 			id, asker, mine := missed_key_parts(app, e.key)
 			if !mine { continue }
 			if !waits_were_answered(app, id) && (flying(app, .Permissions, asker) || flying(app, .Forms, asker)) { continue }
-			collections.array_alloc_append(&gone, e.key)
+			collections.append(&gone, e.key)
 		}
 		for k in to_slice(gone) { notices.acknowledge(log, k) }
 	}
@@ -396,7 +396,7 @@ missed_sync :: proc(app: ^App) {
 permission_line :: proc(p: ^Permission) -> string {
 	if m := strings.trim_space(p.message); m != "" { return first_line(m) }
 	if len(p.resources) == 0 { return p.action }
-	return (strings.concatenate(context.temp_allocator, {p.action, " ", (strings.join(context.temp_allocator, p.resources[:], " · ") or_else "")}) or_else "")
+	return (strings.concatenate({p.action, " ", (strings.join(p.resources[:], " · ", context.temp_allocator) or_else "")}, context.temp_allocator) or_else "")
 }
 
 @(private = "file")
@@ -413,7 +413,7 @@ form_line :: proc(f: ^Form_Req) -> string {
 // False: nothing to acknowledge.
 missed_acknowledge :: proc(app: ^App, key: string) -> bool {
 	log := missed_log(app)
-	e := collections.map_alloc_get_or_zero(&log.live, key)
+	e := (collections.get(&log.live, key) or_else {})
 	if e == nil || missed_is_wait(e) { return false }
 	if Missed_Kind(e.kind) == .End {
 		if id, _, ok := missed_key_parts(app, key); ok {
@@ -435,12 +435,12 @@ missed_acknowledge_all :: proc(app: ^App) -> int { return missed_acknowledge_whe
 @(private = "file")
 missed_acknowledge_where :: proc(app: ^App, group: string) -> (n: int) {
 	log := missed_log(app)
-	keys := collections.array_alloc_make(context.temp_allocator, string)
+	keys := collections.array_make(string, allocator = context.temp_allocator)
 	for e in to_slice(log.entries) {
 		if e.state == .Acknowledged || missed_is_wait(e) { continue }
 		if group != "" && e.group != group { continue }
 		if _, mine := missed_unscoped(app, e.key); !mine { continue }
-		collections.array_alloc_append(&keys, strings.clone_or_empty(context.temp_allocator, e.key))
+		collections.append(&keys, (strings.clone(e.key, context.temp_allocator) or_else ""))
 	}
 	for k in to_slice(keys) { if missed_acknowledge(app, k) { n += 1 } }
 	return
@@ -493,7 +493,7 @@ missed_notification_closed :: proc(app: ^App, id: platform.Notification_Id) {
 // The notification of the system shown for `key` (0: none): a new one replaces it.
 missed_system_of :: proc(app: ^App, key: string) -> platform.Notification_Id {
 	if key == "" || !app.missed.opened { return 0 }
-	if e := collections.map_alloc_get_or_zero(&app.missed.log.live, key); e != nil { return e.system }
+	if e := (collections.get(&app.missed.log.live, key) or_else {}); e != nil { return e.system }
 	return 0
 }
 

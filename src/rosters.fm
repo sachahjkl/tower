@@ -89,19 +89,19 @@ roster_take :: proc(app: ^App) {
 	name := to_slice(app.servers)[c.server].name
 	r := roster_find(app, name)
 	if r == nil {
-		collections.array_alloc_append(&app.rosters, Roster{server = strings.clone_or_empty(context.allocator, name)})
+		collections.append(&app.rosters, Roster{server = (strings.clone(name, context.allocator) or_else "")})
 		r = &to_slice(app.rosters)[len(app.rosters) - 1]
 	}
 	if r.conn == c && r.made_ver == app.cx.world_ver { return }
 	r.conn, r.made_ver = c, app.cx.world_ver
 	a := arena_renew(&r.arena)
-	rows := collections.array_alloc_make(a, Roster_Row, len(app.sessions))
+	rows := collections.array_make(Roster_Row, len(app.sessions), a)
 	for &s in to_slice(app.sessions) {
 		if s.parent != "" || s.archived > 0 { continue }
-		key := hash.fnv64a(transmute([]u8)fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(name), fmt.value(s.id)))
-		collections.array_alloc_append(&rows, Roster_Row{
-			id = strings.clone_or_empty(a, s.id), title = strings.clone_or_empty(a, s.title), directory = strings.clone_or_empty(a, s.directory),
-			outcome = strings.clone_or_empty(a, s.outcome), lazy_id = fmt.printf_alloc(a, "###al_%x", fmt.value(key)), key = key,
+		key := hash.fnv64a(transmute([]u8)fmt.temp("{} {}", name, s.id))
+		collections.append(&rows, Roster_Row{
+			id = (strings.clone(s.id, a) or_else ""), title = (strings.clone(s.title, a) or_else ""), directory = (strings.clone(s.directory, a) or_else ""),
+			outcome = (strings.clone(s.outcome, a) or_else ""), lazy_id = fmt.to_string("###al_{:x}", key, allocator = a), key = key,
 			updated = s.updated, light = session_light(app, &s),
 		})
 	}
@@ -115,7 +115,7 @@ roster_forget :: proc(app: ^App, server: string) {
 		if r.server != server { continue }
 		mem.growing_arena_destroy(&r.arena)
 		delete(r.server)
-		collections.array_alloc_ordered_remove(&app.rosters, i)
+		collections.ordered_remove(&app.rosters, i)
 		app.rosters_ver += 1
 		return
 	}
@@ -153,31 +153,31 @@ all_view :: proc(app: ^App, query: string) -> (rows: []All_Row, sections: []Side
 	k := &app.sidebar.all
 	if k.made && k.ver == app.rosters_ver && k.query == query { return k.rows, k.sections }
 	a := arena_renew(&k.arena)
-	k.made, k.ver, k.query = true, app.rosters_ver, strings.clone_or_empty(a, query)
+	k.made, k.ver, k.query = true, app.rosters_ver, (strings.clone(query, a) or_else "")
 	k.computed += 1
-	lower := strings.to_lower_alloc(context.temp_allocator, query)
+	lower := (strings.to_lower(query, context.temp_allocator) or_else "")
 	searching := strings.trim_space(lower) != ""
-	list := collections.array_alloc_make(a, All_Row)
+	list := collections.array_make(All_Row, allocator = a)
 	for &r, ri in to_slice(app.rosters) {
 		label := i18n.tr(r.server)
 		for &row, i in r.rows {
 			if searching && !config.words_match(lower, row.title, row.id, row.directory, label) { continue }
-			collections.array_alloc_append(&list, All_Row{ri, i, row.updated})
+			collections.append(&list, All_Row{ri, i, row.updated})
 		}
 	}
 	slice.stable_sort_by(to_slice(list), proc(x, y: All_Row) -> bool { return x.updated > y.updated })
 	k.rows = to_slice(list)
 	dealt: [Inbox_Class]collections.Array(int)
-	for c in Inbox_Class { dealt[c] = collections.array_alloc_make(a, int) }
+	for c in Inbox_Class { dealt[c] = collections.array_make(int, allocator = a) }
 	for x, i in k.rows {
 		r := &to_slice(app.rosters)[x.roster]
-		collections.array_alloc_append(&dealt[row_class(r, &r.rows[x.row])], i)
+		collections.append(&dealt[row_class(r, &r.rows[x.row])], i)
 	}
-	secs := collections.array_alloc_make(a, Side_Section)
+	secs := collections.array_make(Side_Section, allocator = a)
 	for c in Inbox_Class {
 		if len(dealt[c]) == 0 { continue }
-		key := hash.fnv64a(transmute([]u8)fmt.printf_alloc(context.temp_allocator, "all:%v", fmt.value(int(c))))
-		collections.array_alloc_append(&secs, Side_Section{key = key, lazy_id = fmt.printf_alloc(a, "###alg%d", fmt.value(key)), title = INBOX_TITLES[c], items = dealt[c]})
+		key := hash.fnv64a(transmute([]u8)fmt.temp("all:{}", int(c)))
+		collections.append(&secs, Side_Section{key = key, lazy_id = fmt.to_string("###alg{}", key, allocator = a), title = INBOX_TITLES[c], items = dealt[c]})
 	}
 	k.sections = to_slice(secs)
 	return k.rows, k.sections
@@ -194,7 +194,7 @@ session_ref_open :: proc(app: ^App, ref: Session_Ref) {
 		return
 	}
 	open_next_clear(app)
-	app.open_next = {strings.clone_or_empty(context.allocator, ref.server), strings.clone_or_empty(context.allocator, ref.id)}
+	app.open_next = {(strings.clone(ref.server, context.allocator) or_else ""), (strings.clone(ref.id, context.allocator) or_else "")}
 	server_connect(app, i)
 }
 
@@ -222,7 +222,7 @@ all_list :: proc(app: ^App, em: f32) {
 		lz := ui.lazy_begin()
 		gap := false
 		for &sec in sections {
-			folded := collections.map_alloc_get(&app.sidebar.folded, sec.key) or_else false
+			folded := collections.get(&app.sidebar.folded, sec.key) or_else false
 			if ui.lazy_item(lz, sec.lazy_id) {
 				if gap { ui.space(ui.SPACE_2) }
 				inbox_header(app, &sec, folded, em)
@@ -245,7 +245,7 @@ all_item :: proc(app: ^App, r: ^Roster, row: ^Roster_Row, em: f32, now: f64) {
 	pane := main_pane(app)
 	selected := app.conn != nil && r.server == server_name(app) && row.id == pane.chat.id
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * SIDE_INBOX_ROW_EM)), axis = .X, cross = .Center})
-	if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###ar_%x", fmt.value(row.key))) {
+	if ui.row(.Center, id = fmt.temp("###ar_{:x}", row.key)) {
 		ui.spacer(ui.px(em * ui.SPACE_2))
 		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center, bg = selected ? session_ground() : nil})
 		b := chosen_box({.Clickable, .Focusable}, "###item", selected, .Nav)
@@ -271,7 +271,7 @@ all_item :: proc(app: ^App, r: ^Roster, row: ^Roster_Row, em: f32, now: f64) {
 				ui.spacer(ui.fill())
 				text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, ui.Style_Mod{font_size = math.round(em * FS_LABEL), height = ui.px(math.round(em * 1.3))}, ui.fill())
 				where_ := row.directory != "" ? base_name(row.directory) : i18n.tr("(no folder)")
-				line := r.offline ? fmt.printf_alloc(context.temp_allocator, "%s · %s · %s", fmt.value(i18n.tr(r.server)), fmt.value(i18n.tr("offline")), fmt.value(where_)) : fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(i18n.tr(r.server)), fmt.value(where_))
+				line := r.offline ? fmt.temp("{} · {} · {}", i18n.tr(r.server), i18n.tr("offline"), where_) : fmt.temp("{} · {}", i18n.tr(r.server), where_)
 				text("p", ellipsize(line, SIDE_PROJECT_CHARS), quiet, ui.Style_Mod{font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
 				ui.spacer(ui.fill())
 			}

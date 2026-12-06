@@ -52,8 +52,8 @@ Term_Link :: enum u8 {
 
 // What a shell's thread shares with the interface. (Never freed: a thread may still look at it after the shell is gone, and it is small.)
 Term_Conn :: struct {
-	stop:   bool,
-	renew:  bool,          // (atomic) the socket may be dead without knowing it: opened again, from the cursor
+	stop:   Atomic(bool),
+	renew:  Atomic(bool),          // (atomic) the socket may be dead without knowing it: opened again, from the cursor
 	lock:   sync.Mutex,
 	out:    collections.Array(u8),   // what goes to the shell
 	cursor: i64,           // how far its output was read, as the server counts: where the next socket starts (the thread's while it runs)
@@ -105,13 +105,13 @@ Terminals :: struct {
 @(private = "file")
 term_path :: proc(t: ^Term, tail := "") -> string {
 	q := location_query(t.dir)
-	return fmt.printf_alloc(context.temp_allocator, "/api/pty/%s%s%s%s", fmt.value(tk_http.component_encode(t.id, context.temp_allocator)), fmt.value(tail), fmt.value(q != "" ? "?" : ""), fmt.value(q))
+	return fmt.temp("/api/pty/{}{}{}{}", tk_http.component_encode(t.id, context.temp_allocator), tail, q != "" ? "?" : "", q)
 }
 
 // The emulation of a shell, connected to nothing yet.
 term_new :: proc(id, title, dir: string, cols: u16 = TERM_COLS, rows: u16 = TERM_ROWS) -> ^Term {
-	t := memory.allocator_new(context.allocator, Term)
-	t.id, t.title, t.dir = strings.clone_or_empty(context.allocator, id), strings.clone_or_empty(context.allocator, title), strings.clone_or_empty(context.allocator, dir)
+	t := (memory.new(Term, context.allocator) or_else nil)
+	t.id, t.title, t.dir = (strings.clone(id, context.allocator) or_else ""), (strings.clone(title, context.allocator) or_else ""), (strings.clone(dir, context.allocator) or_else "")
 	heard := vt.Callbacks{
 		user  = t,
 		// (what a program asks of the terminal is answered to it, device status, modes: it would wait for ever otherwise)
@@ -156,11 +156,11 @@ terms_recolour :: proc(app: ^App) {
 }
 
 term_free :: proc(t: ^Term) {
-	if t.conn != nil { sync.atomic_store(&t.conn.stop, true) }
+	if t.conn != nil { t.conn.stop.store(true, .Release) }
 	vt.destroy(t.emulation)
 	term.destroy(&t.view)
 	delete(t.id); delete(t.title); delete(t.dir)
-	memory.allocator_free(context.allocator, t)
+	memory.free(t, context.allocator)
 }
 
 @(private = "file")
@@ -168,27 +168,27 @@ term_title_changed :: proc(user: rawptr, title: string) {
 	t := (^Term)(user)
 	if title == "" { return }
 	delete(t.title)
-	t.title = strings.clone_or_empty(context.allocator, title)
+	t.title = (strings.clone(title, context.allocator) or_else "")
 }
 
 // (Nothing reads the outbox of a shell without a socket: keys typed then are dropped, and they would run later, unseen.)
 term_send :: proc(t: ^Term, s: string) {
 	if t.conn == nil || len(s) == 0 || t.link >= .Lost { return }
-	sync.mutex_lock(&t.conn.lock)
-	if len(t.conn.out) + len(s) <= TERM_OUT_MAX { collections.array_alloc_append_slice(&t.conn.out, transmute([]u8)(s)) }
-	sync.mutex_unlock(&t.conn.lock)
+	sync.lock(&t.conn.lock)
+	if len(t.conn.out) + len(s) <= TERM_OUT_MAX { collections.append_slice(&t.conn.out, transmute([]u8)(s)) }
+	sync.unlock(&t.conn.lock)
 }
 
 // (on the shell's thread)
 @(private = "file")
 term_flush :: proc(ws: ^tk_http.Socket, c: ^Term_Conn) {
-	sync.mutex_lock(&c.lock)
-	data := memory.allocator_make_slice(context.temp_allocator, u8, int(len(c.out)))
+	sync.lock(&c.lock)
+	data := (memory.make_slice(u8, int(len(c.out)), context.temp_allocator) or_else nil)
 	copy(data, to_slice(c.out))
 	clear(&c.out)
-	sync.mutex_unlock(&c.lock)
+	sync.unlock(&c.lock)
 	if len(data) > 0 { _ = WS_OPS.send(ws, data) }
-	memory.allocator_free_all(context.temp_allocator)
+	memory.free_all(context.temp_allocator)
 }
 
 ////////////////////////////////
@@ -206,7 +206,7 @@ Term_News :: struct { conn: ^Term_Conn, text: string, is_link: bool, link: Term_
 term_frame :: proc(c: ^Term_Conn, frame: string) -> (output: bool) {
 	if len(frame) == 0 { return false }
 	if frame[0] == 0 {
-		v, err := json.parse_value(context.temp_allocator, transmute([]u8)(frame[1:]))
+		v, err := json.parse(transmute([]u8)(frame[1:]), allocator = context.temp_allocator)
 		if err == nil && tk_json.get(v, "cursor") != nil {
 			c.cursor = i64(tk_json.number(v, "cursor"))
 			return false
@@ -224,7 +224,7 @@ term_backoff_ms :: proc(tries: int) -> int { return min(TERM_RETRY_MS << uint(cl
 
 // Whether the server's list of shells has this one running.
 term_listed :: proc(list: string, id: string) -> bool {
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(list))
+	v, err := json.parse(transmute([]u8)(list), allocator = context.temp_allocator)
 	if err != nil { return true }   // (nothing can be said from that: tried again)
 	for it in to_slice(tk_json.array(v, "data")) { if tk_json.text(it, "id") == id { return tk_json.text(it, "status") == "running" } }
 	return false
@@ -232,19 +232,19 @@ term_listed :: proc(list: string, id: string) -> bool {
 
 @(private = "file")
 term_post :: proc(job: ^Term_Thread, news: Term_News) {
-	d := memory.allocator_new(context.allocator, Term_News)
+	d := (memory.new(Term_News, context.allocator) or_else nil)
 	d^ = news
 	d.conn = job.conn
-	if !ui.post(&job.app.state, term_news, d) { delete(d.text); memory.allocator_free(context.allocator, d) }
+	if !ui.post(&job.app.state, term_news, d) { delete(d.text); memory.free(d, context.allocator) }
 }
 
 // Reads until the socket goes.
 @(private = "file")
 term_read :: proc(job: ^Term_Thread, ws: ^tk_http.Socket) {
 	ws_pump(WS_OPS, ws, TERM_READ_MS * time.Millisecond, job,
-		proc(job: ^Term_Thread) -> bool { return !sync.atomic_load(&job.conn.stop) && !sync.atomic_load(&job.conn.renew) },
+		proc(job: ^Term_Thread) -> bool { return !job.conn.stop.load(.Acquire) && !job.conn.renew.load(.Acquire) },
 		proc(job: ^Term_Thread, ws: ^tk_http.Socket) { term_flush(ws, job.conn) },
-		proc(job: ^Term_Thread, text: string) { if term_frame(job.conn, text) { term_post(job, {text = strings.clone_or_empty(context.allocator, text)}) } })
+		proc(job: ^Term_Thread, text: string) { if term_frame(job.conn, text) { term_post(job, {text = (strings.clone(text, context.allocator) or_else "")}) } })
 }
 
 // A socket that ends says nothing of why: the list of the server does. A shell that exited is over, at once; a server that does not answer
@@ -253,48 +253,48 @@ term_read :: proc(job: ^Term_Thread, ws: ^tk_http.Socket) {
 term_thread :: proc(job: ^Term_Thread) {
 	c := job.conn
 	tries := 0
-	for !sync.atomic_load(&c.stop) {
-		path := fmt.printf_alloc(context.allocator, "%s%scursor=%d", fmt.value(job.path), fmt.value(strings.contains(job.path, "?") ? "&" : "?"), fmt.value(c.cursor))
+	for !c.stop.load(.Acquire) {
+		path := fmt.to_string("{}{}cursor={}", job.path, strings.contains(job.path, "?") ? "&" : "?", c.cursor, allocator = context.allocator)
 		ws := job.server.transport.ws_open(&job.server.http, path)
 		delete(path)
-		memory.allocator_free_all(context.temp_allocator)
+		memory.free_all(context.temp_allocator)
 		if ws != nil {
-			began := os.tick_now()
+			began := time.monotonic_now()
 			term_post(job, {is_link = true, link = .Attached})
 			term_read(job, ws)
 			WS_OPS.close(ws)
-			if time.duration_milliseconds(os.tick_since(began)) >= TERM_STABLE_MS { tries = 0 }
+			if time.duration_milliseconds(time.monotonic_since(began)) >= TERM_STABLE_MS { tries = 0 }
 		}
-		if sync.atomic_load(&c.stop) { break }
-		if sync.atomic_exchange(&c.renew, false) { continue }   // (asked for: nothing happened to the shell)
+		if c.stop.load(.Acquire) { break }
+		if c.renew.exchange(false, .Acq_Rel) { continue }   // (asked for: nothing happened to the shell)
 		status, body, reached := job.server.transport.fetch(job.server, "GET", job.list_path, "", context.allocator)
 		gone := reached && status == 200 && !term_listed(body, job.id)
 		delete(body)
-		memory.allocator_free_all(context.temp_allocator)
+		memory.free_all(context.temp_allocator)
 		if gone { term_post(job, {is_link = true, link = .Closed}); break }
 		tries += 1
 		if tries > TERM_RETRIES { term_post(job, {is_link = true, link = .Lost, given_up = true}); break }
 		term_post(job, {is_link = true, link = .Lost})
-		for left := term_backoff_ms(tries); left > 0 && !sync.atomic_load(&c.stop); left -= TERM_RETRY_STEP_MS { thread.sleep_milliseconds(i64(TERM_RETRY_STEP_MS * time.Millisecond) / 1_000_000) }
+		for left := term_backoff_ms(tries); left > 0 && !c.stop.load(.Acquire); left -= TERM_RETRY_STEP_MS { thread.sleep(TERM_RETRY_STEP_MS * time.Millisecond) }
 	}
 	conn_release_post(job.server)
 	delete(job.id); delete(job.path); delete(job.list_path)
-	memory.allocator_free(context.allocator, job)
+	memory.free(job, context.allocator)
 }
 
 // The event stream came back after a loss. A socket reads nothing on a link that died in silence and cannot tell it from a quiet shell, and
 // what is typed goes nowhere: the stream, which has a limit on silence, is what knows. From the cursor, opening a healthy one again repeats
 // nothing.
 terminals_renew :: proc(app: ^App) {
-	for t in to_slice(app.cx.terms.list) { if t.server == app.conn && t.conn != nil { sync.atomic_store(&t.conn.renew, true) } }
+	for t in to_slice(app.cx.terms.list) { if t.server == app.conn && t.conn != nil { t.conn.renew.store(true, .Release) } }
 }
 
 @(private = "file")
 term_connect :: proc(app: ^App, t: ^Term) {
-	if t.conn == nil { t.conn = memory.allocator_new(context.allocator, Term_Conn) }
+	if t.conn == nil { t.conn = (memory.new(Term_Conn, context.allocator) or_else nil) }
 	if t.server.transport.ws_open == nil { return }   // (a transport without sockets, a test's: it says what the thread would)
-	job := memory.allocator_new(context.allocator, Term_Thread)
-	job^ = {app, t.conn, t.server, strings.clone_or_empty(context.allocator, t.id), strings.clone_or_empty(context.allocator, term_path(t, "/connect")), strings.clone_or_empty(context.allocator, term_list_path(t.dir))}
+	job := (memory.new(Term_Thread, context.allocator) or_else nil)
+	job^ = {app, t.conn, t.server, (strings.clone(t.id, context.allocator) or_else ""), (strings.clone(term_path(t, "/connect"), context.allocator) or_else ""), (strings.clone(term_list_path(t.dir), context.allocator) or_else "")}
 	conn_hold(t.server)
 	thread.create_and_start_with_poly_data(job, term_thread, self_cleanup = true)
 }
@@ -304,7 +304,7 @@ term_connect :: proc(app: ^App, t: ^Term) {
 term_news :: proc(data: rawptr, word: u64) {
 	app := the_app
 	d := (^Term_News)(data)
-	defer { delete(d.text); memory.allocator_free(context.allocator, d) }
+	defer { delete(d.text); memory.free(d, context.allocator) }
 	t := term_of_conn(app, d.conn)
 	if t == nil { return }   // (a shell closed, a server left)
 	if d.is_link { term_link_set(app, t, d.link, d.given_up) } else { term_feed(t, d.text) }
@@ -315,9 +315,9 @@ term_news :: proc(data: rawptr, word: u64) {
 term_link_set :: proc(app: ^App, t: ^Term, link: Term_Link, given_up := false) {
 	t.link, t.given_up = link, given_up
 	if link >= .Lost && t.conn != nil {
-		sync.mutex_lock(&t.conn.lock)
+		sync.lock(&t.conn.lock)
 		clear(&t.conn.out)
-		sync.mutex_unlock(&t.conn.lock)
+		sync.unlock(&t.conn.lock)
 	}
 	if link == .Attached {
 		t.size_sent = {}   // (a shell found again, a server back: it is told, once)
@@ -355,7 +355,7 @@ term_alive :: proc(app: ^App, t: ^Term) -> bool {
 @(private = "file")
 term_list_path :: proc(dir: string) -> string {
 	q := location_query(dir)
-	return fmt.printf_alloc(context.temp_allocator, "/api/pty%s%s", fmt.value(q != "" ? "?" : ""), fmt.value(q))
+	return fmt.temp("/api/pty{}{}", q != "" ? "?" : "", q)
 }
 
 // The server's shells are read: a new reading, when the panel opens, on Try again, when the server answers again.
@@ -473,7 +473,7 @@ term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 	t.view.zone.memory = &app.term_zooms   // (its grid's zoom is remembered by its id: term.build's zoom_key)
 	t.server = app.conn
 	t.app = app
-	collections.array_alloc_append(&s.list, t)
+	collections.append(&s.list, t)
 	term_connect(app, t)
 	return t
 }
@@ -496,7 +496,7 @@ terminals_load :: proc(app: ^App, dir: string, v: json.Value) {
 }
 
 @(private = "file")
-term_next_title :: proc(s: ^Terminals) -> string { return fmt.printf_alloc(context.temp_allocator, "Terminal %d", fmt.value(len(s.list) + 1)) }
+term_next_title :: proc(s: ^Terminals) -> string { return fmt.temp("Terminal {}", len(s.list) + 1) }
 
 // A new shell, asked for by the user. While the list is read, its answer decides: one shell is enough to answer both.
 term_create :: proc(app: ^App) {
@@ -516,7 +516,7 @@ term_make :: proc(app: ^App, dir, title: string) {
 	s := &app.cx.terms
 	if s.made.state == .Loading { return }
 	remote.begin(&s.made)
-	request(app, .Pty_Made, "POST", term_list_path(dir), fmt.printf_alloc(context.temp_allocator, `{"title":%s}`, fmt.value(tk_json.quote(title))), dir, reading = &s.made)
+	request(app, .Pty_Made, "POST", term_list_path(dir), fmt.temp(`{{"title":{}}}`, tk_json.quote(title)), dir, reading = &s.made)
 }
 
 term_made :: proc(app: ^App, dir: string, v: json.Value) {
@@ -546,11 +546,11 @@ term_made_failed :: proc(app: ^App) -> (told: bool) {
 // A shell made on a server left, with nobody to use it: it does not stay there.
 pty_made_on_left :: proc(app: ^App, r: ^Request) {
 	if !r.ok || r.status >= 400 { return }
-	v, _ := json.parse_value(context.temp_allocator, transmute([]u8)(r.resp))
+	v, _ := json.parse(transmute([]u8)(r.resp), allocator = context.temp_allocator)
 	id := tk_json.text(v, "data", "id")
 	if id == "" { return }
 	q := location_query(r.tag)
-	request(app, .Action, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/pty/%s%s%s", fmt.value(tk_http.component_encode(id, context.temp_allocator)), fmt.value(q != "" ? "?" : ""), fmt.value(q)), conn = r.conn)
+	request(app, .Action, "DELETE", fmt.temp("/api/pty/{}{}{}", tk_http.component_encode(id, context.temp_allocator), q != "" ? "?" : "", q), conn = r.conn)
 }
 
 // Out of the client, and its view closed. It is freed after the frame (terminals_reap): this build's box may still draw it.
@@ -563,9 +563,9 @@ term_forget_one :: proc(app: ^App, t: ^Term) {
 	if s.close_due == t { s.close_due = nil }
 	if s.ask.term == t { s.ask = {} }
 	ui.view_close(&app.program_views, TERMINAL_VIEW, t.id)
-	for o, i in to_slice(s.list) { if o == t { collections.array_alloc_ordered_remove(&s.list, i); break } }
-	if t.conn != nil { sync.atomic_store(&t.conn.stop, true) }
-	collections.array_alloc_append(&s.gone, t)
+	for o, i in to_slice(s.list) { if o == t { collections.ordered_remove(&s.list, i); break } }
+	if t.conn != nil { t.conn.stop.store(true, .Release) }
+	collections.append(&s.gone, t)
 }
 
 // A tab closed: the shell is closed on its server (unless it is over already). The last one closes the area.
@@ -634,7 +634,7 @@ terminals_reap :: proc(app: ^App) {
 
 // The window closes: the shells' threads go with it. (Nothing to close on the server: they outlive the program.)
 terminals_stop :: proc(app: ^App) {
-	for t in to_slice(app.cx.terms.list) { if t.conn != nil { sync.atomic_store(&t.conn.stop, true) } }
+	for t in to_slice(app.cx.terms.list) { if t.conn != nil { t.conn.stop.store(true, .Release) } }
 }
 
 ////////////////////////////////
@@ -861,7 +861,7 @@ terminal_panel :: proc(app: ^App, em: f32, t: ^Term, shown := true, focus := fal
 	term.build(&t.view, term_style(app, em), focus || term_takes_focus(s, t, ui.focus_key()), zoom_key = zoom_key)
 	if a, ok := ui.paste_answer(t.view.box, {.Text}); ok { term.paste(&t.view, a.text) }
 	if shown { term_settle(app, t) }
-	menu := fmt.printf_alloc(context.temp_allocator, "term_menu_%x", fmt.value(u64(t.view.box)))
+	menu := fmt.temp("term_menu_{:x}", u64(t.view.box))
 	if s.menu_for == t { ui.menu_open(menu, s.menu_at); s.menu_for = nil }
 	if ui.menu(menu, em * TERM_MENU_EM) { term_menu(app, t) }
 }
@@ -880,7 +880,7 @@ term_menu :: proc(app: ^App, t: ^Term) {
 	if ui.menu_item(i18n.tr("Zoom in"), "Ctrl+=", icon = lucide.PLUS).clicked { ui.zoom_zone_by(&v.zone, step) }
 	if ui.menu_item(i18n.tr("Zoom out"), "Ctrl+-", icon = lucide.CHEVRON_DOWN).clicked { ui.zoom_zone_by(&v.zone, 1 / step) }
 	zoom := ui.zoom_zone_value(&v.zone)
-	reset := zoom != 1 ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Reset the zoom (%s)"), fmt.value(i18n.percent(math.round(f64(zoom) * 100) / 100))) : i18n.tr("Reset the zoom")
+	reset := zoom != 1 ? fmt.temp(i18n.tr("Reset the zoom ({})"), i18n.percent(math.round(f64(zoom) * 100) / 100)) : i18n.tr("Reset the zoom")
 	if ui.menu_item(reset, "Ctrl+0", icon = lucide.UNDO_2, disabled = zoom == 1).clicked { ui.zoom_zone_reset(&v.zone) }
 	if o := output_view_of_term(app, t); o != nil {
 		ui.menu_separator()
@@ -907,7 +907,7 @@ terminal_waiting :: proc(app: ^App, em: f32) {
 term_label :: proc(t: ^Term) -> string {
 	name := base_name(t.title)
 	name = strings.trim_suffix(strings.trim_suffix(name, ".exe"), ".EXE")
-	shown := t.link == .Closed ? fmt.printf_alloc(context.temp_allocator, i18n.tr("%s (ended)"), fmt.value(name)) : t.link == .Lost ? fmt.printf_alloc(context.temp_allocator, i18n.tr("%s (lost)"), fmt.value(name)) : name
+	shown := t.link == .Closed ? fmt.temp(i18n.tr("{} (ended)"), name) : t.link == .Lost ? fmt.temp(i18n.tr("{} (lost)"), name) : name
 	return ellipsize(shown, TERM_TAB_CHARS)
 }
 
@@ -923,7 +923,7 @@ term_size_send :: proc(app: ^App, t: ^Term) {
 	size := [2]u16{u16(t.view.cols), u16(t.view.rows)}
 	if t.link != .Attached || !t.view.fitted || t.size_flying || size == t.size_sent { return }
 	t.size_flying, t.size_asked, t.asked_ms = true, size, ui.now_ms()
-	request(app, .Pty_Size, "PUT", term_path(t), fmt.printf_alloc(context.temp_allocator, `{"size":{"rows":%d,"cols":%d}}`, fmt.value(size[1]), fmt.value(size[0])), t.id, conn = t.server)
+	request(app, .Pty_Size, "PUT", term_path(t), fmt.temp(`{{"size":{{"rows":{},"cols":{}}}}}`, size[1], size[0]), t.id, conn = t.server)
 }
 
 // Refused, it is not asked again for the same size: the frames would ask for ever.

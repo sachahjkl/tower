@@ -140,7 +140,7 @@ item_free :: proc(it: Queue_Item) { delete(it.id); delete(it.text); delete(it.pa
 item_of :: proc(id: string, v: json.Value, born: Seq) -> Queue_Item {
 	payload := tk_json.get(v, "payload")
 	return {
-		id = strings.clone_or_empty(context.allocator, id), text = strings.clone_or_empty(context.allocator, tk_json.text(payload, "text")), payload = strings.clone_or_empty(context.allocator, tk_json.to_text(payload)),
+		id = (strings.clone(id, context.allocator) or_else ""), text = (strings.clone(tk_json.text(payload, "text"), context.allocator) or_else ""), payload = (strings.clone(tk_json.to_text(payload), context.allocator) or_else ""),
 		delivery = delivery_of(tk_json.text(v, "delivery")), files = len(tk_json.array(payload, "files")), skills = len(tk_json.array(payload, "skills")) > 0, born = born,
 	}
 }
@@ -150,7 +150,7 @@ queue_add :: proc(app: ^App, pane: ^Chat_Pane, id: string, v: json.Value, born: 
 	q := &pane.queue
 	if id == "" || q.session != pane.chat.id || queue_find(app, pane, id) != nil { return }
 	if gone_find(&q.gone, id) != nil { return }
-	collections.array_alloc_append(&q.items, item_of(id, v, born))
+	collections.append(&q.items, item_of(id, v, born))
 }
 
 // The answer to a prompt: the server has it. Should the stream be late or down, the list is right all the same.
@@ -173,7 +173,7 @@ queue_gone :: proc(app: ^App, pane: ^Chat_Pane, id: string, delivered: bool, at:
 		ui.announce(&app.announcer, .Warn, delivered ? i18n.tr("That message was delivered meanwhile: what you wrote stays in the composer") : i18n.tr("That message is no longer waiting: what you wrote stays in the composer"))
 	}
 	for it, i in to_slice(q.items) {
-		if it.id == id { item_free(it); collections.array_alloc_ordered_remove(&q.items, i); break }
+		if it.id == id { item_free(it); collections.ordered_remove(&q.items, i); break }
 	}
 	gone_add(&q.gone, id, at, QUEUE_GONE_MAX, delivered)
 	queue_first_gone(app, pane, id, delivered)
@@ -191,37 +191,37 @@ queue_read :: proc(app: ^App, pane: ^Chat_Pane) {
 	if q.session != pane.chat.id { queue_switch(app, pane) }
 	if pane.chat.id == "" { return }
 	remote.begin(&q.read)
-	request(app, .Queue_List, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox", fmt.value(pane.chat.id)), tag = pane.chat.id, reading = &q.read, pane = pane)
+	request(app, .Queue_List, "GET", fmt.temp("/api/session/{}/inbox", pane.chat.id), tag = pane.chat.id, reading = &q.read, pane = pane)
 }
 
 // The answer replaces the list. Not what the stream said since it was asked for: what came since stays, what went does not return.
 queue_load :: proc(app: ^App, pane: ^Chat_Pane, session: string, v: json.Value, asked_at: Seq) {
 	q := &pane.queue
 	if session != q.session { return }
-	next := collections.array_alloc_make(context.allocator, Queue_Item, max(len(q.items), 4))
+	next := collections.array_make(Queue_Item, max(len(q.items), 4), context.allocator)
 	for it in to_slice(tk_json.array(v, "data")) {
 		id := tk_json.text(it, "id")
 		if id == "" || tk_json.text(it, "type") != "user" { continue }
 		if g := gone_find(&q.gone, id); g != nil && newer(g.at, asked_at) { continue }
 		if old := queue_find(app, pane, id); old != nil {
 			if !newer(old.changed, asked_at) { old.delivery = delivery_of(tk_json.text(it, "delivery")) }
-			collections.array_alloc_append(&next, old^)
+			collections.append(&next, old^)
 			old.id = ""   // (it moved)
 			continue
 		}
 		// (sent while nothing ran, on its way to the run that takes it: it shows already)
 		if delivery_of(tk_json.text(it, "delivery")) == .Steer && queue_shown_as_sent(app, pane, id) { continue }
-		collections.array_alloc_append(&next, item_of(id, it, 0))
+		collections.append(&next, item_of(id, it, 0))
 	}
-	dropped := collections.array_alloc_make(context.temp_allocator, string)
+	dropped := collections.array_make(string, allocator = context.temp_allocator)
 	for &old in to_slice(q.items) {
 		if old.id == "" { continue }
-		if newer(old.born, asked_at) { collections.array_alloc_append(&next, old); continue }
+		if newer(old.born, asked_at) { collections.append(&next, old); continue }
 		if q.edit.id == old.id {
 			queue_edit_end(app, pane, .Lost)
 			ui.announce(&app.announcer, .Warn, i18n.tr("That message is no longer waiting: what you wrote stays in the composer"))
 		}
-		collections.array_alloc_append(&dropped, strings.clone_or_empty(context.temp_allocator, old.id))
+		collections.append(&dropped, (strings.clone(old.id, context.temp_allocator) or_else ""))
 		item_free(old)
 	}
 	delete(q.items)
@@ -242,7 +242,7 @@ queue_switch :: proc(app: ^App, pane: ^Chat_Pane) {
 	gone_clear(&q.gone)
 	remote.reset(&q.read)
 	delete(q.session)
-	q.session = strings.clone_or_empty(context.allocator, pane.chat.id)
+	q.session = (strings.clone(pane.chat.id, context.allocator) or_else "")
 }
 
 queue_forget :: proc(app: ^App) { for &pane, i in app.panes { if pane_is_shown(app, i) { queue_switch(app, &pane) } } }
@@ -250,33 +250,33 @@ queue_forget :: proc(app: ^App) { for &pane, i in app.panes { if pane_is_shown(a
 // The server's copy of a prompt is not what a prompt is sent as: stored, a file is its data, its type and where it came from; sent, a
 // uri. A skill goes by its id. Out of the inbox it has to be said again.
 prompt_of_payload :: proc(v: json.Value) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	fmt.printf_builder(&b, `{"text":%s`, fmt.value(tk_json.quote(tk_json.text(v, "text"))))
+	b := strings.builder_make(allocator = context.temp_allocator)
+	fmt.write(&b, `{{"text":{}`, tk_json.quote(tk_json.text(v, "text")))
 	if files := tk_json.array(v, "files"); len(files) > 0 {
-		strings.allocator_builder_append_string(&b, `,"files":[`)
+		strings.builder_write_string(&b, `,"files":[`)
 		for f, i in to_slice(files) {
-			if i > 0 { strings.allocator_builder_append_byte(&b, ',') }
-			fmt.printf_builder(&b, `{"uri":%s`, fmt.value(tk_json.quote(payload_file_uri(f))))
-			if name := tk_json.text(f, "name"); name != "" { fmt.printf_builder(&b, `,"name":%s`, fmt.value(tk_json.quote(name))) }
-			if m := tk_json.get(f, "mention"); m != nil { fmt.printf_builder(&b, `,"mention":%s`, fmt.value(tk_json.to_text(m))) }
-			strings.allocator_builder_append_byte(&b, '}')
+			if i > 0 { strings.builder_write_byte(&b, ',') }
+			fmt.write(&b, `{{"uri":{}`, tk_json.quote(payload_file_uri(f)))
+			if name := tk_json.text(f, "name"); name != "" { fmt.write(&b, `,"name":{}`, tk_json.quote(name)) }
+			if m := tk_json.get(f, "mention"); m != nil { fmt.write(&b, `,"mention":{}`, tk_json.to_text(m)) }
+			strings.builder_write_byte(&b, '}')
 		}
-		strings.allocator_builder_append_byte(&b, ']')
+		strings.builder_write_byte(&b, ']')
 	}
-	if agents := tk_json.get(v, "agents"); len(tk_json.array(v, "agents")) > 0 { fmt.printf_builder(&b, `,"agents":%s`, fmt.value(tk_json.to_text(agents))) }
+	if agents := tk_json.get(v, "agents"); len(tk_json.array(v, "agents")) > 0 { fmt.write(&b, `,"agents":{}`, tk_json.to_text(agents)) }
 	if skills := tk_json.array(v, "skills"); len(skills) > 0 {
-		strings.allocator_builder_append_string(&b, `,"skills":[`)
+		strings.builder_write_string(&b, `,"skills":[`)
 		for s, i in to_slice(skills) {
-			if i > 0 { strings.allocator_builder_append_byte(&b, ',') }
-			fmt.printf_builder(&b, `{"id":%s`, fmt.value(tk_json.quote(tk_json.text(s, "id"))))
-			if m := tk_json.get(s, "mention"); m != nil { fmt.printf_builder(&b, `,"mention":%s`, fmt.value(tk_json.to_text(m))) }
-			strings.allocator_builder_append_byte(&b, '}')
+			if i > 0 { strings.builder_write_byte(&b, ',') }
+			fmt.write(&b, `{{"id":{}`, tk_json.quote(tk_json.text(s, "id")))
+			if m := tk_json.get(s, "mention"); m != nil { fmt.write(&b, `,"mention":{}`, tk_json.to_text(m)) }
+			strings.builder_write_byte(&b, '}')
 		}
-		strings.allocator_builder_append_byte(&b, ']')
+		strings.builder_write_byte(&b, ']')
 	}
-	if meta := tk_json.get(v, "metadata"); meta != nil { fmt.printf_builder(&b, `,"metadata":%s`, fmt.value(tk_json.to_text(meta))) }
-	strings.allocator_builder_append_byte(&b, '}')
-	return strings.allocator_builder_to_string(&b)
+	if meta := tk_json.get(v, "metadata"); meta != nil { fmt.write(&b, `,"metadata":{}`, tk_json.to_text(meta)) }
+	strings.builder_write_byte(&b, '}')
+	return strings.to_string(&b)
 }
 
 // Where a file of a payload can be read from again: what it came from, else its data.
@@ -284,7 +284,7 @@ prompt_of_payload :: proc(v: json.Value) -> string {
 payload_file_uri :: proc(f: json.Value) -> string {
 	if u := tk_json.text(f, "uri"); u != "" { return u }
 	if tk_json.text(f, "source", "type") == "uri" { if u := tk_json.text(f, "source", "uri"); u != "" { return u } }
-	return fmt.printf_alloc(context.temp_allocator, "data:%s;base64,%s", fmt.value(tk_json.text(f, "mime")), fmt.value(tk_json.text(f, "data")))
+	return fmt.temp("data:{};base64,{}", tk_json.text(f, "mime"), tk_json.text(f, "data"))
 }
 
 ////////////////////////////////
@@ -294,7 +294,7 @@ queue_steer :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	it := queue_find(app, pane, id)
 	if it == nil || it.act != .None || it.delivery != .Queue || !online(app) { return }
 	it.act = .Sending
-	request(app, .Queue_Steer, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox/%s", fmt.value(pane.queue.session), fmt.value(id)), `{"delivery":"steer"}`, id, pane = pane)
+	request(app, .Queue_Steer, "PATCH", fmt.temp("/api/session/{}/inbox/{}", pane.queue.session, id), `{"delivery":"steer"}`, id, pane = pane)
 }
 
 // The first prompt that waits for the run's end, steered into the run (the composer's other way with nothing written).
@@ -323,7 +323,7 @@ queue_remove :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	it := queue_find(app, pane, id)
 	if it == nil || it.act != .None || !online(app) { return }
 	it.act = .Removing
-	request(app, .Queue_Cancel, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox/%s", fmt.value(pane.queue.session), fmt.value(id)), "", id, pane = pane)
+	request(app, .Queue_Cancel, "DELETE", fmt.temp("/api/session/{}/inbox/{}", pane.queue.session, id), "", id, pane = pane)
 }
 
 // The server said yes: what it will also say on the stream is done now, a stream that is late or down changes nothing.
@@ -357,11 +357,11 @@ queue_edit :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	history_leave(app, pane, true)
 	it = queue_find(app, pane, id)
 	e := &q.edit
-	e.id = strings.clone_or_empty(context.allocator, id)
-	e.draft = strings.clone_or_empty(context.allocator, ui.text_edit_string(&pane.composer.area))
-	collections.array_alloc_append_slice(&e.files, to_slice(pane.composer.attachments))
+	e.id = (strings.clone(id, context.allocator) or_else "")
+	e.draft = (strings.clone(ui.text_edit_string(&pane.composer.area), context.allocator) or_else "")
+	collections.append_slice(&e.files, to_slice(pane.composer.attachments))
 	clear(&pane.composer.attachments)
-	collections.array_alloc_append_slice(&e.mentions, to_slice(pane.composer.mentions.chosen))
+	collections.append_slice(&e.mentions, to_slice(pane.composer.mentions.chosen))
 	clear(&pane.composer.mentions.chosen)
 	v := json_of_own(app, "queued payload", it.payload)
 	body := json_of_own(app, "queued prompt", prompt_of_payload(v))
@@ -381,9 +381,9 @@ queue_edit_end :: proc(app: ^App, pane: ^Chat_Pane, how: Edit_End) {
 		ui.text_edit_set(&pane.composer.area, "")
 	}
 	prompt_restore(app, pane, e.draft)
-	collections.array_alloc_append_slice(&pane.composer.attachments, to_slice(e.files))
+	collections.append_slice(&pane.composer.attachments, to_slice(e.files))
 	clear(&e.files)
-	collections.array_alloc_append_slice(&pane.composer.mentions.chosen, to_slice(e.mentions))
+	collections.append_slice(&pane.composer.mentions.chosen, to_slice(e.mentions))
 	clear(&e.mentions)
 	delete(e.id); delete(e.draft)
 	e.id, e.draft = "", ""
@@ -424,7 +424,7 @@ queue_replace_failed :: proc(app: ^App, r: ^Request) {
 
 // Alt+Enter's prompt left (outgoing_composer): its reorder starts when its answer gives its id.
 queue_first_await :: proc(app: ^App, pane: ^Chat_Pane, out: u64) {
-	if out != 0 { collections.array_alloc_append(&pane.queue.first.outs, out) }
+	if out != 0 { collections.append(&pane.queue.first.outs, out) }
 }
 
 // A prompt's answer. (Not one of Alt+Enter's: nothing.)
@@ -432,8 +432,8 @@ queue_first_admitted :: proc(app: ^App, pane: ^Chat_Pane, out: u64, id: string) 
 	f := &pane.queue.first
 	for o, i in to_slice(f.outs) {
 		if o != out { continue }
-		collections.array_alloc_unordered_remove(&f.outs, i)
-		if id != "" { collections.array_alloc_append(&f.waiting, strings.clone_or_empty(context.allocator, id)) }
+		collections.unordered_remove(&f.outs, i)
+		if id != "" { collections.append(&f.waiting, (strings.clone(id, context.allocator) or_else "")) }
 		queue_first_next(app, pane)
 		return
 	}
@@ -442,7 +442,7 @@ queue_first_admitted :: proc(app: ^App, pane: ^Chat_Pane, out: u64, id: string) 
 // It failed: it comes back to the composer (outgoing_answered), there is nothing to move.
 queue_first_dropped :: proc(app: ^App, pane: ^Chat_Pane, out: u64) {
 	f := &pane.queue.first
-	for o, i in to_slice(f.outs) { if o == out { collections.array_alloc_unordered_remove(&f.outs, i); return } }
+	for o, i in to_slice(f.outs) { if o == out { collections.unordered_remove(&f.outs, i); return } }
 }
 
 // A second Alt+Enter while a reorder runs waits for it: its prompt went at once, its reorder starts on the list as it is
@@ -452,7 +452,7 @@ queue_first_next :: proc(app: ^App, pane: ^Chat_Pane) {
 	f := &pane.queue.first
 	for f.phase == .Idle && len(f.waiting) > 0 {
 		id := to_slice(f.waiting)[0]
-		collections.array_alloc_ordered_remove(&f.waiting, 0)
+		collections.ordered_remove(&f.waiting, 0)
 		queue_first_start(app, pane, id)
 		delete(id)
 	}
@@ -479,17 +479,17 @@ queue_first_start :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	for &x in to_slice(q.items) {
 		if x.delivery != .Queue || x.id == id { continue }
 		x.act = .Moving
-		collections.array_alloc_append(&f.moves, Queue_Move{original = strings.clone_or_empty(context.allocator, x.id), payload = strings.clone_or_empty(context.allocator, x.payload)})
+		collections.append(&f.moves, Queue_Move{original = (strings.clone(x.id, context.allocator) or_else ""), payload = (strings.clone(x.payload, context.allocator) or_else "")})
 	}
 	f.run += 1
-	f.lead = strings.clone_or_empty(context.allocator, id)
+	f.lead = (strings.clone(id, context.allocator) or_else "")
 	f.phase, f.at = .Copying, 0
 	first_copy(app, pane)
 }
 
 // "run:id": which reorder a request is of.
 @(private = "file")
-first_tag :: proc(run: u64, id: string) -> string { return fmt.printf_alloc(context.temp_allocator, "%d:%s", fmt.value(run), fmt.value(id)) }
+first_tag :: proc(run: u64, id: string) -> string { return fmt.temp("{}:{}", run, id) }
 
 @(private = "file")
 first_tag_read :: proc(tag: string) -> (run: u64, id: string) {
@@ -501,7 +501,7 @@ first_tag_read :: proc(tag: string) -> (run: u64, id: string) {
 
 @(private = "file")
 first_path :: proc(app: ^App, pane: ^Chat_Pane, id: string) -> string {
-	return fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox/%s", fmt.value(pane.queue.session), fmt.value(id))
+	return fmt.temp("/api/session/{}/inbox/{}", pane.queue.session, id)
 }
 
 // The copy of moves[at]: its payload said again as a prompt, queued, not starting a run of its own. Its id is minted here,
@@ -513,9 +513,9 @@ first_copy :: proc(app: ^App, pane: ^Chat_Pane) {
 	m := &to_slice(f.moves)[f.at]
 	m.copy = message_id_new(context.allocator)
 	body := prompt_of_payload(json_of_own(app, "queued payload", m.payload))
-	body = fmt.printf_alloc(context.temp_allocator, `{"id":%s,%s,"delivery":"queue","resume":false}`, fmt.value(tk_json.quote(m.copy)), fmt.value(body[1:len(body) - 1]))
+	body = fmt.temp(`{{"id":{},{},"delivery":"queue","resume":false}}`, tk_json.quote(m.copy), body[1:len(body) - 1])
 	f.copying = true
-	request(app, .Queue_First_Copy, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/prompt", fmt.value(pane.queue.session)), body, first_tag(f.run, m.copy), pane = pane)
+	request(app, .Queue_First_Copy, "POST", fmt.temp("/api/session/{}/prompt", pane.queue.session), body, first_tag(f.run, m.copy), pane = pane)
 }
 
 // The original of moves[at] goes; one that left by itself is passed. None left: done.
@@ -635,7 +635,7 @@ queue_first_abort :: proc(app: ^App, pane: ^Chat_Pane) {
 first_orphan :: proc(app: ^App, r: ^Request, id: string) {
 	session := strings.trim_prefix(r.path, "/api/session/")
 	if i := strings.index_byte(session, '/'); i >= 0 { session = session[:i] }
-	request(app, .Queue_First_Withdraw, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox/%s", fmt.value(session), fmt.value(id)), tag = first_tag(0, id), conn = r.conn, pane = req_pane(app, r))
+	request(app, .Queue_First_Withdraw, "DELETE", fmt.temp("/api/session/{}/inbox/{}", session, id), tag = first_tag(0, id), conn = r.conn, pane = req_pane(app, r))
 }
 
 // (the tag names the copy: its minted id, which is its id in the inbox)
@@ -752,21 +752,21 @@ queue_action :: proc(id, label, icon: string, wide: bool, em: f32, intent := ui.
 @(private = "file")
 queue_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Queue_Item, n: int, em: f32) {
 	q := &pane.queue
-	id := strings.clone_or_empty(context.temp_allocator, it.id)   // (an action may free it)
+	id := (strings.clone(it.id, context.temp_allocator) or_else "")   // (an action may free it)
 	editing := q.edit.id == it.id
 	busy := it.act != .None
 	note := ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * QUEUE_ROW_H_EM)), axis = .X, cross = .Center})
-	ui.a11y({role = .Group, name = fmt.printf_alloc(context.temp_allocator, i18n.tr("Pending message %d: %s"), fmt.value(n), fmt.value(ellipsize(it.text, QUEUE_NAME_CHARS)))})
-	if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###q_%s", fmt.value(id))) {
+	ui.a11y({role = .Group, name = fmt.temp(i18n.tr("Pending message {}: {}"), n, ellipsize(it.text, QUEUE_NAME_CHARS))})
+	if ui.row(.Center, id = fmt.temp("###q_{}", id)) {
 		ui.space(ui.CARD_PAD)
-		text("n", it.delivery == .Queue ? fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(n)) : "›", ui.theme_color("faint text"), note, ui.px(em * QUEUE_MARK_W_EM))
+		text("n", it.delivery == .Queue ? fmt.temp("{}", n) : "›", ui.theme_color("faint text"), note, ui.px(em * QUEUE_MARK_W_EM))
 		line := preview_text(it.text)
 		if line == "" { line = i18n.tr("(no text)") }
 		text("t", ellipsize(line, QUEUE_LINE_CHARS), busy ? ui.theme_color("faint text") : ui.theme_color("soft text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill())
 		if it.files > 0 {
 			ui.space(ui.SPACE_2)
-			text("f", fmt.printf_alloc(context.temp_allocator, i18n.tr(it.files, "%d file", "%d files"), fmt.value(it.files)), ui.theme_color("faint text"), note)
+			text("f", fmt.temp(i18n.tr(it.files, "{} file", "{} files"), it.files), ui.theme_color("faint text"), note)
 		}
 		wide := pane.conversation.column_w > em * QUEUE_WORDS_MIN_EM
 		switch {
@@ -814,7 +814,7 @@ queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		ui.next({width = ui.fill(), height = ui.px(head_h), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###q_head") {
 			ui.space(ui.CARD_PAD)
-			text("h", fmt.printf_alloc(context.temp_allocator, i18n.tr("PENDING  %d"), fmt.value(n)), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_CAPTION)})
+			text("h", fmt.temp(i18n.tr("PENDING  {}"), n), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_CAPTION)})
 			ui.space(ui.SPACE_4)
 			// (the row cuts what has no room: what matters comes first)
 			text("w", pane.chat.busy ? i18n.tr("not sent yet  ·  queued ones go when the turn ends") : i18n.tr("not sent  ·  the run stopped, these wait"), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
@@ -826,8 +826,8 @@ queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			if ui.column(id = "###q_rows") {
 				shown := 0
 				// (an action may take its item out: the list is walked by id)
-				ids := memory.allocator_make_slice(context.temp_allocator, string, int(len(q.items)))
-				for it, i in to_slice(q.items) { ids[i] = strings.clone_or_empty(context.temp_allocator, it.id) }
+				ids := (memory.make_slice(string, int(len(q.items)), context.temp_allocator) or_else nil)
+				for it, i in to_slice(q.items) { ids[i] = (strings.clone(it.id, context.temp_allocator) or_else "") }
 				for id in ids {
 					it := queue_find(app, pane, id)
 					if it == nil || queue_hidden(app, pane, id) { continue }
@@ -871,7 +871,7 @@ queue_edit_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 // for after that run, not for a new one started without a word. It stays parked in the list over the composer, Steer at hand.
 inbox_resume :: proc(app: ^App, id: string) {
 	if !caps_has(app, .Queue) { return }
-	request(app, .Inbox, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox", fmt.value(id)), tag = id)
+	request(app, .Inbox, "GET", fmt.temp("/api/session/{}/inbox", id), tag = id)
 }
 
 inbox_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
@@ -882,7 +882,7 @@ inbox_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 		if t := tk_json.number(item, "time", "created"); t >= last { last, newest = t, item }
 	}
 	if newest == nil { return }
-	request(app, .Inbox_Take, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/inbox/%s", fmt.value(r.tag), fmt.value(tk_json.text(newest, "id"))), prompt_of_payload(tk_json.get(newest, "payload")), r.tag)
+	request(app, .Inbox_Take, "DELETE", fmt.temp("/api/session/{}/inbox/{}", r.tag, tk_json.text(newest, "id")), prompt_of_payload(tk_json.get(newest, "payload")), r.tag)
 }
 
 // (a server without one: nothing to say)

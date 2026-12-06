@@ -54,7 +54,7 @@ form_add :: proc(app: ^App, v: json.Value) {
 	if id == "" || form_find(app, id) != nil || waits_were_answered(app, id) { return }
 	f := form_new(id, tk_json.text(v, "sessionID"), tk_json.text(v, "title"), tk_json.text(v, "metadata", "kind") == "question", tk_json.array(v, "fields"))
 	f.born = app.cx.stream_seq
-	collections.array_alloc_append(&app.cx.forms, f)
+	collections.append(&app.cx.forms, f)
 	marks_changed(app)
 	host.host_settle(&app.window)
 }
@@ -75,30 +75,30 @@ forms_replace :: proc(app: ^App, session: string, list: json.Array, asked_at: Se
 
 // Fields as the server describes them, a form's or what a way of connecting asks.
 form_new :: proc(id, session, title: string, question: bool, list: json.Array) -> ^Form_Req {
-	f := mem.allocator_new(context.allocator, Form_Req)
+	f := (mem.new(Form_Req, context.allocator) or_else nil)
 	_ = arena_init_growing(&f.arena)
 	a := arena_alloc(&f.arena)
-	f.id, f.session, f.title, f.question = strings.clone_or_empty(a, id), strings.clone_or_empty(a, session), strings.clone_or_empty(a, title), question
-	f.fields = mem.allocator_make_slice(a, Form_Field, int(len(list)))
+	f.id, f.session, f.title, f.question = (strings.clone(id, a) or_else ""), (strings.clone(session, a) or_else ""), (strings.clone(title, a) or_else ""), question
+	f.fields = (mem.make_slice(Form_Field, int(len(list)), a) or_else nil)
 	for it, i in to_slice(list) {
 		fd := &f.fields[i]
-		fd.key, fd.title, fd.description = strings.clone_or_empty(a, tk_json.text(it, "key")), strings.clone_or_empty(a, tk_json.text(it, "title")), strings.clone_or_empty(a, tk_json.text(it, "description"))
-		fd.kind, fd.placeholder, fd.url = strings.clone_or_empty(a, tk_json.text(it, "type")), strings.clone_or_empty(a, tk_json.text(it, "placeholder")), strings.clone_or_empty(a, tk_json.text(it, "url"))
+		fd.key, fd.title, fd.description = (strings.clone(tk_json.text(it, "key"), a) or_else ""), (strings.clone(tk_json.text(it, "title"), a) or_else ""), (strings.clone(tk_json.text(it, "description"), a) or_else "")
+		fd.kind, fd.placeholder, fd.url = (strings.clone(tk_json.text(it, "type"), a) or_else ""), (strings.clone(tk_json.text(it, "placeholder"), a) or_else ""), (strings.clone(tk_json.text(it, "url"), a) or_else "")
 		fd.required, fd.custom, fd.hidden = tk_json.boolean(it, "required"), tk_json.boolean(it, "custom"), tk_json.boolean(it, "hidden")
 		if tk_json.has(it, "minimum") { fd.min = tk_json.number(it, "minimum") }
 		if tk_json.has(it, "maximum") { fd.max = tk_json.number(it, "maximum") }
 		fd.choice = -1
 		opts := tk_json.array(it, "options")
-		fd.options = mem.allocator_make_slice(a, Form_Option, int(len(opts)))
-		for o, k in to_slice(opts) { fd.options[k] = {strings.clone_or_empty(a, tk_json.text(o, "value")), strings.clone_or_empty(a, tk_json.text(o, "label")), strings.clone_or_empty(a, tk_json.text(o, "description"))} }
-		fd.picks = mem.allocator_make_slice(a, bool, int(len(opts)))
+		fd.options = (mem.make_slice(Form_Option, int(len(opts)), a) or_else nil)
+		for o, k in to_slice(opts) { fd.options[k] = {(strings.clone(tk_json.text(o, "value"), a) or_else ""), (strings.clone(tk_json.text(o, "label"), a) or_else ""), (strings.clone(tk_json.text(o, "description"), a) or_else "")} }
+		fd.picks = (mem.make_slice(bool, int(len(opts)), a) or_else nil)
 		conds := tk_json.array(it, "when")
-		fd.shown_if = mem.allocator_make_slice(a, Form_When, int(len(conds)))
+		fd.shown_if = (mem.make_slice(Form_When, int(len(conds)), a) or_else nil)
 		for c, k in to_slice(conds) {
 			// (a string as it is; a boolean or a number in the words field_value gives it: "true", "3")
 			w := tk_json.get(c, "value")
 			s := w == nil ? "" : tk_json.text(w, default = tk_json.to_text(w))
-			fd.shown_if[k] = {strings.clone_or_empty(a, tk_json.text(c, "key")), strings.clone_or_empty(a, tk_json.text(c, "op")), strings.clone_or_empty(a, s)}
+			fd.shown_if[k] = {(strings.clone(tk_json.text(c, "key"), a) or_else ""), (strings.clone(tk_json.text(c, "op"), a) or_else ""), (strings.clone(s, a) or_else "")}
 		}
 		// what it starts with
 		def := tk_json.get(it, "default")
@@ -113,8 +113,8 @@ form_new :: proc(id, session, title: string, question: bool, list: json.Array) -
 			for o, k in fd.options { if o.value == s { fd.choice, known = k, true } }
 			if !known { ui.text_edit_set(&fd.text, s) }
 		}
-		fd.start_text, fd.start_choice, fd.start_on = strings.clone_or_empty(a, ui.text_edit_string(&fd.text)), fd.choice, fd.on
-		fd.start_picks = mem.allocator_make_slice(a, bool, int(len(opts)))
+		fd.start_text, fd.start_choice, fd.start_on = (strings.clone(ui.text_edit_string(&fd.text), a) or_else ""), fd.choice, fd.on
+		fd.start_picks = (mem.make_slice(bool, int(len(opts)), a) or_else nil)
 		copy(fd.start_picks, fd.picks)
 	}
 	return f
@@ -133,7 +133,7 @@ form_reset :: proc(f: ^Form_Req) {
 form_free :: proc(f: ^Form_Req) {
 	for &fd in f.fields { ui.text_edit_destroy(&fd.text) }
 	mem.growing_arena_destroy(&f.arena)
-	mem.allocator_free(context.allocator, f)
+	mem.free(f, context.allocator)
 }
 
 form_find :: proc(app: ^App, id: string) -> ^Form_Req {
@@ -144,7 +144,7 @@ form_find :: proc(app: ^App, id: string) -> ^Form_Req {
 form_remove :: proc(app: ^App, id: string) {
 	for f, i in to_slice(app.cx.forms) {
 		if f.id != id { continue }
-		collections.array_alloc_ordered_remove(&app.cx.forms, i)
+		collections.ordered_remove(&app.cx.forms, i)
 		form_free(f)
 		marks_changed(app)
 		return
@@ -169,10 +169,10 @@ sessions_waiting :: proc(app: ^App) -> collections.Map(string, bool) {
 	w := &app.cx.waiting
 	if w.made && w.sessions == app.cx.sessions_ver && w.marks == app.cx.marks_ver { return w.set }
 	a := arena_renew(&w.arena)
-	w.set = collections.map_alloc_make(a, string, bool)
+	w.set = collections.map_make(string, bool, allocator = a)
 	note :: proc(app: ^App, set: ^collections.Map(string, bool), sid: string, a: Allocator) {
-		collections.map_alloc_set(set, strings.clone_or_empty(a, sid), true)
-		if s := find_session(app, sid); s != nil && s.parent != "" { collections.map_alloc_set(set, strings.clone_or_empty(a, s.parent), true) }
+		collections.set(set, (strings.clone(sid, a) or_else ""), true)
+		if s := find_session(app, sid); s != nil && s.parent != "" { collections.set(set, (strings.clone(s.parent, a) or_else ""), true) }
 	}
 	for f in to_slice(app.cx.forms) { note(app, &w.set, f.session, a) }
 	for p in to_slice(app.permissions) { note(app, &w.set, p.session, a) }
@@ -183,13 +183,13 @@ sessions_waiting :: proc(app: ^App) -> collections.Map(string, bool) {
 
 session_waits :: proc(app: ^App, id: string) -> bool {
 	m := sessions_waiting(app)
-	return collections.map_alloc_has(&m, id)
+	return collections.has(&m, id)
 }
 
 // The forms and the permissions a session waits on (those asked before the stream connected: only a session at work can wait).
 session_waits_load :: proc(app: ^App, id: string) {
-	if caps_has(app, .Questions) { request(app, .Forms, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/form", fmt.value(id)), tag = id) }
-	request(app, .Permissions, "GET", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/permission", fmt.value(id)), tag = id)
+	if caps_has(app, .Questions) { request(app, .Forms, "GET", fmt.temp("/api/session/{}/form", id), tag = id) }
+	request(app, .Permissions, "GET", fmt.temp("/api/session/{}/permission", id), tag = id)
 }
 
 @(private = "file")
@@ -214,14 +214,14 @@ field_shown :: proc(f: ^Form_Req, fd: ^Form_Field) -> bool {
 
 // The answer as the server wants it; what is wrong and on which page when something is missing.
 form_answer :: proc(f: ^Form_Req) -> (body, problem: string, at: int) {
-	b := strings.allocator_builder_make(context.temp_allocator)
-	strings.allocator_builder_append_string(&b, `{"answer":{`)
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&b, `{"answer":{`)
 	first := true
 	page := -1
-	put :: proc(b: ^strings.Allocator_Builder, first: ^bool, key, raw: string) {
-		if !first^ { strings.allocator_builder_append_byte(b, ',') }
+	put :: proc(b: ^strings.Builder, first: ^bool, key, raw: string) {
+		if !first^ { strings.builder_write_byte(b, ',') }
 		first^ = false
-		fmt.printf_builder(b, "%s:%s", fmt.value(tk_json.quote(key)), fmt.value(raw))
+		fmt.write(b, "{}:{}", tk_json.quote(key), raw)
 	}
 	for &fd in f.fields {
 		if !field_shown(f, &fd) { continue }
@@ -235,43 +235,43 @@ form_answer :: proc(f: ^Form_Req) -> (body, problem: string, at: int) {
 		case "number", "integer":
 			s := field_value(&fd)
 			if s == "" {
-				if must { return "", fmt.printf_alloc(context.temp_allocator, i18n.tr("Answer: %s"), fmt.value(name)), page }
+				if must { return "", fmt.temp(i18n.tr("Answer: {}"), name), page }
 				continue
 			}
 			n, ok := strconv.parse_f64(s)
-			if !ok || (fd.kind == "integer" && math.floor(n) != n) { return "", fmt.printf_alloc(context.temp_allocator, fd.kind == "integer" ? i18n.tr("%s: a whole number is expected") : i18n.tr("%s: a number is expected"), fmt.value(name)), page }
-			if m, has := fd.min.?; has && n < m { return "", fmt.printf_alloc(context.temp_allocator, i18n.tr("%s: %v at least"), fmt.value(name), fmt.value(m)), page }
-			if m, has := fd.max.?; has && n > m { return "", fmt.printf_alloc(context.temp_allocator, i18n.tr("%s: %v at most"), fmt.value(name), fmt.value(m)), page }
+			if !ok || (fd.kind == "integer" && math.floor(n) != n) { return "", fmt.temp(fd.kind == "integer" ? i18n.tr("{}: a whole number is expected") : i18n.tr("{}: a number is expected"), name), page }
+			if m, has := fd.min.?; has && n < m { return "", fmt.temp(i18n.tr("{}: {} at least"), name, m), page }
+			if m, has := fd.max.?; has && n > m { return "", fmt.temp(i18n.tr("{}: {} at most"), name, m), page }
 			put(&b, &first, fd.key, s)
 		case "multiselect":
-			l := strings.allocator_builder_make(context.temp_allocator)
-			strings.allocator_builder_append_byte(&l, '[')
+			l := strings.builder_make(allocator = context.temp_allocator)
+			strings.builder_write_byte(&l, '[')
 			n := 0
 			for o, k in fd.options {
 				if !fd.picks[k] { continue }
-				if n > 0 { strings.allocator_builder_append_byte(&l, ',') }
-				strings.allocator_builder_append_string(&l, tk_json.quote(o.value))
+				if n > 0 { strings.builder_write_byte(&l, ',') }
+				strings.builder_write_string(&l, tk_json.quote(o.value))
 				n += 1
 			}
 			if own := field_value(&fd); own != "" {
-				if n > 0 { strings.allocator_builder_append_byte(&l, ',') }
-				strings.allocator_builder_append_string(&l, tk_json.quote(own))
+				if n > 0 { strings.builder_write_byte(&l, ',') }
+				strings.builder_write_string(&l, tk_json.quote(own))
 				n += 1
 			}
-			strings.allocator_builder_append_byte(&l, ']')
-			if n == 0 && must { return "", fmt.printf_alloc(context.temp_allocator, i18n.tr("Answer: %s"), fmt.value(name)), page }
-			put(&b, &first, fd.key, strings.allocator_builder_to_string(&l))
+			strings.builder_write_byte(&l, ']')
+			if n == 0 && must { return "", fmt.temp(i18n.tr("Answer: {}"), name), page }
+			put(&b, &first, fd.key, strings.to_string(&l))
 		case:
 			s := field_value(&fd)
 			if s == "" {
-				if must { return "", fmt.printf_alloc(context.temp_allocator, i18n.tr("Answer: %s"), fmt.value(name)), page }
+				if must { return "", fmt.temp(i18n.tr("Answer: {}"), name), page }
 				continue
 			}
 			put(&b, &first, fd.key, tk_json.quote(s))
 		}
 	}
-	strings.allocator_builder_append_string(&b, "}}")
-	return strings.allocator_builder_to_string(&b), "", -1
+	strings.builder_write_string(&b, "}}")
+	return strings.to_string(&b), "", -1
 }
 
 @(private = "file")
@@ -284,13 +284,13 @@ form_send :: proc(app: ^App, f: ^Form_Req) {
 		return
 	}
 	f.sending = true
-	request(app, .Form_Reply, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/form/%s/reply", fmt.value(f.session), fmt.value(f.id)), body, f.id)
+	request(app, .Form_Reply, "POST", fmt.temp("/api/session/{}/form/{}/reply", f.session, f.id), body, f.id)
 }
 
 form_dismiss :: proc(app: ^App, f: ^Form_Req) {
 	if f.sending { return }   // (an answer on its way: the server is told one thing)
 	f.sending = true
-	request(app, .Form_Dismiss, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/form/%s", fmt.value(f.session), fmt.value(f.id)), "", f.id)
+	request(app, .Form_Dismiss, "DELETE", fmt.temp("/api/session/{}/form/{}", f.session, f.id), "", f.id)
 }
 
 // How tall a question would be, in em: too much of it and it scrolls, or what is around it would be crushed.
@@ -319,21 +319,21 @@ forms_dock :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 // One question at a time: several make tabs, then a review, and only that sends. (A single one sends itself once picked.) What is
 // shown can change as it is answered: `when`, so the pages are counted again at each frame.
 form_card :: proc(app: ^App, pane: ^Chat_Pane, f: ^Form_Req, others: int, em: f32) {
-	pages := collections.array_alloc_make(context.temp_allocator, int, len(f.fields))   // the fields shown
-	for &fd, i in f.fields { if field_shown(f, &fd) { collections.array_alloc_append(&pages, i) } }
+	pages := collections.array_make(int, len(f.fields), context.temp_allocator)   // the fields shown
+	for &fd, i in f.fields { if field_shown(f, &fd) { collections.append(&pages, i) } }
 	wizard := len(pages) > 1
 	f.page = clamp(f.page, 0, wizard ? len(pages) : max(len(pages) - 1, 0))
 	reviewing := wizard && f.page == len(pages)
 	sub := f.session != pane.chat.id
 	send, dismiss, next := false, false, false
-	if ui.card("", id = fmt.printf_alloc(context.temp_allocator, "###form_%s", fmt.value(f.id)), o = warm_card(ui.hue(.Accent))) {
+	if ui.card("", id = fmt.temp("###form_{}", f.id), o = warm_card(ui.hue(.Accent))) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###head") {
 			glyph(lucide.LIGHTBULB, ui.hue(.Accent), math.round(em * ICON_LARGE), em * 1.6)
 			ui.space(ui.ICON_GAP)
 			title := f.question ? (sub ? i18n.tr("A sub-agent asks") : i18n.tr("The agent asks")) : (f.title != "" ? f.title : i18n.tr("The agent asks"))
 			text("t", title, ui.hue(.Accent), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_LABEL), height = ui.px(em * 1.5)}, ui.fill())
-			if others > 1 { text("n", fmt.printf_alloc(context.temp_allocator, i18n.tr("1 of %d"), fmt.value(others)), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}) }
+			if others > 1 { text("n", fmt.temp(i18n.tr("1 of {}"), others), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}) }
 		}
 		ui.space(ui.LINE_GAP)
 		if wizard {
@@ -384,8 +384,8 @@ form_tabs :: proc(f: ^Form_Req, pages: []int, em: f32) {
 		if ui.flow({em * ui.SPACE_1, em * ui.SPACE_1}, "###tabs_flow") {
 			for p, k in pages {
 				fd := &f.fields[p]
-				name := fd.title != "" ? fd.title : fmt.printf_alloc(context.temp_allocator, i18n.tr("Question %d"), fmt.value(k + 1))
-				if ui.button(fmt.printf_alloc(context.temp_allocator, "form_tab%d", fmt.value(k)), ui.text_shown(label_safe(name)), field_answer(fd) != "" ? lucide.CHECK : "", {face = f.page == k ? .Toggled : .Ghost, height = h}).clicked { f.page = k }
+				name := fd.title != "" ? fd.title : fmt.temp(i18n.tr("Question {}"), k + 1)
+				if ui.button(fmt.temp("form_tab{}", k), ui.text_shown(label_safe(name)), field_answer(fd) != "" ? lucide.CHECK : "", {face = f.page == k ? .Toggled : .Ghost, height = h}).clicked { f.page = k }
 			}
 			if ui.button("form_tab_review", i18n.tr("Review"), o = {face = f.page == len(pages) ? .Toggled : .Ghost, height = h}).clicked { f.page = len(pages) }
 		}
@@ -400,17 +400,17 @@ field_answer :: proc(fd: ^Form_Field) -> string {
 	case "boolean":  return fd.on ? i18n.tr("Yes") : i18n.tr("No")
 	case "external": return ""
 	case "multiselect":
-		b := strings.allocator_builder_make(context.temp_allocator)
+		b := strings.builder_make(allocator = context.temp_allocator)
 		for o, k in fd.options {
 			if !fd.picks[k] { continue }
-			if strings.builder_len(b) > 0 { strings.allocator_builder_append_string(&b, ", ") }
-			strings.allocator_builder_append_string(&b, o.label)
+			if strings.builder_len(&b) > 0 { strings.builder_write_string(&b, ", ") }
+			strings.builder_write_string(&b, o.label)
 		}
 		if own := field_value(fd); own != "" {
-			if strings.builder_len(b) > 0 { strings.allocator_builder_append_string(&b, ", ") }
-			strings.allocator_builder_append_string(&b, own)
+			if strings.builder_len(&b) > 0 { strings.builder_write_string(&b, ", ") }
+			strings.builder_write_string(&b, own)
 		}
-		return strings.allocator_builder_to_string(&b)
+		return strings.to_string(&b)
 	}
 	if fd.choice >= 0 { return fd.options[fd.choice].label }
 	return field_value(fd)
@@ -423,10 +423,10 @@ form_page :: proc(app: ^App, f: ^Form_Req, pages: []int, reviewing, wizard: bool
 		for p, k in pages {
 			fd := &f.fields[p]
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-			if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###rv%d", fmt.value(k))) {
+			if ui.row(.Center, id = fmt.temp("###rv{}", k)) {
 				a := field_answer(fd)
-				name := fd.title != "" ? fd.title : fd.description != "" ? fd.description : fmt.printf_alloc(context.temp_allocator, i18n.tr("Question %d"), fmt.value(k + 1))
-				if ui.button(fmt.printf_alloc(context.temp_allocator, "form_rv%d", fmt.value(k)), ui.text_shown(label_safe(fmt.printf_alloc(context.temp_allocator, "%s:  %s", fmt.value(name), fmt.value(a != "" ? a : i18n.tr("no answer"))))), o = {face = .Ghost, width = ui.fill(), height = math.round(em * BUTTON_H_EM), left = true}).clicked { f.page = k }
+				name := fd.title != "" ? fd.title : fd.description != "" ? fd.description : fmt.temp(i18n.tr("Question {}"), k + 1)
+				if ui.button(fmt.temp("form_rv{}", k), ui.text_shown(label_safe(fmt.temp("{}:  {}", name, a != "" ? a : i18n.tr("no answer")))), o = {face = .Ghost, width = ui.fill(), height = math.round(em * BUTTON_H_EM), left = true}).clicked { f.page = k }
 			}
 			ui.space(ui.SPACE_1)
 		}
@@ -435,7 +435,7 @@ form_page :: proc(app: ^App, f: ^Form_Req, pages: []int, reviewing, wizard: bool
 	if len(pages) == 0 { return }
 	fd := &f.fields[pages[f.page]]
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-	if ui.row(id = fmt.printf_alloc(context.temp_allocator, "###f%d", fmt.value(pages[f.page]))) {
+	if ui.row(id = fmt.temp("###f{}", pages[f.page])) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column() {
 			if fd.title != "" && fd.title != fd.description {
@@ -459,7 +459,7 @@ form_done :: proc(f: ^Form_Req, pages: int, send, next: ^bool) {
 
 @(private = "file")
 option_label :: proc(o: Form_Option) -> string {
-	return o.description != "" && o.description != o.label ? fmt.printf_alloc(context.temp_allocator, "%s  -  %s", fmt.value(o.label), fmt.value(o.description)) : o.label
+	return o.description != "" && o.description != o.label ? fmt.temp("{}  -  {}", o.label, o.description) : o.label
 }
 
 form_field :: proc(app: ^App, fd: ^Form_Field, em: f32, done: ^bool) {
@@ -472,13 +472,13 @@ form_field :: proc(app: ^App, fd: ^Form_Field, em: f32, done: ^bool) {
 	case "multiselect":
 		for o, k in fd.options {
 			ui.next({width = ui.fill()})
-			ui.checkbox(fmt.printf_alloc(context.temp_allocator, "###form_o%d", fmt.value(k)), label_safe(option_label(o)), &fd.picks[k], wrap = true)
+			ui.checkbox(fmt.temp("###form_o{}", k), label_safe(option_label(o)), &fd.picks[k], wrap = true)
 			ui.space(ui.SPACE_1)
 		}
 		if fd.custom { form_line(fd, em, i18n.tr("Something else"), done) }
 	case:
 		for o, k in fd.options {
-			if ui.button(fmt.printf_alloc(context.temp_allocator, "form_o%d", fmt.value(k)), ui.text_shown(label_safe(option_label(o))), o = {face = fd.choice == k ? .Toggled : .Raised, width = ui.fill(), height = h, left = true}).clicked {
+			if ui.button(fmt.temp("form_o{}", k), ui.text_shown(label_safe(option_label(o))), o = {face = fd.choice == k ? .Toggled : .Raised, width = ui.fill(), height = h, left = true}).clicked {
 				fd.choice = k
 				ui.text_edit_set(&fd.text, "")
 				done^ = true

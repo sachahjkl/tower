@@ -176,7 +176,7 @@ PREF_GROUPS := [9][2]string{
 prefs_init :: proc(app: ^App, file: string) {
 	app.cfg_prefs = config.prefs_make()
 	prefs_register(&app.cfg_prefs)
-	app.prefs_file = strings.clone_or_empty(context.allocator, file)
+	app.prefs_file = (strings.clone(file, context.allocator) or_else "")
 	themes_init(app)
 	if file != "" {
 		config.load_file(&app.cfg_prefs, file, .User)
@@ -272,7 +272,7 @@ title_apply :: proc(app: ^App) {
 // Sets a preference from its text and applies it (the loop's writer saves it: main_after_frame).
 pref_set :: proc(app: ^App, name, value: string) {
 	if err := config.set_from_string(&app.cfg_prefs, name, value, .User); err != nil {
-		ui.announce(&app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, "%s: %s", fmt.value(name), fmt.value(config.set_error_text(err))))
+		ui.announce(&app.announcer, .Bad, fmt.temp("{}: {}", name, config.set_error_text(err)))
 		return
 	}
 	prefs_refresh(app)
@@ -281,7 +281,7 @@ pref_set :: proc(app: ^App, name, value: string) {
 // Sets a number preference to `v` at 3 decimals (the file shows 1.1, not the float's noise) and applies it.
 pref_set_float :: proc(app: ^App, name: string, v: f32) {
 	if err := config.set_float(&app.cfg_prefs, name, math.round(f64(v) * 1000) / 1000); err != nil {
-		ui.announce(&app.announcer, .Bad, fmt.printf_alloc(context.temp_allocator, "%s: %s", fmt.value(name), fmt.value(config.set_error_text(err))))
+		ui.announce(&app.announcer, .Bad, fmt.temp("{}: {}", name, config.set_error_text(err)))
 		return
 	}
 	prefs_refresh(app)
@@ -353,7 +353,7 @@ session_title_of :: proc(app: ^App, sid: string) -> string {
 permission_words :: proc(req: json.Value) -> string {
 	if m := strings.trim_space(tk_json.text(req, "message")); m != "" { return first_line(m) }
 	what := tk_json.text(req, "action")
-	if res := tk_json.array(req, "resources"); len(res) > 0 { if r, ok := to_slice(res)[0].(string); ok { what = fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(what), fmt.value(string(r))) } }
+	if res := tk_json.array(req, "resources"); len(res) > 0 { if r, ok := to_slice(res)[0].(string); ok { what = fmt.temp("{} {}", what, string(r)) } }
 	return what
 }
 
@@ -375,13 +375,13 @@ Notices :: struct {
 }
 
 toast_session :: proc(app: ^App, kind: ui.Toast_Kind, sid, what, detail: string) {
-	body := detail != "" ? fmt.printf_alloc(context.temp_allocator, "%s: %s", fmt.value(what), fmt.value(detail)) : what
+	body := detail != "" ? fmt.temp("{}: {}", what, detail) : what
 	title := session_title_of(app, sid)
 	if sid == "" { ui.announce(&app.announcer, kind, title, body); return }
 	k := app.notices.toast_next
 	app.notices.toast_next = (k + 1) % TOAST_TARGETS
 	delete(app.notices.toast_targets[k])
-	app.notices.toast_targets[k] = strings.clone_or_empty(context.allocator, sid)
+	app.notices.toast_targets[k] = (strings.clone(sid, context.allocator) or_else "")
 	ui.announce(&app.announcer, kind, title, body, action = proc(user: rawptr) {
 		app := the_app
 		sid := app.notices.toast_targets[int(uintptr(user))]
@@ -396,10 +396,10 @@ toast_session :: proc(app: ^App, kind: ui.Toast_Kind, sid, what, detail: string)
 // (Sent without a wait: D-Bus answers at a next turn of the window's loop. A server that then refuses it: the toast says it.)
 notify_system :: proc(app: ^App, key, sid, what, detail: string) -> bool {
 	if app.win == nil { return false }
-	body := detail != "" ? fmt.printf_alloc(context.temp_allocator, "%s: %s", fmt.value(what), fmt.value(detail)) : what
+	body := detail != "" ? fmt.temp("{}: {}", what, detail) : what
 	h := os.heap_allocator()
-	n := mem.allocator_new(h, Notify_Sent)
-	n^ = {app = app, key = strings.clone_or_empty(h, key), sid = strings.clone_or_empty(h, sid), what = strings.clone_or_empty(h, what)}
+	n := (mem.new(Notify_Sent, h) or_else nil)
+	n^ = {app = app, key = (strings.clone(key, h) or_else ""), sid = (strings.clone(sid, h) or_else ""), what = (strings.clone(what, h) or_else "")}
 	sent := platform.notify_async(app.win, {title = session_title_of(app, sid), body = body, replace = missed_system_of(app, key)}, proc(user: rawptr, id: platform.Notification_Id, ok: bool) {
 		n := (^Notify_Sent)(user)
 		if ok { missed_system_set(n.app, n.key, id) } else { toast_session(n.app, .Info, n.sid, n.what, "") }
@@ -416,7 +416,7 @@ Notify_Sent :: struct { app: ^App, key, sid, what: string }
 notify_sent_free :: proc(n: ^Notify_Sent) {
 	h := os.heap_allocator()
 	delete(n.key, h); delete(n.sid, h); delete(n.what, h)
-	mem.allocator_free(h, n)
+	mem.free(n, h)
 }
 
 // What a notification of the system came back with: a click opens its session, in front; closed, its entry no longer has it.
@@ -490,14 +490,14 @@ fact_clear :: proc(f: ^Server_Facts, k: Fact) -> (a: Allocator) {
 	_ = arena_init_growing(&f.arenas[k])
 	a = arena_alloc(&f.arenas[k])
 	switch k {
-	case .Cfg:       f.files = collections.array_alloc_make(a, Config_File); f.shell = ""
-	case .Shells:    f.shells = collections.array_alloc_make(a, Shell_Info)
-	case .Mcp:       f.mcp = collections.array_alloc_make(a, Mcp_Server)
-	case .Saved:     f.saved = collections.array_alloc_make(a, Saved_Perm)
-	case .Usage:     f.limits = collections.array_alloc_make(a, Limit); f.budgets = collections.array_alloc_make(a, Budget); f.usage_url = ""; f.workspace = ""
-	case .Providers: f.providers = collections.array_alloc_make(a, Named)
-	case .Skills:    f.skills = collections.array_alloc_make(a, Named)
-	case .Commands:  f.commands = collections.array_alloc_make(a, Named)
+	case .Cfg:       f.files = collections.array_make(Config_File, allocator = a); f.shell = ""
+	case .Shells:    f.shells = collections.array_make(Shell_Info, allocator = a)
+	case .Mcp:       f.mcp = collections.array_make(Mcp_Server, allocator = a)
+	case .Saved:     f.saved = collections.array_make(Saved_Perm, allocator = a)
+	case .Usage:     f.limits = collections.array_make(Limit, allocator = a); f.budgets = collections.array_make(Budget, allocator = a); f.usage_url = ""; f.workspace = ""
+	case .Providers: f.providers = collections.array_make(Named, allocator = a)
+	case .Skills:    f.skills = collections.array_make(Named, allocator = a)
+	case .Commands:  f.commands = collections.array_make(Named, allocator = a)
 	}
 	return
 }
@@ -545,48 +545,48 @@ server_facts_answer :: proc(app: ^App, kind: Req_Kind, v: json.Value) {
 		global := true
 		for doc in to_slice(arr) {
 			if tk_json.text(doc, "type") == "directory" { global = false }
-			if sh := tk_json.text(doc, "info", "shell"); sh != "" && global { f.shell = strings.clone_or_empty(a, sh) }
+			if sh := tk_json.text(doc, "info", "shell"); sh != "" && global { f.shell = (strings.clone(sh, a) or_else "") }
 			path := tk_json.text(doc, "path")
 			if path == "" { continue }
-			keys := collections.array_alloc_make(a, string)
-			if obj, ok := tk_json.get(doc, "info").(json.Object); ok { for _me in obj.entries { if _me.state != .Occupied { continue }; k := _me.key; collections.array_alloc_append(&keys, strings.clone_or_empty(a, k)) } }
-			collections.array_alloc_append(&f.files, Config_File{path = strings.clone_or_empty(a, path), keys = to_slice(keys)})
+			keys := collections.array_make(string, allocator = a)
+			if obj, ok := tk_json.get(doc, "info").(json.Object); ok { for _me in json.object_entries(&obj) { if _me.state != .Occupied { continue }; k := _me.key; collections.append(&keys, (strings.clone(k, a) or_else "")) } }
+			collections.append(&f.files, Config_File{path = (strings.clone(path, a) or_else ""), keys = to_slice(keys)})
 		}
 	case .Shells:
-		for it in to_slice(list) { collections.array_alloc_append(&f.shells, Shell_Info{strings.clone_or_empty(a, tk_json.text(it, "name")), strings.clone_or_empty(a, tk_json.text(it, "path")), tk_json.boolean(it, "acceptable")}) }
+		for it in to_slice(list) { collections.append(&f.shells, Shell_Info{(strings.clone(tk_json.text(it, "name"), a) or_else ""), (strings.clone(tk_json.text(it, "path"), a) or_else ""), tk_json.boolean(it, "acceptable")}) }
 	case .Mcp:
 		for it in to_slice(list) {
 			st := tk_json.text(it, "status", "status")
 			if st == "" { st = tk_json.text(it, "status") }
 			status := st == "connected" ? Mcp_Status.Connected : st == "failed" ? Mcp_Status.Failed : Mcp_Status.Other
-			collections.array_alloc_append(&f.mcp, Mcp_Server{name = strings.clone_or_empty(a, tk_json.text(it, "name")), status = status, word = strings.clone_or_empty(a, st), error = strings.clone_or_empty(a, tk_json.text(it, "status", "error"))})
+			collections.append(&f.mcp, Mcp_Server{name = (strings.clone(tk_json.text(it, "name"), a) or_else ""), status = status, word = (strings.clone(st, a) or_else ""), error = (strings.clone(tk_json.text(it, "status", "error"), a) or_else "")})
 		}
 	case .Saved:
 		for it in to_slice(list) {
-			collections.array_alloc_append(&f.saved, Saved_Perm{
-				id = strings.clone_or_empty(a, tk_json.text(it, "id")), action = strings.clone_or_empty(a, tk_json.text(it, "action")), resource = strings.clone_or_empty(a, tk_json.text(it, "resource")),
-				effect = strings.clone_or_empty(a, tk_json.text(it, "effect")), project = strings.clone_or_empty(a, tk_json.text(it, "projectID")),
+			collections.append(&f.saved, Saved_Perm{
+				id = (strings.clone(tk_json.text(it, "id"), a) or_else ""), action = (strings.clone(tk_json.text(it, "action"), a) or_else ""), resource = (strings.clone(tk_json.text(it, "resource"), a) or_else ""),
+				effect = (strings.clone(tk_json.text(it, "effect"), a) or_else ""), project = (strings.clone(tk_json.text(it, "projectID"), a) or_else ""),
 			})
 		}
 	case .Usage:
-		f.workspace = strings.clone_or_empty(a, tk_json.text(data, "workspace", "name"))
-		f.usage_url = strings.clone_or_empty(a, tk_json.text(data, "workspace", "usageURL"))
+		f.workspace = (strings.clone(tk_json.text(data, "workspace", "name"), a) or_else "")
+		f.usage_url = (strings.clone(tk_json.text(data, "workspace", "usageURL"), a) or_else "")
 		if goo, ok := tk_json.get(data, "go").(json.Object); ok {
 			for name in ([]string{"rolling", "weekly", "monthly"}) {
 				w := json.object_get(&goo, name) or_else nil
 				if w == nil { continue }
-				collections.array_alloc_append(&f.limits, Limit{name, tk_json.number(w, "percent"), tk_json.boolean(w, "limited"), tk_json.number(w, "resetsAt")})
+				collections.append(&f.limits, Limit{name, tk_json.number(w, "percent"), tk_json.boolean(w, "limited"), tk_json.number(w, "resetsAt")})
 			}
 		}
 		for b in to_slice(tk_json.array(data, "budgets")) {
-			collections.array_alloc_append(&f.budgets, Budget{strings.clone_or_empty(a, tk_json.text(b, "scope")), tk_json.number(b, "limit"), tk_json.number(b, "spent"), tk_json.number(b, "resetsAt")})
+			collections.append(&f.budgets, Budget{(strings.clone(tk_json.text(b, "scope"), a) or_else ""), tk_json.number(b, "limit"), tk_json.number(b, "spent"), tk_json.number(b, "resetsAt")})
 		}
 	case .Providers:
-		for it in to_slice(list) { collections.array_alloc_append(&f.providers, Named{strings.clone_or_empty(a, tk_json.text(it, "name")), strings.clone_or_empty(a, tk_json.text(it, "id"))}) }
+		for it in to_slice(list) { collections.append(&f.providers, Named{(strings.clone(tk_json.text(it, "name"), a) or_else ""), (strings.clone(tk_json.text(it, "id"), a) or_else "")}) }
 	case .Skills:
-		for it in to_slice(list) { collections.array_alloc_append(&f.skills, Named{strings.clone_or_empty(a, tk_json.text(it, "name")), strings.clone_or_empty(a, first_line(tk_json.text(it, "description")))}) }
+		for it in to_slice(list) { collections.append(&f.skills, Named{(strings.clone(tk_json.text(it, "name"), a) or_else ""), (strings.clone(first_line(tk_json.text(it, "description")), a) or_else "")}) }
 	case .Commands:
-		for it in to_slice(list) { collections.array_alloc_append(&f.commands, Named{strings.clone_or_empty(a, tk_json.text(it, "name")), strings.clone_or_empty(a, first_line(tk_json.text(it, "description")))}) }
+		for it in to_slice(list) { collections.append(&f.commands, Named{(strings.clone(tk_json.text(it, "name"), a) or_else ""), (strings.clone(first_line(tk_json.text(it, "description")), a) or_else "")}) }
 	}
 }
 
@@ -600,8 +600,8 @@ mcp_going :: proc(f: ^Server_Facts, name: string) -> ^Mcp_Going {
 mcp_switch :: proc(app: ^App, name: string, connect: bool) {
 	f := &app.facts
 	if mcp_going(f, name) != nil { return }
-	collections.array_alloc_append(&f.going, Mcp_Going{strings.clone_or_empty(context.allocator, name), connect})
-	request(app, .Mcp_Done, "POST", fmt.printf_alloc(context.temp_allocator, "/api/experimental/mcp/%s/%s", fmt.value(tk_http.component_encode(name, context.temp_allocator)), fmt.value(connect ? "connect" : "disconnect")), tag = name)
+	collections.append(&f.going, Mcp_Going{(strings.clone(name, context.allocator) or_else ""), connect})
+	request(app, .Mcp_Done, "POST", fmt.temp("/api/experimental/mcp/{}/{}", tk_http.component_encode(name, context.temp_allocator), connect ? "connect" : "disconnect"), tag = name)
 }
 
 // However it ended: what the server says now is what shows.
@@ -610,7 +610,7 @@ mcp_done :: proc(app: ^App, name: string) {
 	for g, i in to_slice(f.going) {
 		if g.name != name { continue }
 		delete(g.name)
-		collections.array_alloc_ordered_remove(&f.going, i)
+		collections.ordered_remove(&f.going, i)
 		break
 	}
 	facts_soon(app)
@@ -621,8 +621,8 @@ mcp_done :: proc(app: ^App, name: string) {
 shell_set :: proc(app: ^App, s: Shell_Info) {
 	f := &app.facts
 	value := s.path != "" ? tk_json.quote(s.path) : "null"
-	request(app, .Shell_Set, "PATCH", "/api/experimental/config", fmt.printf_alloc(context.temp_allocator, `{"shell":%s}`, fmt.value(value)), tag = f.shell)
-	f.shell = strings.clone_or_empty(arena_alloc(&f.arenas[.Cfg]), s.path)
+	request(app, .Shell_Set, "PATCH", "/api/experimental/config", fmt.temp(`{{"shell":{}}}`, value), tag = f.shell)
+	f.shell = (strings.clone(s.path, arena_alloc(&f.arenas[.Cfg])) or_else "")
 }
 
 // The shell chosen in the configuration, among the server's ("": Auto, or none of them).
@@ -631,7 +631,7 @@ shell_chosen :: proc(f: ^Server_Facts, s: Shell_Info) -> bool { return f.shell !
 // A shell's words in a list: its name, and "terminal only" when the agents' tools cannot run in it (the server's
 // `acceptable`): it can still be the terminal's, as opencode 2.3.0 lets one choose.
 shell_label :: proc(s: Shell_Info) -> string {
-	return s.ok ? s.name : fmt.printf_alloc(context.temp_allocator, "%s  ·  %s", fmt.value(s.name), fmt.value(i18n.tr("terminal only")))
+	return s.ok ? s.name : fmt.temp("{}  ·  {}", s.name, i18n.tr("terminal only"))
 }
 
 // The "Terminal shell" submenu of the server's menu (servers.odin): Auto, then the server's shells, the chosen one
@@ -643,7 +643,7 @@ shell_menu_items :: proc(app: ^App) {
 	case remote.shows(&f.reads[.Shells]):
 		for s, i in to_slice(f.shells) {
 			on := shell_chosen(f, s)
-			if ui.menu_item(fmt.printf_alloc(context.temp_allocator, "%s###sh%d", fmt.value(label_safe(shell_label(s))), fmt.value(i)), "", on, icon = lucide.SQUARE_TERMINAL).clicked && !on { shell_set(app, s) }
+			if ui.menu_item(fmt.temp("{}###sh{}", label_safe(shell_label(s)), i), "", on, icon = lucide.SQUARE_TERMINAL).clicked && !on { shell_set(app, s) }
 		}
 	case remote.failed(&f.reads[.Shells]):
 		_ = ui.menu_item(i18n.tr("The shells could not be read"), disabled = true)
@@ -660,7 +660,7 @@ shell_menu_read :: proc(app: ^App) {
 
 shell_failed :: proc(app: ^App, was: string) {
 	f := &app.facts
-	f.shell = strings.clone_or_empty(arena_alloc(&f.arenas[.Cfg]), was)
+	f.shell = (strings.clone(was, arena_alloc(&f.arenas[.Cfg])) or_else "")
 	facts_soon(app)
 }
 
@@ -744,7 +744,7 @@ settings_open :: proc(app: ^App) {
 settings_open_on :: proc(app: ^App, category: string) {
 	p := &app.settings.prefs
 	delete(p.current)
-	p.current = strings.clone_or_empty(context.allocator, category)
+	p.current = (strings.clone(category, context.allocator) or_else "")
 	ui.line_edit_set(&p.query, "")   // (a search would hide the page)
 	settings_open(app)
 }
@@ -758,7 +758,7 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 		pages = caps_has(app, .Server_Config) ? SETTINGS_PAGES[:] : SETTINGS_PAGES[:SETTINGS_CLIENT_PAGES],
 		icon_font = app.icons, search_icon = lucide.SEARCH, reset_icon = lucide.ROTATE_CCW,
 		file = app.prefs_file,
-		version = fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(APP_TITLE), fmt.value(APP_VERSION)),
+		version = fmt.temp("{} {}", APP_TITLE, APP_VERSION),
 		themes = themes(app), themes_light = app.cx.theme.light,
 		themes_file = app.cx.theme.file.path != "" ? &app.cx.theme.file : nil,
 		// (the Updates page: the Updater's state and its buttons under update.auto, as in every program of the toolkit)
@@ -788,7 +788,7 @@ settings_page_foot :: proc(user: rawptr, category: string, em: f32) {
 	switch category {
 	case "advanced":
 		ui.space(ui.SPACE_2)
-		info_line(app, "###adv_about", fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(APP_TITLE), fmt.value(APP_VERSION)), em)
+		info_line(app, "###adv_about", fmt.temp("{} {}", APP_TITLE, APP_VERSION), em)
 		ui.space(ui.SPACE_3)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###adv_b") {
@@ -811,7 +811,7 @@ font_button :: proc(app: ^App, name: string, em: f32) {
 	app.term_families.source = ui.text_font_source(&app.state)
 	value := strings.trim_space(config.string_of(&app.cfg_prefs, name))
 	ui.next({width = ui.px(math.round(em * 15))})
-	if v, ok := ui.font_picker(fmt.printf_alloc(context.temp_allocator, "###fb_%s", fmt.value(name)), &app.term_picker, &app.term_families, value, {default_face = app.own.term[0], monospace = true, name = i18n.tr("Terminal font")}).?; ok {
+	if v, ok := ui.font_picker(fmt.temp("###fb_{}", name), &app.term_picker, &app.term_families, value, {default_face = app.own.term[0], monospace = true, name = i18n.tr("Terminal font")}).?; ok {
 		pref_set(app, name, v)
 	}
 }
@@ -819,7 +819,7 @@ font_button :: proc(app: ^App, name: string, em: f32) {
 // A line of quiet text.
 info_line :: proc(app: ^App, id, s: string, em: f32, color := Color{}) {
 	ui.next({width = ui.fill(), font_size = math.round(em * FS_NOTE), flags = {.Text_Wrap}, fg = color.a > 0 ? color : ui.theme_color("weak text"), text_pad = 0})
-	ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s%s", fmt.value(label_safe(s)), fmt.value(id)))
+	ui.paragraph(fmt.temp("{}{}", label_safe(s), id))
 }
 
 // A key / value line in a well.
@@ -832,7 +832,7 @@ fact :: proc(id, k, v: string, em: f32, col := Color{}) {
 
 section :: proc(app: ^App, s: string, em: f32) {
 	ui.space(ui.SPACE_2)
-	section_label(fmt.printf_alloc(context.temp_allocator, "sec_%s", fmt.value(s)), s, em)
+	section_label(fmt.temp("sec_{}", s), s, em)
 }
 
 // A path the server names as a configuration file is opened by the system: only an absolute path on this computer (no
@@ -843,7 +843,7 @@ config_file_shaped :: proc(path: string) -> bool {
 	} else {
 		drive := strings.has_prefix(path, "/") && !strings.has_prefix(path, "//")
 	}
-	ext := strings.to_lower_alloc(context.temp_allocator, filepath.extension(path))
+	ext := (strings.to_lower(filepath.extension(path), context.temp_allocator) or_else "")
 	return drive && (ext == ".json" || ext == ".jsonc")
 }
 
@@ -859,8 +859,8 @@ page_server :: proc(app: ^App, em: f32) {
 		fact("###s0", i18n.tr("Name"), i18n.tr(server_name(app)), em)
 		// (its own context: "none" here is an authentication's, a feminine word in French)
 		fact("###s4", i18n.tr("Authentication"), to_slice(app.servers)[app.server].password == "" ? i18n.tr("authentication", "none") : to_slice(app.servers)[app.server].local ? i18n.tr("Basic (password from service.json)") : "Basic", em)
-		fact("###s5", i18n.tr("Sessions"), fmt.printf_alloc(context.temp_allocator, i18n.tr("%d loaded · %d running"), fmt.value(len(app.sessions)), fmt.value(app.busy.count)), em)
-		fact("###s6", i18n.tr("Client"), fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(APP_TITLE), fmt.value(APP_VERSION)), em)
+		fact("###s5", i18n.tr("Sessions"), fmt.temp(i18n.tr("{} loaded · {} running"), len(app.sessions), app.busy.count), em)
+		fact("###s6", i18n.tr("Client"), fmt.temp("{} {}", APP_TITLE, APP_VERSION), em)
 	}
 	section(app, i18n.tr("SHELL"), em)
 	info_line(app, "###shh", i18n.tr("The shell of the terminal and of the agents' tools (written to the configuration's \"shell\"); also in the server's menu."), em)
@@ -869,8 +869,8 @@ page_server :: proc(app: ^App, em: f32) {
 		row :: proc(app: ^App, id: string, label, path: string, on: bool, em: f32) -> bool {
 			clicked := false
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * SETTINGS_ROW_H_EM)), axis = .X, cross = .Center})
-			if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###%s", fmt.value(id))) {
-				clicked = ui.button(fmt.printf_alloc(context.temp_allocator, "%sb", fmt.value(id)), ui.text_shown(label), lucide.SQUARE_TERMINAL, {face = on ? .Toggled : .Raised, height = math.round(em * BUTTON_COMPACT_H_EM)}).clicked
+			if ui.row(.Center, id = fmt.temp("###{}", id)) {
+				clicked = ui.button(fmt.temp("{}b", id), ui.text_shown(label), lucide.SQUARE_TERMINAL, {face = on ? .Toggled : .Raised, height = math.round(em * BUTTON_COMPACT_H_EM)}).clicked
 				ui.space(ui.SPACE_3)
 				text("p", path, ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
 			}
@@ -880,18 +880,18 @@ page_server :: proc(app: ^App, em: f32) {
 		if row(app, "sh_auto", i18n.tr("Auto (Default)"), i18n.tr("the server picks one"), f.shell == "", em) && f.shell != "" { shell_set(app, {}) }
 		for s, i in to_slice(f.shells) {
 			on := shell_chosen(f, s)
-			if row(app, fmt.printf_alloc(context.temp_allocator, "sh%d", fmt.value(i)), shell_label(s), s.path, on, em) && !on { shell_set(app, s) }
+			if row(app, fmt.temp("sh{}", i), shell_label(s), s.path, on, em) && !on { shell_set(app, s) }
 		}
 	}
 	section(app, i18n.tr("CONFIGURATION FILES"), em)
 	if !read_shown(app, "###cf_read", &f.reads[.Cfg], em, server_facts_load) { return }
 	for c, i in to_slice(f.files) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-		if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###cf%d", fmt.value(i))) {
+		if ui.row(.Center, id = fmt.temp("###cf{}", i)) {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 			if ui.column() {
 				text("p", c.path, ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.5)}, ui.fill())
-				text("k", (strings.join(context.temp_allocator, c.keys, " · ") or_else ""), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.3)}, ui.fill())
+				text("k", (strings.join(c.keys, " · ", context.temp_allocator) or_else ""), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION), height = ui.px(em * 1.3)}, ui.fill())
 			}
 			// (only this computer's server speaks of this computer's files)
 			if to_slice(app.servers)[app.server].local && config_file_shaped(c.path) && compat_is_file(c.path) {
@@ -920,7 +920,7 @@ page_mcp :: proc(app: ^App, em: f32) {
 		going := mcp_going(f, m.name)
 		col := connected ? ui.hue(.Green) : m.status == .Failed || m.error != "" ? ui.hue(.Red) : ui.theme_color("faint text")
 		word := going != nil ? (going.connecting ? i18n.tr("connecting…") : i18n.tr("disconnecting…")) : m.word != "" ? m.word : "?"
-		if ui.card_row(fmt.printf_alloc(context.temp_allocator, "###mcp%d", fmt.value(i)), .Y) {
+		if ui.card_row(fmt.temp("###mcp{}", i), .Y) {
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * BUTTON_SMALL_H_EM)), axis = .X, cross = .Center})
 			if ui.row(.Center) {
 				lamp("###l", col, connected ? 1 : 0.4, size = em * 0.9)
@@ -960,7 +960,7 @@ page_usage :: proc(app: ^App, em: f32) {
 	if f.workspace != "" {
 		ui.next({width = ui.fill(), height = ui.px(em * SETTINGS_ROW_H_EM), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###ws") {
-			text("w", fmt.printf_alloc(context.temp_allocator, i18n.tr("Workspace “%s”"), fmt.value(f.workspace)), ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL)}, ui.fill())
+			text("w", fmt.temp(i18n.tr("Workspace “{}”"), f.workspace), ui.theme_color("text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL)}, ui.fill())
 			if f.usage_url != "" {
 				if ui.button("web", i18n.tr("Usage on opencode.ai"), lucide.GLOBE, {height = math.round(em * BUTTON_SMALL_H_EM)}).clicked { link_open(f.usage_url) }
 			}
@@ -970,27 +970,27 @@ page_usage :: proc(app: ^App, em: f32) {
 	if len(f.limits) > 0 { section(app, "OPENCODE GO", em) }
 	for l, i in to_slice(f.limits) {
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * SETTINGS_ROW_H_EM)), axis = .X, cross = .Center})
-		if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###lim%d", fmt.value(i))) {
+		if ui.row(.Center, id = fmt.temp("###lim{}", i)) {
 			text("n", l.name, ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.px(em * 6))
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 0.7))})
 			ui.progress("###bar", f32(l.percent / 100))
 			ui.space(ui.SPACE_3)
 			col := l.limited ? ui.hue(.Red) : l.percent >= USAGE_WARN_PERCENT ? ui.hue(.Yellow) : ui.theme_color("weak text")
 			text("p", i18n.percent(f64(l.percent) / 100), col, ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)}, ui.px(em * 3.5))
-			text("r", l.resets > now ? fmt.printf_alloc(context.temp_allocator, i18n.tr("resets in %s"), fmt.value(duration_text(now, l.resets))) : "", ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.px(em * 9))
+			text("r", l.resets > now ? fmt.temp(i18n.tr("resets in {}"), duration_text(now, l.resets)) : "", ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.px(em * 9))
 		}
 	}
 	if len(f.budgets) > 0 { section(app, i18n.tr("BUDGETS"), em) }
 	for b, i in to_slice(f.budgets) {
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * SETTINGS_ROW_H_EM)), axis = .X, cross = .Center})
-		if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###bud%d", fmt.value(i))) {
+		if ui.row(.Center, id = fmt.temp("###bud{}", i)) {
 			text("n", b.scope != "" ? b.scope : i18n.tr("budget"), ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.px(em * 6))
 			t := b.limit > 0 ? f32(b.spent / b.limit) : 0
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 0.7))})
 			ui.progress("###bar", t)
 			ui.space(ui.SPACE_3)
-			text("p", fmt.printf_alloc(context.temp_allocator, "%s / %s", fmt.value(dollars(b.spent)), fmt.value(dollars(b.limit, 0))), t >= BUDGET_WARN_SHARE ? ui.hue(.Yellow) : ui.hue(.Green), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)}, ui.px(em * 8))
-			text("r", b.resets > now ? fmt.printf_alloc(context.temp_allocator, i18n.tr("resets in %s"), fmt.value(duration_text(now, b.resets))) : "", ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.px(em * 9))
+			text("p", fmt.temp("{} / {}", dollars(b.spent), dollars(b.limit, 0)), t >= BUDGET_WARN_SHARE ? ui.hue(.Yellow) : ui.hue(.Green), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)}, ui.px(em * 8))
+			text("r", b.resets > now ? fmt.temp(i18n.tr("resets in {}"), duration_text(now, b.resets)) : "", ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.px(em * 9))
 		}
 	}
 }
@@ -1004,8 +1004,8 @@ saved_revoking :: proc(f: ^Server_Facts, id: string) -> bool {
 saved_revoke :: proc(app: ^App, id: string) {
 	f := &app.facts
 	if saved_revoking(f, id) { return }
-	collections.array_alloc_append(&f.revoking, strings.clone_or_empty(context.allocator, id))
-	request(app, .Saved_Done, "DELETE", fmt.printf_alloc(context.temp_allocator, "/api/permission/saved/%s", fmt.value(id)), tag = id)
+	collections.append(&f.revoking, (strings.clone(id, context.allocator) or_else ""))
+	request(app, .Saved_Done, "DELETE", fmt.temp("/api/permission/saved/{}", id), tag = id)
 }
 
 // It went, or not: the button is back, and the list says which.
@@ -1014,7 +1014,7 @@ saved_revoke_done :: proc(app: ^App, id: string) {
 	for r, i in to_slice(f.revoking) {
 		if r != id { continue }
 		delete(r)
-		collections.array_alloc_ordered_remove(&f.revoking, i)
+		collections.ordered_remove(&f.revoking, i)
 		break
 	}
 	facts_soon(app)
@@ -1028,7 +1028,7 @@ page_permissions :: proc(app: ^App, em: f32) {
 		if len(f.saved) == 0 { info_line(app, "###none", i18n.tr("No saved permission."), em, ui.theme_color("faint text")) }
 		for &s, i in to_slice(f.saved) {
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * 2.4)), axis = .X, cross = .Center})
-			if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###sp%d", fmt.value(i))) {
+			if ui.row(.Center, id = fmt.temp("###sp{}", i)) {
 				col := s.effect == "deny" ? ui.hue(.Red) : s.effect == "allow" ? ui.hue(.Green) : ui.hue(.Yellow)
 				ui.pill("e", s.effect != "" ? s.effect : "?", "", col, {mono = true})
 				ui.space(ui.SPACE_2)
@@ -1041,7 +1041,7 @@ page_permissions :: proc(app: ^App, em: f32) {
 	}
 	section(app, i18n.tr("RULES OF THE AGENTS"), em)
 	for a in to_slice(app.agents) {
-		info_line(app, fmt.printf_alloc(context.temp_allocator, "###ag_%s", fmt.value(a.id)), fmt.printf_alloc(context.temp_allocator, "%s (%s): %s", fmt.value(a.name != "" ? a.name : a.id), fmt.value(a.mode), fmt.value(first_line(a.description))), em)
+		info_line(app, fmt.temp("###ag_{}", a.id), fmt.temp("{} ({}): {}", a.name != "" ? a.name : a.id, a.mode, first_line(a.description)), em)
 		ui.space(ui.SPACE_1)
 	}
 }
@@ -1049,24 +1049,24 @@ page_permissions :: proc(app: ^App, em: f32) {
 page_catalog :: proc(app: ^App, em: f32) {
 	f := &app.facts
 	list :: proc(app: ^App, title: string, items: []Named, em: f32, read: ^remote.Remote = nil) {
-		section(app, fmt.printf_alloc(context.temp_allocator, "%s (%d)", fmt.value(title), fmt.value(len(items))), em)
-		if read != nil && !read_shown(app, fmt.printf_alloc(context.temp_allocator, "###%s_read", fmt.value(title)), read, em, server_facts_load) { return }
+		section(app, fmt.temp("{} ({})", title, len(items)), em)
+		if read != nil && !read_shown(app, fmt.temp("###{}_read", title), read, em, server_facts_load) { return }
 		for it, i in items {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-			if ui.row(id = fmt.printf_alloc(context.temp_allocator, "###%s%d", fmt.value(title), fmt.value(i))) {
+			if ui.row(id = fmt.temp("###{}{}", title, i)) {
 				text("n", it.name, ui.theme_color("text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.5)}, ui.px(em * 13))
 				ui.next({width = ui.fill(), font_size = math.round(em * FS_SMALL), flags = {.Text_Wrap}, fg = ui.theme_color("weak text"), text_pad = 0})
-				ui.paragraph(fmt.printf_alloc(context.temp_allocator, "%s###d", fmt.value(label_safe(it.detail))))
+				ui.paragraph(fmt.temp("{}###d", label_safe(it.detail)))
 			}
 			ui.space(ui.SPACE_1)
 		}
 	}
 	list(app, i18n.tr("PROVIDERS"), to_slice(f.providers), em, &f.reads[.Providers])
-	models := mem.allocator_make_slice(context.temp_allocator, Named, int(len(app.models)))
-	for m, i in to_slice(app.models) { models[i] = {m.name != "" ? m.name : m.id, fmt.printf_alloc(context.temp_allocator, i18n.tr("%s · %s context"), fmt.value(m.provider), fmt.value(kfmt(m.ctx_len)))} }
+	models := (mem.make_slice(Named, int(len(app.models)), context.temp_allocator) or_else nil)
+	for m, i in to_slice(app.models) { models[i] = {m.name != "" ? m.name : m.id, fmt.temp(i18n.tr("{} · {} context"), m.provider, kfmt(m.ctx_len))} }
 	list(app, i18n.tr("MODELS"), models, em)
-	agents := mem.allocator_make_slice(context.temp_allocator, Named, int(len(app.agents)))
-	for a, i in to_slice(app.agents) { agents[i] = {a.name != "" ? a.name : a.id, fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(a.mode), fmt.value(first_line(a.description)))} }
+	agents := (mem.make_slice(Named, int(len(app.agents)), context.temp_allocator) or_else nil)
+	for a, i in to_slice(app.agents) { agents[i] = {a.name != "" ? a.name : a.id, fmt.temp("{} · {}", a.mode, first_line(a.description))} }
 	list(app, i18n.tr("AGENTS"), agents, em)
 	list(app, i18n.tr("SKILLS"), to_slice(f.skills), em, &f.reads[.Skills])
 	list(app, i18n.tr("COMMANDS"), to_slice(f.commands), em, &f.reads[.Commands])

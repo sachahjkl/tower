@@ -315,7 +315,7 @@ variant_of :: proc(v: json.Value) -> string {
 model_variants :: proc(app: ^App, model, provider: string) -> []string {
 	base, _ := model_speed_of(app, model, provider)   // (a speed has its model's variants)
 	for m in to_slice(app.models) {
-		if m.id == base && m.provider == provider && m.efforts != "" { return strings.split_alloc(context.temp_allocator, m.efforts, ", ") }
+		if m.id == base && m.provider == provider && m.efforts != "" { return (strings.split(m.efforts, ", ", context.temp_allocator) or_else nil) }
 	}
 	return nil
 }
@@ -323,19 +323,19 @@ model_variants :: proc(app: ^App, model, provider: string) -> []string {
 // A model as a switch line says it: "opus", "opus · high" (temp memory).
 model_word :: proc(model, variant: string) -> string {
 	if model == "" { return "" }
-	return variant != "" ? fmt.printf_alloc(context.temp_allocator, "%s · %s", fmt.value(model), fmt.value(variant)) : model
+	return variant != "" ? fmt.temp("{} · {}", model, variant) : model
 }
 
 // The body that gives a session its model ("" variant: the model's default).
 model_body :: proc(model, provider, variant: string) -> string {
-	if variant == "" { return fmt.printf_alloc(context.temp_allocator, `{"model":{"id":%s,"providerID":%s}}`, fmt.value(tk_json.quote(model)), fmt.value(tk_json.quote(provider))) }
-	return fmt.printf_alloc(context.temp_allocator, `{"model":{"id":%s,"providerID":%s,"variant":%s}}`, fmt.value(tk_json.quote(model)), fmt.value(tk_json.quote(provider)), fmt.value(tk_json.quote(variant)))
+	if variant == "" { return fmt.temp(`{{"model":{{"id":{},"providerID":{}}}}}`, tk_json.quote(model), tk_json.quote(provider)) }
+	return fmt.temp(`{{"model":{{"id":{},"providerID":{},"variant":{}}}}}`, tk_json.quote(model), tk_json.quote(provider), tk_json.quote(variant))
 }
 
 open_chat :: proc(app: ^App, session_id: string) {
 	pane := main_pane(app)
 	if session_id == pane.chat.id { return }
-	id := strings.clone_or_empty(context.temp_allocator, session_id)   // (it may live in the arena chat_reset drops)
+	id := (strings.clone(session_id, context.temp_allocator) or_else "")   // (it may live in the arena chat_reset drops)
 	nav_visit(app, pane.chat.id, id)
 	draft_leave(app, pane)
 	pane_enter(app, pane, id)
@@ -347,22 +347,22 @@ open_chat :: proc(app: ^App, session_id: string) {
 // A pane's conversation starts over with session `id`, its draft in its composer (draft_leave ran: the composer is empty).
 pane_enter :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	chat_reset(&pane.chat)
-	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, id)
+	pane.chat.id = (strings.clone(id, pane.chat.alloc) or_else "")
 	pane_marked(app, pane)
 	draft_enter(app, pane)
 	pane.chat.loading = true
 	chat_view_start(pane, ui.now_ms())
-	pane.chat.busy = collections.map_alloc_get(&app.busy, id) or_else false
+	pane.chat.busy = collections.get(&app.busy, id) or_else false
 	if s := find_session(app, id); s != nil {
-		pane.chat.model = strings.clone_or_empty(pane.chat.alloc, s.model)
-		pane.chat.provider = strings.clone_or_empty(pane.chat.alloc, s.provider)
-		pane.chat.variant = strings.clone_or_empty(pane.chat.alloc, s.variant)
-		pane.chat.agent = strings.clone_or_empty(pane.chat.alloc, s.agent)
+		pane.chat.model = (strings.clone(s.model, pane.chat.alloc) or_else "")
+		pane.chat.provider = (strings.clone(s.provider, pane.chat.alloc) or_else "")
+		pane.chat.variant = (strings.clone(s.variant, pane.chat.alloc) or_else "")
+		pane.chat.agent = (strings.clone(s.agent, pane.chat.alloc) or_else "")
 		pane.chat.cost = s.cost
 		pane.chat.tokens_in, pane.chat.tokens_out, pane.chat.cache_read = s.tokens_in, s.tokens_out, s.cache_read
 		if !pane.chat.busy { session_seen(app, s) }
 	}
-	pane.chat.live = collections.map_alloc_make(pane.chat.alloc, string, Sub_Live)
+	pane.chat.live = collections.map_make(string, Sub_Live, allocator = pane.chat.alloc)
 }
 
 // What follows the session shown, whichever way it changed: one door. (Read before outgoing_return: the queue's change gives the composer what it
@@ -381,7 +381,7 @@ pane_follow :: proc(app: ^App, pane: ^Chat_Pane) {
 
 // (by the index sessions_changed keeps: some thirty places ask it, some at every build)
 find_session :: proc(app: ^App, id: string) -> ^Session_Info {
-	if i, ok := collections.map_alloc_get(&app.session_at, id); ok { return &to_slice(app.sessions)[i] }
+	if i, ok := collections.get(&app.session_at, id); ok { return &to_slice(app.sessions)[i] }
 	return nil
 }
 
@@ -389,10 +389,10 @@ find_session :: proc(app: ^App, id: string) -> ^Session_Info {
 // once. What the sidebar keeps of it is made again (Side_Kept). Every change of app.sessions comes through here.
 sessions_changed :: proc(app: ^App) {
 	a := arena_alloc(&app.sess_arena)
-	app.session_at = collections.map_alloc_make(a, string, int, len(app.sessions))
+	app.session_at = collections.map_make(string, int, len(app.sessions), a)
 	for &s, i in to_slice(app.sessions) {
-		collections.map_alloc_set(&app.session_at, s.id, i)
-		if s.lazy_id == "" { s.lazy_id = fmt.printf_alloc(a, "###ls_%s", fmt.value(s.id)) }
+		collections.set(&app.session_at, s.id, i)
+		if s.lazy_id == "" { s.lazy_id = fmt.to_string("###ls_{}", s.id, allocator = a) }
 	}
 	app.cx.sessions_ver += 1
 	app.cx.world_ver += 1
@@ -407,12 +407,12 @@ marks_changed :: proc(app: ^App) { app.cx.marks_ver += 1; app.cx.world_ver += 1 
 
 session_from_json :: proc(it: json.Value, a: Allocator) -> Session_Info {
 	return {
-		id = strings.clone_or_empty(a, tk_json.text(it, "id")), title = strings.clone_or_empty(a, tk_json.text(it, "title")),
-		parent = strings.clone_or_empty(a, tk_json.text(it, "parentID")), directory = strings.clone_or_empty(a, tk_json.text(it, "location", "directory")),
-		agent = strings.clone_or_empty(a, tk_json.text(it, "agent")), model = strings.clone_or_empty(a, tk_json.text(it, "model", "id")),
-		provider = strings.clone_or_empty(a, tk_json.text(it, "model", "providerID")), outcome = strings.clone_or_empty(a, tk_json.text(it, "outcome")),
-		variant = strings.clone_or_empty(a, variant_of(it)),
-		project = strings.clone_or_empty(a, tk_json.text(it, "projectID")),
+		id = (strings.clone(tk_json.text(it, "id"), a) or_else ""), title = (strings.clone(tk_json.text(it, "title"), a) or_else ""),
+		parent = (strings.clone(tk_json.text(it, "parentID"), a) or_else ""), directory = (strings.clone(tk_json.text(it, "location", "directory"), a) or_else ""),
+		agent = (strings.clone(tk_json.text(it, "agent"), a) or_else ""), model = (strings.clone(tk_json.text(it, "model", "id"), a) or_else ""),
+		provider = (strings.clone(tk_json.text(it, "model", "providerID"), a) or_else ""), outcome = (strings.clone(tk_json.text(it, "outcome"), a) or_else ""),
+		variant = (strings.clone(variant_of(it), a) or_else ""),
+		project = (strings.clone(tk_json.text(it, "projectID"), a) or_else ""),
 		created = tk_json.number(it, "time", "created"), updated = tk_json.number(it, "time", "updated"), idle = tk_json.number(it, "time", "idle"), viewed = tk_json.number(it, "time", "viewed"), archived = tk_json.number(it, "time", "archived"),
 		cost = tk_json.number(it, "cost"), tokens_in = tk_json.number(it, "tokens", "input"), tokens_out = tk_json.number(it, "tokens", "output"),
 		reasoning = tk_json.number(it, "tokens", "reasoning"), cache_read = tk_json.number(it, "tokens", "cache", "read"), cache_write = tk_json.number(it, "tokens", "cache", "write"),
@@ -425,7 +425,7 @@ Project_Logo :: struct { ref: Image_Ref, has_ref: bool, color: string, worktree:
 
 projects_load :: proc(app: ^App, v: json.Value) {
 	a := arena_renew(&app.proj_arena)
-	app.projects = collections.map_alloc_make(a, string, Project_Logo)
+	app.projects = collections.map_make(string, Project_Logo, allocator = a)
 	list, _ := v.(json.Array)
 	if list == nil { list = tk_json.array(v, "data") }
 	for it in to_slice(list) {
@@ -433,19 +433,19 @@ projects_load :: proc(app: ^App, v: json.Value) {
 		url := tk_json.text(icon, "override")
 		overridden := strings.has_prefix(url, "data:")
 		if !overridden { url = tk_json.text(icon, "url") }
-		p := Project_Logo{color = strings.clone_or_empty(a, tk_json.text(icon, "color")), worktree = strings.clone_or_empty(a, tk_json.text(it, "worktree")), overridden = overridden}
+		p := Project_Logo{color = (strings.clone(tk_json.text(icon, "color"), a) or_else ""), worktree = (strings.clone(tk_json.text(it, "worktree"), a) or_else ""), overridden = overridden}
 		if strings.has_prefix(url, "data:image/") {
-			p.ref = image_ref(strings.clone_or_empty(a, url), .Data_Url, "image", strings.clone_or_empty(a, base_name(p.worktree)))
+			p.ref = image_ref((strings.clone(url, a) or_else ""), .Data_Url, "image", (strings.clone(base_name(p.worktree), a) or_else ""))
 			p.has_ref = true
 		}
-		collections.map_alloc_set(&app.projects, strings.clone_or_empty(a, tk_json.text(it, "id")), p)
+		collections.set(&app.projects, (strings.clone(tk_json.text(it, "id"), a) or_else ""), p)
 	}
 }
 
 // The logo of a project (nil: none).
 project_logo :: proc(app: ^App, project: string) -> ^Image_Ref {
 	if project == "" { return nil }
-	if p, ok := collections.map_alloc_get_ptr(&app.projects, project); ok && p.has_ref { return &p.ref }
+	if p := collections.get_ptr(&app.projects, project); p != nil && p.has_ref { return &p.ref }
 	return nil
 }
 
@@ -466,9 +466,9 @@ self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
 	if revert := tk_json.get(v, "data", "revert"); revert != nil { revert_found(app, c.id, revert, asked_at) }
 	if c.self.parent != "" {
 		if p := find_session(app, c.self.parent); p != nil {
-			c.parent_title = strings.clone_or_empty(c.alloc, p.title)
+			c.parent_title = (strings.clone(p.title, c.alloc) or_else "")
 		} else {
-			request(app, .Parent, "GET", (strings.concatenate(context.temp_allocator, {"/api/session/", c.self.parent}) or_else ""), tag = c.id, pane = pane)
+			request(app, .Parent, "GET", (strings.concatenate({"/api/session/", c.self.parent}, context.temp_allocator) or_else ""), tag = c.id, pane = pane)
 		}
 	}
 }
@@ -476,34 +476,34 @@ self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
 // Replaces the session's extra config options (ACP) from JSON into the chat's arena.
 session_options_load :: proc(c: ^Chat, list: json.Array) {
 	a := c.alloc
-	c.options = collections.array_alloc_make(a, Session_Option, len(list))
+	c.options = collections.array_make(Session_Option, len(list), a)
 	for o in to_slice(list) {
 		id := tk_json.text(o, "id")
 		if id == "" { continue }
 		vals := tk_json.array(o, "options")
-		items := mem.allocator_make_slice(a, Session_Option_Value, int(len(vals)))
+		items := (mem.make_slice(Session_Option_Value, int(len(vals)), a) or_else nil)
 		for it, i in to_slice(vals) {
 			items[i] = {
-				id          = strings.clone_or_empty(a, tk_json.text(it, "value")),
-				name        = strings.clone_or_empty(a, tk_json.text(it, "name")),
-				description = strings.clone_or_empty(a, tk_json.text(it, "description")),
+				id          = (strings.clone(tk_json.text(it, "value"), a) or_else ""),
+				name        = (strings.clone(tk_json.text(it, "name"), a) or_else ""),
+				description = (strings.clone(tk_json.text(it, "description"), a) or_else ""),
 			}
 		}
 		name := tk_json.text(o, "name")
-		collections.array_alloc_append(&c.options, Session_Option{
-			id          = strings.clone_or_empty(a, id),
-			name        = strings.clone_or_empty(a, name != "" ? name : id),
-			description = strings.clone_or_empty(a, tk_json.text(o, "description")),
-			category    = strings.clone_or_empty(a, tk_json.text(o, "category")),
+		collections.append(&c.options, Session_Option{
+			id          = (strings.clone(id, a) or_else ""),
+			name        = (strings.clone(name != "" ? name : id, a) or_else ""),
+			description = (strings.clone(tk_json.text(o, "description"), a) or_else ""),
+			category    = (strings.clone(tk_json.text(o, "category"), a) or_else ""),
 			is_bool     = tk_json.boolean(o, "boolean"),
-			current     = strings.clone_or_empty(a, tk_json.text(o, "currentValue")),
+			current     = (strings.clone(tk_json.text(o, "currentValue"), a) or_else ""),
 			values      = items,
 		})
 	}
 }
 
 parent_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value) {
-	pane.chat.parent_title = strings.clone_or_empty(pane.chat.alloc, tk_json.text(v, "data", "title"))
+	pane.chat.parent_title = (strings.clone(tk_json.text(v, "data", "title"), pane.chat.alloc) or_else "")
 }
 
 // The sub-agents of the session shown (its children), newest first.
@@ -511,11 +511,11 @@ children_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value) {
 	c := &pane.chat
 	a := arena_renew(&c.children_arena)
 	list := tk_json.array(v, "data")
-	c.children = collections.array_alloc_make(a, Session_Info, len(list))
-	c.child_ids = collections.map_alloc_make(a, string, bool, len(list))
+	c.children = collections.array_make(Session_Info, len(list), a)
+	c.child_ids = collections.map_make(string, bool, len(list), a)
 	for it in to_slice(list) {
-		collections.array_alloc_append(&c.children, session_from_json(it, a))
-		collections.map_alloc_set(&c.child_ids, to_slice(c.children)[len(c.children) - 1].id, true)
+		collections.append(&c.children, session_from_json(it, a))
+		collections.set(&c.child_ids, to_slice(c.children)[len(c.children) - 1].id, true)
 	}
 	c.children_ver += 1
 }
@@ -527,14 +527,14 @@ find_child :: proc(c: ^Chat, id: string) -> ^Session_Info {
 
 load_children :: proc(app: ^App, pane: ^Chat_Pane) {
 	if pane.chat.id == "" || !caps_has(app, .Children) { return }
-	request(app, .Children, "GET", (strings.concatenate(context.temp_allocator, {"/api/session?limit=" + SESSIONS_LIMIT + "&parentID=", pane.chat.id}) or_else ""), tag = pane.chat.id, pane = pane)
+	request(app, .Children, "GET", (strings.concatenate({"/api/session?limit=" + SESSIONS_LIMIT + "&parentID=", pane.chat.id}, context.temp_allocator) or_else ""), tag = pane.chat.id, pane = pane)
 }
 
 sessions_load :: proc(app: ^App, v: json.Value) {
 	pane := main_pane(app)
 	a := arena_renew(&app.sess_arena)
-	app.sessions = collections.array_alloc_make(a, Session_Info)
-	for it in to_slice(tk_json.array(v, "data")) { collections.array_alloc_append(&app.sessions, session_from_json(it, a)) }
+	app.sessions = collections.array_make(Session_Info, allocator = a)
+	for it in to_slice(tk_json.array(v, "data")) { collections.append(&app.sessions, session_from_json(it, a)) }
 	slice.sort_by(to_slice(app.sessions), proc(x, y: Session_Info) -> bool { return x.updated > y.updated })
 	sessions_changed(app)
 	app.sessions_loaded = true
@@ -582,9 +582,9 @@ agents_load :: proc(app: ^App, v: json.Value) {
 	agents_clear(app)
 	for it in to_slice(tk_json.array(v, "data")) {
 		if tk_json.boolean(it, "hidden") { continue }
-		collections.array_alloc_append(&app.agents, Agent_Info{
-			id = strings.clone_or_empty(context.allocator, tk_json.text(it, "id")), name = strings.clone_or_empty(context.allocator, tk_json.text(it, "name")),
-			description = strings.clone_or_empty(context.allocator, tk_json.text(it, "description")), mode = strings.clone_or_empty(context.allocator, tk_json.text(it, "mode")),
+		collections.append(&app.agents, Agent_Info{
+			id = (strings.clone(tk_json.text(it, "id"), context.allocator) or_else ""), name = (strings.clone(tk_json.text(it, "name"), context.allocator) or_else ""),
+			description = (strings.clone(tk_json.text(it, "description"), context.allocator) or_else ""), mode = (strings.clone(tk_json.text(it, "mode"), context.allocator) or_else ""),
 		})
 	}
 }
@@ -596,23 +596,23 @@ models_load :: proc(app: ^App, v: json.Value) {
 		if _, has := tk_json.get(it, "enabled").(bool); has && !tk_json.boolean(it, "enabled") { continue }
 		if speed_load(app, it) { continue }   // (a speed of a model: the pickers list the model once)
 		m := Model_Info{
-			id = strings.clone_or_empty(context.allocator, tk_json.text(it, "id")), provider = strings.clone_or_empty(context.allocator, tk_json.text(it, "providerID")),
-			name = strings.clone_or_empty(context.allocator, tk_json.text(it, "name")), family = strings.clone_or_empty(context.allocator, tk_json.text(it, "family")),
+			id = (strings.clone(tk_json.text(it, "id"), context.allocator) or_else ""), provider = (strings.clone(tk_json.text(it, "providerID"), context.allocator) or_else ""),
+			name = (strings.clone(tk_json.text(it, "name"), context.allocator) or_else ""), family = (strings.clone(tk_json.text(it, "family"), context.allocator) or_else ""),
 			ctx_len = tk_json.number(it, "limit", "context"), out_len = tk_json.number(it, "limit", "output"),
-			status = strings.clone_or_empty(context.allocator, tk_json.text(it, "status")), released = tk_json.number(it, "time", "released"),
+			status = (strings.clone(tk_json.text(it, "status"), context.allocator) or_else ""), released = tk_json.number(it, "time", "released"),
 		}
 		if prices := tk_json.array(it, "cost"); len(prices) > 0 {
 			m.priced = true
 			m.price_in, m.price_out, m.price_cached = tk_json.number(to_slice(prices)[0], "input"), tk_json.number(to_slice(prices)[0], "output"), tk_json.number(to_slice(prices)[0], "cache", "read")
 		}
 		if _, known := tk_json.get(it, "capabilities", "tools").(bool); known { m.tools_known, m.tools = true, tk_json.boolean(it, "capabilities", "tools") }
-		words := collections.array_alloc_make(context.temp_allocator, string)
-		for w in to_slice(tk_json.array(it, "capabilities", "input")) { if s, is := w.(string); is { collections.array_alloc_append(&words, string(s)) } }
-		m.inputs = (strings.join(context.allocator, to_slice(words), ", ") or_else "")
+		words := collections.array_make(string, allocator = context.temp_allocator)
+		for w in to_slice(tk_json.array(it, "capabilities", "input")) { if s, is := w.(string); is { collections.append(&words, string(s)) } }
+		m.inputs = (strings.join(to_slice(words), ", ", context.allocator) or_else "")
 		clear(&words)
-		for variant in to_slice(tk_json.array(it, "variants")) { collections.array_alloc_append(&words, tk_json.text(variant, "id")) }
-		m.efforts = (strings.join(context.allocator, to_slice(words), ", ") or_else "")
-		collections.array_alloc_append(&app.models, m)
+		for variant in to_slice(tk_json.array(it, "variants")) { collections.append(&words, tk_json.text(variant, "id")) }
+		m.efforts = (strings.join(to_slice(words), ", ", context.allocator) or_else "")
+		collections.append(&app.models, m)
 	}
 	slice.sort_by(to_slice(app.models), proc(x, y: Model_Info) -> bool {
 		if x.provider != y.provider { return x.provider < y.provider }
@@ -625,15 +625,15 @@ models_load :: proc(app: ^App, v: json.Value) {
 active_load :: proc(app: ^App, v: json.Value, asked_at: Seq = Seq(max(u64))) {
 	cx := &app.cx
 	obj, _ := tk_json.get(v, "data").(json.Object)
-	busy_newer :: proc(cx: ^App_Context, id: string, asked_at: Seq) -> bool { return newer(collections.map_alloc_get(&cx.busy_seq, id) or_else 0, asked_at) }
-	over := collections.array_alloc_make(context.temp_allocator, string)
-	for _me in app.busy.entries { if _me.state != .Occupied { continue }; id := _me.key; if !json.object_has(&obj, id) && !busy_newer(cx, id, asked_at) { collections.array_alloc_append(&over, strings.clone_or_empty(context.temp_allocator, id)) } }
+	busy_newer :: proc(cx: ^App_Context, id: string, asked_at: Seq) -> bool { return newer(collections.get(&cx.busy_seq, id) or_else 0, asked_at) }
+	over := collections.array_make(string, allocator = context.temp_allocator)
+	for _me in app.busy.entries { if _me.state != .Occupied { continue }; id := _me.key; if !json.object_has(&obj, id) && !busy_newer(cx, id, asked_at) { collections.append(&over, (strings.clone(id, context.temp_allocator) or_else "")) } }
 	for id in to_slice(over) { set_busy(app, id, false) }
 	if len(over) > 0 { sessions_seen_shown(app) }   // (an end the stream missed, in the session on screen: seen all the same)
 	// What a session waits on is the stream's to say, once it is up: what is read is what it could not have said. (A session that ends with
 	// something showing, below, is how a word it missed goes.)
-	for _me in obj.entries { if _me.state != .Occupied { continue }; id := _me.key;
-		unsaid := cx.waits_unread || !(collections.map_alloc_get(&app.busy, id) or_else false)
+	for _me in json.object_entries(&obj) { if _me.state != .Occupied { continue }; id := _me.key;
+		unsaid := cx.waits_unread || !(collections.get(&app.busy, id) or_else false)
 		if !busy_newer(cx, id, asked_at) { set_busy(app, id, true) }
 		if unsaid { session_waits_load(app, id) }
 	}
@@ -642,9 +642,9 @@ active_load :: proc(app: ^App, v: json.Value, asked_at: Seq = Seq(max(u64))) {
 	// (one that does not run waits for nobody: what shows for it is reconciled too)
 	for id in waits_sessions(app) { if !json.object_has(&obj, id) { session_waits_load(app, id) } }
 	// what this list is newer than has nothing more to say
-	old := collections.array_alloc_make(context.temp_allocator, string)
-	for _me in cx.busy_seq.entries { if _me.state != .Occupied { continue }; id, at := _me.key, _me.value; if !newer(at, asked_at) { collections.array_alloc_append(&old, id) } }
-	for id in to_slice(old) { key, _ := collections.map_alloc_delete_key_kv(&cx.busy_seq, id); delete(key) }
+	old := collections.array_make(string, allocator = context.temp_allocator)
+	for _me in cx.busy_seq.entries { if _me.state != .Occupied { continue }; id, at := _me.key, _me.value; if !newer(at, asked_at) { collections.append(&old, id) } }
+	for id in to_slice(old) { key, _, _ := collections.remove_kv(&cx.busy_seq, id); delete(key) }
 }
 
 busy_forget :: proc(app: ^App) {
@@ -660,7 +660,7 @@ busy_forget :: proc(app: ^App) {
 busy_event :: proc(app: ^App, id: string, busy: bool) {
 	if id == "" { return }
 	cx := &app.cx
-	if !collections.map_alloc_has(&cx.busy_seq, id) { collections.map_alloc_set(&cx.busy_seq, strings.clone_or_empty(context.allocator, id), cx.stream_seq)} else { collections.map_alloc_set(&cx.busy_seq, id, cx.stream_seq)}
+	if !collections.has(&cx.busy_seq, id) { collections.set(&cx.busy_seq, (strings.clone(id, context.allocator) or_else ""), cx.stream_seq)} else { collections.set(&cx.busy_seq, id, cx.stream_seq)}
 	set_busy(app, id, busy)
 }
 
@@ -681,11 +681,11 @@ permission_add :: proc(app: ^App, v: json.Value) {
 	if id == "" || waits_were_answered(app, id) { return }
 	for p in to_slice(app.permissions) { if p.id == id { return } }
 	res := tk_json.array(v, "resources")
-	list := mem.allocator_make_slice(context.allocator, string, int(len(res)))
-	for r, i in to_slice(res) { if s, ok := r.(string); ok { list[i] = strings.clone_or_empty(context.allocator, string(s)) } }
-	collections.array_alloc_append(&app.permissions, Permission{
-		id = strings.clone_or_empty(context.allocator, id), session = strings.clone_or_empty(context.allocator, tk_json.text(v, "sessionID")), action = strings.clone_or_empty(context.allocator, tk_json.text(v, "action")),
-		message = strings.clone_or_empty(context.allocator, tk_json.text(v, "message")), resources = list, born = app.cx.stream_seq,
+	list := (mem.make_slice(string, int(len(res)), context.allocator) or_else nil)
+	for r, i in to_slice(res) { if s, ok := r.(string); ok { list[i] = (strings.clone(string(s), context.allocator) or_else "") } }
+	collections.append(&app.permissions, Permission{
+		id = (strings.clone(id, context.allocator) or_else ""), session = (strings.clone(tk_json.text(v, "sessionID"), context.allocator) or_else ""), action = (strings.clone(tk_json.text(v, "action"), context.allocator) or_else ""),
+		message = (strings.clone(tk_json.text(v, "message"), context.allocator) or_else ""), resources = list, born = app.cx.stream_seq,
 		savable = len(tk_json.array(v, "save")) > 0,
 	})
 	marks_changed(app)
@@ -699,7 +699,7 @@ permissions_replace :: proc(app: ^App, session: string, list: json.Array, asked_
 		if p.session != session || p.replying || newer(p.born, asked_at) { continue }
 		listed := false
 		for it in to_slice(list) { if tk_json.text(it, "id") == p.id { listed = true; break } }
-		if !listed { permission_free(p); collections.array_alloc_ordered_remove(&app.permissions, i); marks_changed(app) }
+		if !listed { permission_free(p); collections.ordered_remove(&app.permissions, i); marks_changed(app) }
 	}
 	for it in to_slice(list) { permission_add(app, it) }
 	missed_due(app)   // (a wait of what was missed that this list does not have was answered)
@@ -714,10 +714,10 @@ waits_forget :: proc(app: ^App) { gone_clear(&app.cx.waits_gone) }
 
 // The sessions something shows a wait for.
 waits_sessions :: proc(app: ^App) -> []string {
-	out := collections.array_alloc_make(context.temp_allocator, string)
+	out := collections.array_make(string, allocator = context.temp_allocator)
 	add :: proc(out: ^collections.Array(string), id: string) {
 		for s in to_slice(out^) { if s == id { return } }
-		collections.array_alloc_append(out, strings.clone_or_empty(context.temp_allocator, id))
+		collections.append(out, (strings.clone(id, context.temp_allocator) or_else ""))
 	}
 	for p in to_slice(app.permissions) { add(&out, p.session) }
 	for f in to_slice(app.cx.forms) { add(&out, f.session) }
@@ -726,7 +726,7 @@ waits_sessions :: proc(app: ^App) -> []string {
 
 permission_remove :: proc(app: ^App, id: string) {
 	for p, i in to_slice(app.permissions) {
-		if p.id == id { permission_free(p); collections.array_alloc_ordered_remove(&app.permissions, i); marks_changed(app); return }
+		if p.id == id { permission_free(p); collections.ordered_remove(&app.permissions, i); marks_changed(app); return }
 	}
 }
 
@@ -738,7 +738,7 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 	a := c.alloc
 	c.loading = false
 	c.loaded = true
-	page := collections.array_alloc_make(a, Message)
+	page := collections.array_make(Message, allocator = a)
 	items := tk_json.array(v, "data")
 	#reverse for it in to_slice(items) {
 		id := tk_json.text(it, "id")
@@ -749,9 +749,9 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 		m := old != nil && message_final(old, it) ? old^ : message_from_json(it, a)
 		if old != nil && newer(old.touched, asked_at) { message_keep_newer(&m, old) }
 		if m.kind == .Idle && len(page) > 0 && to_slice(page)[len(page) - 1].kind == .Idle { continue }
-		collections.array_alloc_append(&page, m)
+		collections.append(&page, m)
 	}
-	cursor := strings.clone_or_empty(a, tk_json.text(v, "cursor", "next"))
+	cursor := (strings.clone(tk_json.text(v, "cursor", "next"), a) or_else "")
 	if older {
 		c.loading_older = false
 		c.older = cursor
@@ -767,7 +767,7 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 			if !newer(m.touched, asked_at) { continue }
 			there := false
 			for p in to_slice(page) { if p.id == m.id { there = true; break } }
-			if !there { collections.array_alloc_append(&page, m) }
+			if !there { collections.append(&page, m) }
 		}
 		kept := -1
 		if len(page) > 0 { for m, i in to_slice(c.messages) { if m.id == to_slice(page)[0].id { kept = i; break } } }
@@ -803,7 +803,7 @@ message_keep_newer :: proc(m, old: ^Message) {
 		np: ^Part
 		for &p in to_slice(m.parts) { if p.kind == op.kind && (op.kind == .Tool ? p.tool_id == op.tool_id : p.ordinal == op.ordinal) { np = &p; break } }
 		if np == nil {
-			collections.array_alloc_append(&m.parts, op)
+			collections.append(&m.parts, op)
 		} else if op.kind == .Tool {
 			if rank(op.status) > rank(np.status) {
 				np^ = op
@@ -831,22 +831,22 @@ message_final :: proc(m: ^Message, it: json.Value) -> bool {
 message_from_json :: proc(it: json.Value, a: Allocator) -> Message {
 	m: Message
 	m.from_page = true
-	m.id = strings.clone_or_empty(a, tk_json.text(it, "id"))
+	m.id = (strings.clone(tk_json.text(it, "id"), a) or_else "")
 	m.created = tk_json.number(it, "time", "created")
 	m.completed = tk_json.number(it, "time", "completed")
-	m.parts = collections.array_alloc_make(a, Part)
+	m.parts = collections.array_make(Part, allocator = a)
 	switch tk_json.text(it, "type") {
 	case "user":
 		m.kind = .User
-		m.text = strings.clone_or_empty(a, tk_json.text(it, "text"))
+		m.text = (strings.clone(tk_json.text(it, "text"), a) or_else "")
 		message_files(&m, tk_json.array(it, "files"), a)
 	case "assistant":
 		m.kind = .Assistant
-		m.agent = strings.clone_or_empty(a, tk_json.text(it, "agent"))
-		m.model = strings.clone_or_empty(a, tk_json.text(it, "model", "id"))
-		m.provider = strings.clone_or_empty(a, tk_json.text(it, "model", "providerID"))
-		m.variant = strings.clone_or_empty(a, variant_of(it))
-		m.finish = strings.clone_or_empty(a, tk_json.text(it, "finish"))
+		m.agent = (strings.clone(tk_json.text(it, "agent"), a) or_else "")
+		m.model = (strings.clone(tk_json.text(it, "model", "id"), a) or_else "")
+		m.provider = (strings.clone(tk_json.text(it, "model", "providerID"), a) or_else "")
+		m.variant = (strings.clone(variant_of(it), a) or_else "")
+		m.finish = (strings.clone(tk_json.text(it, "finish"), a) or_else "")
 		m.cost = tk_json.number(it, "cost")
 		m.tokens_in = tk_json.number(it, "tokens", "input")
 		m.tokens_out = tk_json.number(it, "tokens", "output")
@@ -869,8 +869,8 @@ message_from_json :: proc(it: json.Value, a: Allocator) -> Message {
 			ord[part.kind] += 1
 			part.done = true   // (the last one of a message that runs is not: after this loop)
 			if part.kind == .Tool {
-				part.tool_id = strings.clone_or_empty(a, tk_json.text(p, "id"))
-				part.tool_name = strings.clone_or_empty(a, tk_json.text(p, "name"))
+				part.tool_id = (strings.clone(tk_json.text(p, "id"), a) or_else "")
+				part.tool_name = (strings.clone(tk_json.text(p, "name"), a) or_else "")
 				st := tk_json.get(p, "state")
 				switch tk_json.text(st, "status") {
 				case "streaming", "pending": part.status = .Pending
@@ -894,43 +894,43 @@ message_from_json :: proc(it: json.Value, a: Allocator) -> Message {
 					content_files(&part, tk_json.array(st, "content"), a)
 				}
 			} else {
-				part.text = collections.array_alloc_make(a, u8)
-				collections.array_alloc_append_slice(&part.text, transmute([]u8)(tk_json.text(p, "text")))
+				part.text = collections.array_make(u8, allocator = a)
+				collections.append_slice(&part.text, transmute([]u8)(tk_json.text(p, "text")))
 				if part.kind == .Reasoning && len(part.text) == 0 { continue }   // (signed, empty: the provider hides it)
 			}
-			collections.array_alloc_append(&m.parts, part)
+			collections.append(&m.parts, part)
 		}
 		if n := len(m.parts); m.streaming && n > 0 && to_slice(m.parts)[n - 1].kind != .Tool { to_slice(m.parts)[n - 1].done = false }
 	case "synthetic":
 		synthetic_set(&m, it, a)
 	case "shell":
 		m.kind = .Shell
-		m.text = strings.clone_or_empty(a, tk_json.text(it, "command"))
-		m.shell_id = strings.clone_or_empty(a, tk_json.text(it, "shellID"))
+		m.text = (strings.clone(tk_json.text(it, "command"), a) or_else "")
+		m.shell_id = (strings.clone(tk_json.text(it, "shellID"), a) or_else "")
 	case "compaction":
 		m.kind = .Compaction
 	case "idle":
 		m.kind = .Idle
-		m.finish = strings.clone_or_empty(a, tk_json.text(it, "outcome"))
+		m.finish = (strings.clone(tk_json.text(it, "outcome"), a) or_else "")
 	case "agent-switched":
 		m.kind, m.switched = .Switch, .Agent
-		m.agent = strings.clone_or_empty(a, tk_json.text(it, "agent"))
-		m.text, m.previous = m.agent, strings.clone_or_empty(a, tk_json.text(it, "previous"))
+		m.agent = (strings.clone(tk_json.text(it, "agent"), a) or_else "")
+		m.text, m.previous = m.agent, (strings.clone(tk_json.text(it, "previous"), a) or_else "")
 	case "model-switched":
 		m.kind, m.switched = .Switch, .Model
-		m.model, m.provider = strings.clone_or_empty(a, tk_json.text(it, "model", "id")), strings.clone_or_empty(a, tk_json.text(it, "model", "providerID"))
-		m.variant = strings.clone_or_empty(a, variant_of(it))
-		m.text = strings.clone_or_empty(a, model_word(m.model, m.variant))
+		m.model, m.provider = (strings.clone(tk_json.text(it, "model", "id"), a) or_else ""), (strings.clone(tk_json.text(it, "model", "providerID"), a) or_else "")
+		m.variant = (strings.clone(variant_of(it), a) or_else "")
+		m.text = (strings.clone(model_word(m.model, m.variant), a) or_else "")
 		if prev := tk_json.get(it, "previous"); prev != nil {
-			m.previous = strings.clone_or_empty(a, model_word(tk_json.text(prev, "id"), tk_json.text(prev, "variant") == "default" ? "" : tk_json.text(prev, "variant")))
+			m.previous = (strings.clone(model_word(tk_json.text(prev, "id"), tk_json.text(prev, "variant") == "default" ? "" : tk_json.text(prev, "variant")), a) or_else "")
 		}
 	case "location-switched":
 		m.kind, m.switched = .Switch, .Location
-		m.text = strings.clone_or_empty(a, tk_json.text(it, "location", "directory"))
-		m.previous = strings.clone_or_empty(a, tk_json.text(it, "previous", "location", "directory"))
+		m.text = (strings.clone(tk_json.text(it, "location", "directory"), a) or_else "")
+		m.previous = (strings.clone(tk_json.text(it, "previous", "location", "directory"), a) or_else "")
 	case:
 		m.kind = .Other
-		m.text = strings.clone_or_empty(a, tk_json.text(it, "type"))
+		m.text = (strings.clone(tk_json.text(it, "type"), a) or_else "")
 	}
 	return m
 }
@@ -943,16 +943,16 @@ message_files :: proc(m: ^Message, files: json.Array, a: Allocator) {
 			uri := tk_json.text(f, "source", "uri")
 			if uri == "" { uri = tk_json.text(f, "uri") }
 			if ref, ok := file_ref(mime, tk_json.text(f, "name"), tk_json.text(f, "data"), uri, a); ok {
-				if m.files == nil { m.files = collections.array_alloc_make(a, File_Ref) }
-				collections.array_alloc_append(&m.files, ref)
+				if m.files == nil { m.files = collections.array_make(File_Ref, allocator = a) }
+				collections.append(&m.files, ref)
 			}
 			continue
 		}
-		if m.images == nil { m.images = collections.array_alloc_make(a, Image_Ref) }
+		if m.images == nil { m.images = collections.array_make(Image_Ref, allocator = a) }
 		if src := tk_json.text(f, "source", "uri"); tk_json.text(f, "data") == "" && strings.has_prefix(src, "data:") {
-			collections.array_alloc_append(&m.images, image_ref(strings.clone_or_empty(a, src), .Data_Url, strings.clone_or_empty(a, mime), strings.clone_or_empty(a, tk_json.text(f, "name"))))
+			collections.append(&m.images, image_ref((strings.clone(src, a) or_else ""), .Data_Url, (strings.clone(mime, a) or_else ""), (strings.clone(tk_json.text(f, "name"), a) or_else "")))
 		} else {
-			collections.array_alloc_append(&m.images, image_ref(strings.clone_or_empty(a, tk_json.text(f, "data")), .Base64, strings.clone_or_empty(a, mime), strings.clone_or_empty(a, tk_json.text(f, "name"))))
+			collections.append(&m.images, image_ref((strings.clone(tk_json.text(f, "data"), a) or_else ""), .Base64, (strings.clone(mime, a) or_else ""), (strings.clone(tk_json.text(f, "name"), a) or_else "")))
 		}
 	}
 }
@@ -973,45 +973,45 @@ content_files :: proc(p: ^Part, list: json.Array, a: Allocator) {
 		mime, uri := tk_json.text(c, "mime"), tk_json.text(c, "uri")
 		if !strings.has_prefix(mime, "image/") && !strings.has_prefix(uri, "data:image/") {
 			if ref, ok := file_ref(mime, tk_json.text(c, "name"), tk_json.text(c, "data"), uri, a); ok {
-				if p.files == nil { p.files = collections.array_alloc_make(a, File_Ref) }
-				collections.array_alloc_append(&p.files, ref)
+				if p.files == nil { p.files = collections.array_make(File_Ref, allocator = a) }
+				collections.append(&p.files, ref)
 			}
 			continue
 		}
-		if p.images == nil { p.images = collections.array_alloc_make(a, Image_Ref) }
+		if p.images == nil { p.images = collections.array_make(Image_Ref, allocator = a) }
 		if strings.has_prefix(uri, "data:") {
-			collections.array_alloc_append(&p.images, image_ref(strings.clone_or_empty(a, uri), .Data_Url, strings.clone_or_empty(a, mime), strings.clone_or_empty(a, tk_json.text(c, "name"))))
+			collections.append(&p.images, image_ref((strings.clone(uri, a) or_else ""), .Data_Url, (strings.clone(mime, a) or_else ""), (strings.clone(tk_json.text(c, "name"), a) or_else "")))
 		} else if d := tk_json.text(c, "data"); d != "" {
-			collections.array_alloc_append(&p.images, image_ref(strings.clone_or_empty(a, d), .Base64, strings.clone_or_empty(a, mime), strings.clone_or_empty(a, tk_json.text(c, "name"))))
+			collections.append(&p.images, image_ref((strings.clone(d, a) or_else ""), .Base64, (strings.clone(mime, a) or_else ""), (strings.clone(tk_json.text(c, "name"), a) or_else "")))
 		}
 	}
 }
 
 content_text :: proc(list: json.Array) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for c in to_slice(list) {
 		if t := tk_json.text(c, "text"); t != "" {
-			if strings.builder_len(b) > 0 { strings.allocator_builder_append_byte(&b, '\n') }
-			strings.allocator_builder_append_string(&b, t)
+			if strings.builder_len(&b) > 0 { strings.builder_write_byte(&b, '\n') }
+			strings.builder_write_string(&b, t)
 		}
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 // A synthetic message from `it`, a stored message or an inbox item's payload (the same fields: text, description, metadata).
 synthetic_set :: proc(m: ^Message, it: json.Value, a: Allocator) {
 	m.kind = .Synthetic
-	m.text = strings.clone_or_empty(a, tk_json.text(it, "text"))
+	m.text = (strings.clone(tk_json.text(it, "text"), a) or_else "")
 	// (the preamble /btw sent with the person's text: the model reads it, the conversation shows the person's text alone)
 	if tk_json.text(it, "metadata", "source") == BTW_SOURCE { m.kind = .Other; return }
 	if tk_json.text(it, "metadata", "source") == "subagent" {
-		m.sub_child = strings.clone_or_empty(a, tk_json.text(it, "metadata", "childID"))
-		m.sub_state = strings.clone_or_empty(a, tk_json.text(it, "metadata", "state"))
-		m.sub_agent = strings.clone_or_empty(a, tk_json.text(it, "metadata", "agent"))
-		m.sub_desc = strings.clone_or_empty(a, tk_json.text(it, "description"))
+		m.sub_child = (strings.clone(tk_json.text(it, "metadata", "childID"), a) or_else "")
+		m.sub_state = (strings.clone(tk_json.text(it, "metadata", "state"), a) or_else "")
+		m.sub_agent = (strings.clone(tk_json.text(it, "metadata", "agent"), a) or_else "")
+		m.sub_desc = (strings.clone(tk_json.text(it, "description"), a) or_else "")
 		// (metadata.state keeps the period's real status: only the tag says the child's own work still runs)
 		m.sub_running = subagent_tag_state(tk_json.text(it, "text")) == "running"
-		m.text = strings.clone_or_empty(a, subagent_body(tk_json.text(it, "text")))
+		m.text = (strings.clone(subagent_body(tk_json.text(it, "text")), a) or_else "")
 	} else if tk_json.text(it, "metadata", "source") == "mcp.event" {
 		mcp_wake_set(m, it, a)
 	} else if jobs, ok := jobs_parse(m.text, a); ok {
@@ -1021,8 +1021,8 @@ synthetic_set :: proc(m: ^Message, it: json.Value, a: Allocator) {
 		for &j in jobs {
 			if j.kind != .Video { continue }
 			for p in j.saved {
-				if m.files == nil { m.files = collections.array_alloc_make(a, File_Ref) }
-				collections.array_alloc_append(&m.files, File_Ref{path = p, name = download_name(p)})
+				if m.files == nil { m.files = collections.array_make(File_Ref, allocator = a) }
+				collections.append(&m.files, File_Ref{path = p, name = download_name(p)})
 			}
 		}
 	}
@@ -1057,23 +1057,23 @@ subagent_body :: proc(s: string) -> string {
 
 // What the server says of a tool call as it runs (a sub-agent's session).
 tool_set_meta :: proc(p: ^Part, meta: json.Value, a: Allocator) {
-	if sid := tk_json.text(meta, "sessionID"); sid != "" && p.sub_session == "" { p.sub_session = strings.clone_or_empty(a, sid) }
+	if sid := tk_json.text(meta, "sessionID"); sid != "" && p.sub_session == "" { p.sub_session = (strings.clone(sid, a) or_else "") }
 	// (a sub-agent's call returns at once with this status: the child it launched works on)
 	if (p.tool_name == "subagent" || p.sub_agent != "") && tk_json.text(meta, "status") == "running" { p.sub_launched = true }
-	if id := tk_json.text(meta, "shellID"); id != "" && p.shell_id == "" { p.shell_id = strings.clone_or_empty(a, id) }
+	if id := tk_json.text(meta, "shellID"); id != "" && p.shell_id == "" { p.shell_id = (strings.clone(id, a) or_else "") }
 	// (a full_codemode script says it at each progress: without that flag an execute call runs inline and cannot move)
 	if tk_json.boolean(meta, "background") { p.movable = true }
 	if files := tk_json.array(meta, "files"); len(files) > 0 {
-		b := strings.allocator_builder_make(context.temp_allocator)
-		for f in to_slice(files) { strings.allocator_builder_append_string(&b, tk_json.text(f, "patch")) }
+		b := strings.builder_make(allocator = context.temp_allocator)
+		for f in to_slice(files) { strings.builder_write_string(&b, tk_json.text(f, "patch")) }
 		// (each progress event says it again: the same patch is not read again)
-		if patch := strings.allocator_builder_to_string(&b); patch != "" && patch != p.patch { part_patch_set(p, strings.clone_or_empty(a, patch), a) }
+		if patch := strings.to_string(&b); patch != "" && patch != p.patch { part_patch_set(p, (strings.clone(patch, a) or_else ""), a) }
 	}
 }
 
 // What a call handed back, and the server's command it names when it went on in the background: read here once, not at each build.
 tool_set_output :: proc(p: ^Part, output: string, a: Allocator) {
-	p.output = strings.clone_or_empty(a, output)
+	p.output = (strings.clone(output, a) or_else "")
 	p.output_numbered = read_lines_in(p.output)
 	p.moved_shell = ""
 	if at := strings.index_string(p.output, "(shell ID: "); at >= 0 {
@@ -1092,20 +1092,20 @@ tool_set_output :: proc(p: ^Part, output: string, a: Allocator) {
 tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator) {
 	if input == nil { return }
 	if _, is := input.(string); is { return }   // (a call still streaming: the JSON text so far, read by its Input_Stream)
-	p.input = strings.clone_or_empty(a, tk_json.to_text(input, "  "))
+	p.input = (strings.clone(tk_json.to_text(input, "  "), a) or_else "")
 	p.fields, p.input_object, p.freeform = nil, false, false
 	if obj, is := input.(json.Object); is {
 		p.input_object = true
-		p.fields = mem.allocator_make_slice(a, Input_Field, int(obj.count))
+		p.fields = (mem.make_slice(Input_Field, json.object_len(&obj), a) or_else nil)
 		i := 0
-		for _me in obj.entries { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value;
+		for _me in json.object_entries(&obj) { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value;
 			s := tk_json.display(v)
-			p.fields[i] = {key = strings.clone_or_empty(a, k), value = strings.clone_or_empty(a, s), long = text_long(s)}
+			p.fields[i] = {key = (strings.clone(k, a) or_else ""), value = (strings.clone(s, a) or_else ""), long = text_long(s)}
 			i += 1
 		}
 		slice.sort_by(p.fields, proc(x, y: Input_Field) -> bool { return x.key < y.key })
-		if obj.count == 1 {
-			for _me in obj.entries { if _me.state != .Occupied { continue }; v := _me.value; _, text := v.(string); p.freeform = text && p.fields[0].long }
+		if json.object_len(&obj) == 1 {
+			for _me in json.object_entries(&obj) { if _me.state != .Occupied { continue }; v := _me.value; _, text := v.(string); p.freeform = text && p.fields[0].long }
 		}
 	}
 	// The first of `keys` whose value is a string: the field's own text (a write's content is not copied again). Only a string
@@ -1119,31 +1119,31 @@ tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator) {
 	}
 	p.command, _ = text_of(p, input, "command")
 	p.command_line = ""
-	if p.command != "" { p.command_line = (strings.concatenate(a, {"$ ", p.command}) or_else "") }
+	if p.command != "" { p.command_line = (strings.concatenate({"$ ", p.command}, a) or_else "") }
 	p.background = tk_json.boolean(input, "background")
 	p.file_path, _ = text_of(p, input, "filePath")
 	if p.file_path == "" { p.file_path, _ = text_of(p, input, "path") }
 	p.todos, p.has_todos = nil, false
 	if list := tk_json.array(input, "todos"); list != nil {
-		p.todos = mem.allocator_make_slice(a, Todo, int(len(list)))
-		for t, i in to_slice(list) { p.todos[i] = Todo{strings.clone_or_empty(a, tk_json.text(t, "content")), strings.clone_or_empty(a, tk_json.text(t, "status"))} }
+		p.todos = (mem.make_slice(Todo, int(len(list)), a) or_else nil)
+		for t, i in to_slice(list) { p.todos[i] = Todo{(strings.clone(tk_json.text(t, "content"), a) or_else ""), (strings.clone(tk_json.text(t, "status"), a) or_else "")} }
 		p.has_todos = true
 	}
 	p.old_text, p.has_old = text_of(p, input, "oldString", "old_string")
 	p.new_text, _ = text_of(p, input, "newString", "new_string")
 	p.content, p.has_content = text_of(p, input, "content")
 	if p.tool_name == "subagent" || (tk_json.text(input, "agent") != "" && tk_json.text(input, "prompt") != "") {
-		p.sub_agent = strings.clone_or_empty(a, tk_json.text(input, "agent"))
-		p.sub_desc = strings.clone_or_empty(a, tk_json.text(input, "description"))
-		p.sub_prompt = strings.clone_or_empty(a, tk_json.text(input, "prompt"))
-		p.sub_model = strings.clone_or_empty(a, tk_json.text(input, "model"))
-		if sid := tk_json.text(input, "sessionID"); sid != "" { p.sub_session = strings.clone_or_empty(a, sid) }   // (a sub-agent resumed)
+		p.sub_agent = (strings.clone(tk_json.text(input, "agent"), a) or_else "")
+		p.sub_desc = (strings.clone(tk_json.text(input, "description"), a) or_else "")
+		p.sub_prompt = (strings.clone(tk_json.text(input, "prompt"), a) or_else "")
+		p.sub_model = (strings.clone(tk_json.text(input, "model"), a) or_else "")
+		if sid := tk_json.text(input, "sessionID"); sid != "" { p.sub_session = (strings.clone(sid, a) or_else "") }   // (a sub-agent resumed)
 	}
 	for k in ([]string{"description", "command", "filePath", "path", "pattern", "query", "url", "prompt", "name"}) {
 		if s := tk_json.text(input, k); s != "" {
 			s := s
 			if i := strings.index_byte(s, '\n'); i >= 0 { s = s[:i] }
-			p.subject = strings.clone_or_empty(a, s)
+			p.subject = (strings.clone(s, a) or_else "")
 			return
 		}
 	}
@@ -1231,7 +1231,7 @@ find_message :: proc(c: ^Chat, id: string) -> ^Message {
 // Out of the conversation: it has not been sent, or it no longer will be.
 chat_drop :: proc(c: ^Chat, id: string) {
 	for m, i in to_slice(c.messages) {
-		if m.id == id { collections.array_alloc_ordered_remove(&c.messages, i); subs_changed(c); return }
+		if m.id == id { collections.ordered_remove(&c.messages, i); subs_changed(c); return }
 	}
 }
 
@@ -1245,7 +1245,7 @@ queue_shown_as_sent :: proc(app: ^App, pane: ^Chat_Pane, id: string) -> bool {
 @(private = "file")
 user_message_add :: proc(c: ^Chat, id, text: string, files: json.Array, created: f64) {
 	a := c.alloc
-	collections.array_alloc_append(&c.messages, Message{id = strings.clone_or_empty(a, id), kind = .User, text = strings.clone_or_empty(a, text), created = created, parts = collections.array_alloc_make(a, Part), touched = c.seq})
+	collections.append(&c.messages, Message{id = (strings.clone(id, a) or_else ""), kind = .User, text = (strings.clone(text, a) or_else ""), created = created, parts = collections.array_make(Part, allocator = a), touched = c.seq})
 	message_files(&to_slice(c.messages)[len(c.messages) - 1], files, a)
 }
 
@@ -1253,9 +1253,9 @@ user_message_add :: proc(c: ^Chat, id, text: string, files: json.Array, created:
 // sub-agent: the index is read again.
 @(private = "file")
 synthetic_add :: proc(c: ^Chat, id: string, payload: json.Value, created: f64) {
-	m := Message{id = strings.clone_or_empty(c.alloc, id), created = created, parts = collections.array_alloc_make(c.alloc, Part), touched = c.seq}
+	m := Message{id = (strings.clone(id, c.alloc) or_else ""), created = created, parts = collections.array_make(Part, allocator = c.alloc), touched = c.seq}
 	synthetic_set(&m, payload, c.alloc)
-	collections.array_alloc_append(&c.messages, m)
+	collections.append(&c.messages, m)
 	// (a job's report ends a node of the swarm as a sub-agent's does)
 	if m.sub_child != "" || len(m.jobs) > 0 { subs_changed(c) }
 }
@@ -1275,14 +1275,14 @@ queue_delivered :: proc(app: ^App, pane: ^Chat_Pane, id: string, created: f64) {
 @(private = "file")
 assistant :: proc(c: ^Chat, id: string) -> ^Message {
 	if m := find_message(c, id); m != nil { m.touched = c.seq; return m }
-	collections.array_alloc_append(&c.messages, Message{id = strings.clone_or_empty(c.alloc, id), kind = .Assistant, streaming = true, parts = collections.array_alloc_make(c.alloc, Part), touched = c.seq})
+	collections.append(&c.messages, Message{id = (strings.clone(id, c.alloc) or_else ""), kind = .Assistant, streaming = true, parts = collections.array_make(Part, allocator = c.alloc), touched = c.seq})
 	return &to_slice(c.messages)[len(c.messages) - 1]
 }
 
 @(private = "file")
 text_part :: proc(c: ^Chat, m: ^Message, kind: Part_Kind, ordinal: int) -> ^Part {
 	for &p in to_slice(m.parts) { if p.kind == kind && p.ordinal == ordinal { return &p } }
-	collections.array_alloc_append(&m.parts, Part{kind = kind, ordinal = ordinal, text = collections.array_alloc_make(c.alloc, u8)})
+	collections.append(&m.parts, Part{kind = kind, ordinal = ordinal, text = collections.array_make(u8, allocator = c.alloc)})
 	return &to_slice(m.parts)[len(m.parts) - 1]
 }
 
@@ -1291,7 +1291,7 @@ tool_part :: proc(c: ^Chat, m: ^Message, id: string) -> ^Part {
 	for &p in to_slice(m.parts) { if p.kind == .Tool && p.tool_id == id { return &p } }
 	n := 0
 	for p in to_slice(m.parts) { if p.kind == .Tool { n += 1 } }
-	collections.array_alloc_append(&m.parts, Part{kind = .Tool, ordinal = n, tool_id = strings.clone_or_empty(c.alloc, id)})
+	collections.append(&m.parts, Part{kind = .Tool, ordinal = n, tool_id = (strings.clone(id, c.alloc) or_else "")})
 	return &to_slice(m.parts)[len(m.parts) - 1]
 }
 
@@ -1314,7 +1314,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	case "session.execution.started":
 		busy_event(app, sid, true)
 	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle":
-		if collections.map_alloc_get(&app.busy, sid) or_else false {
+		if collections.get(&app.busy, sid) or_else false {
 			word := strings.trim_prefix(kind, "session.execution.")
 			effect_finished(app, missed_run_ended(app, sid, word), sid, word)
 			session_ended(app, sid, word == "failed" ? "failed" : word == "interrupted" ? "interrupted" : "succeeded")
@@ -1348,7 +1348,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			preview_session_gone(app, sid)
 			if shown { effect_toast(app, .Warn, i18n.tr("This session was deleted")) }   // (elsewhere: what is shown no longer is)
 			// (the main view goes home; the panel that shows it closes)
-			if main_pane(app).chat.id == sid { collections.array_alloc_append(&app.nav.steps, Nav_Step{kind = .Gone}) }
+			if main_pane(app).chat.id == sid { collections.append(&app.nav.steps, Nav_Step{kind = .Gone}) }
 			if p := btw_pane(app); p != nil && p.chat.id == sid { btw_close(app) }
 		}
 		if kind == "session.moved" { panes_self_read(app, sid) }
@@ -1363,10 +1363,10 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			if !pane_is_shown(app, i) || pane.chat.id != sid { continue }
 			c := &pane.chat
 			if kind == "session.agent.selected" {
-				c.agent = strings.clone_or_empty(c.alloc, tk_json.text(d, "agent"))
+				c.agent = (strings.clone(tk_json.text(d, "agent"), c.alloc) or_else "")
 			} else {
-				c.model, c.provider = strings.clone_or_empty(c.alloc, tk_json.text(d, "model", "id")), strings.clone_or_empty(c.alloc, tk_json.text(d, "model", "providerID"))
-				c.variant = strings.clone_or_empty(c.alloc, variant_of(d))
+				c.model, c.provider = (strings.clone(tk_json.text(d, "model", "id"), c.alloc) or_else ""), (strings.clone(tk_json.text(d, "model", "providerID"), c.alloc) or_else "")
+				c.variant = (strings.clone(variant_of(d), c.alloc) or_else "")
 			}
 		}
 		refresh_soon(app)
@@ -1447,7 +1447,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 // The session's own data again, in each pane that shows it (its directory moved, a revert was staged or failed).
 panes_self_read :: proc(app: ^App, sid: string) {
 	for &pane, i in app.panes {
-		if pane_is_shown(app, i) && pane.chat.id == sid { request(app, .Self, "GET", (strings.concatenate(context.temp_allocator, {"/api/session/", sid}) or_else ""), tag = sid, pane = &pane) }
+		if pane_is_shown(app, i) && pane.chat.id == sid { request(app, .Self, "GET", (strings.concatenate({"/api/session/", sid}, context.temp_allocator) or_else ""), tag = sid, pane = &pane) }
 	}
 }
 
@@ -1497,10 +1497,10 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		queue_delivery_changed(app, pane, tk_json.text(d, "inboxID"), delivery_of(tk_json.text(d, "delivery")), c.seq)
 	case "session.step.started":
 		m := assistant(c, mid)
-		m.agent = strings.clone_or_empty(a, tk_json.text(d, "agent"))
-		m.model = strings.clone_or_empty(a, tk_json.text(d, "model", "id"))
-		m.provider = strings.clone_or_empty(a, tk_json.text(d, "model", "providerID"))
-		m.variant = strings.clone_or_empty(a, variant_of(d))
+		m.agent = (strings.clone(tk_json.text(d, "agent"), a) or_else "")
+		m.model = (strings.clone(tk_json.text(d, "model", "id"), a) or_else "")
+		m.provider = (strings.clone(tk_json.text(d, "model", "providerID"), a) or_else "")
+		m.variant = (strings.clone(variant_of(d), a) or_else "")
 		m.created = tk_json.number(d, "started")
 		m.streaming = true
 		// (a step started again under the same id: what the last try said of its time is not this one's)
@@ -1520,27 +1520,27 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		_ = text_part(c, assistant(c, mid), kind == "session.text.started" ? .Text : .Reasoning, int(tk_json.number(d, "ordinal")))
 	case "session.text.delta", "session.reasoning.delta":
 		p := text_part(c, assistant(c, mid), kind == "session.text.delta" ? .Text : .Reasoning, int(tk_json.number(d, "ordinal")))
-		collections.array_alloc_append_slice(&p.text, transmute([]u8)(tk_json.text(d, "delta")))
+		collections.append_slice(&p.text, transmute([]u8)(tk_json.text(d, "delta")))
 	case "session.text.ended", "session.reasoning.ended":
 		m := assistant(c, mid)
 		k := kind == "session.text.ended" ? Part_Kind.Text : .Reasoning
 		t := tk_json.text(d, "text")
 		if k == .Reasoning && t == "" {
 			// nothing to show (a hidden chain of thought): drop the empty part
-			for p, i in to_slice(m.parts) { if p.kind == k && p.ordinal == int(tk_json.number(d, "ordinal")) && len(p.text) == 0 { collections.array_alloc_ordered_remove(&m.parts, i); break } }
+			for p, i in to_slice(m.parts) { if p.kind == k && p.ordinal == int(tk_json.number(d, "ordinal")) && len(p.text) == 0 { collections.ordered_remove(&m.parts, i); break } }
 			return true
 		}
 		p := text_part(c, m, k, int(tk_json.number(d, "ordinal")))
 		// (another text than the deltas made: another buffer. What was read from a text is kept by its place and its length, and a
 		// text only grows in its buffer: markdown.read, link_runs)
 		if string(to_slice(p.text)) != t {
-			p.text = collections.array_alloc_make(a, u8, len(t))
-			collections.array_alloc_append_slice(&p.text, transmute([]u8)(t))
+			p.text = collections.array_make(u8, len(t), a)
+			collections.append_slice(&p.text, transmute([]u8)(t))
 		}
 		p.done = true
 	case "session.tool.input.started":
 		p := tool_part(c, assistant(c, mid), tk_json.text(d, "id"))
-		p.tool_name = strings.clone_or_empty(a, tk_json.text(d, "name"))
+		p.tool_name = (strings.clone(tk_json.text(d, "name"), a) or_else "")
 		p.status = .Pending
 	case "session.tool.input.delta":
 		input_stream_add(&tool_part(c, assistant(c, mid), tk_json.text(d, "id")).stream, tk_json.text(d, "delta"), a)
@@ -1581,7 +1581,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 	case "session.step.ended":
 		m := assistant(c, mid)
 		m.streaming = false
-		m.finish = strings.clone_or_empty(a, tk_json.text(d, "finish"))
+		m.finish = (strings.clone(tk_json.text(d, "finish"), a) or_else "")
 		m.cost = tk_json.number(d, "cost")
 		m.tokens_in = tk_json.number(d, "tokens", "input")
 		m.tokens_out = tk_json.number(d, "tokens", "output")
@@ -1592,7 +1592,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		stats_context_soon(app)
 	case "session.compaction.ended":
 		if id := tk_json.text(d, "id"); id != "" && find_message(c, id) == nil {
-			collections.array_alloc_append(&c.messages, Message{id = strings.clone_or_empty(a, id), kind = .Compaction, created = tk_json.number(ev, "created"), touched = c.seq})
+			collections.append(&c.messages, Message{id = (strings.clone(id, a) or_else ""), kind = .Compaction, created = tk_json.number(ev, "created"), touched = c.seq})
 			chat_changed(c)
 		}
 		stats_context_soon(app)
@@ -1609,7 +1609,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 // again only when a page or a call names another: subs_changed). Two lookups: every event of another session asks it.
 is_child :: proc(c: ^Chat, sid: string) -> bool {
 	if sid == "" { return false }
-	return collections.map_alloc_has(&c.child_ids, sid) || collections.map_alloc_has(&sub_index(c).claimed, sid)
+	return collections.has(&c.child_ids, sid) || collections.has(&sub_index(c).claimed, sid)
 }
 
 // An event of a sub-agent of the session shown: what it is doing now, what it has cost. (false: not one it shows)
@@ -1617,8 +1617,8 @@ child_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.
 	c := &pane.chat
 	a := c.alloc
 	key := sid
-	live, has := collections.map_alloc_get(&c.live, sid)
-	if !has { key = strings.clone_or_empty(a, sid) }
+	live, has := collections.get(&c.live, sid)
+	if !has { key = (strings.clone(sid, a) or_else "") }
 	now := tk_json.number(ev, "created")
 	if now == 0 { now = now_epoch_ms() }
 	switch kind {
@@ -1630,13 +1630,13 @@ child_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.
 	case "session.text.started", "session.text.delta":
 		live.activity = "writing"
 	case "session.tool.input.started":
-		live.activity = strings.clone_or_empty(a, tk_json.text(d, "name"))
+		live.activity = (strings.clone(tk_json.text(d, "name"), a) or_else "")
 	case "session.tool.called":
 		live.tools += 1
 		tmp: Part
 		tmp.tool_name = live.activity
 		tool_set_input(&tmp, tk_json.get(d, "input"), context.temp_allocator)
-		live.activity = tmp.subject != "" ? strings.clone_or_empty(a, (strings.concatenate(context.temp_allocator, {live.activity, ": ", tmp.subject}) or_else "")) : live.activity
+		live.activity = tmp.subject != "" ? (strings.clone((strings.concatenate({live.activity, ": ", tmp.subject}, context.temp_allocator) or_else ""), a) or_else "") : live.activity
 	case "session.usage.updated":
 		live.cost = tk_json.number(d, "cost")
 		live.tokens_in = tk_json.number(d, "tokens", "input") + tk_json.number(d, "tokens", "cache", "read")
@@ -1648,17 +1648,17 @@ child_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.
 		return false
 	}
 	live.last_ms = now
-	if was, _ := collections.map_alloc_get(&c.live, sid); was.activity != live.activity || was.tools != live.tools || was.cost != live.cost { c.live_ver += 1 }
-	collections.map_alloc_set(&c.live, key, live)
+	if was, _ := collections.get(&c.live, sid); was.activity != live.activity || was.tools != live.tools || was.cost != live.cost { c.live_ver += 1 }
+	collections.set(&c.live, key, live)
 	return true
 }
 
 set_busy :: proc(app: ^App, id: string, busy: bool) {
 	if id == "" { return }
 	if busy {
-		if !collections.map_alloc_has(&app.busy, id) { collections.map_alloc_set(&app.busy, strings.clone_or_empty(context.allocator, id), true); marks_changed(app) }
-	} else if collections.map_alloc_has(&app.busy, id) {
-		key, _ := collections.map_alloc_delete_key_kv(&app.busy, id)
+		if !collections.has(&app.busy, id) { collections.set(&app.busy, (strings.clone(id, context.allocator) or_else ""), true); marks_changed(app) }
+	} else if collections.has(&app.busy, id) {
+		key, _, _ := collections.remove_kv(&app.busy, id)
 		delete(key)
 		marks_changed(app)
 	}

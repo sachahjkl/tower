@@ -22,7 +22,7 @@ session :: #import "trame:testkit/session"
 // A PNG of `w` by `h` in one colour, as base64.
 @(private = "file")
 media_png :: proc(w, h: int, c: [3]u8) -> string {
-	rgba := memory.allocator_make_slice(context.temp_allocator, u8, int(w * h * 4))
+	rgba := (memory.make_slice(u8, int(w * h * 4), context.temp_allocator) or_else nil)
 	for i in 0 ..< w * h { rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3] = c[0], c[1], c[2], 255 }
 	data := png.encode(rgba, w, h, .Fast)
 	defer delete(data)
@@ -36,15 +36,15 @@ media_png :: proc(w, h: int, c: [3]u8) -> string {
 media_page :: proc() -> string {
 	shot := media_png(320, 200, {0xd0, 0x60, 0x30})
 	screen := media_png(400, 300, {0x30, 0x70, 0xd0})
-	u1 := fmt.printf_alloc(context.temp_allocator, `{"id":"u1","type":"user","text":"Read https://example.com/spec and look at these.","time":{"created":1700000000000},"files":[{"mime":"image/png","name":"shot.png","data":"%s"},{"mime":"application/pdf","name":"paper.pdf","data":"JVBERi0xLjcK"},{"mime":"video/mp4","name":"clip.mp4","source":{"uri":"data:video/mp4;base64,AAAAIGZ0eXBpc29t"}}]}`, fmt.value(shot))
-	a1 := fmt.printf_alloc(context.temp_allocator, `{"id":"a1","type":"assistant","agent":"build","model":{"id":"m","providerID":"p"},"time":{"created":1700000060000,"completed":1700000090000},"content":[{"type":"reasoning","text":"Maybe https://draft.example/ helps."},{"type":"tool","id":"c1","name":"webfetch","state":{"status":"completed","input":{"url":"https://docs.example.org/page"},"content":[{"type":"text","text":"Fetched https://docs.example.org/page: 200"}]}},{"type":"tool","id":"c2","name":"screenshot","state":{"status":"completed","input":{},"content":[{"type":"file","mime":"image/png","name":"screen.png","uri":"data:image/png;base64,%s"}]}},{"type":"text","text":"Done: see https://docs.example.org/page and https://other.example/x."}]}`, fmt.value(screen))
+	u1 := fmt.temp(`{{"id":"u1","type":"user","text":"Read https://example.com/spec and look at these.","time":{{"created":1700000000000}},"files":[{{"mime":"image/png","name":"shot.png","data":"{}"}},{{"mime":"application/pdf","name":"paper.pdf","data":"JVBERi0xLjcK"}},{{"mime":"video/mp4","name":"clip.mp4","source":{{"uri":"data:video/mp4;base64,AAAAIGZ0eXBpc29t"}}}}]}}`, shot)
+	a1 := fmt.temp(`{{"id":"a1","type":"assistant","agent":"build","model":{{"id":"m","providerID":"p"}},"time":{{"created":1700000060000,"completed":1700000090000}},"content":[{{"type":"reasoning","text":"Maybe https://draft.example/ helps."}},{{"type":"tool","id":"c1","name":"webfetch","state":{{"status":"completed","input":{{"url":"https://docs.example.org/page"}},"content":[{{"type":"text","text":"Fetched https://docs.example.org/page: 200"}}]}}}},{{"type":"tool","id":"c2","name":"screenshot","state":{{"status":"completed","input":{{}},"content":[{{"type":"file","mime":"image/png","name":"screen.png","uri":"data:image/png;base64,{}"}}]}}}},{{"type":"text","text":"Done: see https://docs.example.org/page and https://other.example/x."}}]}}`, screen)
 	u2 := `{"id":"u2","type":"user","text":"And this note.","time":{"created":1700000120000},"files":[{"mime":"audio/ogg","name":"note.ogg","data":"T2dnUwAC"},{"mime":"text/plain","name":"report.md","source":{"uri":"file:///home/me/my%20report.md"}}]}`
-	return fmt.printf_alloc(context.temp_allocator, `{"data":[%s,%s,%s],"cursor":{"next":""}}`, fmt.value(u2), fmt.value(a1), fmt.value(u1))
+	return fmt.temp(`{{"data":[{},{},{}],"cursor":{{"next":""}}}}`, u2, a1, u1)
 }
 
 @(private = "file")
 media_load :: proc(t: ^testing.T, app: ^App, pane: ^Chat_Pane) {
-	v, err := json.parse_value(context.temp_allocator, transmute([]u8)(media_page()))
+	v, err := json.parse(transmute([]u8)(media_page()), allocator = context.temp_allocator)
 	testing.expect(t, err == nil)
 	chat_load(app, pane, v, false)
 }
@@ -68,16 +68,16 @@ the_media_of_a_session_are_its_files_and_links_in_order :: proc(t: ^testing.T) {
 	want := [9]string{"shot.png", "paper.pdf", "clip.mp4", "https://example.com/spec", "https://docs.example.org/page", "screen.png", "https://other.example/x", "note.ogg", "report.md"}
 	testing.expect_value(t, len(l.items), len(want))
 	for w, i in want {
-		if i < len(l.items) { testing.expectf(t, media_name(&to_slice(l.items)[i]) == w, "item %d: %q, not %q", fmt.value(i), fmt.value(media_name(&to_slice(l.items)[i])), fmt.value(w)) }
+		if i < len(l.items) { testing.expectf(t, media_name(&to_slice(l.items)[i]) == w, "item {}: {:q}, not {:q}", i, media_name(&to_slice(l.items)[i]), w) }
 	}
 	// (the webfetch's link is its input's, at its first place; a file it mentions is a path of the server's computer)
 	testing.expect_value(t, to_slice(l.items)[4].tool, "webfetch")
 	testing.expect_value(t, to_slice(l.items)[8].file.path, "/home/me/my report.md")
 	testing.expect_value(t, to_slice(l.items)[2].kind, Media_Kind.Video)
 	// the walk: the images and the video, in the conversation's order
-	walked := collections.array_alloc_make(context.temp_allocator, string)
-	for w in to_slice(l.walk) { collections.array_alloc_append(&walked, media_name(&to_slice(l.items)[w])) }
-	testing.expectf(t, slice_equal(to_slice(walked), {"shot.png", "clip.mp4", "screen.png"}), "the walk: %d", fmt.value(len(walked)))
+	walked := collections.array_make(string, allocator = context.temp_allocator)
+	for w in to_slice(l.walk) { collections.append(&walked, media_name(&to_slice(l.items)[w])) }
+	testing.expectf(t, slice_equal(to_slice(walked), {"shot.png", "clip.mp4", "screen.png"}), "the walk: {}", len(walked))
 }
 
 @(private = "file")
@@ -129,15 +129,15 @@ the_media_list_is_made_again_only_for_what_changed :: proc(t: ^testing.T) {
 media_hooks :: proc() {
 	media_seen = {}
 	system_open_hook = proc(target: string, kind: System_Open_Kind) {
-		sync.mutex_lock(&media_seen.lock)
-		defer sync.mutex_unlock(&media_seen.lock)
-		collections.array_alloc_append(&media_seen.opened, strings.clone_or_empty(os.heap_allocator(), target))
-		collections.array_alloc_append(&media_seen.kinds, kind)
+		sync.lock(&media_seen.lock)
+		defer sync.unlock(&media_seen.lock)
+		collections.append(&media_seen.opened, (strings.clone(target, os.heap_allocator()) or_else ""))
+		collections.append(&media_seen.kinds, kind)
 	}
 	media_io_hook = proc(path: string) {
-		sync.mutex_lock(&media_seen.lock)
-		defer sync.mutex_unlock(&media_seen.lock)
-		collections.array_alloc_append(&media_seen.writers, os.get_current_thread_id())
+		sync.lock(&media_seen.lock)
+		defer sync.unlock(&media_seen.lock)
+		collections.append(&media_seen.writers, os.current_thread_id())
 	}
 }
 
@@ -148,8 +148,8 @@ media_hooks_end :: proc(_: rawptr) {
 
 @(private = "file")
 media_opened :: proc(s: ^session.Session) -> bool {
-	sync.mutex_lock(&media_seen.lock)
-	defer sync.mutex_unlock(&media_seen.lock)
+	sync.lock(&media_seen.lock)
+	defer sync.unlock(&media_seen.lock)
 	return len(media_seen.opened) > 0
 }
 
@@ -217,13 +217,13 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 			session.wait_box(s, "mr4")
 			testing.expect(t, app.media.open)
 		} else {
-			testing.expectf(t, len(media_seen.opened) == 1 && to_slice(media_seen.opened)[0] == "https://example.com/spec" && to_slice(media_seen.kinds)[0] == .Url, "no Preview here: the system's browser: %v", fmt.value(int(media_seen.opened)))
+			testing.expectf(t, len(media_seen.opened) == 1 && to_slice(media_seen.opened)[0] == "https://example.com/spec" && to_slice(media_seen.kinds)[0] == .Url, "no Preview here: the system's browser: {}", int(media_seen.opened))
 			testing.expect(t, session.find(s, "mr4") != nil, "the panel stays in front")
 		}
 		clear(&media_seen.opened); clear(&media_seen.kinds)
 		// a middle click: the system's browser, and no autoscroll of the list
 		session.click(s, "mr4", .Middle)
-		testing.expectf(t, len(media_seen.opened) == 1 && to_slice(media_seen.opened)[0] == "https://docs.example.org/page" && to_slice(media_seen.kinds)[0] == .Url, "a middle click: the system's browser: %v", fmt.value(int(media_seen.opened)))
+		testing.expectf(t, len(media_seen.opened) == 1 && to_slice(media_seen.opened)[0] == "https://docs.example.org/page" && to_slice(media_seen.kinds)[0] == .Url, "a middle click: the system's browser: {}", int(media_seen.opened))
 		clear(&media_seen.opened); clear(&media_seen.kinds)
 		// Ctrl+click: the same
 		at := session.center(session.get(s, "mr6"))
@@ -232,14 +232,14 @@ the_media_panel_shows_each_kind_and_opens_its_items :: proc(t: ^testing.T) {
 		session.frames(s, 1)
 		session.event(s, {kind = .Mouse_Release, button = .Left, pos = at, mods = {.Ctrl}})
 		session.frames(s, 2)
-		testing.expectf(t, len(media_seen.opened) == 1 && to_slice(media_seen.opened)[0] == "https://other.example/x" && to_slice(media_seen.kinds)[0] == .Url, "Ctrl+click: the system's browser: %v", fmt.value(int(media_seen.opened)))
+		testing.expectf(t, len(media_seen.opened) == 1 && to_slice(media_seen.opened)[0] == "https://other.example/x" && to_slice(media_seen.kinds)[0] == .Url, "Ctrl+click: the system's browser: {}", int(media_seen.opened))
 		// Go to message
 		session.click(s, "mr4", .Right)
 		session.frames(s, 2)
 		session.click_text(s, "Go to message")
 		session.frames(s, 1)
 		r, going := pane.view.chat_scroll.(Scroll_Restoring)
-		testing.expectf(t, going && r.msg == "a1", "the conversation goes to the webfetch's message: %v", fmt.value(int(pane.view.chat_scroll)))
+		testing.expectf(t, going && r.msg == "a1", "the conversation goes to the webfetch's message: {}", int(pane.view.chat_scroll))
 		// seen, the command closes it
 		media_toggle(app)
 		session.frames(s, 2)
@@ -263,9 +263,9 @@ a_session_panel_opens_under_the_header :: proc(t: ^testing.T) {
 		session.frames(s, 2)
 		hdr := session.get(s, "hdr").rect
 		zone := session.get(s, "view_zone_Right").rect
-		testing.expectf(t, hdr.max.x >= zone.max.x - 0.5, "the header goes on over the panel: %v, the panel %v", fmt.value(int(hdr)), fmt.value(int(zone)))
-		testing.expectf(t, zone.min.y >= hdr.max.y - 0.5, "the panel starts under the header: %v, the header %v", fmt.value(int(zone)), fmt.value(int(hdr)))
-		testing.expectf(t, session.get(s, "media").rect == before, "the header's actions keep their place: %v, before %v", fmt.value(fmt_rect(session.get(s, "media").rect)), fmt.value(int(before)))
+		testing.expectf(t, hdr.max.x >= zone.max.x - 0.5, "the header goes on over the panel: {}, the panel {}", int(hdr), int(zone))
+		testing.expectf(t, zone.min.y >= hdr.max.y - 0.5, "the panel starts under the header: {}, the header {}", int(zone), int(hdr))
+		testing.expectf(t, session.get(s, "media").rect == before, "the header's actions keep their place: {}, before {}", fmt_rect(session.get(s, "media").rect), int(before))
 		info, _ := ui.view_info(&app.program_views, MEDIA_VIEW)
 		testing.expect_value(t, info.space, SESSION_SPACE)
 		session.wait_idle(s)
@@ -314,12 +314,12 @@ the_viewer_steps_through_the_images_and_videos :: proc(t: ^testing.T) {
 		testing.expect(t, session.find_text(s, "2 / 3") != nil, "the counter")
 		session.wait_idle(s)
 		session.save_png(s, "viewer-video.png")
-		ui_thread := os.get_current_thread_id()
+		ui_thread := os.current_thread_id()
 		session.click(s, "view_play")
 		session.wait_until(s, media_opened, "the video opened")
 		testing.expect_value(t, len(media_seen.writers), 1)
 		testing.expect(t, len(media_seen.writers) == 1 && to_slice(media_seen.writers)[0] != ui_thread, "written on a worker")
-		testing.expectf(t, strings.has_suffix(to_slice(media_seen.opened)[0], "-clip.mp4") && to_slice(media_seen.kinds)[0] == .Path, "the temp file opened: %v", fmt.value(int(media_seen.opened)))
+		testing.expectf(t, strings.has_suffix(to_slice(media_seen.opened)[0], "-clip.mp4") && to_slice(media_seen.kinds)[0] == .Path, "the temp file opened: {}", int(media_seen.opened))
 		// the side button steps too; End goes to the last
 		session.click(s, "view_next")
 		session.frames(s, 2)

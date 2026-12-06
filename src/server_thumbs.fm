@@ -69,10 +69,10 @@ server_thumbnail :: proc(src: ^ui.File_Source, path: string, px: int, reply: ui.
 		ts.started = true
 	}
 	h := os.heap_allocator()
-	j := memory.allocator_new(h, Server_Thumb)
-	j^ = {app = app, conn = c, reply = reply, read = strings.clone_or_empty(h, download_read_path(f.location, rel)), side = max(px, 1)}
+	j := (memory.new(Server_Thumb, h) or_else nil)
+	j^ = {app = app, conn = c, reply = reply, read = (strings.clone(download_read_path(f.location, rel), h) or_else ""), side = max(px, 1)}
 	conn_hold(c)
-	collections.array_alloc_append(&ts.jobs, j)
+	collections.append(&ts.jobs, j)
 	if !tasks.add(&ts.pool, server_thumb_work, j) { server_thumb_done(j, 0) }
 }
 
@@ -100,7 +100,7 @@ server_thumb_work :: proc(data: rawptr) {
 	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
 	if server_thumb_hook != nil { server_thumb_hook(.Fetch) }
 	a := j.conn.transport.receive(j.conn, j.read, server_thumb_part, j, &j.stop)
-	whole := a.err == .None && a.status >= 200 && a.status <= 299 && !j.too_big && !sync.atomic_load(&j.stop.asked)
+	whole := a.err == .None && a.status >= 200 && a.status <= 299 && !j.too_big && !j.stop.asked.load(.Acquire)
 	if whole && len(j.bytes) > 0 {
 		if server_thumb_hook != nil { server_thumb_hook(.Decode) }
 		j.rgba, j.width, j.height = server_thumb_make(to_slice(j.bytes), j.side)
@@ -114,13 +114,13 @@ server_thumb_work :: proc(data: rawptr) {
 @(private = "file")
 server_thumb_part :: proc(user: rawptr, part: tk_http.Body_Part) -> tk_http.Keep_Going {
 	j := (^Server_Thumb)(user)
-	if sync.atomic_load(&j.stop.asked) { return .Stop }
+	if j.stop.asked.load(.Acquire) { return .Stop }
 	if part.length > SERVER_THUMB_MAX_BYTES || part.received > SERVER_THUMB_MAX_BYTES {
 		j.too_big = true
 		return .Stop
 	}
-	if j.bytes == nil && part.length > 0 { collections.array_alloc_reserve(&j.bytes, int(part.length)) }
-	collections.array_alloc_append_slice(&j.bytes, part.bytes)
+	if j.bytes == nil && part.length > 0 { collections.reserve(&j.bytes, int(part.length)) }
+	collections.append_slice(&j.bytes, part.bytes)
 	return .Continue
 }
 
@@ -148,13 +148,13 @@ server_thumb_done :: proc(data: rawptr, _: u64) {
 	j := (^Server_Thumb)(data)
 	app := j.app
 	ts := &app.server_files.thumbs
-	for x, i in to_slice(ts.jobs) { if x == j { collections.array_alloc_unordered_remove(&ts.jobs, i); break } }
+	for x, i in to_slice(ts.jobs) { if x == j { collections.unordered_remove(&ts.jobs, i); break } }
 	server_thumb_answer(j.reply, j.rgba, j.width, j.height)
 	conn_release(app, j.conn)
 	h := os.heap_allocator()
 	delete(j.read, h)
 	delete(j.rgba, h)
-	memory.allocator_free(h, j)
+	memory.free(j, h)
 }
 
 @(private = "file")

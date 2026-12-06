@@ -60,28 +60,28 @@ Job_Report :: struct {
 // The reports a synthetic message's text holds, in `a`; ok false (nothing kept) when the text is not only reports.
 // A tag without its closing tag holds the rest of the text.
 jobs_parse :: proc(s: string, a: Allocator) -> (jobs: []Job_Report, ok: bool) {
-	read := collections.array_alloc_make(context.temp_allocator, Job_Report)
+	read := collections.array_make(Job_Report, allocator = context.temp_allocator)
 	rest := strings.trim_space(s)
 	if rest == "" { return nil, false }
 	for rest != "" {
 		r, after, one := job_parse(rest)
 		if !one { return nil, false }
-		collections.array_alloc_append(&read, r)
+		collections.append(&read, r)
 		rest = strings.trim_left_space(after)
 	}
-	jobs = mem.allocator_make_slice(a, Job_Report, int(len(read)))
+	jobs = (mem.make_slice(Job_Report, int(len(read)), a) or_else nil)
 	for r, k in to_slice(read) {
 		jobs[k] = {
 			kind = r.kind, state = r.state,
-			id = strings.clone_or_empty(a, r.id), state_word = strings.clone_or_empty(a, r.state_word),
-			command = strings.clone_or_empty(a, r.command), description = strings.clone_or_empty(a, r.description),
-			reason = strings.clone_or_empty(a, r.reason), exit_code = strings.clone_or_empty(a, r.exit_code),
-			body = strings.clone_or_empty(a, r.body),
+			id = (strings.clone(r.id, a) or_else ""), state_word = (strings.clone(r.state_word, a) or_else ""),
+			command = (strings.clone(r.command, a) or_else ""), description = (strings.clone(r.description, a) or_else ""),
+			reason = (strings.clone(r.reason, a) or_else ""), exit_code = (strings.clone(r.exit_code, a) or_else ""),
+			body = (strings.clone(r.body, a) or_else ""),
 		}
 		if (r.kind == .Image || r.kind == .Video) && r.state == .Done {
 			saved := saved_paths(r.body)
-			jobs[k].saved = mem.allocator_make_slice(a, string, int(len(saved)))
-			for p, i in saved { jobs[k].saved[i] = strings.clone_or_empty(a, p) }
+			jobs[k].saved = (mem.make_slice(string, int(len(saved)), a) or_else nil)
+			for p, i in saved { jobs[k].saved[i] = (strings.clone(p, a) or_else "") }
 		}
 	}
 	return jobs, true
@@ -151,7 +151,7 @@ job_parse :: proc(s: string) -> (r: Job_Report, rest: string, ok: bool) {
 		r.kind = k
 	}
 	body := s[i:]
-	closing := fmt.printf_alloc(context.temp_allocator, "</%s>", fmt.value(name))
+	closing := fmt.temp("</{}>", name)
 	if e := strings.index_string(body, closing); e >= 0 {
 		rest = body[e + len(closing):]
 		body = body[:e]
@@ -178,8 +178,8 @@ job_attribute :: proc(r: ^Job_Report, key, value: string) {
 // The files a generation's words say it saved (temp memory): "Saved video: <path>.", "Saved 2 videos: <a>, <b>.", "Saved
 // image: <path> (<model>)." The server writes these words (video-generate.ts, image-generate.ts); none: nothing said.
 saved_paths :: proc(body: string) -> []string {
-	out := collections.array_alloc_make(context.temp_allocator, string)
-	for line in strings.split_lines_alloc(context.temp_allocator, body) {
+	out := collections.array_make(string, allocator = context.temp_allocator)
+	for line in (strings.split_lines(body, context.temp_allocator) or_else nil) {
 		at := strings.index_string(line, "Saved ")
 		if at < 0 { continue }
 		rest := line[at + len("Saved "):]
@@ -189,8 +189,8 @@ saved_paths :: proc(body: string) -> []string {
 		list = strings.trim_suffix(list, ".")
 		if p := strings.last_index_string(list, " ("); p > 0 && strings.has_suffix(list, ")") { list = list[:p] }   // (the image's model)
 		many := strings.contains(rest[:colon], "videos") || strings.contains(rest[:colon], "images")
-		if !many { collections.array_alloc_append(&out, list); continue }
-		for p in strings.split_alloc(context.temp_allocator, list, ", ") { if p != "" { collections.array_alloc_append(&out, p) } }
+		if !many { collections.append(&out, list); continue }
+		for p in (strings.split(list, ", ", context.temp_allocator) or_else nil) { if p != "" { collections.append(&out, p) } }
 	}
 	return to_slice(out)
 }
@@ -247,21 +247,21 @@ job_name_byte :: proc(c: u8) -> bool {
 // An attribute's value with its character references read (`&quot;`, `&amp;`, `&#39;`, `&#x27;`...); an unknown one stays as written.
 entities_decoded :: proc(s: string) -> string {
 	if strings.index_byte(s, '&') < 0 { return s }
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for i := 0; i < len(s); {
 		if s[i] == '&' {
 			if semi := strings.index_byte(s[i:], ';'); semi > 1 && semi <= 10 {
 				if r, ok := entity_rune(s[i + 1:i + semi]); ok {
-					strings.allocator_builder_append_rune(&b, u32(r))
+					strings.builder_write_rune(&b, r)
 					i += semi + 1
 					continue
 				}
 			}
 		}
-		strings.allocator_builder_append_byte(&b, s[i])
+		strings.builder_write_byte(&b, s[i])
 		i += 1
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 @(private = "file")
@@ -288,21 +288,21 @@ entity_rune :: proc(name: string) -> (rune, bool) {
 // What the cards show, as the message's Copy gives it (temp memory): a command, `$ ` before it, then its output; a
 // sub-agent's report, its Markdown as written. Two reports apart by an empty line. Never the markup they came in.
 jobs_text :: proc(jobs: []Job_Report) -> string {
-	b := strings.allocator_builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator = context.temp_allocator)
 	for r, k in jobs {
-		if k > 0 { strings.allocator_builder_append_string(&b, "\n\n") }
+		if k > 0 { strings.builder_write_string(&b, "\n\n") }
 		switch r.kind {
 		case .Shell:
 			if r.command != "" {
-				fmt.printf_builder(&b, "$ %s", fmt.value(r.command))
-				if r.body != "" { strings.allocator_builder_append_byte(&b, '\n') }
+				fmt.write(&b, "$ {}", r.command)
+				if r.body != "" { strings.builder_write_byte(&b, '\n') }
 			}
-			strings.allocator_builder_append_string(&b, r.body)
+			strings.builder_write_string(&b, r.body)
 		case .Subagent, .Script, .Image, .Video:
-			strings.allocator_builder_append_string(&b, r.body)
+			strings.builder_write_string(&b, r.body)
 		}
 	}
-	return strings.allocator_builder_to_string(&b)
+	return strings.to_string(&b)
 }
 
 // The reports of message `m`, one card each: one line while folded, so that several in a row stay compact.
@@ -318,13 +318,13 @@ job_reports :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 // output, or the sub-agent's report.
 job_reports_text :: proc(t: ^Copy_Text, app: ^App, m: ^Message) {
 	for &r, k in m.jobs {
-		key := fmt.printf_alloc(context.temp_allocator, "%s_job%d", fmt.value(m.id), fmt.value(k))
+		key := fmt.temp("{}_job{}", m.id, k)
 		open := part_open(app, key)
 		if !copy_fold(t, key, open) { continue }
 		defer copy_unfold(t, open)
 		switch r.kind {
 		case .Shell:
-			if r.command != "" { mono_well_text(t, fmt.printf_alloc(context.temp_allocator, "$ %s", fmt.value(r.command)), JOB_OUTPUT_LINES) }
+			if r.command != "" { mono_well_text(t, fmt.temp("$ {}", r.command), JOB_OUTPUT_LINES) }
 			mono_well_text(t, r.body != "" ? r.body : i18n.tr("(no output)"), JOB_OUTPUT_LINES)
 		case .Subagent:
 			if r.body != "" { md_text(t, app, key, r.body) }
@@ -340,21 +340,21 @@ job_title :: proc(r: ^Job_Report) -> string {
 	case .Shell:
 		#partial switch r.state {
 		case .Done:      return i18n.tr("Command finished")
-		case .Failed:    return r.exit_code != "" && r.exit_code != "0" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Command failed (exit %s)"), fmt.value(r.exit_code)) : i18n.tr("Command failed")
+		case .Failed:    return r.exit_code != "" && r.exit_code != "0" ? fmt.temp(i18n.tr("Command failed (exit {})"), r.exit_code) : i18n.tr("Command failed")
 		case .Cancelled: return i18n.tr("Command stopped")
 		case .Running:   return i18n.tr("Command running")
 		}
-		return r.state_word != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Command ended (%s)"), fmt.value(r.state_word)) : i18n.tr("Command finished")
+		return r.state_word != "" ? fmt.temp(i18n.tr("Command ended ({})"), r.state_word) : i18n.tr("Command finished")
 	case .Subagent:
 		#partial switch r.state {
 		case .Done:      return i18n.tr("Sub-agent finished")
 		case .Failed:
 			reason := r.reason != "" ? r.reason : first_line(r.body)
-			return reason != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Sub-agent stopped: %s"), fmt.value(ellipsize(reason, JOB_REASON_RUNES))) : i18n.tr("Sub-agent stopped")
+			return reason != "" ? fmt.temp(i18n.tr("Sub-agent stopped: {}"), ellipsize(reason, JOB_REASON_RUNES)) : i18n.tr("Sub-agent stopped")
 		case .Cancelled: return i18n.tr("Sub-agent stopped")
 		case .Running:   return i18n.tr("Sub-agent running")
 		}
-		return r.state_word != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Sub-agent ended (%s)"), fmt.value(r.state_word)) : i18n.tr("Sub-agent finished")
+		return r.state_word != "" ? fmt.temp(i18n.tr("Sub-agent ended ({})"), r.state_word) : i18n.tr("Sub-agent finished")
 	case .Script:
 		#partial switch r.state {
 		case .Done:      return i18n.tr("Script finished")
@@ -362,7 +362,7 @@ job_title :: proc(r: ^Job_Report) -> string {
 		case .Cancelled: return i18n.tr("Script stopped")
 		case .Running:   return i18n.tr("Script running")
 		}
-		return r.state_word != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Script ended (%s)"), fmt.value(r.state_word)) : i18n.tr("Script finished")
+		return r.state_word != "" ? fmt.temp(i18n.tr("Script ended ({})"), r.state_word) : i18n.tr("Script finished")
 	case .Image:
 		#partial switch r.state {
 		case .Done:      return i18n.tr("Image saved")
@@ -370,7 +370,7 @@ job_title :: proc(r: ^Job_Report) -> string {
 		case .Cancelled: return i18n.tr("Image stopped")
 		case .Running:   return i18n.tr("Image running")
 		}
-		return r.state_word != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Image ended (%s)"), fmt.value(r.state_word)) : i18n.tr("Image saved")
+		return r.state_word != "" ? fmt.temp(i18n.tr("Image ended ({})"), r.state_word) : i18n.tr("Image saved")
 	case .Video:
 		#partial switch r.state {
 		case .Done:      return i18n.tr("Video saved")
@@ -378,7 +378,7 @@ job_title :: proc(r: ^Job_Report) -> string {
 		case .Cancelled: return i18n.tr("Video stopped")
 		case .Running:   return i18n.tr("Video running")
 		}
-		return r.state_word != "" ? fmt.printf_alloc(context.temp_allocator, i18n.tr("Video ended (%s)"), fmt.value(r.state_word)) : i18n.tr("Video saved")
+		return r.state_word != "" ? fmt.temp(i18n.tr("Video ended ({})"), r.state_word) : i18n.tr("Video saved")
 	}
 	return ""
 }
@@ -400,10 +400,10 @@ job_head_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 // command and its output in the code font or the sub-agent's report as Markdown, all selectable.
 @(private = "file")
 job_card :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, r: ^Job_Report, k: int, em: f32) {
-	key := fmt.printf_alloc(context.temp_allocator, "%s_job%d", fmt.value(m.id), fmt.value(k))
+	key := fmt.temp("{}_job{}", m.id, k)
 	open := part_open(app, key)
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-	if ui.column(id = fmt.printf_alloc(context.temp_allocator, "###job_%s_%d", fmt.value(m.id), fmt.value(k))) {
+	if ui.column(id = fmt.temp("###job_{}_{}", m.id, k)) {
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center})
 		hb := ui.build_box({.Clickable, .Focusable, .Hot_Within}, "###head")
 		hb.custom = job_head_draw
@@ -420,7 +420,7 @@ job_card :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, r: ^Job_Report, k: in
 			switch r.kind {
 			case .Shell:
 				line := first_line(r.command)
-				if line != strings.trim_space(r.command) { line = fmt.printf_alloc(context.temp_allocator, "%s …", fmt.value(line)) }
+				if line != strings.trim_space(r.command) { line = fmt.temp("{} …", line) }
 				text("c", line, ui.theme_color("weak text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
 			case .Subagent:
 				text("d", r.description, ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL)}, ui.fill())
@@ -442,7 +442,7 @@ job_card :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, r: ^Job_Report, k: in
 		}
 		if open {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-			if rail_row(fmt.printf_alloc(context.temp_allocator, "###jobb_%s_%d", fmt.value(m.id), fmt.value(k)), ui.with_alpha(ui.theme_color("weak text"), 0.4)) {
+			if rail_row(fmt.temp("###jobb_{}_{}", m.id, k), ui.with_alpha(ui.theme_color("weak text"), 0.4)) {
 				ui.space(ui.SPACE_4)
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 				if ui.column() {
@@ -450,7 +450,7 @@ job_card :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, r: ^Job_Report, k: in
 					switch r.kind {
 					case .Shell:
 						if r.command != "" {
-							mono_well("###command", fmt.printf_alloc(context.temp_allocator, "$ %s", fmt.value(r.command)), em, JOB_OUTPUT_LINES, ui.theme_color("soft text"), &r.command_well, pane.chat.alloc)
+							mono_well("###command", fmt.temp("$ {}", r.command), em, JOB_OUTPUT_LINES, ui.theme_color("soft text"), &r.command_well, pane.chat.alloc)
 							ui.space(ui.SPACE_1)
 						}
 						out := r.body != "" ? r.body : i18n.tr("(no output)")
@@ -459,13 +459,13 @@ job_card :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, r: ^Job_Report, k: in
 						if r.body == "" {
 							text("none", i18n.tr("(no report)"), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE), height = ui.px(em * 1.5)})
 						} else {
-							id := fmt.printf_alloc(context.temp_allocator, "%s_job%d", fmt.value(m.id), fmt.value(k))
+							id := fmt.temp("{}_job{}", m.id, k)
 							markdown.view(md_doc(&pane.chat, id), id, r.body, md_config(app, ui.theme_color("soft text"), pane), math.round(em * FS_LABEL))
 						}
 					case .Script, .Image, .Video:
 						for p, i in r.saved[min(1, len(r.saved)):] {   // (the first is the header's)
 							ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.6)), axis = .X, cross = .Center})
-							if ui.row(.Center, id = fmt.printf_alloc(context.temp_allocator, "###saved%d", fmt.value(i))) {
+							if ui.row(.Center, id = fmt.temp("###saved{}", i)) {
 								text("n", download_name(p), ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
 								if hint_action("###open", r.kind == .Video ? i18n.tr("Play") : i18n.tr("Open"), em, app.mono) { saved_open(app, pane, r, p) }
 							}
