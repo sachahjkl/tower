@@ -1,0 +1,111 @@
+#module towertool
+
+
+#import "std:collections"
+// The program's faces:
+//   fonts_check <program>                       every font of assets/fonts is in the program, byte for byte (exit code 1 if one is not)
+//   font_proposals [--only id[,id]] [--toolkit folder] [--exe file]
+//                                               typefaces tried in the real client: the faces of each proposal (open licences, from
+//                                               Fontsource) into build/font_proposals/<id>/fonts, and its pictures there (shots,
+//                                               over --font-dir): nothing installed, nothing sent to the opencode server; what each
+//                                               would add to the program
+
+#import "std:bytes"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+cli :: #import "trame:cli"
+toolbox :: #import "trame:toolbox"
+
+run_fonts_check :: proc(args: []string) -> cli.Exit {
+	if len(args) != 1 { _ = os.write_standard_error("fonts_check <program>\n"); return .Usage }
+	program, ok := read_bytes(context.temp_allocator, args[0])
+	if !ok { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "fonts_check: cannot read %s\n", fmt.value(args[0]))); return .Failed }
+	entries, derr := os.read_directory_entries_err(context.temp_allocator, "assets/fonts")
+	if derr != .None { _ = os.write_standard_error("fonts_check: no assets/fonts\n"); return .Failed }
+	missing := 0
+	for e in entries {
+		if !strings.has_suffix(e.name, ".ttf") { continue }
+		face, fok := read_bytes(context.temp_allocator, e.fullpath)
+		if !fok { missing += 1; continue }
+		found := strings.index_string(string(program), string(face)) >= 0
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%s %s (%d KiB)\n", fmt.value(found ? "ok     " : "MISSING"), fmt.value(e.name), fmt.value((len(face) + 512) / 1024)))
+		if !found { missing += 1 }
+	}
+	return toolbox.ended(missing == 0)
+}
+
+// ui: the interface; prose: the answers, when it is another family; mono: code, paths and figures.
+@(private = "file")
+Proposal :: struct { id, ui, prose, mono: string, mono_bold: int }
+
+@(private = "file")
+PROPOSALS :: [6]Proposal{
+	{id = "actuel"},
+	{id = "etabli", ui = "ibm-plex-sans", mono = "ibm-plex-mono"},
+	{id = "space", ui = "space-grotesk", mono = "space-mono"},
+	{id = "chivo", ui = "chivo", mono = "chivo-mono"},
+	{id = "lecture", ui = "hanken-grotesk", prose = "newsreader", mono = "dm-mono", mono_bold = 500},
+	{id = "terminal", ui = "jetbrains-mono", mono = "jetbrains-mono"},
+}
+
+// A face of Fontsource into `file` (kept when it is there). Its size; 0 for an italic the family does not have (the upright serves).
+@(private = "file")
+fetch_face :: proc(family: string, weight: int, style, file: string) -> (size: int, ok: bool) {
+	if data, ok := read_bytes(context.temp_allocator, file); ok { return len(data), true }
+	url := fmt.printf_alloc(context.temp_allocator, "https://cdn.jsdelivr.net/fontsource/fonts/%s@latest/latin-%d-%s.ttf", fmt.value(family), fmt.value(weight), fmt.value(style))
+	code, curl_code := toolbox.capture({"curl", "-sSL", "-o", file, "-w", "%{http_code}", url})
+	if strings.trim_space(code) == "404" && style == "italic" { _ = os.remove(file); return 0, true }
+	if curl_code != 0 || strings.trim_space(code) != "200" { _ = os.remove(file); _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%s: %s\n", fmt.value(url), fmt.value(code))); return 0, false }
+	data, rok := read_bytes(context.temp_allocator, file)
+	return len(data), rok
+}
+
+run_font_proposals :: proc(args: []string) -> cli.Exit {
+	only, toolkit, exe := "", "", ""
+	for i := 0; i < len(args); i += 1 {
+		switch {
+		case args[i] == "--only" && i + 1 < len(args):    i += 1; only = args[i]
+		case args[i] == "--toolkit" && i + 1 < len(args): i += 1; toolkit = args[i]
+		case args[i] == "--exe" && i + 1 < len(args):     i += 1; exe = args[i]
+		case: _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "font_proposals: what is %s?\n", fmt.value(args[i]))); return .Usage
+		}
+	}
+	wanted := strings.split_alloc(context.temp_allocator, only, ",")
+	proposals := PROPOSALS
+	for p in proposals {
+		if only != "" {
+			listed := false
+			for w in wanted { listed ||= w == p.id }
+			if !listed { continue }
+		}
+		out := fmt.printf_alloc(context.temp_allocator, "build/font_proposals/%s", fmt.value(p.id))
+		fonts := fmt.printf_alloc(context.temp_allocator, "%s/fonts", fmt.value(out))
+		if !make_folder(fonts) { return .Failed }
+		total := 0
+		if p.ui != "" {
+			Role :: struct { name, family: string }
+			roles := collections.array_alloc_make(context.temp_allocator, Role)
+			collections.array_alloc_append(&roles, Role{"ui", p.ui}); collections.array_alloc_append(&roles, Role{"mono", p.mono})
+			if p.prose != "" { collections.array_alloc_append(&roles, Role{"prose", p.prose}) }
+			for r in collections.array_alloc_slice(&roles) {
+				bold := r.name == "mono" ? (p.mono_bold != 0 ? p.mono_bold : 700) : 600
+				faces := [4]struct { weight: int, style, suffix: string }{{400, "normal", ""}, {bold, "normal", "-bold"}, {400, "italic", "-italic"}, {bold, "italic", "-bold-italic"}}
+				for f, i in faces {
+					if r.name == "mono" && i >= 2 { break }   // (code has no italic of its own here)
+					size, ok := fetch_face(r.family, f.weight, f.style, fmt.printf_alloc(context.temp_allocator, "%s/%s%s.ttf", fmt.value(fonts), fmt.value(r.name), fmt.value(f.suffix)))
+					if !ok { return .Failed }
+					total += size
+				}
+			}
+		}
+		shots := collections.array_alloc_make(context.temp_allocator, string)
+		collections.array_alloc_append(&shots, "--out"); collections.array_alloc_append(&shots, out); collections.array_alloc_append(&shots, "--only"); collections.array_alloc_append(&shots, "conversation,subagents,settings")
+		if p.ui != "" { collections.array_alloc_append(&shots, "--font-dir"); collections.array_alloc_append(&shots, fonts) }
+		if toolkit != "" { collections.array_alloc_append(&shots, "--toolkit"); collections.array_alloc_append(&shots, toolkit) }
+		if exe != "" { collections.array_alloc_append(&shots, "--exe"); collections.array_alloc_append(&shots, exe) }
+		if run_shots(collections.array_alloc_slice(&shots)) != .Done { return .Failed }
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%s: %d KiB of faces (Latin only)\n", fmt.value(p.id), fmt.value((total + 512) / 1024)))
+	}
+	return .Done
+}

@@ -4,7 +4,7 @@ What the program costs on its heavy cases, what changed, and what was measured a
 
 ## How it is measured
 
-`src/bench_test.odin` makes the App as `main` does, on an offscreen window driven by the toolkit's `testkit/session` (its
+`src/bench_test.fm` makes the App as `main` does, on an offscreen window driven by the toolkit's `testkit/session` (its
 input, its clock), with no server: 400 sessions in 12 project folders (a fifth of them sub-agents) and a conversation of 150
 turns (a prompt; an answer with its reasoning, four tool calls and Markdown: headings, lists, code, a table, a quote). As a
 test it checks what each case must do (the view at the bottom builds the last answer and not the first, the sidebar builds
@@ -12,7 +12,7 @@ the sessions it shows and the last one once scrolled to it, typing and streaming
 `-define:TOWER_BENCH=true` it runs 300 frames of each case on the GPU and prints the medians of the frame's steps
 (`App.times`: the builds, the drawing into the draw lists, the submission):
 
-    odin build src -build-mode:test -collection:gt=ext/gui_toolkit/src -o:speed -define:TOWER_BENCH=true -define:ODIN_TEST_THREADS=1 -out:build/bench.exe
+    formula build --emit-obj --test --release --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor --define TOWER_BENCH=true src -o build/bench.o
     build\bench.exe
 
 | case | what each frame does |
@@ -38,11 +38,11 @@ Start-up: `tower --frames=1` prints how long the first frame took from the start
 (`--url=http://127.0.0.1:1`, nothing to connect to; on a desktop of its own: `wrentool desktop`), 15 runs of each build
 alternated.
 
-With `-define:TOWER_PROFILE=true` (and `-debug`) the bench also samples its own thread at 1 kHz (`src/profile_test.odin`): for each
+With `--define TOWER_PROFILE=true` the bench also samples its own thread at 1 kHz (`src/profile_test.fm`): for each
 case the functions samples fell in, those on the stack, and the five last frames of the commonest stacks. The GPU's time of
 each step comes from `render.set_gpu_profile`.
 
-    odin build src -build-mode:test -collection:gt=ext/gui_toolkit/src -o:speed -debug -define:TOWER_BENCH=true -define:TOWER_PROFILE=true -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=tower.a_long_conversation_builds_what_is_seen -out:build/bench.exe
+    formula build --emit-obj --test --release --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor --define TOWER_BENCH=true --define TOWER_PROFILE=true src -o build/bench.o
 
 Its movements go by the session's clock (16.7 ms a frame, the host's dt), not by the time a frame takes: a scroll travels as
 far in 300 frames on a fast machine as on a slow one. With 300 frames a case, the wheel's case leaves the view near the middle

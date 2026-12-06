@@ -1,0 +1,65 @@
+#module towertool
+
+
+#import "std:collections"
+// CHANGELOG.md is made of fragments (changelog.d/README.md), never edited by hand: the toolkit's changelog package does the work,
+// this file says what Tower is to it and writes the version where the program keeps it.
+//   towertool changelog new|check|preview   the toolkit's command (changelog.command, TOWER_PROJECT)
+//   towertool prepare <version>             the release's files: the section, its link, APP_VERSION, the README's badge; ship then publishes them
+
+fmt :: #import "std:format"
+#import "std:os"
+cli :: #import "trame:cli"
+toolbox :: #import "trame:toolbox"
+tk_changelog :: #import "trame:changelog"
+
+CHANGELOG_LINK :: "https://github.com/sachahjkl/tower/releases/tag/v%s"
+
+// What Tower is to the toolkit's changelog: this checkout, its releases' link, where it keeps its version.
+changelog_options :: proc() -> tk_changelog.Project_Options {
+	return {root = ".", link = CHANGELOG_LINK, version = changelog_version, set_version = changelog_set_version}
+}
+
+@(private = "file")
+changelog_version :: proc(root: string, _: rawptr) -> string {
+	return toolbox.project_version(tower_project())
+}
+
+// APP_VERSION and the README's badge: what assemble writes after CHANGELOG.md.
+@(private = "file")
+changelog_set_version :: proc(root, version: string, _: rawptr) -> bool {
+	setup, found := toolbox.version_set(read_text(SETUP_FILE), tower_project().version_line, version)
+	if !found { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "prepare: no APP_VERSION in %s\n", fmt.value(SETUP_FILE))); return false }
+	if !os.write_entire_file(SETUP_FILE, transmute([]byte)setup) { return false }
+	readme := tk_changelog.with_badge(read_text("README.md"), version)
+	return os.write_entire_file("README.md", transmute([]byte)readme)
+}
+
+// The errors said; whether there were none.
+@(private = "file")
+say_errors :: proc(what: string, errors: []string) -> bool {
+	for e in errors { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "%s: %s\n", fmt.value(what), fmt.value(e))) }
+	return len(errors) == 0
+}
+
+// What `prepare` runs before and after it assembles (`check` runs the toolkit's `changelog check`, the same rules).
+changelog_check :: proc(release := "") -> bool {
+	errors, n := tk_changelog.check(changelog_options(), release)
+	if changelog_version(".", nil) == "" { collections.array_alloc_append(&errors, fmt.printf_alloc(context.temp_allocator, "APP_VERSION not found in %s", fmt.value(SETUP_FILE))) }
+	if !say_errors("changelog", collections.array_alloc_slice(&errors)) { return false }
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "changelog: %d fragments, well formed\n", fmt.value(n)))
+	return true
+}
+
+// The files of a release, on its branch release/<version>: what ship's not_ready then finds. Nothing is committed.
+run_prepare :: proc(args: []string) -> cli.Exit {
+	if len(args) != 1 { _ = os.write_standard_error("prepare <version>\n"); return .Usage }
+	version := args[0]
+	if !version_is_valid(version) { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "prepare: %s is not a version\n", fmt.value(version))); return .Usage }
+	if !changelog_check() { return .Failed }
+	n, errors := tk_changelog.assemble(changelog_options(), version)   // (and set_version: APP_VERSION, the badge)
+	if !say_errors("prepare", collections.array_alloc_slice(&errors)) { return .Failed }
+	if !changelog_check(version) { return .Failed }
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "prepare: %s, %d entries in CHANGELOG.md, APP_VERSION and the README's badge; commit them with the deletion of the fragments\n", fmt.value(version), fmt.value(n)))
+	return .Done
+}

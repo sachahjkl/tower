@@ -1,0 +1,1426 @@
+#module tower
+
+
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+// A browser per session, of one tab or several, on a host that keeps what it is asked instead of asking a web view (Web_Host): which view, which address, shown
+// or not. No window, no real page, nothing waited for: what a view says is said by the test, through what a real one calls.
+
+tk_json :: #import "trame:json"
+#import "base:runtime"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "std:sync"
+#import "std:testing"
+#import "trame:markdown"
+#import "trame:platform"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+// Whether the Preview's view is open.
+@(private = "file")
+pv_open :: proc(app: ^App) -> bool { return ui.view_is_open(&app.program_views, PREVIEW_VIEW) }
+
+Bench_View :: struct {
+	urls:    collections.Array(string),   // every navigation asked for (owned)
+	window:  ^platform.Window,
+	bounds:  [4]int,
+	visible: bool,
+	closed:  bool,
+	moves:   int,               // times it changed windows
+	focused: int,               // times it was given the keyboard
+}
+
+// (Any window that is not the test's: the host only compares them.)
+@(thread_local) bench_views: collections.Array(^Bench_View)
+
+// `present`: the system can hold a web view, as Windows with WebView2: the Preview exists (the same path on every system).
+bench_web_host :: proc(present := false) -> Web_Host {
+	clear(&bench_views)
+	return {
+		available = present,
+		open = proc(app: ^App, v: ^Web_View, parent: ^platform.Window) -> rawptr {
+			b := memory.allocator_new(os.heap_allocator(), Bench_View)
+			b.window = parent
+			collections.array_alloc_append(&bench_views, b)
+			return b
+		},
+		close = proc(native: rawptr) { (^Bench_View)(native).closed = true },
+		parent = proc(native: rawptr, w: ^platform.Window) {
+			b := (^Bench_View)(native)
+			b.window = w
+			b.moves += 1
+		},
+		navigate = proc(native: rawptr, url: string) { collections.array_alloc_append(&(^Bench_View)(native).urls, strings.clone_or_empty(context.allocator, url)) },
+		act = proc(native: rawptr, what: Web_Act) { if what == .Focus { (^Bench_View)(native).focused += 1 } },
+		can = proc(native: rawptr, what: Web_Act) -> bool { return false },
+		script = proc(native: rawptr, code: string, id: u64) {},
+		capture = proc(native: rawptr, id: u64) {},
+		place = proc(native: rawptr, x, y, w, h: int, visible: bool) {
+			b := (^Bench_View)(native)
+			b.bounds, b.visible = {x, y, w, h}, visible
+		},
+	}
+}
+
+// What the front tab's view says, a view made for it if it has none.
+web_said :: proc(app: ^App, kind: Web_Event_Kind, id: u64, data: []u8) {
+	tab := preview_front_made(app, &app.preview)
+	if tab.view == nil { web_start(app, tab) }
+	web_event_add(tab.view, kind, id, data)
+}
+
+@(private = "file")
+fake :: proc(tab: ^Preview_Tab) -> ^Bench_View { return (^Bench_View)(tab.view.native) }
+
+@(private = "file")
+fr :: proc(app: ^App) -> ^Preview_Tab { return preview_front(&app.preview) }
+
+@(private = "file")
+words :: proc(s: string) -> []u8 { return transmute([]u8)s }
+
+// The window goes to this session, as nav_apply would leave it, and the frame's point follows.
+@(private = "file")
+go_to :: proc(app: ^App, id: string, parent := "") {
+	pane := main_pane(app)
+	chat_reset(&pane.chat)
+	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, id)
+	pane.chat.have_self = true
+	pane.chat.self.parent = strings.clone_or_empty(pane.chat.alloc, parent)
+	preview_follow(app)
+}
+
+@(private = "file")
+go_home :: proc(app: ^App) {
+	chat_home(app)
+	preview_follow(app)
+}
+
+// A session with its browser open on `url`, loaded: what the panel would say.
+@(private = "file")
+with_page :: proc(app: ^App, id, url, title: string) {
+	go_to(app, id)
+	if !app.preview.open { preview_show(app) }
+	loaded(app, url, title)
+}
+
+// The front tab goes to `url`, and it comes.
+@(private = "file")
+loaded :: proc(app: ^App, url, title: string) {
+	preview_go(app, preview_front_made(app, &app.preview), url)
+	web_said(app, .Ready, 0, nil)
+	web_said(app, .Source, 0, words(url))
+	web_said(app, .Title, 0, words(title))
+	web_events_drain(app)
+}
+
+// A second tab of the session shown, loaded.
+@(private = "file")
+second_tab :: proc(app: ^App, url, title: string) -> ^Preview_Tab {
+	tab := preview_tab_add(app, &app.preview)
+	loaded(app, url, title)
+	return tab
+}
+
+@(private = "file")
+link :: proc(app: ^App) -> ^Browser_Link {
+	l := memory.allocator_new(context.allocator, Browser_Link)
+	l.conn = app.conn
+	l.socket, l.serial = 1, 1
+	app.conn.browser = l
+	return l
+}
+
+@(private = "file")
+answers :: proc(l: ^Browser_Link) -> string {
+	b := strings.allocator_builder_make(context.temp_allocator)
+	for o in to_slice(l.outbox) {
+		strings.allocator_builder_append_string(&b, o.text)
+		delete(o.text)
+	}
+	clear(&l.outbox)
+	return strings.allocator_builder_to_string(&b)
+}
+
+// A call of an agent of `session`, as the server sends it. ("": one that names none.)
+@(private = "file")
+agent_call :: proc(app: ^App, l: ^Browser_Link, id: int, name, session: string, url := "http://x", tab := "", more := "") {
+	meta := session != "" ? fmt.printf_alloc(context.temp_allocator, `,"_meta":{%s:%s}`, fmt.value(tk_json.quote(BROWSER_SESSION_META)), fmt.value(tk_json.quote(session))) : ""
+	which := tab != "" ? fmt.printf_alloc(context.temp_allocator, `,"tabID":%s`, fmt.value(tk_json.quote(tab))) : ""
+	browser_message(app, {l, 1}, fmt.printf_alloc(context.temp_allocator, `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%s,"arguments":{"url":%s%s%s}%s}}`, fmt.value(id), fmt.value(tk_json.quote(name)), fmt.value(tk_json.quote(url)), fmt.value(which), fmt.value(more), fmt.value(meta)))
+}
+
+////////////////////////////////
+// Each session its own
+
+@(test)
+two_sessions_keep_their_page :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "Page A")
+	with_page(app, "b", "http://b.local/", "Page B")
+	testing.expect_value(t, fr(app).url, "http://b.local/")
+	testing.expect_value(t, ui.line_edit_string(&fr(app).field), "http://b.local/")
+	go_to(app, "a")
+	testing.expect_value(t, fr(app).url, "http://a.local/")
+	testing.expect_value(t, fr(app).title, "Page A")
+	testing.expect_value(t, ui.line_edit_string(&fr(app).field), "http://a.local/")
+	testing.expect_value(t, preview_title(app), "Page A")
+	testing.expect_value(t, len(bench_views), 2)
+}
+
+@(test)
+coming_back_does_not_load_again :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	a := fake(fr(app))
+	with_page(app, "b", "http://b.local/", "B")
+	b := fake(fr(app))
+	for _ in 0 ..< 3 {
+		go_to(app, "a")
+		go_to(app, "b")
+	}
+	go_to(app, "a")
+	testing.expect(t, fake(fr(app)) == a, "the same view")
+	testing.expect(t, !a.closed && !b.closed, "both alive")
+	testing.expect_value(t, len(a.urls), 1)
+	testing.expect_value(t, len(b.urls), 1)
+}
+
+@(test)
+only_the_page_shown_is_visible :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	a := fake(fr(app))
+	app.preview.shown = true
+	app.preview.body = {{10, 20}, {110, 220}}
+	preview_place(app)
+	testing.expect(t, a.visible, "shown")
+	go_to(app, "b")
+	testing.expect(t, !a.visible, "hidden the moment it stops being shown")
+	testing.expect_value(t, a.bounds, [4]int{10, 20, 100, 200})   // (its page stays laid out)
+	go_to(app, "a")
+	app.preview.shown = true
+	app.preview.body = {{10, 20}, {110, 220}}
+	preview_place(app)
+	testing.expect(t, a.visible, "shown again at the first frame, not after the pace of a move")
+}
+
+@(test)
+what_a_parked_page_says_lands_in_it :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	v := fr(app).view
+	with_page(app, "b", "http://b.local/", "B")
+	web_event_add(v, .Nav_Start, 4, nil)
+	web_event_add(v, .Source, 0, words("http://a.local/next"))
+	web_event_add(v, .Title, 0, words("A, later"))
+	web_events_drain(app)
+	testing.expect_value(t, fr(app).url, "http://b.local/")
+	testing.expect_value(t, fr(app).title, "B")
+	testing.expect(t, !preview_loading(fr(app)), "nor is the page shown busy")
+	done := [1]u8{1}
+	go_to(app, "a")
+	testing.expect_value(t, fr(app).url, "http://a.local/next")
+	testing.expect_value(t, fr(app).title, "A, later")
+	testing.expect_value(t, ui.line_edit_string(&fr(app).field), "http://a.local/next")
+	testing.expect(t, preview_loading(fr(app)), "still under way")
+	web_event_add(v, .Loaded, 4, done[:])
+	web_events_drain(app)
+	testing.expect(t, !preview_loading(fr(app)), "over")
+}
+
+@(test)
+a_session_that_never_opened_it_has_no_tab_and_no_view :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	testing.expect(t, pv_open(app), "its tab")
+	go_to(app, "b")
+	testing.expect(t, !app.preview.open, "not open")
+	testing.expect(t, !pv_open(app), "no tab")
+	testing.expect_value(t, len(bench_views), 1)
+	go_to(app, "c")
+	testing.expect_value(t, app.previews.by_session.count, 1)   // (a's alone: b held nothing)
+	go_to(app, "a")
+	testing.expect(t, pv_open(app), "back with its session")
+	testing.expect(t, pv_open(app), "in front")
+}
+
+@(test)
+a_closed_tab_is_that_sessions_alone :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	with_page(app, "b", "http://b.local/", "B")
+	preview_close(app)
+	testing.expect(t, !app.preview.open, "b's closed")
+	go_to(app, "a")
+	testing.expect(t, app.preview.open, "a's is not")
+	testing.expect(t, pv_open(app), "and has its tab")
+	go_to(app, "b")
+	testing.expect(t, !app.preview.open, "b's stayed closed")
+	testing.expect(t, !pv_open(app), "no tab")
+	testing.expect_value(t, fr(app).url, "http://b.local/")   // (closed is not forgotten: Ctrl+Shift+B brings it)
+}
+
+@(test)
+the_home_page_has_a_browser_of_its_own :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	preview_show(app)
+	loaded(app, "http://home.local/", "Home")
+	go_to(app, "a")
+	testing.expect_value(t, len(app.preview.tabs), 0)
+	testing.expect(t, !app.preview.open, "the session has none")
+	go_home(app)
+	testing.expect_value(t, fr(app).url, "http://home.local/")
+}
+
+// A session's id in a message is a link (opencode 2.3.0), in plain text and in Markdown, and opening it goes to that
+// session as a sub-agent's card does (Back comes back); a web address stays a web address.
+@(test)
+a_session_id_in_a_message_opens_it :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	the_app = app   // (link_open acts on the window's app)
+	runs := collections.array_alloc_make(context.temp_allocator, ui.Rich_Run)
+	ui.rich_links("the child was ses_01HZabc, see https://a.b.", {}, &runs)
+	links := collections.array_alloc_make(context.temp_allocator, string)
+	for r in to_slice(runs) { if r.link != "" { collections.array_alloc_append(&links, r.link) } }
+	testing.expectf(t, len(links) == 2 && to_slice(links)[0] == "ses_01HZabc" && to_slice(links)[1] == "https://a.b", "%d", fmt.value(len(links)))
+	md := collections.array_alloc_make(context.temp_allocator, ui.Rich_Run)
+	markdown.inline_runs("**done** in `ses_xyz`", {}, &md)
+	found := false
+	for r in to_slice(md) { if r.link == "ses_xyz" { found = true } }
+	testing.expect(t, found, "in Markdown's inline code too")
+	collections.array_alloc_append(&app.sessions, Session_Info{id = "ses_01HZabc"})   // (one the server lists; another is searched: session-jump.md)
+	sessions_changed(app)
+	link_open("ses_01HZabc")
+	testing.expect(t, len(app.nav.steps) == 1 && to_slice(app.nav.steps)[0].kind == .Drill && to_slice(app.nav.steps)[0].id == "ses_01HZabc", "that session asked for")
+	nav_apply(app)
+	testing.expect_value(t, pane.chat.id, "ses_01HZabc")
+}
+
+// A remote server's loopback address is its machine (src/md/features/remote-localhost.md): the panel loads it at the
+// server's host, the port and the path kept, and the address bar says so; a local server's stays as it is.
+@(test)
+a_remote_servers_localhost_opens_at_its_host :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.conn.http.base = "https://box.example:4096"
+	with_page(app, "s1", "http://127.0.0.1:5173/x", "App")
+	testing.expect_value(t, to_slice(fake(fr(app)).urls)[0], "http://box.example:5173/x")
+	testing.expect_value(t, ui.line_edit_string(&fr(app).field), "http://box.example:5173/x")
+	// (the page says where it is: the address it was sent to, as a web view does)
+	web_said(app, .Source, 0, words("http://box.example:5173/x"))
+	web_events_drain(app)
+	testing.expect_value(t, preview_mapped_shown(app, fr(app)), "127.0.0.1")
+	// its own link elsewhere: the mark goes
+	web_said(app, .Source, 0, words("https://docs.example.org/"))
+	web_events_drain(app)
+	testing.expect_value(t, preview_mapped_shown(app, fr(app)), "")
+	for c in ([][2]string{{"http://localhost:3000/", "http://box.example:3000/"}, {"http://0.0.0.0:8080", "http://box.example:8080"}, {"http://[::1]:9000/a?b", "http://box.example:9000/a?b"}, {"https://example.org/x", "https://example.org/x"}}) {
+		got, _ := preview_reach(app, c[0])
+		testing.expect_value(t, got, c[1])
+	}
+	app.conn.http.base = "http://[fd00::5]:4096"
+	got, _ := preview_reach(app, "http://127.0.0.1:5173/x")
+	testing.expect_value(t, got, "http://[fd00::5]:5173/x")
+	// a server of this computer: its loopback is this one's
+	app.conn.http.base = "http://127.0.0.1:4096"
+	with_page(app, "s2", "http://127.0.0.1:5173/x", "App")
+	testing.expect_value(t, to_slice(fake(fr(app)).urls)[len(fake(fr(app)).urls) - 1], "http://127.0.0.1:5173/x")
+	testing.expect_value(t, preview_mapped_shown(app, fr(app)), "")
+}
+
+@(test)
+what_is_open_beside_a_first_prompt_stays_with_its_session :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	preview_show(app)
+	loaded(app, "http://home.local/", "Home")
+	preview_adopt(app, "new")
+	go_to(app, "new")
+	testing.expect(t, app.preview.open, "it did not go away")
+	testing.expect_value(t, len(fake(fr(app)).urls), 1)
+	go_home(app)
+	testing.expect(t, !app.preview.open, "the home page starts empty")
+}
+
+////////////////////////////////
+// Sub-agents
+
+@(test)
+a_sub_agent_uses_its_sessions_browser :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "root", "http://r.local/", "R")
+	view := fr(app).view
+	go_to(app, "child", parent = "root")
+	testing.expect(t, fr(app).view == view, "the same page")
+	testing.expect_value(t, app.preview.key, "root")
+}
+
+// Opened by its address, nothing says yet whose it is: the page does not leave for that time.
+@(test)
+a_session_not_read_yet_moves_nothing :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	with_page(app, "root", "http://r.local/", "R")
+	chat_reset(&pane.chat)
+	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "child")
+	preview_follow(app)
+	testing.expect_value(t, app.preview.key, "root")
+	pane.chat.have_self = true
+	pane.chat.self.parent = strings.clone_or_empty(pane.chat.alloc, "root")
+	preview_follow(app)
+	testing.expect_value(t, app.preview.key, "root")
+	testing.expect(t, app.preview.open, "and it never closed")
+}
+
+@(test)
+the_way_down_says_the_root_at_once :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	with_page(app, "root", "http://r.local/", "R")
+	collections.array_alloc_append(&app.nav.drilled, strings.clone_or_empty(context.allocator, "root"))
+	chat_reset(&pane.chat)
+	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "child")
+	preview_follow(app)
+	testing.expect_value(t, app.preview.key, "root")
+}
+
+////////////////////////////////
+// The limit
+
+@(test)
+past_the_limit_the_view_shown_longest_ago_goes_and_its_address_stays :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	for i in 0 ..< PREVIEW_VIEWS_MOST { with_page(app, fmt.printf_alloc(context.temp_allocator, "s%d", fmt.value(i)), fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
+	first, second := to_slice(bench_views)[0], to_slice(bench_views)[1]
+	testing.expect(t, !first.closed, "none past the limit yet")
+	with_page(app, "over", "http://over.local/", "T")
+	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
+	testing.expect(t, first.closed, "the oldest went")
+	testing.expect(t, !second.closed, "it alone")
+	kept := preview_front(collections.map_alloc_get_or_zero(&app.previews.by_session, "s0"))
+	testing.expect_value(t, kept.url, "http://0.local/")
+	testing.expect(t, kept.view == nil && kept.web == nil, "no view")
+	testing.expect(t, collections.map_alloc_get_or_zero(&app.previews.by_session, "s0").open, "and still open")
+
+	go_to(app, "s0")
+	testing.expect(t, !fake(fr(app)).closed, "a new one")
+	testing.expect(t, fake(fr(app)) != first, "not the one closed")
+	testing.expect_value(t, to_slice(fake(fr(app)).urls)[0], "http://0.local/")
+	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
+	testing.expect(t, second.closed, "the next oldest made room")
+}
+
+@(test)
+the_limit_leaves_a_view_a_call_waits_on :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	for i in 0 ..< PREVIEW_VIEWS_MOST { with_page(app, fmt.printf_alloc(context.temp_allocator, "s%d", fmt.value(i)), fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	first, second := to_slice(bench_views)[0], to_slice(bench_views)[1]
+	agent_call(app, l, 1, "evaluate", "s0")
+	preview_front(collections.map_alloc_get_or_zero(&app.previews.by_session, "s0")).used = 0   // (the oldest, the call notwithstanding)
+	with_page(app, "over", "http://over.local/", "T")
+	testing.expect(t, !first.closed, "its answer comes from it")
+	testing.expect(t, second.closed, "the next oldest went")
+}
+
+////////////////////////////////
+// What goes
+
+@(test)
+a_server_left_forgets_every_sessions_page :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	parked := fr(app).view
+	with_page(app, "b", "http://b.local/", "B")
+	server_forget(app)
+	testing.expect_value(t, app.previews.by_session.count, 0)
+	testing.expect_value(t, len(app.previews.views), 0)
+	for b in to_slice(bench_views) { testing.expect(t, b.closed, "every view") }
+	testing.expect_value(t, len(app.preview.tabs), 0)
+	testing.expect(t, !app.preview.open, "closed")
+	testing.expect(t, !pv_open(app), "no tab")
+	web_event_add(parked, .Title, 0, words("late"))   // (a script's answer on its way as it closed)
+	testing.expect_value(t, len(parked.events), 0)
+}
+
+@(test)
+a_deleted_session_takes_its_browser :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	with_page(app, "b", "http://b.local/", "B")
+	preview_session_gone(app, "a")
+	testing.expect(t, !collections.map_alloc_has(&app.previews.by_session, "a"), "parked: at once")
+	testing.expect(t, to_slice(bench_views)[0].closed, "its view")
+	preview_session_gone(app, "b")
+	testing.expect(t, !to_slice(bench_views)[1].closed, "shown: not while it shows")
+	go_home(app)
+	testing.expect(t, to_slice(bench_views)[1].closed, "the moment it stops")
+	testing.expect_value(t, app.previews.by_session.count, 0)
+}
+
+////////////////////////////////
+// The panel's window
+
+// The panel's view went to a window of its own (what the toolkit tells it: View_Options.moved).
+@(private = "file")
+in_a_window :: proc(app: ^App) -> ^platform.Window {
+	w := memory.allocator_new(context.allocator, platform.Window)
+	preview_moved(app, w)
+	return w
+}
+
+@(test)
+the_page_shown_follows_the_panel_to_its_window :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.win = memory.allocator_new(context.allocator, platform.Window)
+	with_page(app, "a", "http://a.local/", "A")
+	a := fake(fr(app))
+	with_page(app, "b", "http://b.local/", "B")
+	b := fake(fr(app))
+	go_to(app, "a")
+	w := in_a_window(app)
+	testing.expect(t, a.window == w, "a's page in it")
+	go_to(app, "b")
+	testing.expect(t, b.window == w, "b's now")
+	testing.expect(t, a.window == app.win, "a's waits in the main window")
+	preview_moved(app, app.win)   // (re-attached)
+	testing.expect(t, b.window == app.win, "back in the main window")
+}
+
+// Its window goes with the view: the page comes back to the main window before.
+@(test)
+closing_the_panel_brings_its_page_home :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.win = memory.allocator_new(context.allocator, platform.Window)
+	with_page(app, "a", "http://a.local/", "A")
+	a := fake(fr(app))
+	_ = in_a_window(app)
+	preview_close(app)
+	testing.expect(t, a.window == app.win, "in the main window")
+	testing.expect(t, app.previews.win == nil)
+	testing.expect(t, !pv_open(app))
+}
+
+// A view on its way cannot be moved: its Ready brings it to where the panel went meanwhile.
+@(test)
+a_view_on_its_way_finds_the_panel_where_it_went :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.win = memory.allocator_new(context.allocator, platform.Window)
+	go_to(app, "a")
+	preview_show(app)
+	b := fake(fr(app))
+	w := in_a_window(app)
+	testing.expect(t, b.window == app.win, "not yet")
+	web_said(app, .Ready, 0, nil)
+	web_events_drain(app)
+	testing.expect(t, b.window == w, "there")
+}
+
+////////////////////////////////
+// The agents
+
+@(test)
+an_agent_drives_its_sessions_page_out_of_sight :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	parked := fr(app).view
+	a := fake(fr(app))
+	with_page(app, "b", "http://b.local/", "B")
+	b := fake(fr(app))
+	agent_call(app, l, 1, "navigate", "a", url = "http://a.local/2")
+	testing.expect_value(t, to_slice(a.urls)[len(a.urls) - 1], "http://a.local/2")
+	testing.expect_value(t, len(b.urls), 1)
+	testing.expect_value(t, app.preview.key, "b")
+	web_event_add(parked, .Nav_Start, 9, nil)
+	web_event_add(parked, .Source, 0, words("http://a.local/2"))
+	done := [1]u8{1}
+	web_event_add(parked, .Loaded, 9, done[:])
+	web_events_drain(app)
+	answer := answers(l)
+	testing.expect(t, strings.contains(answer, `"id":1`) && strings.contains(answer, "a.local/2"), answer)
+	testing.expect_value(t, fr(app).url, "http://b.local/")
+}
+
+@(test)
+an_agent_opens_its_sessions_browser_without_showing_it :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	shown := fr(app).view
+	agent_call(app, l, 1, "tabs_open", "other", url = "http://o.local/")
+	testing.expect(t, fr(app).view == shown, "the page shown stays")
+	e := collections.map_alloc_get_or_zero(&app.previews.by_session, "other")
+	testing.expect(t, e != nil && e.open, "open, where it is")
+	testing.expect(t, !fake(preview_front(e)).visible, "out of sight")
+	testing.expect(t, fake(preview_front(e)).bounds[2] > 0, "at a size its page can be read at")
+	go_to(app, "other")
+	testing.expect(t, pv_open(app), "its tab when its session shows")
+}
+
+@(test)
+a_sub_agents_call_goes_to_its_sessions_page :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "root", "http://r.local/", "R")
+	root := fake(fr(app))
+	with_page(app, "b", "http://b.local/", "B")
+	collections.array_alloc_append(&app.sessions, Session_Info{id = "child", parent = "root"})
+	sessions_changed(app)
+	agent_call(app, l, 1, "navigate", "child", url = "http://r.local/2")
+	testing.expect_value(t, to_slice(root.urls)[len(root.urls) - 1], "http://r.local/2")
+}
+
+@(test)
+a_call_that_names_no_session_drives_the_page_shown :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	agent_call(app, l, 1, "navigate", "", url = "http://a.local/2")
+	testing.expect_value(t, to_slice(fake(fr(app)).urls)[1], "http://a.local/2")
+}
+
+@(test)
+a_parked_page_has_no_picture_and_says_so_at_once :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	go_to(app, "b")
+	agent_call(app, l, 1, "screenshot", "a")
+	testing.expect(t, strings.contains(answers(l), "not on the screen"), "not after 30 s")
+	testing.expect_value(t, len(app.browser.calls), 0)
+}
+
+// Each view numbers its navigations: the same number in two of them is two navigations.
+@(test)
+a_call_is_answered_by_its_own_view :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	va := fr(app).view
+	agent_call(app, l, 1, "navigate", "a", url = "http://a.local/2")
+	with_page(app, "b", "http://b.local/", "B")   // (the user went elsewhere meanwhile)
+	vb := fr(app).view
+	agent_call(app, l, 2, "navigate", "b", url = "http://b.local/2")
+	web_event_add(va, .Nav_Start, 5, nil)
+	web_event_add(vb, .Nav_Start, 5, nil)
+	web_events_drain(app)
+	done := [1]u8{1}
+	web_event_add(vb, .Loaded, 5, done[:])
+	web_events_drain(app)
+	answer := answers(l)
+	testing.expect(t, strings.contains(answer, `"id":2`) && !strings.contains(answer, `"id":1`), answer)
+	web_event_add(va, .Source, 0, words("http://a.local/2"))
+	web_event_add(va, .Loaded, 5, done[:])
+	web_events_drain(app)
+	answer = answers(l)
+	testing.expect(t, strings.contains(answer, `"id":1`) && strings.contains(answer, "a.local/2"), answer)
+	testing.expect_value(t, len(app.browser.calls), 0)
+}
+
+@(test)
+a_script_is_answered_by_the_view_that_ran_it :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	va := fr(app).view
+	web_said(app, .Ready, 0, nil)
+	web_events_drain(app)
+	agent_call(app, l, 1, "evaluate", "a")
+	id := to_slice(app.browser.calls)[0].wait.(Wait_Script).id
+	with_page(app, "b", "http://b.local/", "B")
+	web_event_add(fr(app).view, .Script, id, words(`"from b"`))
+	web_events_drain(app)
+	testing.expect_value(t, answers(l), "")
+	web_event_add(va, .Script, id, words(`"from a"`))
+	web_events_drain(app)
+	testing.expect(t, strings.contains(answers(l), "from a"), "its own")
+}
+
+@(test)
+a_view_that_goes_answers_its_calls_and_no_others :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	agent_call(app, l, 1, "navigate", "a", url = "http://a.local/2")
+	with_page(app, "b", "http://b.local/", "B")
+	agent_call(app, l, 2, "navigate", "b", url = "http://b.local/2")
+	preview_session_gone(app, "a")
+	answer := answers(l)
+	testing.expect(t, strings.contains(answer, `"id":1`) && strings.contains(answer, "closed"), answer)
+	testing.expect_value(t, len(app.browser.calls), 1)
+	testing.expect_value(t, to_slice(app.browser.calls)[0].id, "2")
+}
+
+@(test)
+a_view_that_fails_ends_its_own_calls_alone :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	va := fr(app).view
+	agent_call(app, l, 1, "navigate", "a")
+	with_page(app, "b", "http://b.local/", "B")
+	agent_call(app, l, 2, "navigate", "b")
+	web_event_add(va, .Failed, 0, words("no runtime"))
+	web_events_drain(app)
+	_, failed := preview_front(collections.map_alloc_get_or_zero(&app.previews.by_session, "a")).web.(Web_Failed)
+	testing.expect(t, failed, "in its Preview")
+	_, also := fr(app).web.(Web_Failed)
+	testing.expect(t, !also, "not in the one shown")
+	testing.expect_value(t, len(app.browser.calls), 1)
+	testing.expect_value(t, to_slice(app.browser.calls)[0].id, "2")
+}
+
+// A move of the folder closes the socket: what waits on it would never be answered.
+@(test)
+the_socket_moves_after_the_calls_that_wait :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	l := link(app)
+	app.prefs.browser_tools = true
+	with_page(app, "a", "http://a.local/", "A")
+	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/a")
+	browser_tick(app)
+	_, moved := browser_link_target(l)
+	agent_call(app, l, 1, "navigate", "a")
+	chat_reset(&pane.chat)
+	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "b")
+	pane.chat.have_self = true
+	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/b")
+	preview_follow(app)
+	browser_tick(app)
+	testing.expect(t, !browser_link_moved(l, moved), "the call waits")
+	testing.expect_value(t, sync.atomic_load(&l.socket), u64(1))
+	browser_calls_drop(app, {l, 1})
+	browser_tick(app)
+	testing.expect(t, browser_link_moved(l, moved), "then it moves")
+}
+
+////////////////////////////////
+// The tabs of a session
+
+@(test)
+two_tabs_of_a_session_keep_their_pages :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	testing.expect(t, fake(one) != fake(two), "a view each")
+	testing.expect(t, !fake(one).visible, "the one behind is hidden")
+	testing.expect_value(t, preview_title(app), "Two")
+	preview_tab_front(app, &app.preview, one)
+	testing.expect_value(t, ui.line_edit_string(&fr(app).field), "http://one.local/")
+	testing.expect_value(t, preview_title(app), "One")
+	testing.expect_value(t, len(fake(one).urls), 1)
+	testing.expect_value(t, len(fake(two).urls), 1)
+	testing.expect(t, pv_open(app), "one panel")
+}
+
+@(test)
+a_tab_says_to_its_own_page_whichever_is_in_front :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	web_event_add(one.view, .Title, 0, words("One, later"))
+	web_events_drain(app)
+	testing.expect_value(t, one.title, "One, later")
+	testing.expect_value(t, two.title, "Two")
+}
+
+@(test)
+closing_the_front_tab_shows_its_neighbour :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	three := second_tab(app, "http://three.local/", "Three")
+	preview_tab_front(app, &app.preview, two)
+	view := fake(two)
+	preview_tab_close(app, &app.preview, two)
+	testing.expect(t, view.closed, "its view went")
+	testing.expect(t, fr(app) == three, "the next one")
+	preview_tab_close(app, &app.preview, three)
+	testing.expect(t, fr(app) == one, "at the end of the row: the one before")
+	testing.expect_value(t, len(fake(one).urls), 1)
+	testing.expect(t, app.preview.open, "the panel stays")
+}
+
+@(test)
+closing_a_tab_behind_leaves_the_one_in_front :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	preview_tab_close(app, &app.preview, one)
+	testing.expect(t, fr(app) == two, "it stays")
+	testing.expect_value(t, app.preview.front, 0)
+}
+
+@(test)
+closing_the_last_tab_closes_the_panel_of_that_session_alone :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://a.local/", "A")
+	with_page(app, "b", "http://b.local/", "B")
+	preview_tab_close_front(app)
+	testing.expect(t, !app.preview.open, "closed")
+	testing.expect(t, !pv_open(app), "no tab in the dock")
+	testing.expect_value(t, len(app.preview.tabs), 0)
+	go_to(app, "a")
+	testing.expect(t, app.preview.open, "the other session's stays")
+	testing.expect_value(t, fr(app).url, "http://a.local/")
+}
+
+@(test)
+another_session_shown_keeps_the_tabs_and_the_one_in_front :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	preview_tab_front(app, &app.preview, one)
+	with_page(app, "b", "http://b.local/", "B")
+	go_to(app, "a")
+	testing.expect_value(t, len(app.preview.tabs), 2)
+	testing.expect(t, fr(app) == one, "the one left in front")
+	testing.expect(t, to_slice(app.preview.tabs)[1] == two, "the other behind it")
+	testing.expect_value(t, len(fake(one).urls), 1)
+	testing.expect_value(t, len(fake(two).urls), 1)
+	testing.expect(t, !fake(two).visible, "hidden")
+}
+
+@(test)
+a_link_goes_to_the_front_tab :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	preview_go(app, fr(app), "http://link.local/")
+	testing.expect_value(t, len(app.preview.tabs), 2)
+	testing.expect_value(t, to_slice(fake(two).urls)[1], "http://link.local/")
+	testing.expect_value(t, len(fake(one).urls), 1)
+}
+
+// A click comes in the middle of a build that is going through the tabs.
+@(test)
+what_the_strip_asks_is_done_where_nothing_is_built :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	app.preview.due_close = two
+	testing.expect_value(t, len(app.preview.tabs), 2)
+	preview_follow(app)
+	testing.expect_value(t, len(app.preview.tabs), 1)
+	testing.expect(t, fr(app) == one, "its neighbour")
+	testing.expect(t, app.preview.due_close == nil, "once")
+	testing.expect(t, one.focus_page, "it takes the keyboard when it shows")
+}
+
+@(test)
+ctrl_w_in_the_page_closes_its_tab :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	second_tab(app, "http://two.local/", "Two")
+	web_event_add(fr(app).view, .Key, u64('W'), nil, ctrl = true)
+	web_events_drain(app)
+	preview_follow(app)
+	testing.expect_value(t, len(app.preview.tabs), 1)
+	web_event_add(fr(app).view, .Key, u64('W'), nil, ctrl = false)   // (no Ctrl, or Ctrl and Shift: on_web)
+	web_events_drain(app)
+	preview_follow(app)
+	testing.expect_value(t, len(app.preview.tabs), 1)
+}
+
+@(test)
+ctrl_t_and_ctrl_w_stay_free_outside_the_panel :: proc(t: ^testing.T) {
+	for &c in COMMANDS {
+		if c.id != "view.preview_tab" && c.id != "view.preview_tab_close" { continue }
+		// (shown, read by the panel alone: a shell or the composer would lose them)
+		testing.expect(t, len(c.keys) == 1 && c.keys_elsewhere, "the panel's keys, not read by the table")
+	}
+	testing.expect(t, command_find("view.preview_tab") != nil, "in the palette")
+	testing.expect(t, command_find("view.preview_tab_close") != nil, "in the palette")
+}
+
+// A new tab is laid out before it has a view: the view that comes is told where it goes all the same.
+@(test)
+a_view_made_after_its_tab_was_laid_out_is_placed :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	tab := preview_tab_add(app, &app.preview)
+	app.preview.shown = true
+	app.preview.body = {{10, 20}, {110, 220}}
+	preview_place(app)
+	preview_commit(app, tab, "http://two.local/")
+	preview_place(app)
+	testing.expect(t, fake(tab).visible, "it shows")
+	testing.expect_value(t, fake(tab).bounds, [4]int{10, 20, 100, 200})
+}
+
+// Enter in the address of a tab whose view is still to come: the keyboard goes to the page, or the address keeps what was typed.
+@(test)
+the_page_takes_the_keyboard_when_its_view_comes :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	tab := preview_tab_add(app, &app.preview)
+	preview_commit(app, tab, "two.local")
+	testing.expect_value(t, fake(tab).focused, 0)
+	app.preview.shown = true
+	app.preview.body = {{10, 20}, {110, 220}}
+	preview_place(app)
+	web_event_add(tab.view, .Ready, 0, nil)
+	web_event_add(tab.view, .Nav_Start, 1, nil)
+	web_events_drain(app)
+	testing.expect_value(t, fake(tab).focused, 0)   // (just made: a view does nothing with it, and says nothing)
+	done := [1]u8{1}
+	web_event_add(tab.view, .Loaded, 1, done[:])
+	web_events_drain(app)
+	testing.expect_value(t, fake(tab).focused, 1)
+	preview_commit(app, tab, "three.local")
+	testing.expect_value(t, fake(tab).focused, 2)
+	testing.expect_value(t, fake(one).focused, 0)
+}
+
+@(test)
+a_new_tab_costs_no_view_until_it_has_an_address :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	preview_tab_add(app, &app.preview)
+	testing.expect_value(t, len(app.previews.views), 1)
+	preview_go(app, fr(app), "http://two.local/")
+	testing.expect_value(t, len(app.previews.views), 2)
+}
+
+////////////////////////////////
+// The agents and the tabs
+
+@(test)
+tabs_list_says_the_real_tabs :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	agent_call(app, l, 1, "tabs_list", "a")
+	answer := answers(l)
+	testing.expect(t, strings.contains(answer, one.id) && strings.contains(answer, two.id), answer)
+	testing.expect(t, strings.contains(answer, "one.local") && strings.contains(answer, "two.local"), answer)
+	testing.expect(t, strings.contains(answer, fmt.printf_alloc(context.temp_allocator, `focusedTabID\":\"%s`, fmt.value(two.id))), answer)
+}
+
+@(test)
+an_agents_tab_id_reaches_its_tab :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	agent_call(app, l, 1, "navigate", "a", url = "http://one.local/2", tab = one.id)
+	testing.expect_value(t, to_slice(fake(one).urls)[1], "http://one.local/2")
+	testing.expect_value(t, len(fake(two).urls), 1)
+	testing.expect(t, fr(app) == two, "it stays behind")
+	with_page(app, "b", "http://b.local/", "B")
+	agent_call(app, l, 2, "navigate", "a", url = "http://two.local/2", tab = two.id)
+	testing.expect_value(t, to_slice(fake(two).urls)[1], "http://two.local/2")
+	testing.expect_value(t, len(fake(fr(app)).urls), 1)
+	testing.expect_value(t, app.preview.key, "b")
+}
+
+@(test)
+no_tab_id_is_the_front_tab :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	agent_call(app, l, 1, "navigate", "a", url = "http://two.local/2")
+	testing.expect_value(t, to_slice(fake(two).urls)[1], "http://two.local/2")
+	testing.expect_value(t, len(fake(one).urls), 1)
+}
+
+@(test)
+an_unknown_tab_id_is_refused :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	agent_call(app, l, 1, "navigate", "a", tab = "tab_nothing")
+	answer := answers(l)
+	testing.expect(t, strings.contains(answer, "no tab tab_nothing") && strings.contains(answer, `"isError":true`), answer)
+	testing.expect_value(t, len(fake(fr(app)).urls), 1)
+	testing.expect_value(t, len(app.browser.calls), 0)
+}
+
+@(test)
+a_tab_of_another_session_is_refused :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://a.local/", "A")
+	theirs := fr(app)
+	with_page(app, "b", "http://b.local/", "B")
+	agent_call(app, l, 1, "navigate", "b", tab = theirs.id)
+	testing.expect(t, strings.contains(answers(l), "no tab"), "an agent drives its session's pages")
+	testing.expect_value(t, len(fake(theirs).urls), 1)
+}
+
+@(test)
+a_tab_closed_is_an_unknown_tab :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	two := second_tab(app, "http://two.local/", "Two")
+	id := strings.clone_or_empty(context.allocator, two.id)
+	preview_tab_close(app, &app.preview, two)
+	agent_call(app, l, 1, "navigate", "a", tab = id)
+	testing.expect(t, strings.contains(answers(l), "no tab"), "refused")
+}
+
+@(test)
+tabs_open_opens_a_new_tab_and_says_its_id :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	agent_call(app, l, 1, "tabs_open", "a", url = "http://new.local/")
+	testing.expect_value(t, len(app.preview.tabs), 2)
+	opened := to_slice(app.preview.tabs)[1]
+	testing.expect(t, fr(app) == opened, "in front")
+	testing.expect_value(t, to_slice(fake(opened).urls)[0], "http://new.local/")
+	testing.expect_value(t, len(fake(one).urls), 1)
+	web_event_add(opened.view, .Nav_Start, 3, nil)
+	done := [1]u8{1}
+	web_event_add(opened.view, .Loaded, 3, done[:])
+	web_events_drain(app)
+	answer := answers(l)
+	testing.expect(t, strings.contains(answer, opened.id), answer)
+}
+
+@(test)
+tabs_open_can_leave_the_page_in_front :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	agent_call(app, l, 1, "tabs_open", "a", url = "http://new.local/", more = `,"focus":false`)
+	testing.expect_value(t, len(app.preview.tabs), 2)
+	testing.expect(t, fr(app) == one, "it stays")
+	testing.expect(t, !fake(to_slice(app.preview.tabs)[1]).visible, "out of sight")
+}
+
+// The panel opened for the call: the tab it opened with is the one asked for, not a blank one beside it.
+@(test)
+the_first_tabs_open_of_a_session_is_its_first_tab :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	agent_call(app, l, 1, "tabs_open", "fresh", url = "http://new.local/")
+	e := collections.map_alloc_get_or_zero(&app.previews.by_session, "fresh")
+	testing.expect_value(t, len(e.tabs), 1)
+	agent_call(app, l, 2, "tabs_open", "fresh", url = "http://two.local/")
+	testing.expect_value(t, len(e.tabs), 2)   // (the first was asked for an address, which has not come yet)
+}
+
+@(test)
+tabs_focus_brings_a_tab_of_any_of_the_sessions_tabs :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	second_tab(app, "http://two.local/", "Two")
+	with_page(app, "b", "http://b.local/", "B")
+	agent_call(app, l, 1, "tabs_focus", "a", tab = one.id)
+	testing.expect_value(t, app.preview.key, "b")   // (what the user reads stays)
+	go_to(app, "a")
+	testing.expect(t, fr(app) == one, "in front when its session shows")
+}
+
+@(test)
+a_tab_behind_has_no_picture_and_says_so_at_once :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	second_tab(app, "http://two.local/", "Two")
+	agent_call(app, l, 1, "screenshot", "a", tab = one.id)
+	testing.expect(t, strings.contains(answers(l), "not on the screen"), "not after 30 s")
+}
+
+@(test)
+a_tab_id_lasts_and_is_never_given_again :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	id := strings.clone_or_empty(context.allocator, one.id)
+	two := second_tab(app, "http://two.local/", "Two")
+	gone := strings.clone_or_empty(context.allocator, two.id)
+	go_to(app, "b")
+	go_to(app, "a")
+	testing.expect_value(t, one.id, id)
+	preview_tab_close(app, &app.preview, two)
+	testing.expect(t, preview_tab_add(app, &app.preview).id != gone, "a new tab, a new id")
+}
+
+////////////////////////////////
+// The limit, across tabs
+
+@(test)
+the_limit_counts_every_tab_of_every_session :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://0.local/", "T")
+	behind := fr(app)
+	id := strings.clone_or_empty(context.allocator, behind.id)
+	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
+	testing.expect(t, behind.view != nil, "none past the limit yet")
+	with_page(app, "b", "http://over.local/", "T")
+	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
+	testing.expect(t, behind.view == nil, "the tab shown longest ago, in the session parked")
+	testing.expect_value(t, behind.url, "http://0.local/")
+	testing.expect_value(t, behind.id, id)
+
+	go_to(app, "a")
+	preview_tab_front(app, &app.preview, behind)
+	testing.expect(t, behind.view != nil, "shown: a view again")
+	testing.expect_value(t, to_slice(fake(behind).urls)[0], "http://0.local/")
+	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
+}
+
+@(test)
+the_limit_takes_a_tab_behind_before_the_page_on_the_screen :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://0.local/", "T")
+	first := fr(app)
+	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	last := second_tab(app, "http://last.local/", "T")
+	testing.expect(t, first.view == nil, "the oldest, behind")
+	testing.expect(t, last.view != nil && fr(app) == last, "not what is shown")
+	for tab in to_slice(app.preview.tabs)[1:] { testing.expect(t, tab.view != nil, "it alone") }
+}
+
+// However long ago it was shown: what is on the screen is not what the limit is for.
+@(test)
+the_limit_never_takes_the_page_on_the_screen :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://0.local/", "T")
+	for i in 1 ..< PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	shown := fr(app)
+	shown.used = 0
+	behind := preview_tab_add(app, &app.preview, front = false)
+	web_navigate(app, behind, "http://behind.local/")
+	testing.expect(t, shown.view != nil, "it stays")
+	testing.expect_value(t, len(app.previews.views), PREVIEW_VIEWS_MOST)
+}
+
+// As the tools' own ids go: a client may hold it to that form.
+@(test)
+a_tab_id_has_the_form_of_one :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	id := fr(app).id
+	testing.expect_value(t, len(id), len("tab_") + 36)
+	testing.expect(t, strings.has_prefix(id, "tab_"), id)
+	for c in id[len("tab_"):] { testing.expect(t, c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'f', id) }
+}
+
+@(test)
+an_agent_reaches_a_tab_the_limit_took :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	l := link(app)
+	with_page(app, "a", "http://0.local/", "T")
+	first := fr(app)
+	for i in 1 ..= PREVIEW_VIEWS_MOST { second_tab(app, fmt.printf_alloc(context.temp_allocator, "http://%d.local/", fmt.value(i)), "T") }
+	testing.expect(t, first.view == nil, "taken")
+	agent_call(app, l, 1, "navigate", "a", url = "http://0.local/2", tab = first.id)
+	testing.expect(t, first.view != nil, "a view again")
+	urls := fake(first).urls
+	testing.expect_value(t, to_slice(urls)[len(urls) - 1], "http://0.local/2")
+}
+
+// An agent at work in a folder keeps its tools when another folder is shown; done, the link goes.
+@(test)
+a_folder_at_work_keeps_its_link :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	l := link(app)
+	app.prefs.browser_tools = true
+	app.link = .Online
+	app.sessions = collections.array_alloc_make(context.allocator, Session_Info)
+	collections.array_alloc_append(&app.sessions, Session_Info{id = "a", directory = "C:/a"})
+	sessions_changed(app)
+	with_page(app, "a", "http://a.local/", "A")
+	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/a")
+	browser_tick(app)
+	_, moved := browser_link_target(l)
+	collections.map_alloc_set(&app.busy, "a", true)
+
+	chat_reset(&pane.chat)
+	pane.chat.id = strings.clone_or_empty(pane.chat.alloc, "b")
+	pane.chat.have_self = true
+	pane.chat.self.directory = strings.clone_or_empty(pane.chat.alloc, "C:/b")
+	preview_follow(app)
+	browser_tick(app)
+	testing.expect(t, !browser_link_moved(l, moved), "it stays with the agent")
+	testing.expect(t, !sync.atomic_load(&l.stop))
+	testing.expect(t, app.conn.browser != l, "another takes what is shown")
+	testing.expect_value(t, app.conn.browser.dir, "C:/b")
+	testing.expect_value(t, len(app.conn.browsers_left), 1)
+
+	// A message of that socket is still answered.
+	browser_message(app, {l, 1}, `{"jsonrpc":"2.0","id":9,"method":"ping"}`)
+	testing.expect(t, strings.contains(answers(l), `"id":9`))
+
+	collections.map_alloc_delete_key(&app.busy, "a")
+	browser_tick(app)
+	testing.expect(t, sync.atomic_load(&l.stop), "the agent done, it goes")
+	testing.expect_value(t, len(app.conn.browsers_left), 0)
+}
+
+// The Preview page registers its box with ui.native_child while shown, so tooltips, toasts, and menus draw above it
+// through the toolkit's overlay layer instead of hiding the web view behind them.
+@(test)
+preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://a.local/", "Page A")
+		session.frames(s, 3)
+
+		testing.expect(t, ui.has_native_children(s.state), "preview page registered as native child")
+		rects := ui.native_child_rects(s.state)
+		testing.expect_value(t, len(rects), 1)
+		testing.expect(t, !ui.has_native_overlay(s.state), "no overlay when idle")
+		testing.expect_value(t, len(ui.native_input_rects(s.state)), 0)
+		testing.expect(t, fake(fr(app)).visible, "web view stays visible when idle")
+
+		// A toast in the bottom-right overlaps the right-docked Preview: overlay activates, input shield covers only the toast.
+		app.announcer.mode = .Window
+		ui.announce(&app.announcer, .Info, "Toast over preview")
+		session.frames(s, 4)
+		testing.expect(t, ui.has_native_overlay(s.state), "toast activates overlay above native child")
+		shield := ui.native_input_rects(s.state)
+		testing.expect_value(t, len(shield), 1)
+		if len(shield) == 1 && len(rects) == 1 {
+			testing.expect(t, (shield[0].max.y - shield[0].min.y) < (rects[0].max.y - rects[0].min.y) * 0.5, "toast shields only its own band")
+		}
+		testing.expect(t, fake(fr(app)).visible, "web view stays visible under a toast")
+
+		// A menu shields the whole native child so clicking outside dismisses it, while keeping the page visible.
+		session.click(s, "srv_menu")
+		session.frames(s, 3)
+		testing.expect(t, ui.menu_is_open(SERVER_MENU_KEY), "server menu open")
+		menu_shield := ui.native_input_rects(s.state)
+		testing.expect_value(t, len(menu_shield), 1)
+		if len(menu_shield) == 1 && len(rects) == 1 {
+			testing.expect_value(t, menu_shield[0], rects[0])
+		}
+		testing.expect(t, fake(fr(app)).visible, "web view stays visible behind an open menu")
+
+		session.key(s, .Escape)
+		preview_close(app)
+		session.frames(s, 3)
+		testing.expect(t, !ui.has_native_children(s.state), "closing preview unregisters native child")
+	})
+}
+
+// The Preview's browser tabs use ui.tabs_ex (Underline): clicking switches tabs, middle-clicking or clicking the close
+// button closes a tab.
+@(test)
+preview_browser_tabs_switch_and_close :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://one.local/", "Page One")
+		one := fr(app)
+		two := second_tab(app, "http://two.local/", "Docs ## API")
+		three := second_tab(app, "http://three.local/", "Page Three")
+		session.frames(s, 3)
+
+		t0, t1, t2 := session.find(s, "pv_tab_0"), session.find(s, "pv_tab_1"), session.find(s, "pv_tab_2")
+		if !testing.expect(t, t0 != nil && t1 != nil && t2 != nil, "three browser tabs in ui.tabs_ex") { return }
+		t1_label := session.find(s, "t", within = t1)
+		testing.expect(t, t1_label != nil && strings.contains(t1_label.text, "API"), "tab title containing ## is escaped and keeps stable ###t key")
+		testing.expect(t, t2.a11y != nil && (t2.a11y.selected.? or_else false), "front tab selected")
+
+		session.click(s, "pv_tab_0")
+		session.frames(s, 2)
+		testing.expect(t, fr(app) == one, "clicking first tab switches to it")
+
+		session.click(s, "pv_tab_2", .Middle)
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 2)
+		testing.expect(t, to_slice(app.preview.tabs)[1] == two && fr(app) == one, "middle-clicking third tab closes it")
+		_ = three
+
+		session.click(s, "pv_tab_x_1")
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 1)
+		testing.expect(t, fr(app) == one, "close button closes second tab")
+	})
+}
+
+// Multi-tab side views: Preview shows its Underline tab strip with close button and "+" even for one tab, "+" opens a
+// new tab right inside the Underline strip, and closing tabs removes them cleanly (closing the last closes the panel).
+@(test)
+preview_underline_tabs_plus_and_close :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://localhost:3000/", "Dashboard")
+		session.frames(s, 3)
+
+		// Even a single tab shows in the Underline strip with its close button and the "+" button inside pv_tabs.
+		strip := session.find(s, "pv_tabs")
+		bar := session.find(s, "pv_bar")
+		if !testing.expect(t, strip != nil && bar != nil, "preview strip and bar built") { return }
+		testing.expect(t, session.find(s, "pv_tab_0", within = strip) != nil, "single tab shown in Underline strip")
+		testing.expect(t, session.find(s, "pv_tab_x_0", within = strip) != nil, "close button on tab")
+		plus := session.find(s, "pv_new", within = strip)
+		if !testing.expect(t, plus != nil, "+ button inside Underline strip") { return }
+		testing.expect(t, session.find(s, "pv_new", within = bar) == nil, "no duplicate + button in address bar")
+
+		// Clicking "+" in the Underline strip opens a second tab.
+		session.click_at(s, session.center(plus))
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.preview.tabs), 2)
+		loaded(app, "http://localhost:3000/docs", "API Docs")
+		_ = second_tab(app, "http://localhost:3000/logs", "Console")
+		session.frames(s, 3)
+
+		strip = session.find(s, "pv_tabs")
+		t2 := session.find(s, "pv_tab_2", within = strip)
+		plus = session.find(s, "pv_new", within = strip)
+		if !testing.expect(t, t2 != nil && plus != nil, "three tabs and + button in strip") { return }
+		testing.expectf(t, plus.rect.min.x >= t2.rect.max.x - 1, "+ sits after the last tab: %v vs %v", fmt.value(fmt_rect(plus.rect)), fmt.value(fmt_rect(t2.rect)))
+		session.save_png(s, "preview-tabs.png")
+
+		// Close via x button, middle-click, and closing the last tab closes the panel.
+		session.click(s, "pv_tab_x_1")
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 2)
+		testing.expect_value(t, to_slice(app.preview.tabs)[1].title, "Console")
+
+		session.click(s, "pv_tab_1", .Middle)
+		session.frames(s, 2)
+		testing.expect_value(t, len(app.preview.tabs), 1)
+		testing.expect_value(t, to_slice(app.preview.tabs)[0].title, "Dashboard")
+
+		session.click(s, "pv_tab_x_0")
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.preview.tabs), 0)
+		testing.expect(t, !app.preview.open, "closing last tab closes Preview panel")
+	})
+}
+
+// Terminal and Aside side views render in the toolkit's Underline panel tab strip; Terminal's "+" requests a new shell
+// and closing a shell removes its tab.
+@(test)
+terminal_and_aside_side_views_use_underline_tabs :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+
+		terminal_toggle(app)
+		bench_answer(app, bench_take(t, .Pty_List), 200, `{"data":[{"id":"sh1","title":"bash","status":"running"},{"id":"sh2","title":"zsh","status":"running"}]}`)
+		for sh in to_slice(app.cx.terms.list) { term_link_set(app, sh, .Attached) }
+		bench_clear(app)
+		session.wait_box(s, "view_zone_Bottom")
+		session.frames(s, 3)
+
+		bottom := session.get(s, "view_zone_Bottom")
+		testing.expect(t, session.find(s, "view_tab_strip", within = bottom) != nil, "terminal Underline tab strip")
+		plus := session.find(s, "view_new_tab", within = bottom)
+		if !testing.expect(t, plus != nil, "terminal + button in strip") { return }
+		session.click_at(s, session.center(plus))
+		session.frames(s, 2)
+		r := bench_take(t, .Pty_Made)
+		bench_answer(app, r, 200, `{"data":{"id":"sh3","title":"fish","status":"running"}}`)
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.cx.terms.list), 3)
+
+		// Closing one shell removes its tab cleanly.
+		term_close(app, term_find(app, "sh2"))
+		bench_clear(app)
+		session.frames(s, 3)
+		testing.expect_value(t, len(app.cx.terms.list), 2)
+		testing.expect(t, !ui.view_is_open(&app.program_views, TERMINAL_VIEW, "sh2"), "closed terminal view removed")
+
+		// Aside (/btw) uses Underline tab strip (tabs_always) with its Open-in-main button.
+		_ = btw_open(app, to_slice(app.sessions)[0].id)
+		bench_clear(app)
+		session.wait_box(s, "view_zone_Right")
+		session.frames(s, 3)
+		right := session.get(s, "view_zone_Right")
+		testing.expect(t, session.find(s, "view_tab_strip", within = right) != nil, "Aside Underline tab strip")
+		testing.expect(t, session.find(s, "btw_main", within = right) != nil, "Aside Open in main view button")
+	})
+}

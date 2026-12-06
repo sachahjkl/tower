@@ -1,0 +1,63 @@
+#module towertool
+
+
+#import "std:memory"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:testing"
+signing :: #import "trame:signing"
+toolbox :: #import "trame:toolbox"
+update :: #import "trame:update"
+tower_update :: #import "../../src/update"
+
+// (a seed of the test's own: the toolkit's public development seed, never the release's key)
+@(private = "file")
+TEST_SEED :: "Z3QtbGljZW5jZS1zYW1wbGUtZGV2LXNlZWQtMDAwMSE"
+
+// A release writes Tower's own manifests and, beside them, the earlier feed: the same program under Opencode Native's
+// file name, with that product's manifests, which a copy of Opencode Native verifies with its own context and key. A
+// version that is not above Opencode Native's last is refused: no copy of it would take it.
+@(test)
+the_release_writes_both_feeds :: proc(t: ^testing.T) {
+	dist := fmt.printf_alloc(context.temp_allocator, "%s/tower-feeds-%d", fmt.value(shots_temp_root()), fmt.value(os.get_pid()))
+	defer _ = os.remove_tree(dist)
+	testing.expect(t, os.make_directory_all_err(dist) == .None)
+	saved, had := os.lookup_env(context.temp_allocator, toolbox.UPDATE_KEY_ENV)
+	_ = os.set_env(toolbox.UPDATE_KEY_ENV, TEST_SEED)
+	defer if had { _ = os.set_env(toolbox.UPDATE_KEY_ENV, saved) } else { _ = os.unset_env(toolbox.UPDATE_KEY_ENV) }
+
+	VERSION :: "0.89.0"
+	program := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dist), fmt.value(update.expected_file_name(tower_update.PRODUCT, VERSION, update.PLATFORM, context.temp_allocator)))
+	// (as long as a program must be for a manifest to name it)
+	testing.expect(t, os.write_entire_file(program, memory.allocator_make_slice(context.temp_allocator, byte, int(update.MIN_BINARY))))
+	testing.expect_value(t, release_feeds(program, VERSION, false, dist), "")
+
+	// (the products as the test's key signs them)
+	seed, _ := signing.key_decode(TEST_SEED)
+	key, _ := signing.public_key_of(seed[:], context.temp_allocator)
+	own, earlier := tower_update.PRODUCT, tower_update.EARLIER_PRODUCT
+	own.public_key, earlier.public_key = key, key
+	for c in ([2]string{"stable", "beta"}) {
+		name := update.manifest_name(update.PLATFORM, c, context.temp_allocator)
+		m, err := manifest_read(own, fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dist), fmt.value(name)), c)
+		testing.expectf(t, err == .None && m.file == update.expected_file_name(own, VERSION, update.PLATFORM, context.temp_allocator), "Tower's %s manifest: %d %s", fmt.value(c), fmt.value(int(err)), fmt.value(m.file))
+		e, eerr := manifest_read(earlier, fmt.printf_alloc(context.temp_allocator, "%s/%s/%s", fmt.value(dist), fmt.value(EARLIER_DIST), fmt.value(name)), c)
+		file := update.expected_file_name(earlier, VERSION, update.PLATFORM, context.temp_allocator)
+		testing.expectf(t, eerr == .None && e.file == file && e.version == VERSION, "the earlier %s manifest: %d %s", fmt.value(c), fmt.value(int(eerr)), fmt.value(e.file))
+		testing.expect(t, os.path_exists(fmt.printf_alloc(context.temp_allocator, "%s/%s/%s", fmt.value(dist), fmt.value(EARLIER_DIST), fmt.value(file))), "the program under the earlier name")
+		_, cross := manifest_read(earlier, fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dist), fmt.value(name)), c)
+		testing.expect(t, cross != .None, "Tower's manifest is not valid as Opencode Native's")
+	}
+
+	late := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dist), fmt.value(update.expected_file_name(tower_update.PRODUCT, tower_update.EARLIER_LAST_VERSION, update.PLATFORM, context.temp_allocator)))
+	testing.expect(t, os.write_entire_file(late, transmute([]byte)string("\x7fELF")))
+	testing.expect(t, release_feeds(late, tower_update.EARLIER_LAST_VERSION, false, dist) != "", "a version not above Opencode Native's last")
+}
+
+@(private = "file")
+manifest_read :: proc(p: update.Product, path, channel: string) -> (update.Manifest, update.Error) {
+	data, ok1 := read_bytes(context.temp_allocator, path)
+	sig, ok2 := read_bytes(context.temp_allocator, fmt.printf_alloc(context.temp_allocator, "%s.sig", fmt.value(path)))
+	if !ok1 || !ok2 { return {}, .Bad_Encoding }
+	return update.verify(p, data, string(sig), {platform = update.PLATFORM, channel = channel}, context.temp_allocator)
+}

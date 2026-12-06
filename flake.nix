@@ -9,13 +9,14 @@
 
   inputs = {
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
-    # (gui_toolkit docs/toolbox.md, "The flake's toolkit"). A flake: its package vt is the terminal's emulation.
+    # (gui_toolkit docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
+    # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
     gui_toolkit = {
-      url = "github:sachahjkl/gui_toolkit/dd58196ac214345f55a46973ed0523b0a326ad6c";
+      url = "github:sachahjkl/trame/77ac7805d4126a07fba56c55dc8bcf42f671433c";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
-    nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
+    nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2605";
     git-hooks = {
       url = "https://flakehub.com/f/cachix/git-hooks.nix/0.1";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -32,77 +33,10 @@
     inherit (nixpkgs) lib;
     pkgs = nixpkgs.legacyPackages.${system};
 
-    # The compiler of odin.version (statically linked: nothing to patch).
-    odin = pkgs.stdenv.mkDerivation {
-      pname = "odin";
-      version = "dev-2026-11";
-      src = pkgs.fetchurl {
-        url = "https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-linux-amd64-dev-2026-11.tar.gz";
-        sha256 = "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618";
-      };
-      nativeBuildInputs = [pkgs.makeWrapper];
-      dontBuild = true;
-      dontStrip = true;
-      dontPatchELF = true;
-      installPhase = ''
-        mkdir -p $out/lib/odin $out/bin
-        cp -r . $out/lib/odin
-        makeWrapper $out/lib/odin/odin $out/bin/odin --set-default ODIN_ROOT $out/lib/odin/ \
-          --prefix PATH : ${lib.makeBinPath [pkgs.clang pkgs.lld]}
-      '';
-    };
+    inherit (gui_toolkit.packages.${system}) formula vt;
+    trameNative = gui_toolkit.packages.${system}.native;
 
-    # Ghostty's terminal emulation (libghostty-vt, gt:vt), as the toolkit builds it: its stamp beside it, which the
-    # toolkit's build_native finds through GT_NATIVE_PREBUILT (gui_toolkit docs/vt.md, "The build"), so it fetches no Zig.
-    gtVt = gui_toolkit.packages.${system}.vt;
-
-    # The client's Rust library (tower_native + gui_toolkit's mermaid, webp, text crates), built in its own
-    # cached derivation so Odin-only commits skip Cargo completely.
-    towerNative = pkgs.stdenv.mkDerivation {
-      pname = "tower-native";
-      version = "0.1.0";
-      src = lib.fileset.toSource {
-        root = ./.;
-        fileset = ./native;
-      };
-      postUnpack = ''
-        mkdir -p $sourceRoot/ext/gui_toolkit
-        cp -r ${gui_toolkit}/native $sourceRoot/ext/gui_toolkit/native
-        chmod -R u+w $sourceRoot/ext/gui_toolkit
-      '';
-      cargoDeps = pkgs.rustPlatform.importCargoLock {lockFile = ./native/Cargo.lock;};
-      nativeBuildInputs = [
-        pkgs.cargo
-        pkgs.rustc
-      ];
-      buildInputs = [pkgs.fontconfig pkgs.freetype];
-      configurePhase = ''
-        runHook preConfigure
-        export HOME="$TMPDIR"
-        # the crates of native/Cargo.lock, vendored: cargo makes no request
-        mkdir -p "$HOME/.cargo"
-        cat > "$HOME/.cargo/config.toml" <<EOF
-        [source.crates-io]
-        replace-with = "vendored-sources"
-        [source.vendored-sources]
-        directory = "$cargoDeps"
-        EOF
-        export CARGO_NET_OFFLINE=true
-        runHook postConfigure
-      '';
-      buildPhase = ''
-        runHook preBuild
-        cargo build --manifest-path native/Cargo.toml --profile dist --locked --target-dir build/native/target
-        runHook postBuild
-      '';
-      installPhase = ''
-        runHook preInstall
-        install -Dm644 build/native/target/dist/libtower_native.a "$out/lib/libtower_native.a"
-        runHook postInstall
-      '';
-    };
-
-    # What the client opens at run time (dlopen): nothing is in a standard path on NixOS. (curl: libcurl.so.4, gt:http's
+    # What the client opens at run time (dlopen): nothing is in a standard path on NixOS. (curl: libcurl.so.4, trame:http's
     # client for every call to the server.)
     runtime = with pkgs; [
       vulkan-loader
@@ -122,11 +56,11 @@
       curl.out
     ];
 
-    # APP_VERSION of src/setup.odin
+    # APP_VERSION of src/setup.fm
     version = let
-      line = lib.findFirst (lib.hasPrefix "APP_VERSION ::") "" (lib.splitString "\n" (builtins.readFile ./src/setup.odin));
+      line = lib.findFirst (lib.hasPrefix "APP_VERSION ::") "" (lib.splitString "\n" (builtins.readFile ./src/setup.fm));
     in
-      builtins.head (builtins.match ''APP_VERSION :: "([^"]+)".*'' line);
+      builtins.head (builtins.match ''APP_VERSION +:: "([^"]+)".*'' line);
 
     # The client, built from this tree as the release is: towertool build release.
     tower = pkgs.stdenv.mkDerivation {
@@ -135,7 +69,7 @@
       src = lib.fileset.toSource {
         root = ./.;
         # (the site stays out, but the vendor's mark the setup screen #loads from it comes along)
-        fileset = lib.fileset.union ./site/img/froment-software-64.png (lib.fileset.difference ./. (lib.fileset.unions (map lib.fileset.maybeMissing [./site ./docs ./build ./ext/gui_toolkit])));
+        fileset = lib.fileset.union ./site/img/froment-software-64.png (lib.fileset.difference ./. (lib.fileset.unions (map lib.fileset.maybeMissing [./site ./docs ./build ./ext/gui_toolkit ./src/md])));
       };
       # (the toolkit from its input, where the submodule goes)
       postUnpack = ''
@@ -144,8 +78,10 @@
         chmod -R u+w $sourceRoot/ext/gui_toolkit
       '';
 
+      TRAME_NATIVE_PREBUILT = trameNative;
+
       nativeBuildInputs = [
-        odin
+        formula
         pkgs.clang
         pkgs.lld
         pkgs.autoPatchelfHook
@@ -164,24 +100,24 @@
         done
       '';
       dontStrip = true;
-      # Odin links a foreign library as -l:<absolute path> with -L/, which the purity check of the linker wrapper drops
       NIX_ENFORCE_PURITY = 0;
 
       configurePhase = ''
         runHook preConfigure
         export HOME="$TMPDIR"
-        # tower_native, built above in its own cached derivation: towertool skips Cargo
-        mkdir -p build/native
-        cp ${towerNative}/lib/libtower_native.a build/native/libtower_native.a
-        export TOWER_PREBUILT_NATIVE=1
-        # libghostty-vt, the toolkit's: its build_native copies it from there
-        export GT_NATIVE_PREBUILT=${gtVt}
         runHook postConfigure
       '';
 
       buildPhase = ''
         runHook preBuild
-        odin run tools/towertool -collection:gt=ext/gui_toolkit/src -out:build/towertool -- build release
+        mkdir -p build
+        formula build --emit-obj \
+          --collection trame=ext/gui_toolkit/src \
+          --collection vendor=ext/gui_toolkit/vendor \
+          tools/towertool -o build/towertool.o
+        cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool
+        rm -f build/towertool.o
+        ./build/towertool build release
         runHook postBuild
       '';
 
@@ -228,7 +164,8 @@
     };
   in {
     packages.${system} = {
-      inherit odin tower towerNative;
+      inherit formula tower vt;
+      trame-native = trameNative;
       default = tower;
     };
 
@@ -247,8 +184,9 @@
 
     # nix develop: the compilers of ./build.sh and the libraries the client opens at run time.
     devShells.${system}.default = pkgs.mkShell {
-      # (sway: towertool live and shots start the program on a headless desktop of its own, never on the person's)
-      packages = [odin] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
+      # (sway: towertool live and shots start the program on a headless desktop of its own, never on the person's;
+      # cargo: metadata only for towertool notices --check; trame_native and libghostty-vt come prebuilt from gui_toolkit)
+      packages = [formula] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       # (nix develop clears LD_LIBRARY_PATH if set as an attribute)
       # (the hooks' setup first: it runs the system's nix-store, which must not load this nixpkgs' libraries through
@@ -256,12 +194,12 @@
       shellHook =
         preCommit.shellHook
         + ''
+          export TRAME_NATIVE_PREBUILT=${trameNative}
           export LD_LIBRARY_PATH=${lib.makeLibraryPath (runtime ++ [pkgs.mesa])}
-          # the toolkit's libghostty-vt, prebuilt: the toolkit's build_native copies it, and fetches nothing
-          export GT_NATIVE_PREBUILT=${gtVt}
           # Mesa's lavapipe, where towertool's live tests and pictures draw (toolbox.program_session_start finds it by
           # XDG_DATA_DIRS's vulkan/icd.d): on the CPU, never on the machine's graphics card, NixOS or not
           export XDG_DATA_DIRS=${pkgs.mesa}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}
+          export TRAME_TEST_LAVAPIPE=${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json
           export FONTCONFIG_FILE=${pkgs.makeFontsConf {fontDirectories = [pkgs.noto-fonts-color-emoji];}}
         '';
     };

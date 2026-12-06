@@ -11,8 +11,8 @@
 
 ![A conversation: the tool calls on their timeline, sub-agents at work, the agent's reasoning](docs/screenshots/subagents.webp)
 
-One program, no runtime to install, written in [Odin](https://odin-lang.org) on [gui_toolkit](https://github.com/sachahjkl/gui_toolkit),
-with a small Rust library for diagrams, WebP and the Preview on Windows. It draws with Direct3D 11 on Windows and Vulkan on Linux. It talks to the opencode
+One program, no runtime to install, written in [Formula](https://github.com/sachahjkl/formula) on [Trame](https://github.com/sachahjkl/trame),
+with a small Rust library for diagrams, WebP and the Preview on Windows. It draws with Direct3D 12 on Windows and Vulkan on Linux. It talks to the opencode
 server running on this computer (or any other), in opencode's dark palette with machined surfaces: bevelled and ridged buttons, sunken
 wells, carved grooves, and lamps only where something is live.
 
@@ -154,7 +154,7 @@ asks for; with its password (Basic authentication as `opencode`). Until it answe
 
     tower --url=https://host[:port] --password=...
 
-HTTP, its TLS and its proxy are the system's: WinHTTP on Windows, libcurl on Linux (the toolkit's `gt:http`).
+HTTP, its TLS and its proxy are the system's: WinHTTP on Windows, libcurl on Linux (the toolkit's `trame:http`).
 
 ## Command line
 
@@ -181,7 +181,7 @@ HTTP, its TLS and its proxy are the system's: WinHTTP on Windows, libcurl on Lin
 Preferences live in `%APPDATA%\FromentSoftware\Tower\prefs.txt` on Windows, `~/.config/FromentSoftware/Tower/prefs.txt` on Linux (only
 what differs from the defaults), the servers in `servers.txt` beside them, what you missed in `notices.txt`, where the dialogs
 and panels are in `views.txt`;
-`TOWER_NO_SETUP=1` never offers Setup. `TOOLKIT_DEVTOOLS=<port>` lets a script drive the window over the Chrome
+`TOWER_NO_SETUP=1` never offers Setup. `TRAME_DEVTOOLS=<port>` lets a script drive the window over the Chrome
 DevTools Protocol on 127.0.0.1, and Chrome's own DevTools inspect it (gui_toolkit's docs/devtools.md): for development only,
 since a program on this computer can then type into a session.
 
@@ -190,48 +190,47 @@ since a program on this computer can then type into a session.
     git clone --recursive https://github.com/sachahjkl/tower
     cd tower
 
-**Windows**: the Odin compiler named in `odin.version` (`dev-2026-11a`), MSVC (Visual Studio or its Build Tools:
-`link.exe`, `rc.exe`) and Rust (stable, `x86_64-pc-windows-msvc`), then `build.bat`.
+**Windows**: the Formula compiler (`0.6.2`), LLVM (`lld-link`), MSVC (Visual Studio or its Build Tools:
+`rc.exe` and Windows SDK libraries) and Rust (stable, `x86_64-pc-windows-msvc`), then `build.bat`.
 
-**Linux with Nix**: `nix develop -c ./build.sh` (`flake.nix`: the Odin and libraries the CI uses).
+**Linux with Nix**: `nix develop -c ./build.sh` (`flake.nix`: Formula, prebuilt `trame_native` and `libghostty-vt`, and the libraries the CI uses).
 
-**Linux**: the same Odin, clang, fontconfig's headers and Rust (stable), then `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig, libcurl, and
+**Linux**: Formula (`0.6.2`), clang, lld and fontconfig's headers, then `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig, libcurl, and
 Wayland or X11; libxcb-cursor for the theme's cursors on X11, an emoji font for color emoji.
 
-Both are shortcuts of `odin run tools/towertool -collection:gt=ext/gui_toolkit/src -out:build/towertool -keep-executable -- build`:
-every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). The build makes the Rust library first (nothing when it is up to date; crates pinned by
-`native/Cargo.lock`; on Linux it carries the toolkit's text backend), then the program. The toolkit is the submodule
-`ext/gui_toolkit`; `GT=<folder>` builds against another copy, `OUT=<file>` writes the program elsewhere.
+Both are shortcuts of `towertool build`: every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). On Linux the build reuses Trame's prebuilt native libraries; on Windows it builds `native/tower_native` (crates pinned by
+`native/Cargo.lock`), then the program. The toolkit is the submodule
+`ext/gui_toolkit`; `TRAME=<folder>` builds against another copy, `OUT=<file>` writes the program elsewhere.
 
 ## Layout
 
 | | |
 |---|---|
-| `src/main.odin` | window, loop, fonts, frame pacing (the toolkit's cadence model: a resize step is presented at once) |
-| `src/net.odin`, `src/http.odin` | requests and their answers, the event stream (`ui.post`) |
-| `src/conn.odin`, `src/work_pool.odin` | a connection: its transport, its pool of workers and timed queue, when it is freed |
-| `src/servers.odin` | the servers: discovery, the saved ones, connections, the tabs, the menu and the dialog |
-| `src/model.odin` | sessions, messages, parts and projects; events applied as they stream |
-| `src/views.odin` | the window's layout: its parts, the conversation the views go around, the application menu |
-| `src/window_views.odin` | the views (gui_toolkit's): every dialog and panel declared, where the user put each, their answers |
-| `src/chrome.odin`, `src/sidebar_rows.odin`, `src/sidebar_rail.odin` | the title bar, the conversation's header, the status bar; the sidebar's rows and menus; its rail, minimised |
-| `src/conversation.odin`, `src/message_parts.odin`, `src/text_wells.odin` | the conversation, its messages, the tool timeline and reasoning, text in wells |
-| `src/composer.odin` | the dock and the composer |
-| `src/markdown.odin` | Markdown, shown by the toolkit's `markdown` package: Tower's faces, colours, links and code blocks |
-| `src/subagents.odin` | sub-agent cards, results, navigation, the running strip, the sidebar tree |
-| `src/images.odin` | an image's bytes (base64, data URLs) for the toolkit's picture cache (`gt:pictures`), thumbnails, the viewer, logos |
-| `src/media.odin`, `src/media_view.odin` | the session's media: its list, made again by message; its panel |
-| `src/draw_images.odin` | drawing on a picture (the toolkit's mark editor): its pixels decoded, its result encoded and attached |
-| `src/settings.odin` | preferences (`gt:config`) and the settings dialog, with the server's pages |
-| `src/stats.odin` | the statistics of a session and of its project |
-| `src/style.odin` | the palette, the icons, the machined surfaces |
-| `src/setup.odin`, `src/desktop*.odin`, `src/os_*.odin` | version, Setup (gui_toolkit's `setup`: its Config, the user's answer); what each system is asked |
-| `src/http.odin`, `src/ws_pump.odin` | the server's requests, event stream and sockets, over the toolkit's `gt:http` |
-| `native/tower_native` | the Rust library: the toolkit's Mermaid and WebP crates, the text backend on Linux, the Preview's WebView2 on Windows (`src/native.odin` links it) |
-| `src/bench_test.odin` | the heavy cases in the test's process (a long conversation, hundreds of sessions); timed with `-define:TOWER_BENCH=true` ([docs/performance.md](docs/performance.md)) |
+| `src/main.fm` | window, loop, fonts, frame pacing (the toolkit's cadence model: a resize step is presented at once) |
+| `src/net.fm`, `src/http.fm` | requests and their answers, the event stream (`ui.post`) |
+| `src/conn.fm`, `src/work_pool.fm` | a connection: its transport, its pool of workers and timed queue, when it is freed |
+| `src/servers.fm` | the servers: discovery, the saved ones, connections, the tabs, the menu and the dialog |
+| `src/model.fm` | sessions, messages, parts and projects; events applied as they stream |
+| `src/views.fm` | the window's layout: its parts, the conversation the views go around, the application menu |
+| `src/window_views.fm` | the views (gui_toolkit's): every dialog and panel declared, where the user put each, their answers |
+| `src/chrome.fm`, `src/sidebar_rows.fm`, `src/sidebar_rail.fm` | the title bar, the conversation's header, the status bar; the sidebar's rows and menus; its rail, minimised |
+| `src/conversation.fm`, `src/message_parts.fm`, `src/text_wells.fm` | the conversation, its messages, the tool timeline and reasoning, text in wells |
+| `src/composer.fm` | the dock and the composer |
+| `src/markdown.fm` | Markdown, shown by the toolkit's `markdown` package: Tower's faces, colours, links and code blocks |
+| `src/subagents.fm` | sub-agent cards, results, navigation, the running strip, the sidebar tree |
+| `src/images.fm` | an image's bytes (base64, data URLs) for the toolkit's picture cache (`trame:pictures`), thumbnails, the viewer, logos |
+| `src/media.fm`, `src/media_view.fm` | the session's media: its list, made again by message; its panel |
+| `src/draw_images.fm` | drawing on a picture (the toolkit's mark editor): its pixels decoded, its result encoded and attached |
+| `src/settings.fm` | preferences (`trame:config`) and the settings dialog, with the server's pages |
+| `src/stats.fm` | the statistics of a session and of its project |
+| `src/style.fm` | the palette, the icons, the machined surfaces |
+| `src/setup.fm`, `src/desktop*.fm`, `src/os_*.fm` | version, Setup (gui_toolkit's `setup`: its Config, the user's answer); what each system is asked |
+| `src/http.fm`, `src/ws_pump.fm` | the server's requests, event stream and sockets, over the toolkit's `trame:http` |
+| `native/tower_native` | the Rust library: the toolkit's Mermaid and WebP crates and the Preview's WebView2 on Windows (`src/native.fm` links it) |
+| `src/bench_test.fm` | the heavy cases in the test's process (a long conversation, hundreds of sessions); timed with `--define TOWER_BENCH=true` ([docs/performance.md](docs/performance.md)) |
 | `site/` | the GitHub Pages site |
-| `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol, from a build whose server is the demo's fixtures: `src/md/infrastructure/demo-data.md`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `tk doc_check --root . --extra ext/gui_toolkit` |
-| `assets/` | the logo and the exe's icon (the toolkit's build makes the exe's resource from `TOWER_PROJECT`), Lucide (`assets/fonts`, ISC) |
+| `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol, from a build whose server is the demo's fixtures: `src/md/infrastructure/demo-data.md`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `trame doc_check --root . --extra ext/gui_toolkit` |
+| `assets/` | the logo and the exe's icon (the toolkit's build makes the exe's resource from `tower_project()`) |
 
 ## License
 

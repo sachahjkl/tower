@@ -8,7 +8,7 @@ state on it: Ctrl+Alt+Shift+D opens it in every build that has the devtools, the
 
 A window gets the debug surface only with its first panel or `debug.attach`; `ui` reads the key only through that
 surface's hook. Tower registered no panel and attached nothing, and `devtools.service` attaches only a window that a
-tool drives (`TOOLKIT_DEVTOOLS=<port>`). So the key did nothing in 0.90.0.
+tool drives (`TRAME_DEVTOOLS=<port>`). So the key did nothing in 0.90.0.
 
 ## Decisions
 

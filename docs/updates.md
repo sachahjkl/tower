@@ -1,7 +1,7 @@
 # Updates
 
-The toolkit's Updater (`gt:update`, its docs/update.md, "Channels"), started by `prefs_page.updates_start` as in every
-program of the toolkit (`src/updates.odin`). With `update.auto` on, the installed copy looks for a new version a while
+The toolkit's Updater (`trame:update`, its docs/update.md, "Channels"), started by `prefs_page.updates_start` as in every
+program of the toolkit (`src/updates.fm`). With `update.auto` on, the installed copy looks for a new version a while
 after the start, then every day, and installs it (a copy that was not installed, run from where it was unpacked, only
 says that one exists): the new
 program runs at the next start, or at once from "Restart now". The palette's "Check for updates" and the settings' Check
@@ -20,7 +20,7 @@ Opencode Native: the same program as `opencode-native-<version>-<platform>` with
 (`EARLIER_PRODUCT`, its own signing context, the same key), published by `towertool release publish` to the repository
 `sachahjkl/opencode_native` (`$EARLIER_GH_TOKEN`), where those copies read
 ([src/md/features/rename-to-tower.md](../src/md/features/rename-to-tower.md)). The check (`update.check_release` with
-this program's `PRODUCT`, `src/update/product.odin`) refuses, in this order: a signature that is not the built-in key's (the
+this program's `PRODUCT`, `src/update/product.fm`) refuses, in this order: a signature that is not the built-in key's (the
 product's signing context + the manifest's bytes, Ed25519; the manifest is read only once it is signed), another channel (it is in what is signed: a beta's
 manifest served to stable is refused), another platform, a version that is not strictly newer, a file name that is not the
 release's. After the download: the length, then the SHA-256 of the signed manifest. `update.base_url`, a folder that holds
@@ -33,7 +33,7 @@ its open file.
 
 ## The key
 
-Ed25519, its own pair. Public half: `PRODUCT.public_key` in `src/update/product.odin`. Private half: `secrets/production.yaml` (SOPS, age: `.sops.yaml`)
+Ed25519, its own pair. Public half: `PRODUCT.public_key` in `src/update/product.fm`. Private half: `secrets/production.yaml` (SOPS, age: `.sops.yaml`)
 and the repository's secret `UPDATE_SIGNING_KEY`, which the release workflow signs with. Changing the key orphans every copy
 already out: they would refuse what the new key signs.
 

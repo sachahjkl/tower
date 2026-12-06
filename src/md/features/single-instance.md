@@ -22,7 +22,7 @@ toolkit's (`gt:instance`, `setup.Setup_Options.running` and `quit`; gui_toolkit'
   (`open_root`): the start of the window has passed. A start with none of them (the desktop file) brings the window to the
   front.
 - **A start that changes the run itself stays on its own**: `--url`, `--password`, `--server`, `--pref`, `--scale`,
-  `--size`, `--frames`, `--font-dir` and the tools' hidden options, or `TOOLKIT_DEVTOOLS` set. Such a start neither hands
+  `--size`, `--frames`, `--font-dir` and the tools' hidden options, or `TRAME_DEVTOOLS` set. Such a start neither hands
   over nor takes the name: a tool's window (shots, a check) never takes the person's starts, and a window on another
   server is the person's explicit choice, as before this work. Refused: handing `--url` to the window that runs (it
   switches the person's server without asking).

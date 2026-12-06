@@ -1,0 +1,137 @@
+// A session's approval mode: its own permission rules on the server (Session.Info.permissions). They come after the
+// configuration's and the last rule that matches wins, so a preset here says what the session asks for; a policy's deny stays.
+// The server decides and every client sees the same (session.permissions): nothing is answered here in its place.
+#module tower
+
+
+#import "std:collections"
+tk_json :: #import "trame:json"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "trame:ui"
+lucide :: #import "trame:lucide"
+i18n :: #import "trame:i18n"
+
+Approval :: enum u8 { Configured, Allow_Edits, Allow_All, Ask_All, Custom }
+
+// The rules each preset puts on the session (Configured: none; Custom: rules set elsewhere, left as they are).
+APPROVAL_RULES := [Approval]string{
+	.Configured  = "null",
+	.Allow_Edits = `[{"action":"edit","resource":"*","effect":"allow"}]`,
+	.Allow_All   = `[{"action":"*","resource":"*","effect":"allow"}]`,
+	.Ask_All     = `[{"action":"*","resource":"*","effect":"ask"}]`,
+	.Custom      = "",
+}
+
+APPROVAL_WORDS := [Approval]string{
+	.Configured  = i18n.later("As configured"),
+	.Allow_Edits = i18n.later("Allow edits"),
+	.Allow_All   = i18n.later("Allow everything"),
+	.Ask_All     = i18n.later("Ask for everything"),
+	.Custom      = i18n.later("Custom rules"),
+}
+
+// What each says in the menu.
+APPROVAL_DETAIL := [Approval]string{
+	.Configured  = i18n.later("the server's rules decide"),
+	.Allow_Edits = i18n.later("file edits go without asking"),
+	.Allow_All   = i18n.later("nothing is asked; a policy's deny stays"),
+	.Ask_All     = i18n.later("every action waits for you"),
+	.Custom      = i18n.later("rules set elsewhere"),
+}
+
+// The word beside the shield in the toolbar ("": the shield alone).
+@(private = "file")
+APPROVAL_SHORT := [Approval]string{.Configured = "", .Allow_Edits = i18n.later("edits"), .Allow_All = i18n.later("all"), .Ask_All = i18n.later("ask"), .Custom = i18n.later("custom")}
+
+// The preset a session's rules are (none or empty: Configured; any other: Custom).
+approval_of :: proc(rules: json.Value) -> Approval {
+	list, is_list := rules.(json.Array)
+	if rules == nil || (is_list && len(list) == 0) { return .Configured }
+	if !is_list || len(list) != 1 { return .Custom }
+	action, resource, effect := tk_json.text(to_slice(list)[0], "action"), tk_json.text(to_slice(list)[0], "resource"), tk_json.text(to_slice(list)[0], "effect")
+	switch {
+	case action == "edit" && resource == "*" && effect == "allow": return .Allow_Edits
+	case action == "*" && resource == "*" && effect == "allow":    return .Allow_All
+	case action == "*" && resource == "*" && effect == "ask":      return .Ask_All
+	}
+	return .Custom
+}
+
+// The mode of the session shown.
+approval_shown :: proc(app: ^App, pane: ^Chat_Pane) -> Approval {
+	c := &pane.chat
+	if c.have_self { return c.self.approval }
+	if s := find_session(app, c.id); s != nil { return s.approval }
+	return .Configured
+}
+
+// What the server says a session's rules are now (session.permissions, or a session read again).
+approval_seen :: proc(app: ^App, sid: string, mode: Approval) {
+	if s := find_session(app, sid); s != nil { s.approval = mode }
+	for &pane in app.panes { if pane.chat.have_self && pane.chat.self.id == sid { pane.chat.self.approval = mode } }
+}
+
+// Puts a preset's rules on the session. Shown at once; the server's session.permissions confirms it to every client.
+approval_set :: proc(app: ^App, sid: string, mode: Approval) {
+	if sid == "" || mode == .Custom { return }
+	request(app, .Action, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/session/%s", fmt.value(sid)), fmt.printf_alloc(context.temp_allocator, `{"permissions":%s}`, fmt.value(APPROVAL_RULES[mode])), sid)
+	approval_seen(app, sid, mode)
+}
+
+// The id of the menu of the presets.
+APPROVAL_MENU :: "approval_menu"
+
+// The shield in the composer's bar (features/bars.md): at the configured rules a glyph that folds early; another mode
+// says itself in a word and stays. Its glyph is in the mode's hue (nothing asked: yellow).
+approval_tool :: proc(app: ^App, mode: Approval) {
+	set := mode != .Configured
+	ui.toolbar_tool("approval", {label = fmt.printf_alloc(context.temp_allocator, i18n.tr("Approvals: %s"), fmt.value(i18n.tr(APPROVAL_WORDS[mode]))), bar_label = i18n.tr(APPROVAL_SHORT[mode]), icon = lucide.SHIELD, words = set, priority = set ? 3 : 0, icon_intent = approval_intent(mode), menu = APPROVAL_MENU, tip = fmt.printf_alloc(context.temp_allocator, i18n.tr("Approvals: %s (%s)"), fmt.value(i18n.tr(APPROVAL_WORDS[mode])), fmt.value(i18n.tr(APPROVAL_DETAIL[mode])))})
+}
+
+// The hue of a mode on the shield (nil: the words', the configured rules).
+approval_intent :: proc(mode: Approval) -> Maybe(ui.Intent) {
+	switch mode {
+	case .Configured:  return nil
+	case .Allow_Edits: return .Info
+	case .Allow_All:   return .Warning   // (nothing is asked: it says so)
+	case .Ask_All:     return .Success
+	case .Custom:      return .Primary
+	}
+	return nil
+}
+
+// The presets, the session's marked: the shield's menu, built after the bar.
+approval_menu :: proc(app: ^App, pane: ^Chat_Pane, mode: Approval) {
+	if ui.menu(APPROVAL_MENU) {
+		ui.menu_heading(i18n.tr("Approvals in this session"))
+		for m in Approval {
+			if m == .Custom && mode != .Custom { continue }   // (shown only when the session has such rules)
+			// (what it does in the shortcut's column: faint, at the right)
+			if ui.menu_item(i18n.tr(APPROVAL_WORDS[m]), i18n.tr(APPROVAL_DETAIL[m]), m == mode, disabled = m == .Custom).clicked {
+				approval_set(app, pane.chat.id, m)
+			}
+		}
+	}
+}
+
+// The preset a new session is made with (permission.new_sessions): its rules go in the request that makes it, so the server
+// applies them from its first step, as the shield would.
+approval_of_pref :: proc(name: string) -> Approval {
+	switch name {
+	case "allow_edits": return .Allow_Edits
+	case "allow_all":   return .Allow_All
+	case "ask_all":     return .Ask_All
+	}
+	return .Configured
+}
+
+// What makes a session in `directory` ("": the server's): its place, and the rules of the preset new sessions take (`preset`: a
+// launch's own, swarm_launch.odin).
+new_session_body :: proc(app: ^App, directory: string, preset: Maybe(Approval) = nil) -> string {
+	fields := collections.array_alloc_make(context.temp_allocator, string)
+	if directory != "" { collections.array_alloc_append(&fields, fmt.printf_alloc(context.temp_allocator, `"location":{"directory":%s}`, fmt.value(tk_json.quote(directory)))) }
+	if mode := preset.? or_else app.prefs.new_sessions; mode != .Configured && mode != .Custom { collections.array_alloc_append(&fields, fmt.printf_alloc(context.temp_allocator, `"permissions":%s`, fmt.value(APPROVAL_RULES[mode]))) }
+	return fmt.printf_alloc(context.temp_allocator, "{%s}", fmt.value((strings.join(context.temp_allocator, to_slice(fields), ",") or_else "")))
+}

@@ -1,0 +1,270 @@
+#module tower
+
+
+#import "std:memory"
+#import "std:os"
+// Tower's panels on the toolkit's debug window (src/md/features/debug-panels.md): Ctrl+Alt+Shift+D in every build with
+// the devtools. A panel runs only while its tab shows or a tool asks; what needs a pass over the data is kept by the
+// version it was made at, and the plots are sampled once a second by the main window's after_frame.
+
+fmt :: #import "std:format"
+#import "std:reflect"
+#import "std:strings"
+#import "std:sync"
+time :: #import "std:temporal"
+#import "trame:config"
+#import "trame:debug"
+host :: #import "trame:host"
+#import "trame:timefmt"
+#import "trame:ui"
+update :: #import "trame:update"
+
+// The panels, in the order of their tabs (the test builds each).
+DEBUG_PANEL_NAMES :: [6]string{"Connection", "Sessions", "Swarm", "Caches", "Updates", "Feature flags"}
+
+// The preferences worth flipping live: their names are their labels, so a tool sets "Feature flags/advanced.fps".
+@(private = "file")
+DEBUG_FLAGS :: [7]string{
+	"advanced.experimental", "advanced.fps", "browser.tools", "conversation.prompt_rail", "conversation.expand_tools",
+	"conversation.follow", "swarm.hide_finished",
+}
+
+// The samples the plots show: a minute, one a second.
+@(private = "file")
+DEBUG_SAMPLES :: 60
+@(private = "file")
+DEBUG_SAMPLE_EVERY :: time.Second
+
+@(private = "file")
+dwatch :: proc(label: string, val: $T) {
+	v := val
+	debug.watch(label, reflect.Any{data = &v, id = typeid_of(T)})
+}
+
+@(private = "file")
+dvalue :: proc(label: string, val: $T) -> bool {
+	v := val
+	return debug.value(label, reflect.Any{data = &v, id = typeid_of(T)})
+}
+
+// Auto's view of one layout kind: the zoom that shows the whole tree, and whether it reads at that zoom.
+@(private = "file")
+Debug_Score :: struct { zoom: f32, whole: bool }
+
+@(private = "file")
+DEBUG_SCORED :: [4]Swarm_Layout{.Right, .Down, .Radial, .Grid}
+
+// What the panels keep between their runs. One App per interface thread, as the_app.
+@(private = "file")
+Debug_Kept :: struct {
+	after_next:    proc(h: ^host.Host),   // the main window's after_frame before the wrap
+	sample_at:     time.Tick,
+	events_seen:   u64,
+	events_rate:   ui.Value_History(DEBUG_SAMPLES),
+	in_flight:     ui.Value_History(DEBUG_SAMPLES),
+	update_serial: int,
+	update_at:     f64,                   // epoch ms of the updater's last change of state seen (0: none)
+	parts:         int,                   // the parts of the conversation shown, at parts_changes and parts_gen
+	parts_changes, parts_gen: u64,
+	parts_made:    bool,
+	scores:        [len(DEBUG_SCORED)]Debug_Score,   // at scores_of (Swarm_Kept.computed)
+	scores_of:     int,
+	rebuild_ms:    f64,                   // the last Rebuild's time (0: none yet)
+}
+
+@(thread_local, private = "file")
+kept: Debug_Kept
+
+// Once, after main_window_adopt: the panels on the main window, which gives it the debug surface and its key.
+debug_panels_start :: proc(app: ^App) {
+	#if debug.ENABLED {
+		kept = {scores_of = -1}
+		s := &app.state
+		debug.panel(s, "Connection", debug_connection, app)
+		debug.panel(s, "Sessions", debug_sessions, app)
+		debug.panel(s, "Swarm", debug_swarm, app)
+		debug.panel(s, "Caches", debug_caches, app)
+		debug.panel(s, "Updates", debug_updates, app)
+		debug.panel(s, "Feature flags", debug_flags, app)
+		kept.after_next = app.window.after_frame
+		app.window.after_frame = debug_after_frame
+		kept.sample_at = os.tick_now()
+		kept.events_seen = app.cx.events_run
+	}
+}
+
+// (a plot needs its history while nobody looks: one comparison a frame, a sample a second)
+@(private = "file")
+debug_after_frame :: proc(h: ^host.Host) {
+	app := (^App)(h.user)
+	if app.updates.serial != kept.update_serial {
+		kept.update_serial = app.updates.serial
+		kept.update_at = now_epoch_ms()
+	}
+	if since := os.tick_since(kept.sample_at); since >= DEBUG_SAMPLE_EVERY {
+		s := time.duration_seconds(since)
+		ui.value_history_push(&kept.events_rate, f32(f64(app.cx.events_run - kept.events_seen) / s))
+		ui.value_history_push(&kept.in_flight, f32(sync.atomic_load(&app.pending)))
+		kept.events_seen = app.cx.events_run
+		kept.sample_at = os.tick_now()
+	}
+	if kept.after_next != nil { kept.after_next(h) }
+}
+
+@(private = "file")
+debug_connection :: proc(app: ^App) {
+	if app.server >= 0 && app.server < len(app.servers) {
+		sv := to_slice(app.servers)[app.server]
+		dwatch("name", sv.name)
+		if sv.command != "" {
+			dwatch("kind", "ACP agent")
+			dwatch("command", sv.command)
+		} else {
+			dwatch("kind", sv.local ? "opencode server (this computer)" : "opencode server")
+			dwatch("url", sv.url)
+		}
+	} else {
+		debug.note("No server chosen.")
+	}
+	dwatch("link", app.link)
+	dwatch("server version", app.server_version)
+	debug.plot("events/s", &kept.events_rate)
+	debug.plot("requests in flight", &kept.in_flight)
+	dwatch("events applied", app.cx.events_run)
+	dwatch("refused by caps", app.cx.refused)
+	if app.cx.refused > 0 { dwatch("last refused", app.cx.refused_last) }
+	if debug.section("Capabilities", open = false) {
+		if app.conn == nil {
+			debug.note("No connection: nothing is hidden.")
+		} else {
+			for cap in Backend_Cap { dvalue(BACKEND_CAP_NAMES[cap], cap in app.conn.caps) }
+		}
+	}
+	if debug.act("Drop the connection") { stream_down(app, 0) }
+	if debug.act("Reconnect") { server_connect(app, app.server, again = true) }
+}
+
+@(private = "file")
+debug_sessions :: proc(app: ^App) {
+	dwatch("loaded", len(app.sessions))
+	dwatch("running", app.busy.count)
+	dwatch("waiting", sessions_waiting(app).count)
+	dwatch("pinned", app.pins.ids.count)
+	c := &main_pane(app).chat
+	dwatch("shown", c.id == "" ? "(home)" : c.id)
+	if debug.act("Copy id") && c.id != "" { clip_set(c.id) }
+	// (the parts are counted again only when the conversation changed)
+	if !kept.parts_made || kept.parts_changes != c.changes || kept.parts_gen != c.gen {
+		kept.parts = 0
+		for &m in to_slice(c.messages) { kept.parts += len(m.parts) }
+		kept.parts_changes, kept.parts_gen, kept.parts_made = c.changes, c.gen, true
+	}
+	dwatch("messages", len(c.messages))
+	dwatch("parts", kept.parts)
+}
+
+@(private = "file")
+debug_swarm :: proc(app: ^App) {
+	sv := &app.swarm
+	k := &sv.kept
+	dwatch("open", sv.open)
+	dwatch("nodes", len(k.nodes))
+	dwatch("links", len(k.links))
+	dwatch("hidden", k.hidden)
+	level := app.prefs.swarm_level
+	if debug.choice("level", &level) { pref_set(app, "swarm.level", SWARM_LEVEL_WORDS[level]) }
+	layout := app.prefs.swarm_layout
+	if debug.choice("layout", &layout) { pref_set(app, "swarm.layout", SWARM_LAYOUT_WORDS[layout]) }
+	dwatch("layout made", k.layout)
+	// (Auto's reasons: each kind's zoom of the whole tree; the first that reads whole wins, in this order)
+	if debug.section("Auto") {
+		debug_scores(k)
+		for kind, i in DEBUG_SCORED {
+			sc := kept.scores[i]
+			dwatch(SWARM_LAYOUT_WORDS[kind], fmt.printf_alloc(context.temp_allocator, "zoom %.2f%s", fmt.value(sc.zoom), fmt.value(sc.whole ? ", whole" : "")))
+		}
+		dwatch("reads whole from", SWARM_ZOOM_LEAST)
+	}
+	dwatch("times made", k.computed)
+	dwatch("last rebuild ms", kept.rebuild_ms)
+	if debug.act("Rebuild") {
+		if k.made {
+			k.at = {}   // (nothing matches: the next sync makes it all again, its places kept)
+			start := os.tick_now()
+			swarm_sync(app, k.em, k.look)
+			kept.rebuild_ms = time.duration_milliseconds(os.tick_since(start))
+		}
+	}
+	if debug.act("Fit") {
+		sv.fit_due = true
+		host.host_settle(&app.window)
+	}
+}
+
+// Each kind's zoom of the whole tree, as swarm_auto measures it: made again only when the swarm is.
+@(private = "file")
+debug_scores :: proc(k: ^Swarm_Kept) {
+	if kept.scores_of == k.computed { return }
+	kept.scores_of = k.computed
+	kept.scores = {}
+	n := len(k.model.nodes)
+	if n == 0 { return }
+	room := k.at.room
+	w, h := k.em * SWARM_NODE_W_EM, swarm_node_h(k.em)
+	inner := [2]f32{max(room.x - 2 * SWARM_FIT_MARGIN, 1), max(room.y - 2 * SWARM_FIT_MARGIN, 1)}
+	tmp := memory.allocator_make_slice(context.temp_allocator, [2]f32, int(n))
+	for kind, i in DEBUG_SCORED {
+		swarm_layout(&k.model, kind, k.em, room, tmp)
+		size := [2]f32{w, h}
+		for p in tmp { size = {max(size.x, p.x + w), max(size.y, p.y + h)} }
+		z := min(1, inner.x / size.x, inner.y / size.y)
+		kept.scores[i] = {z, z >= SWARM_ZOOM_LEAST}
+	}
+}
+
+@(private = "file")
+debug_caches :: proc(app: ^App) {
+	if debug.section("Pictures") {
+		c := &app.pictures
+		dwatch("entries", len(c.pictures))
+		dwatch("bytes", timefmt.size(i64(c.held)))
+		dwatch("budget", timefmt.size(i64(c.o.budget_bytes)))
+		dwatch("queued", len(c.queue))
+		dwatch("decoding", c.decoding)
+	}
+	if debug.section("Thumbnails") {
+		th := &app.server_files.thumbs
+		dwatch("workers started", th.started)
+		dwatch("in flight", len(th.jobs))
+	}
+	if debug.section("Media") {
+		l := &main_pane(app).chat.media
+		dwatch("items", len(l.items))
+		for n, kind in l.counts { dwatch(fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(int(kind))), n) }
+		dwatch("times made", l.builds)
+	}
+}
+
+@(private = "file")
+debug_updates :: proc(app: ^App) {
+	u := &app.updates
+	dwatch("channel", u.channel == "" ? "(none)" : u.channel)
+	folder := u.folder
+	if folder == "" { for ch in u.options.channels { if ch.name == u.channel { folder = ch.folder } } }
+	dwatch("manifest", (strings.concatenate(context.temp_allocator, {folder, update.manifest_name(update.PLATFORM, u.channel, context.temp_allocator)}) or_else ""))
+	if u.updater == nil {
+		debug.note("The updater is not started.")
+		return
+	}
+	dwatch("state", update.status_words(update.status(u.updater)))
+	dwatch("last change", kept.update_at == 0 ? "none seen" : fmt.printf_alloc(context.temp_allocator, "%.0f s ago", fmt.value((now_epoch_ms() - kept.update_at) / 1000)))
+	if debug.act("Check now") { update.check_now(u.updater) }
+}
+
+@(private = "file")
+debug_flags :: proc(app: ^App) {
+	for name in DEBUG_FLAGS {
+		on := config.bool_of(&app.cfg_prefs, name)
+		if debug.toggle(name, &on) { pref_set(app, name, on ? "true" : "false") }
+	}
+}

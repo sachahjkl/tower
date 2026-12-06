@@ -1,0 +1,72 @@
+#module tower
+
+
+#import "std:collections"
+#import "std:os"
+// The free-limit panel (src/md/features/free-limit.md): a step refused for the free limit, in any session, puts the
+// panel in the composer's place until it resets; a paid provider, or the reset past, gives the composer back; another
+// error does nothing.
+
+#import "base:runtime"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "std:testing"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+the_free_limit_takes_the_composers_place :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		defer { app.free_limit = {} }
+		clear(&app.models)
+		app.cx.catalog_version += 1
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "composer_well") != nil, "the composer")
+		now := now_epoch_ms()
+		failed :: proc(app: ^App, kind: string, created: f64, retry: string) {
+			bench_event(app, fmt.printf_alloc(context.temp_allocator, `{"type":"session.step.failed","created":%f,"data":{"sessionID":"other","error":{"type":"%s","message":"x"%s}}}`, fmt.value(created), fmt.value(kind), fmt.value(retry)))
+		}
+		failed(app, "provider.rate-limit", now, "")
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "free_limit") == nil, "another error: nothing")
+		failed(app, "provider.free-limit", now, `,"retryAfterMs":600000`)
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "free_limit") != nil, "the panel")
+		testing.expect(t, session.find(s, "composer_well") == nil, "in the composer's place")
+		testing.expect(t, abs(app.free_limit.reset_ms - (now + 600000)) < 1, "it resets when the server said")
+		// a paid provider: the composer comes back
+		collections.array_alloc_append(&app.models, Model_Info{id = strings.clone_or_empty(context.allocator, "m"), provider = strings.clone_or_empty(context.allocator, "anthropic")})
+		app.cx.catalog_version += 1
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "composer_well") != nil, "a paid provider: the composer")
+		collections.array_alloc_pop_or_zero(&app.models)
+		app.cx.catalog_version += 1
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "free_limit") != nil, "the panel again")
+		// the reset past: the composer
+		app.free_limit.reset_ms = now - 1
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "composer_well") != nil, "reset: the composer")
+		// no time said: an hour
+		app.free_limit = {}
+		failed(app, "provider.free-limit", now, "")
+		testing.expect(t, abs(app.free_limit.reset_ms - (now + FREE_LIMIT_FALLBACK_MS)) < 1, "an hour when none is said")
+
+		// Switching to an ACP agent clears the opencode free limit and never shows the panel even if a limit were set
+		// (an ACP agent has no opencode model list, so free_limit_paid would be false without the capability gate).
+		server_forget(app)
+		testing.expect_value(t, app.free_limit.reset_ms, f64(0))
+		acp_conn := conn_make(app, {}, BENCH_TRANSPORT, 0)
+		acp_conn.caps = {.Sessions, .Prompt, .Permissions}
+		prev_conn := app.conn
+		app.conn = acp_conn
+		defer { app.conn = prev_conn; conn_release(app, acp_conn) }
+		app.free_limit.reset_ms = now + 600000
+		session.frames(s, 2)
+		testing.expect(t, !free_limit_active(app), "free limit never applies to an ACP agent")
+		testing.expect(t, session.find(s, "free_limit") == nil, "no free-limit panel on an ACP agent")
+		testing.expect(t, session.find(s, "composer_well") != nil, "composer stays visible on an ACP agent")
+	})
+}

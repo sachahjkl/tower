@@ -1,0 +1,188 @@
+#module towertool
+
+
+#import "std:collections"
+// What the release workflow does, as commands of this tool (.github/workflows/release.yml):
+//   release dist <tag>             (after build release, on each system) the tag must be APP_VERSION's (vX.Y.Z, or vX.Y.Z-beta.N for
+//                                  a beta); the release files of this system in build/dist (package), and the signed update
+//                                  manifests of its channels: a beta goes to the beta channel, a release to both ($UPDATE_SIGNING_KEY);
+//                                  in build/dist/earlier the earlier feed: the same program and manifests as Opencode Native's
+//   release publish <tag> <folder> (with gh, GH_TOKEN and GH_REPO) the files of every system in <folder>: their SHA256SUMS.txt, the
+//                                  GitHub release (made from the CHANGELOG's section, NOTES.md, when it does not exist yet; its
+//                                  files replaced when it does), and the beta channel's fixed address (the release channel-beta);
+//                                  then <folder>/earlier the same way in sachahjkl/opencode_native ($EARLIER_GH_TOKEN)
+
+sha2 :: #import "std:crypto"
+hex :: #import "std:encoding/base"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:slice"
+#import "std:strings"
+cli :: #import "trame:cli"
+update :: #import "trame:update"
+tower_update :: #import "../../src/update"
+toolbox :: #import "trame:toolbox"
+
+run_release :: proc(args: []string) -> cli.Exit {
+	switch {
+	case len(args) == 2 && args[0] == "dist":    return release_dist(args[1])
+	case len(args) == 3 && args[0] == "publish": return release_publish(args[1], args[2])
+	}
+	_ = os.write_standard_error("release dist <tag> | publish <tag> <folder>\n")
+	return .Usage
+}
+
+// The version of a tag (v0.20.0, v0.20.0-beta.1: 0.20.0), and whether it is a beta.
+tag_version :: proc(tag: string) -> (version: string, beta: bool) {
+	v := strings.trim_prefix(tag, "v")
+	if i := strings.index_string(v, "-beta"); i >= 0 { return v[:i], true }
+	return v, false
+}
+
+@(private = "file")
+release_dist :: proc(tag: string) -> cli.Exit {
+	version, beta := tag_version(tag)
+	source := toolbox.project_version(tower_project())
+	found := source != ""
+	if !found || source != version { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "release: tag %s does not match APP_VERSION %s (%s)\n", fmt.value(tag), fmt.value(source), fmt.value(SETUP_FILE))); return .Failed }
+	if run_package({version}) != .Done { return .Failed }
+	file := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(DIST_DIR), fmt.value(update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM, context.temp_allocator)))
+	if why := release_feeds(file, version, beta, DIST_DIR); why != "" { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "release: %s\n", fmt.value(why))); return .Failed }
+	return .Done
+}
+
+// The folder of the earlier feed in a release's files: published to tower_update.EARLIER_REPOSITORY, apart from Tower's
+// own, whose manifests have the same names.
+EARLIER_DIST :: "earlier"
+
+// The signed manifests of the program (Tower's file of this release, in dist) on its channels: Tower's own in dist, and
+// the earlier feed in dist/EARLIER_DIST, the program under Opencode Native's file name with that product's manifests, so
+// every copy of Opencode Native updates to Tower (toolbox.update_earlier). A beta goes to the beta channel, a release to
+// both. why: "" when all is written.
+release_feeds :: proc(program, version: string, beta: bool, dist: string) -> (why: string) {
+	channels := beta ? []string{"beta"} : []string{"stable", "beta"}
+	for c in channels {
+		out := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dist), fmt.value(update.manifest_name(update.PLATFORM, c, context.temp_allocator)))
+		if w := toolbox.update_manifest(tower_update.PRODUCT, program, version, c, out); w != "" { return fmt.printf_alloc(context.temp_allocator, "the %s manifest could not be signed: %s", fmt.value(c), fmt.value(w)) }
+		earlier := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(dist), fmt.value(EARLIER_DIST))
+		if w := toolbox.update_earlier(tower_update.PRODUCT, tower_update.EARLIER_PRODUCT, program, version, tower_update.EARLIER_LAST_VERSION, c, earlier); w != "" {
+			return fmt.printf_alloc(context.temp_allocator, "the earlier feed's %s manifest could not be written: %s", fmt.value(c), fmt.value(w))
+		}
+	}
+	return ""
+}
+
+BETA_RELEASE    :: "channel-beta"
+
+@(private = "file")
+release_publish :: proc(tag, folder: string) -> cli.Exit {
+	version, beta := tag_version(tag)
+	entries, err := os.read_directory_entries_err(context.temp_allocator, folder)
+	if err != .None { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "release: cannot read %s\n", fmt.value(folder))); return .Failed }
+	programs := collections.array_alloc_make(context.temp_allocator, string)   // <update name>-*: the files of the release
+	manifests := collections.array_alloc_make(context.temp_allocator, string)  // update-*: their signed manifests
+	for e in entries {
+		if strings.has_prefix(e.name, tower_update.UPDATE_NAME + "-") { collections.array_alloc_append(&programs, e.name) }
+		if strings.has_prefix(e.name, "update-") { collections.array_alloc_append(&manifests, e.name) }
+	}
+	slice.sort(collections.array_alloc_slice(&programs))
+	slice.sort(collections.array_alloc_slice(&manifests))
+
+	sums := strings.allocator_builder_make(context.temp_allocator)
+	for name in collections.array_alloc_slice(&programs) {
+		data, rok := read_bytes(context.temp_allocator, fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(folder), fmt.value(name)))
+		if !rok { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "release: cannot read %s\n", fmt.value(name))); return .Failed }
+		digest := sha2.sha256_hash_bytes(data)
+		hex_buf: [64]u8
+		written, _ := hex.hex_encode(hex_buf[:], digest[:])
+		fmt.printf_builder(&sums, "%s  %s\n", fmt.value(string(written)), fmt.value(name))
+	}
+	if !os.write_entire_file(fmt.printf_alloc(context.temp_allocator, "%s/SHA256SUMS.txt", fmt.value(folder)), transmute([]byte)strings.allocator_builder_to_string(&sums)) { return .Failed }
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "%s", fmt.value(strings.allocator_builder_to_string(&sums))))
+
+	// (the licences of what the programs hold, beside them: the Windows program is one file, with no archive to carry them)
+	if os.copy_file_paths(fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(folder), fmt.value(toolbox.NOTICES_FILE)), toolbox.NOTICES_FILE) != .None { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "release: no %s\n", fmt.value(toolbox.NOTICES_FILE))); return .Failed }
+	files := collections.array_alloc_make(context.temp_allocator, string)
+	collections.array_alloc_append_slice(&files, collections.array_alloc_slice(&programs))
+	collections.array_alloc_append(&files, "SHA256SUMS.txt"); collections.array_alloc_append(&files, toolbox.NOTICES_FILE)
+	collections.array_alloc_append_slice(&files, collections.array_alloc_slice(&manifests))
+	in_folder := toolbox.Run_Options{dir = folder, echo = true}
+	if _, code := toolbox.capture({"gh", "release", "view", tag}); code == 0 {
+		cmd := collections.array_alloc_make(context.temp_allocator, string)
+		collections.array_alloc_append(&cmd, "gh"); collections.array_alloc_append(&cmd, "release"); collections.array_alloc_append(&cmd, "upload"); collections.array_alloc_append(&cmd, tag)
+		collections.array_alloc_append_slice(&cmd, collections.array_alloc_slice(&files))
+		collections.array_alloc_append(&cmd, "--clobber")
+		if !toolbox.run(collections.array_alloc_slice(&cmd), in_folder) { return .Failed }
+	} else {
+		cmd := collections.array_alloc_make(context.temp_allocator, string)
+		collections.array_alloc_append(&cmd, "gh"); collections.array_alloc_append(&cmd, "release"); collections.array_alloc_append(&cmd, "create"); collections.array_alloc_append(&cmd, tag)
+		collections.array_alloc_append_slice(&cmd, collections.array_alloc_slice(&files))
+		if beta { collections.array_alloc_append(&cmd, "--prerelease") }
+		collections.array_alloc_append(&cmd, "--title"); collections.array_alloc_append(&cmd, fmt.printf_alloc(context.temp_allocator, "Tower %s", fmt.value(version))); collections.array_alloc_append(&cmd, "--notes-file"); collections.array_alloc_append(&cmd, "NOTES.md")
+		if !toolbox.run(collections.array_alloc_slice(&cmd), in_folder) { return .Failed }
+	}
+
+	// the beta channel's fixed address: the programs and their beta manifests
+	beta_files := collections.array_alloc_make(context.temp_allocator, string)
+	for name in collections.array_alloc_slice(&programs) { if !strings.has_suffix(name, ".tar.gz") { collections.array_alloc_append(&beta_files, name) } }
+	for name in collections.array_alloc_slice(&manifests) { if strings.contains(name, "-beta.json") { collections.array_alloc_append(&beta_files, name) } }
+	if _, code := toolbox.capture({"gh", "release", "view", BETA_RELEASE}); code != 0 {
+		if !run("gh", "release", "create", BETA_RELEASE, "--prerelease", "--title", "Beta channel", "--notes", "What the beta channel of the updater reads.") { return .Failed }
+	}
+	cmd := collections.array_alloc_make(context.temp_allocator, string)
+	collections.array_alloc_append(&cmd, "gh"); collections.array_alloc_append(&cmd, "release"); collections.array_alloc_append(&cmd, "upload"); collections.array_alloc_append(&cmd, BETA_RELEASE)
+	collections.array_alloc_append_slice(&cmd, collections.array_alloc_slice(&beta_files))
+	collections.array_alloc_append(&cmd, "--clobber")
+	if !toolbox.run(collections.array_alloc_slice(&cmd), in_folder) { return .Failed }
+	return toolbox.ended(release_publish_earlier(tag, fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(folder), fmt.value(EARLIER_DIST)), beta))
+}
+
+// The token of the earlier feed's repository (a secret of the release workflow): the workflow's own token reaches only
+// this repository.
+EARLIER_TOKEN_ENV :: "EARLIER_GH_TOKEN"
+
+// The earlier feed in tower_update.EARLIER_REPOSITORY: the release of the tag (the latest, which the stable channel of
+// Opencode Native reads) and its channel-beta, each with the program under the earlier name and its manifests.
+// The default branch of the earlier repository, where its release tags are made.
+@(private = "file")
+EARLIER_BRANCH :: "master"
+
+@(private = "file")
+release_publish_earlier :: proc(tag, folder: string, beta: bool) -> bool {
+	entries, err := os.read_directory_entries_err(context.temp_allocator, folder)
+	if err != .None { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "release: no earlier feed in %s\n", fmt.value(folder))); return false }
+	token := os.get_env(context.temp_allocator, EARLIER_TOKEN_ENV)
+	if token == "" { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "release: no %s: the earlier feed is not published\n", fmt.value(EARLIER_TOKEN_ENV))); return false }
+	env := toolbox.env_with({"GH_TOKEN", "GH_REPO"}, fmt.printf_alloc(context.temp_allocator, "GH_TOKEN=%s", fmt.value(token)), "GH_REPO=" + tower_update.EARLIER_REPOSITORY)
+	o := toolbox.Run_Options{dir = folder, env = env, echo = true}
+	files, beta_files := collections.array_alloc_make(context.temp_allocator, string), collections.array_alloc_make(context.temp_allocator, string)
+	for e in entries {
+		collections.array_alloc_append(&files, e.name)
+		if !strings.has_prefix(e.name, "update-") || strings.contains(e.name, "-beta.json") { collections.array_alloc_append(&beta_files, e.name) }
+	}
+	slice.sort(collections.array_alloc_slice(&files))
+	version, _ := tag_version(tag)
+	notes := fmt.printf_alloc(context.temp_allocator, "Opencode Native is now Tower: this release brings Tower %s to the copies of Opencode Native, which then take their install and settings over. https://github.com/sachahjkl/tower", fmt.value(version))
+	if !beta {
+		cmd := collections.array_alloc_make(context.temp_allocator, string)
+		if _, code := toolbox.capture({"gh", "release", "view", tag}, o); code == 0 {
+			collections.array_alloc_append(&cmd, "gh"); collections.array_alloc_append(&cmd, "release"); collections.array_alloc_append(&cmd, "upload"); collections.array_alloc_append(&cmd, tag)
+			collections.array_alloc_append_slice(&cmd, collections.array_alloc_slice(&files))
+			collections.array_alloc_append(&cmd, "--clobber")
+		} else {
+			collections.array_alloc_append(&cmd, "gh"); collections.array_alloc_append(&cmd, "release"); collections.array_alloc_append(&cmd, "create"); collections.array_alloc_append(&cmd, tag)
+			collections.array_alloc_append_slice(&cmd, collections.array_alloc_slice(&files))
+			// (--target: run inside Tower's checkout, gh sees Tower's tag of the same name and refuses to make the other repo's)
+			collections.array_alloc_append(&cmd, "--target"); collections.array_alloc_append(&cmd, EARLIER_BRANCH); collections.array_alloc_append(&cmd, "--title"); collections.array_alloc_append(&cmd, fmt.printf_alloc(context.temp_allocator, "Tower %s (for Opencode Native)", fmt.value(version))); collections.array_alloc_append(&cmd, "--notes"); collections.array_alloc_append(&cmd, notes)
+		}
+		if !toolbox.run(collections.array_alloc_slice(&cmd), o) { return false }
+	}
+	if _, code := toolbox.capture({"gh", "release", "view", BETA_RELEASE}, o); code != 0 {
+		if !toolbox.run({"gh", "release", "create", BETA_RELEASE, "--target", EARLIER_BRANCH, "--prerelease", "--title", "Beta channel", "--notes", "What the beta channel of Opencode Native's updater reads."}, o) { return false }
+	}
+	cmd := collections.array_alloc_make(context.temp_allocator, string)
+	collections.array_alloc_append(&cmd, "gh"); collections.array_alloc_append(&cmd, "release"); collections.array_alloc_append(&cmd, "upload"); collections.array_alloc_append(&cmd, BETA_RELEASE)
+	collections.array_alloc_append_slice(&cmd, collections.array_alloc_slice(&beta_files))
+	collections.array_alloc_append(&cmd, "--clobber")
+	return toolbox.run(collections.array_alloc_slice(&cmd), o)
+}

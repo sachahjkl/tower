@@ -1,0 +1,122 @@
+#module towertool
+
+
+#import "base:target"
+// The release files of a finished build, in build/dist. On Windows the program, one file, its SHA-256 and the notes of the release;
+// on Linux an archive with the program, the licences and a README, and the program alone (for the updater). Every file is
+// named after the update name (tower_update.UPDATE_NAME), which the installed copies' updater looks for; the program
+// inside the archive is tower.
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+tk_changelog :: #import "trame:changelog"
+cli :: #import "trame:cli"
+update :: #import "trame:update"
+tower_update :: #import "../../src/update"
+toolbox :: #import "trame:toolbox"
+
+DIST_DIR  :: "build/dist"
+STAGE_DIR :: "build/stage"
+
+NOTES_TAIL :: `
+
+**Windows 10 and 11 (x64)**: one executable; run it, or install it for your user from its Setup (title bar menu > Setup...).
+**Linux (x64)**: the archive holds one program; run it, or ./tower --install (an entry in the applications menu). Needs Vulkan, libxkbcommon, fontconfig, Wayland or X11.
+
+It finds the opencode server of the computer by itself (another one: --url, or the status bar's server menu).`
+
+LINUX_README :: `Tower %s for Linux (x64): run and follow your opencode sessions, on this computer or on a server.
+
+  ./tower              run it (it finds the opencode server of this computer by itself)
+  ./tower --install    install it for your user: ~/.local/opt/FromentSoftware/Tower, an entry in the applications
+                                 menu, its icon (or from its Setup: title bar menu > Setup...)
+  ./tower --url=https://host:port --password=...    another server
+
+Needs: Vulkan (mesa-vulkan-drivers or your GPU's driver, libvulkan1), libxkbcommon, fontconfig, and Wayland or X11.
+On NixOS: nix profile add git+https://github.com/sachahjkl/tower (or start it once with nix-ld or steam-run and --install:
+the installed copy gets its libraries from nix-build and runs by itself).
+https://github.com/sachahjkl/tower
+`
+
+// A version's section of the CHANGELOG.md in `root`, then where the program runs.
+release_notes :: proc(root, version: string) -> (notes: string, ok: bool) {
+	section, found := tk_changelog.section(root, version)
+	if !found { return "", false }
+	return (strings.concatenate(context.temp_allocator, {strings.trim_right_space(section), NOTES_TAIL}) or_else ""), true
+}
+
+// What is published is optimized: a program built otherwise (build.bat with no word, debug) is no release.
+@(private = "file")
+package_is_release :: proc(program: string) -> bool {
+	if mode, known := toolbox.build_mode_of(program); !known || mode != .Release {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s was built %s, not for release: build release (build.bat release, ./build.sh release)\n", fmt.value(program), fmt.value(known ? toolbox.build_mode_name(mode) : "in a way not known")))
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+package_windows :: proc(version: string) -> bool {
+	program := "build/tower.exe"
+	if !os.path_exists(program) { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s is missing: build it first\n", fmt.value(program))); return false }
+	if !package_is_release(program) { return false }
+	_ = os.remove_tree(DIST_DIR)
+	if !make_folder(DIST_DIR) { return false }
+	name := update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_WINDOWS_X64, context.temp_allocator)
+	path := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(DIST_DIR), fmt.value(name))
+	if os.copy_file_paths(path, program) != .None { return false }
+	data, ok := read_bytes(context.temp_allocator, path)
+	if !ok { return false }
+	sum := toolbox.sha256_hex(data, context.temp_allocator)
+	sums := fmt.printf_alloc(context.temp_allocator, "%s  %s", fmt.value(sum), fmt.value(name))
+	if !os.write_entire_file(DIST_DIR + "/SHA256SUMS.txt", transmute([]byte)sums) { return false }
+	notes, found := release_notes(".", version)
+	if !found { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: CHANGELOG.md has no section for %s\n", fmt.value(version))); return false }
+	if !os.write_entire_file(DIST_DIR + "/NOTES.md", transmute([]byte)notes) { return false }
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "packaged %s (%s)\n", fmt.value(path), fmt.value(sum)))
+	return true
+}
+
+@(private = "file")
+package_linux :: proc(version: string) -> bool {
+	program := "build/tower"
+	if !os.path_exists(program) { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: %s is missing: build it first\n", fmt.value(program))); return false }
+	if !package_is_release(program) { return false }
+	name := fmt.printf_alloc(context.temp_allocator, "%s-%s", fmt.value(tower_update.UPDATE_NAME), fmt.value(version))
+	stage := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(STAGE_DIR), fmt.value(name))
+	_ = os.remove_tree(STAGE_DIR)
+	if !make_folder(stage) || !make_folder(DIST_DIR) { return false }
+	inside := fmt.printf_alloc(context.temp_allocator, "%s/tower", fmt.value(stage))
+	if os.copy_file_paths(inside, program) != .None { return false }
+	if !run("chmod", "+x", inside) { return false }   // (what is copied here is bytes: it must stay a program in the archive)
+
+	// (the program's licence, and every other work's in one file: the notices command writes it, the check keeps it current)
+	for f in ([2]string{"LICENSE", toolbox.NOTICES_FILE}) {
+		if os.copy_file_paths(fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(stage), fmt.value(f)), f) != .None { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: no %s\n", fmt.value(f))); return false }
+	}
+	readme := fmt.printf_alloc(context.temp_allocator, LINUX_README, fmt.value(version))
+	if !os.write_entire_file(fmt.printf_alloc(context.temp_allocator, "%s/README.txt", fmt.value(stage)), transmute([]byte)readme) { return false }
+	archive := fmt.printf_alloc(context.temp_allocator, "%s/%s-linux-x64.tar.gz", fmt.value(DIST_DIR), fmt.value(name))
+	if !run("tar", "-C", STAGE_DIR, "-czf", archive, name) { return false }
+	// the program alone too: what the updater downloads (update.expected_file_name)
+	alone := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(DIST_DIR), fmt.value(update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_LINUX_X64, context.temp_allocator)))
+	if os.copy_file_paths(alone, program) != .None || !run("chmod", "+x", alone) { return false }
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "packaged %s, %s\n", fmt.value(archive), fmt.value(alone)))
+	return true
+}
+
+run_package :: proc(args: []string) -> cli.Exit {
+	version := ""
+	if len(args) > 1 { _ = os.write_standard_error("package: [version]\n"); return .Usage }
+	if len(args) == 1 {
+		version = args[0]
+	} else {
+		found: bool
+		version = toolbox.project_version(tower_project())
+		found = version != ""
+		if !found { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "package: no version in %s\n", fmt.value(SETUP_FILE))); return .Failed }
+	}
+	done := (target.OS == .Windows) ? (package_windows(version)) : (package_linux(version))
+	return toolbox.ended(done)
+}

@@ -1,24 +1,27 @@
 # Tower
 
 Tower runs and follows a person's opencode sessions, on their computer or on a server: a desktop client for the
-opencode v2 server, in Odin, for Windows and Linux (Opencode Native until 0.88.0). The UI comes from the `ext/gui_toolkit`
-submodule (its packages are in `ext/gui_toolkit/src`, the collection `gt`); a small Rust library (`native/tower_native`) does HTTP
-and images; the terminal's emulation is the toolkit's `gt:vt` (libghostty-vt, prebuilt by the toolkit).
+opencode v2 server, in Formula, for Windows and Linux (Opencode Native until 0.88.0). The UI comes from the `ext/gui_toolkit`
+submodule (Trame; its modules are in `ext/gui_toolkit/src`, the collection `trame`); a small Rust library (`native/tower_native`)
+provides WebView2 on Windows (Linux links Trame's prebuilt `libtrame_native.a`); the terminal's emulation is the toolkit's
+`trame:vt` (libghostty-vt, prebuilt by the toolkit).
 
 Read first: [README.md](README.md) (what it does, the command line, the files), [docs/updates.md](docs/updates.md),
 [docs/performance.md](docs/performance.md).
 
 ## Build and test
 
-Every step is a command of `tools/towertool` (`help` lists them), on Windows and Linux:
+Every step is a command of `tools/towertool` (`help` lists them), on Windows and Linux. Build `tools/towertool` once:
 
-    odin run tools/towertool -collection:gt=ext/gui_toolkit/src -out:build/towertool -keep-executable -- <command>
+    formula build --emit-obj --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor tools/towertool -o build/towertool.o
+    cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool && rm -f build/towertool.o
+    ./build/towertool <command>
 
-- `build [release|debug] [--force]` builds the program into `build/tower` (`build.bat` and `./build.sh` are its
-  shortcuts): dev (`-o:minimal`) with no word. `GT=<folder>` builds against another toolkit checkout.
+- `build [dev|release|debug] [--force]` builds the program into `build/tower` (`build.bat` and `./build.sh` are its
+  shortcuts): dev with no word. `TRAME=<folder>` builds against another toolkit checkout.
 - `test` runs the tests of the program, of `src/update` and of the tool.
-- `check` is the toolkit's check (`toolbox.build_commands`): the changelog, the scopes, the Rust tests, the catalogues, the
-  notices, `odin check` of each system, the tests, then a release build that takes the program's place.
+- `check` runs the changelog, the scopes, the catalogues, the notices, the flake pin, `formula check` of each system and
+  of the tool, the tests, then a release build that takes the program's place.
 - `ship <version>` publishes a release from the branch `release/<version>`: CI, tag, release, master, the site.
 - Linux: `nix develop` first (`flake.nix`).
 
@@ -36,9 +39,9 @@ Apply these to every task, before you write code:
 ## Rules
 
 - What another program could use goes in gui_toolkit, generic and configurable (the update package, config.Search...).
-- Platform code goes in files with a system suffix (`*_windows.odin`, `*_linux.odin`).
-- A preference is a `config.Def` in `src/settings.odin`, with its control on a settings page.
-- Tests with a window (testkit/session) run one at a time: `-define:ODIN_TEST_THREADS=1`.
+- Platform code goes in files with a system suffix (`*_windows.fm`, `*_linux.fm`).
+- A preference is a `config.Def` in `src/settings.fm`, with its control on a settings page.
+- Tests with a window (`testkit/session`) run sequentially headless on Mesa lavapipe (Linux) or WARP (Windows).
 - `ext/gui_toolkit` points only to tagged commits that are pushed to its own repository.
 - Automation is a command of `tools/towertool`, never a shell, batch, PowerShell, Python or Node script.
 - Comments and commit messages are in English. Comments say why.

@@ -1,0 +1,198 @@
+#module tower
+
+
+#import "std:collections"
+#import "std:os"
+// A sampling profiler for the bench (-define:TOWER_PROFILE=true, Windows, with -debug for the names): a thread that stops the
+// bench's thread every millisecond and walks its stack (RtlVirtualUnwind), named by DbgHelp at the end. For each case: the
+// functions the samples were in (self), and those on the stack (total). docs/performance.md says how to run it.
+
+fmt :: #import "std:format"
+#import "std:slice"
+#import "std:strings"
+#import "std:sync"
+thread :: #import "std:threads"
+time :: #import "std:temporal"
+win :: #import "std:sys/windows"
+
+TOWER_PROFILE :: #config(TOWER_PROFILE, false)
+
+CONTEXT_WANTED :: 0x00100003   // CONTEXT_AMD64 | CONTROL | INTEGER
+PROFILE_DEPTH :: 48
+PROFILE_TOP   :: 26
+PROFILE_CHAIN :: 5     // frames of a stack, from where the sample fell
+PROFILE_CHAINS_TOP :: 24
+
+@(private = "file")
+Profile :: struct {
+	target:  win.HANDLE,
+	stop:    bool,
+	sampler: ^thread.Thread,
+	self:    collections.Map(uintptr, int),
+	total:   collections.Map(uintptr, int),
+	chains:  collections.Map([PROFILE_CHAIN]uintptr, int),
+	samples: int,
+}
+
+@(private = "file") profile: Profile
+
+@(private = "file")
+_uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
+	_ = fmt.printf_alloc
+	none: []int
+	slice.reverse(none)
+	_ = sync.Mutex{}
+	_ = time.Millisecond
+	_ = strings.contains
+}
+
+#if TOWER_PROFILE {
+	dbghelp :: #foreign "system:Dbghelp.lib"
+	ntdll_lib :: #foreign "system:ntdll.lib"
+
+	@(private = "file")
+	Symbol_Info :: struct {
+		size_of_struct, type_index: u32,
+		reserved: [2]u64,
+		index, size: u32,
+		mod_base: u64,
+		flags: u32,
+		value, address: u64,
+		register, scope, tag, name_len, max_name_len: u32,
+		name: [256]u8,
+	}
+
+	@(default_calling_convention = "win64", private = "file")
+	#foreign dbghelp {
+		SymInitialize :: proc(process: win.HANDLE, path: cstring, invade: win.BOOL) -> win.BOOL ---
+		SymFromAddr :: proc(process: win.HANDLE, addr: u64, displacement: ^u64, sym: ^Symbol_Info) -> win.BOOL ---
+		SymSetOptions :: proc(options: u32) -> u32 ---
+	}
+
+	@(default_calling_convention = "win64", private = "file")
+	#foreign ntdll_lib {
+		RtlLookupFunctionEntry :: proc(pc: u64, base: ^u64, history: rawptr) -> rawptr ---
+		RtlVirtualUnwind :: proc(kind: u32, base, pc: u64, entry: rawptr, ctx: ^win.CONTEXT, handler: ^rawptr, frame: ^u64, nonvolatile: rawptr) -> rawptr ---
+	}
+
+	@(private = "file")
+	sample :: proc(p: ^Profile) {
+		ctx: win.CONTEXT
+		ctx.ContextFlags = CONTEXT_WANTED
+		if win.SuspendThread(p.target) == max(u32) { return }
+		if !win.GetThreadContext(p.target, &ctx) { win.ResumeThread(p.target); return }
+		stack: [PROFILE_DEPTH]uintptr
+		n := 0
+		for n < PROFILE_DEPTH && ctx.Rip != 0 {
+			stack[n] = uintptr(ctx.Rip)
+			n += 1
+			base: u64
+			entry := RtlLookupFunctionEntry(ctx.Rip, &base, nil)
+			if entry == nil { break }
+			handler: rawptr
+			frame: u64
+			_ = RtlVirtualUnwind(0, base, ctx.Rip, entry, &ctx, &handler, &frame, nil)
+		}
+		// (nothing is allocated with the target stopped: it may hold the heap's lock)
+		win.ResumeThread(p.target)
+		if n == 0 { return }
+		chain: [PROFILE_CHAIN]uintptr
+		for k in 0 ..< min(n, PROFILE_CHAIN) { chain[k] = stack[k] }
+		p.chains[chain] += 1
+		p.samples += 1
+		p.self[stack[0]] += 1
+		for a, i in stack[:n] {
+			seen := false
+			for b in stack[:i] { if b == a { seen = true; break } }
+			if !seen { p.total[a] += 1 }
+		}
+	}
+
+	@(private = "file")
+	name_of :: proc(addr: uintptr) -> string {
+		sym: Symbol_Info
+		sym.size_of_struct = 88
+		sym.max_name_len = 255
+		d: u64
+		if SymFromAddr(win.GetCurrentProcess(), u64(addr), &d, &sym) { return fmt.printf_alloc(context.temp_allocator, "%s", fmt.value(string(sym.name[:sym.name_len]))) }
+		return fmt.printf_alloc(context.temp_allocator, "0x%x", fmt.value(addr))
+	}
+
+	@(private = "file")
+	print_top :: proc(title: string, m: collections.Map(uintptr, int), samples: int) {
+		by_name := collections.map_alloc_make(context.temp_allocator, string, int)
+		for a, n in m { by_name[name_of(a)] += n }
+		Row :: struct { name: string, n: int }
+		rows := collections.array_alloc_make(context.temp_allocator, Row)
+		for k, n in by_name {
+			skip := false
+			for noise in ([]string{"thread::", "testing::", "Rtl", "BaseThread", "tk_session", "bench_frame", "a_long_conversation", "WaitForSingle", "NtWait", "tower::frame"}) {
+				if strings.contains(k, noise) { skip = true }
+			}
+			if !skip { collections.array_alloc_append(&rows, Row{k, n}) }
+		}
+		slice.sort_by(rows[:], proc(a, b: Row) -> bool { return a.n > b.n })
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "  %s\n", fmt.value(title)))
+		for r in rows[:min(len(rows), PROFILE_TOP)] { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "    %5.1f %%  %s\n", fmt.value(100 * f64(r.n) / f64(max(samples, 1))), fmt.value(r.name))) }
+	}
+}
+
+#if TOWER_PROFILE {
+	@(private = "file")
+	print_chains :: proc(p: ^Profile) {
+		by := collections.map_alloc_make(context.temp_allocator, string, int)
+		for c, n in p.chains {
+			b := strings.allocator_builder_make(context.temp_allocator)
+			for a, i in c {
+				if a == 0 { break }
+				if i > 0 { strings.allocator_builder_append_string(&b, " < ") }
+				strings.allocator_builder_append_string(&b, name_of(a))
+			}
+			by[strings.allocator_builder_to_string(&b)] += n
+		}
+		Row :: struct { name: string, n: int }
+		rows := collections.array_alloc_make(context.temp_allocator, Row)
+		for k, n in by { if !strings.has_prefix(k, "NtWait") { collections.array_alloc_append(&rows, Row{k, n}) } }
+		slice.sort_by(rows[:], proc(a, b: Row) -> bool { return a.n > b.n })
+		_ = os.write_standard_output("  chains\n")
+		for r in rows[:min(len(rows), PROFILE_CHAINS_TOP)] { _ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "    %5.1f %%  %s\n", fmt.value(100 * f64(r.n) / f64(max(p.samples, 1))), fmt.value(r.name))) }
+	}
+}
+
+// Samples the calling thread until profile_end.
+profile_begin :: proc() {
+	#if TOWER_PROFILE {
+		@(static) symbols: bool
+		if !symbols { symbols = true; SymSetOptions(0x2); SymInitialize(win.GetCurrentProcess(), nil, true) }
+		p := &profile
+		win.DuplicateHandle(win.GetCurrentProcess(), win.GetCurrentThread(), win.GetCurrentProcess(), &p.target, 0, false, win.DUPLICATE_SAME_ACCESS)
+		p.stop, p.samples = false, 0
+		clear(&p.self)
+		clear(&p.total)
+		clear(&p.chains)
+		collections.array_alloc_reserve(&p.self, 1 << 16)
+		collections.array_alloc_reserve(&p.total, 1 << 16)
+		p.sampler = thread.create_and_start_with_poly_data(p, proc(p: ^Profile) {
+			for !sync.atomic_load(&p.stop) {
+				sample(p)
+				// (a wait of its own: precise_sleep's timer belongs to the thread that made it)
+				start := os.tick_now()
+				for os.tick_since(start) < time.Millisecond { win.SwitchToThread() }
+			}
+		})
+	}
+}
+
+profile_end :: proc(name: string) {
+	#if TOWER_PROFILE {
+		p := &profile
+		sync.atomic_store(&p.stop, true)
+		thread.join(p.sampler)
+		thread.destroy(p.sampler)
+		win.CloseHandle(p.target)
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "profile %s: %d samples\n", fmt.value(name), fmt.value(p.samples)))
+		print_top("self", p.self, p.samples)
+		print_top("total", p.total, p.samples)
+		print_chains(p)
+	}
+}

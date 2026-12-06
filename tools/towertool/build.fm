@@ -1,0 +1,441 @@
+#module towertool
+
+// The program's build, test and check commands over Formula + Trame.
+// On Linux, Tower links Trame's prebuilt libtrame_native.a (text, mermaid, webp) and libghostty-vt.a (no Cargo build).
+// On Windows, Tower builds native/tower_native (WebView2 + gt_mermaid + gt_webp) and links it with libghostty-vt.
+
+#import "base:target"
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:slice"
+strconv :: #import "std:text/strconv"
+#import "std:strings"
+base :: #import "trame:base"
+cli :: #import "trame:cli"
+tk_changelog :: #import "trame:changelog"
+toolbox :: #import "trame:toolbox"
+
+EXE         :: toolbox.EXE_SUFFIX
+GT_DEFAULT  :: toolbox.TRAME_DEFAULT
+OUT_DEFAULT :: "build/tower" + EXE
+
+NATIVE_DIR :: "native"
+GT_NATIVE_DIR :: GT_DEFAULT + "/native"
+NATIVE_OUT :: "build/native"
+SETUP_FILE :: "src/setup.fm"
+RUST_TEST_DIR :: "../../build/native/test"
+
+#if target.OS == .Windows {
+	NATIVE_LIB           :: NATIVE_OUT + "/tower_native.lib"
+	NATIVE_TARGET        :: "x86_64-pc-windows-msvc"
+	NATIVE_BUILT_RELEASE :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/release/tower_native.lib"
+	NATIVE_BUILT_DIST    :: NATIVE_OUT + "/target/" + NATIVE_TARGET + "/dist/tower_native.lib"
+} else {
+	NATIVE_LIB           :: NATIVE_OUT + "/libtower_native.a"
+	NATIVE_TARGET        :: ""
+	NATIVE_BUILT_RELEASE :: NATIVE_OUT + "/target/release/libtower_native.a"
+	NATIVE_BUILT_DIST    :: NATIVE_OUT + "/target/dist/libtower_native.a"
+}
+
+TOWER_TOOL :: "tools/towertool"
+@(rodata) TOWER_TESTS := [3]toolbox.Test_Package{{path = "src", one_thread = true}, {path = "src/update"}, {path = TOWER_TOOL}}
+@(rodata) TOWER_FAST_TESTS := [2]toolbox.Test_Package{{path = "src/update"}, {path = TOWER_TOOL}}
+@(private = "file")
+TOWER_I18N_DIRS := [1]string{"src"}
+TOWER_I18N := toolbox.I18n_Catalogues{dirs = TOWER_I18N_DIRS[:], folder = "i18n"}
+
+build_options :: proc() -> toolbox.Build_Options {
+	p := tower_project()
+	if out := os.get_env(context.temp_allocator, "OUT"); out != "" { p.program = out }
+	return {
+		project = p, changelog_command = tk_changelog.command(p), tests = TOWER_TESTS[:], tool = TOWER_TOOL,
+		catalogues = TOWER_I18N, notices = true, prepare = prepare_native,
+		iterate = .Dev, fresh = true,
+	}
+}
+
+fast_test_options :: proc() -> toolbox.Build_Options {
+	o := build_options()
+	o.tests = TOWER_FAST_TESTS[:]
+	return o
+}
+
+@(private = "file")
+force_native: bool
+@(private = "file")
+dist_native: bool
+
+run_build :: proc(args: []string) -> cli.Exit {
+	release, debug := false, false
+	for a in args {
+		switch a {
+		case "dev":
+		case "release": release = true
+		case "debug":   debug = true
+		case "--force": force_native = true
+		case:
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "build: what is %s?\n", fmt.value(a)))
+			return .Usage
+		}
+	}
+	if release && debug { _ = os.write_standard_error("build: release or debug, not both\n"); return .Usage }
+	dist_native = release
+	return toolbox.ended(tower_build(build_options(), release, debug))
+}
+
+run_test :: proc(args: []string) -> cli.Exit {
+	opts: Shard_Options
+	build_only := false
+	names := ""
+	for a in args {
+		if strings.has_prefix(a, "--shard=") {
+			idx, total, ok := parse_shard_spec(a[len("--shard="):])
+			if !ok { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "test: invalid shard %q (expected K/N)\n", fmt.value(a))); return .Usage }
+			opts.shard_index, opts.shard_total = idx, total
+		} else if strings.has_prefix(a, "--exe=") {
+			opts.exe = a[len("--exe="):]
+		} else if strings.has_prefix(a, "--jobs=") {
+			j, ok := strconv.parse_int(a[len("--jobs="):])
+			if !ok || j < 1 { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "test: invalid jobs %q\n", fmt.value(a))); return .Usage }
+			opts.jobs = j
+		} else if a == "--build-only" {
+			build_only = true
+		} else if !strings.has_prefix(a, "-") && names == "" {
+			names = a
+		} else {
+			_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "test: what is %s?\n", fmt.value(a)))
+			return .Usage
+		}
+	}
+	_ = opts
+	_ = names
+	o := build_options()
+	if build_only {
+		if _, ok := build_src_test_exe(o); !ok { return .Failed }
+		return toolbox.ended(tower_run_fast_tests(o))
+	}
+	return toolbox.ended(tower_test(o))
+}
+
+run_check :: proc(args: []string) -> cli.Exit {
+	if len(args) > 0 { _ = os.write_standard_error("check\n"); return .Usage }
+	return toolbox.ended(tower_check(build_options()))
+}
+
+lucide_subset_abs :: proc() -> string {
+	if !os.path_exists(toolbox.LUCIDE_SUBSET_FILE) { return "" }
+	abs, err := os.get_absolute_path(toolbox.LUCIDE_SUBSET_FILE, context.temp_allocator)
+	if err != .None { return "" }
+	slashed, _ := strings.replace_all(context.temp_allocator, abs, "\\", "/")
+	return slashed
+}
+
+tower_extra_libs :: proc(p: toolbox.Project) -> []string {
+	#if target.OS == .Windows {
+		dedup := toolbox.vt_dedup_copy(NATIVE_LIB)
+		lib := os.path_exists(dedup) ? dedup : NATIVE_LIB
+		out := collections.array_alloc_make(context.temp_allocator, string, 1)
+		collections.array_alloc_append(&out, lib)
+		_ = p
+		return collections.array_alloc_slice(&out)
+	} else {
+		_ = p
+		return nil
+	}
+}
+
+tower_prepare :: proc(o: toolbox.Build_Options, release: bool = false) -> bool {
+	p := o.project
+	#if target.OS == .Linux {
+		// Linux uses Trame's prebuilt libtrame_native.a (text, mermaid, webp) + libghostty-vt.a.
+		linux_p := p
+		linux_p.native_carried = false
+		linux_p.features += {.Webp}
+		if !toolbox.build_native(linux_p, release) { return false }
+	} else {
+		if !toolbox.build_native(p, release) { return false }
+		if !prepare_native(p) { return false }
+		if !toolbox.vt_dedup(p) { return false }
+	}
+	_ = os.make_directory_all_err(toolbox.BUILD_DIR)
+	return true
+}
+
+tower_build :: proc(o: toolbox.Build_Options, release: bool = false, debug: bool = false) -> bool {
+	mode := release ? toolbox.Build_Mode.Release : debug ? toolbox.Build_Mode.Debug : o.iterate
+	dist_native = release
+	if !tower_prepare(o, mode == .Release) { return false }
+	p := o.project
+	lucide := lucide_subset_abs()
+	if .Lucide_Subset in p.features && lucide == "" {
+		_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "build: the Lucide subset (%s) is not there\n", fmt.value(toolbox.LUCIDE_SUBSET_FILE)))
+		return false
+	}
+	out := p.program
+	fresh_path := ""
+	old_path := ""
+	if o.fresh {
+		dir := "."
+		if i := strings.last_index_any(p.program, "/\\"); i > 0 { dir = p.program[:i] }
+		fresh_path = fmt.printf_alloc(context.temp_allocator, "%s/%s-new%s", fmt.value(dir), fmt.value(p.name), fmt.value(EXE))
+		old_path = fmt.printf_alloc(context.temp_allocator, "%s/%s-old%s", fmt.value(dir), fmt.value(p.name), fmt.value(EXE))
+		out = fresh_path
+	}
+	extra_flags := collections.array_alloc_make(context.temp_allocator, string, 2)
+	win_res := ""
+	#if target.OS == .Linux {
+		if mode == .Release && p.link.strip { collections.array_alloc_append(&extra_flags, "-s") }
+	} else #if target.OS == .Windows {
+		if p.link.static_vcruntime { collections.array_alloc_append(&extra_flags, toolbox.WINDOWS_STATIC_VCRUNTIME) }
+		if p.link.force_multiple { collections.array_alloc_append(&extra_flags, toolbox.WINDOWS_FORCE_MULTIPLE) }
+		rc := toolbox.windows_resource_path(p)
+		if os.path_exists(rc) {
+			res := fmt.printf_alloc(context.temp_allocator, "%s/%s.res", fmt.value(toolbox.WINDOWS_RESOURCE_DIR), fmt.value(p.name))
+			if toolbox.run({"rc", "/nologo", "/fo", res, rc}, {echo = true}) || toolbox.run({"llvm-rc", "/fo", res, rc}, {echo = true}) {
+				win_res = res
+			}
+		}
+	}
+	defs := collections.array_alloc_make(context.temp_allocator, string, 12)
+	collections.array_alloc_append_slice(&defs, toolbox.project_defines(p, target.OS, linked = true, lucide = lucide))
+	if mode == .Debug {
+		collections.array_alloc_append(&defs, "DEBUG=true")
+	}
+	opts := toolbox.Formula_Build_Options{
+		pkg              = "src",
+		out              = out,
+		root             = toolbox.toolkit_dir(p),
+		collections      = toolbox.project_collections(p),
+		defines          = collections.array_alloc_slice(&defs),
+		release          = mode == .Release,
+		link_native      = target.OS != .Windows,
+		link_vt          = .Vt in p.features,
+		link_fontconfig  = target.OS == .Linux,
+		windows_gui      = mode != .Debug && target.OS == .Windows,
+		windows_system32 = target.OS == .Windows,
+		windows_res      = win_res,
+		extra_link_flags = collections.array_alloc_slice(&extra_flags),
+		extra_libs       = tower_extra_libs(p),
+	}
+	if !toolbox.formula_build_exe(opts, {echo = true}) { return false }
+	if o.fresh {
+		_ = os.remove(old_path)
+		if os.path_exists(p.program) {
+			if err := os.rename_err(p.program, old_path); err != .None {
+				_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "build: %s cannot make way for %s (%d)\n", fmt.value(p.program), fmt.value(fresh_path), fmt.value(int(err))))
+				return false
+			}
+		}
+		if err := os.rename_err(fresh_path, p.program); err != .None {
+			_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "build: %s cannot become %s (%d)\n", fmt.value(fresh_path), fmt.value(p.program), fmt.value(int(err))))
+			return false
+		}
+		_ = os.remove(old_path)
+	}
+	mode_file := fmt.printf_alloc(context.temp_allocator, "%s%s", fmt.value(p.program), fmt.value(toolbox.MODE_SUFFIX))
+	if !toolbox.write_if_changed(mode_file, toolbox.build_mode_name(mode)) {
+		_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "build: %s cannot be written\n", fmt.value(mode_file)))
+		return false
+	}
+	_ = os.write_standard_output(fmt.printf_alloc(context.allocator, "built %s, %s\n", fmt.value(p.program), fmt.value(toolbox.build_mode_name(mode))))
+	return true
+}
+
+@(private = "file")
+tower_test_env :: proc() -> []string {
+	#if target.OS != .Linux { return nil }
+	given, _ := os.lookup_env(context.temp_allocator, "VK_DRIVER_FILES")
+	if strings.contains(given, "lvp_icd") { return nil }
+	lvp, found := base.software_vulkan_driver()
+	if !found { return nil }
+	return toolbox.env_with({"VK_ICD_FILENAMES"}, strings.concatenate(context.temp_allocator, []string{"VK_DRIVER_FILES=", lvp}) or_else "")
+}
+
+tower_run_fast_tests :: proc(o: toolbox.Build_Options) -> bool {
+	p := o.project
+	env := tower_test_env()
+	cols := toolbox.project_collections(p)
+	gt := toolbox.toolkit_dir(p)
+	for t in TOWER_FAST_TESTS {
+		name, _ := strings.replace_all(context.temp_allocator, t.path, "/", "_")
+		exe := fmt.printf_alloc(context.temp_allocator, "%s/test_%s%s", fmt.value(toolbox.BUILD_DIR), fmt.value(name), fmt.value(EXE))
+		opts := toolbox.Formula_Build_Options{
+			pkg         = t.path,
+			out         = exe,
+			root        = gt,
+			collections = cols,
+			test        = true,
+		}
+		if !toolbox.formula_build_exe(opts, {echo = true}) { return false }
+		if !toolbox.run({exe}, {echo = true, env = env}) { return false }
+	}
+	return true
+}
+
+tower_test :: proc(o: toolbox.Build_Options) -> bool {
+	if !tower_run_fast_tests(o) { return false }
+	exe, ok := build_src_test_exe(o)
+	if !ok { return false }
+	env := tower_test_env()
+	if !toolbox.run({exe}, {echo = true, env = env}) { return false }
+	return true
+}
+
+@(private = "file")
+catalogues_check :: proc(c: toolbox.I18n_Catalogues) -> bool {
+	entries, err := os.read_directory_entries_err(context.temp_allocator, c.folder)
+	if err != .None {
+		_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "check: %s cannot be read\n", fmt.value(c.folder)))
+		return false
+	}
+	files := collections.array_alloc_make(context.temp_allocator, string, 0)
+	for e in entries {
+		if e.type != .Directory && strings.has_suffix(e.name, ".txt") { collections.array_alloc_append(&files, e.name) }
+	}
+	if files.count == 0 {
+		_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "check: no catalogue in %s\n", fmt.value(c.folder)))
+		return false
+	}
+	slice.sort(collections.array_alloc_slice(&files))
+	for name in collections.array_alloc_slice(&files) {
+		path := fmt.printf_alloc(context.temp_allocator, "%s/%s", fmt.value(c.folder), fmt.value(name))
+		if why := toolbox.i18n_catalogue(c.dirs, path, strings.trim_suffix(name, ".txt"), check = true); why != "" {
+			_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "%s\n", fmt.value(why)))
+			return false
+		}
+	}
+	return true
+}
+
+tower_check :: proc(o: toolbox.Build_Options) -> bool {
+	p := o.project
+	// 1. Changelog and roadmap
+	cl := o.changelog_command
+	if cl.run_with != nil {
+		if cl.run_with({"check"}, cl.user) != .Done { return false }
+	} else if cl.run != nil {
+		if cl.run({"check"}) != .Done { return false }
+	}
+	// 2. Scopes
+	gt_src := fmt.printf_alloc(context.temp_allocator, "%s/src", fmt.value(toolbox.toolkit_dir(p)))
+	if !toolbox.check_scopes("src", gt_src) { return false }
+	// 3. Translations
+	if !catalogues_check(o.catalogues) { return false }
+	// 4. Third-party notices
+	if why := toolbox.third_party_notices(p, toolbox.NOTICES_FILE, check_only = true); why != "" {
+		_ = os.write_standard_error(fmt.printf_alloc(context.allocator, "check: %s\n", fmt.value(why)))
+		return false
+	}
+	// 5. Flake toolkit pin
+	if !toolbox.flake_toolkit_check(p) { return false }
+	// 6. formula check on host target
+	cols := toolbox.project_collections(p)
+	if !toolbox.formula_check({pkg = "src", collections = cols, defines = toolbox.project_defines(p, target.OS)}, {echo = true}) { return false }
+	// 7. formula check for Windows from non-Windows
+	#if target.OS != .Windows {
+		if !toolbox.check_windows(p) { return false }
+	}
+	// 8. formula check of towertool
+	if !toolbox.formula_check({pkg = TOWER_TOOL, collections = cols}, {echo = true}) { return false }
+	// 9. Tests
+	if !tower_test(o) { return false }
+	// 10. Release build
+	if !tower_build(o, release = true) { return false }
+	// 11. Windows launcher check
+	#if target.OS == .Windows {
+		if !toolbox.check_launcher(p) { return false }
+	}
+	return true
+}
+
+// Every file under `dir`.
+files_under :: proc(dir: string, out: ^collections.Array(string)) {
+	entries, err := os.read_directory_entries_err(context.temp_allocator, dir)
+	if err != .None { return }
+	for e in entries {
+		if e.type == .Directory { files_under(e.fullpath, out); continue }
+		collections.array_alloc_append(out, e.fullpath)
+	}
+}
+
+@(private = "file")
+prepare_native :: proc(p: toolbox.Project) -> bool {
+	#if target.OS == .Windows {
+		if !build_native(force_native, dist_native) { return false }
+		warp_src := fmt.printf_alloc(context.temp_allocator, "%s/build/d3d10warp.dll", fmt.value(toolbox.toolkit_dir(p)))
+		warp_dst := toolbox.BUILD_DIR + "/d3d10warp.dll"
+		if os.path_exists(warp_src) && !os.path_exists(warp_dst) {
+			_ = make_folder(toolbox.BUILD_DIR)
+			_ = os.copy_file_paths(warp_dst, warp_src)
+		}
+	} else {
+		_ = p
+	}
+	return true
+}
+
+@(private = "file")
+native_stamp :: proc() -> string {
+	files := collections.array_alloc_make(context.temp_allocator, string)
+	collections.array_alloc_append(&files, NATIVE_DIR + "/Cargo.toml")
+	collections.array_alloc_append(&files, NATIVE_DIR + "/Cargo.lock")
+	for dir in ([2]string{NATIVE_DIR, GT_NATIVE_DIR}) {
+		entries, _ := os.read_directory_entries_err(context.temp_allocator, dir)
+		for e in entries {
+			manifest := fmt.printf_alloc(context.temp_allocator, "%s/Cargo.toml", fmt.value(e.fullpath))
+			if e.type != .Directory || !os.path_exists(manifest) { continue }
+			collections.array_alloc_append(&files, manifest)
+			files_under(fmt.printf_alloc(context.temp_allocator, "%s/src", fmt.value(e.fullpath)), &files)
+		}
+	}
+	slice.sort(collections.array_alloc_slice(&files))
+	all := strings.allocator_builder_make(context.temp_allocator)
+	for f in collections.array_alloc_slice(&files) { strings.allocator_builder_append_string(&all, read_text(f)) }
+	return toolbox.sha256_hex(transmute([]byte)strings.allocator_builder_to_string(&all), context.temp_allocator)
+}
+
+@(private = "file")
+write_text :: proc(path, text: string) -> bool {
+	if os.write_entire_file(path, transmute([]byte)text) { return true }
+	_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "build: cannot write %s\n", fmt.value(path)))
+	return false
+}
+
+// Whether `got` (from build/native/STAMP) satisfies `hash` for the requested profile: a `dist` library
+// already satisfies `release` (dev/tests), so switching from release to dev does not rebuild Cargo.
+native_stamp_ok :: proc(got, hash: string, dist: bool) -> bool {
+	trimmed := strings.trim_space(got)
+	if dist { return trimmed == fmt.printf_alloc(context.temp_allocator, "%s dist", fmt.value(hash)) }
+	return trimmed == fmt.printf_alloc(context.temp_allocator, "%s release", fmt.value(hash)) || trimmed == fmt.printf_alloc(context.temp_allocator, "%s dist", fmt.value(hash)) || trimmed == hash
+}
+
+@(private = "file")
+build_native :: proc(force, dist: bool) -> bool {
+	if !force && os.get_env(context.temp_allocator, "TOWER_PREBUILT_NATIVE") != "" && os.path_exists(NATIVE_LIB) {
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "tower_native prebuilt in %s\n", fmt.value(NATIVE_OUT)))
+		return true
+	}
+	stamp_file := NATIVE_OUT + "/STAMP"
+	hash := native_stamp()
+	if !force && os.path_exists(NATIVE_LIB) && native_stamp_ok(read_text(stamp_file), hash, dist) {
+		_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "tower_native up to date in %s\n", fmt.value(NATIVE_OUT)))
+		return true
+	}
+	if !make_folder(NATIVE_OUT) { return false }
+	target_dir := "../" + NATIVE_OUT + "/target"
+	profile := dist ? "dist" : "release"
+	built_path := dist ? NATIVE_BUILT_DIST : NATIVE_BUILT_RELEASE
+	built := false
+	#if target.OS == .Windows {
+		crt := "target." + NATIVE_TARGET + ".rustflags=['-C','target-feature=+crt-static']"
+		built = toolbox.run({"cargo", "build", "--profile", profile, "--locked", "--target", NATIVE_TARGET, "--target-dir", target_dir, "--config", crt}, {dir = NATIVE_DIR, echo = true})
+	} else {
+		built = toolbox.run({"cargo", "build", "--profile", profile, "--locked", "--target-dir", target_dir}, {dir = NATIVE_DIR, echo = true})
+	}
+	if !built { return false }
+	if os.copy_file_paths(NATIVE_LIB, built_path) != .None { _ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "build: no %s\n", fmt.value(built_path))); return false }
+	if !write_text(stamp_file, fmt.printf_alloc(context.temp_allocator, "%s %s", fmt.value(hash), fmt.value(profile))) { return false }
+	_ = os.write_standard_output(fmt.printf_alloc(context.temp_allocator, "built %s (%s)\n", fmt.value(NATIVE_LIB), fmt.value(profile)))
+	return true
+}

@@ -1,0 +1,99 @@
+#module towertool
+
+// Discovery and test executable builder for `src/` (module `tower`).
+
+#import "base:target"
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:slice"
+strconv :: #import "std:text/strconv"
+#import "std:strings"
+toolbox :: #import "trame:toolbox"
+
+Shard_Options :: struct {
+	shard_index: int,
+	shard_total: int,
+	jobs:        int,
+	exe:         string,
+}
+
+// Parse `K/N` (1-based) into (shard_index, shard_total).
+parse_shard_spec :: proc(spec: string) -> (idx, total: int, ok: bool) {
+	slash := strings.index_byte(spec, '/')
+	if slash <= 0 || slash + 1 >= len(spec) { return }
+	i, iok := strconv.parse_int(spec[:slash])
+	n, nok := strconv.parse_int(spec[slash + 1:])
+	if !iok || !nok || n < 1 || i < 1 || i > n { return }
+	return i, n, true
+}
+
+// Scan `dir` for every `@(test)` procedure that compiles on this OS (matching `_<os>.fm` suffixes).
+discover_src_tests :: proc(dir: string, allocator := context.temp_allocator) -> []string {
+	entries, err := os.read_directory_entries_err(context.temp_allocator, dir)
+	if err != .None { return nil }
+	names := collections.array_alloc_make(allocator, string)
+	for e in entries {
+		if e.type == .Directory || !strings.has_suffix(e.name, ".fm") { continue }
+		if !filename_matches_os(e.name) { continue }
+		data, rok := read_bytes(context.temp_allocator, e.fullpath)
+		if !rok { continue }
+		text := string(data)
+		saw_test := false
+		for raw in strings.split_lines_iterator(&text) {
+			line := strings.trim_space(raw)
+			if line == "" || strings.has_prefix(line, "//") { continue }
+			if strings.has_prefix(line, "@(test)") {
+				saw_test = true
+				rest := strings.trim_space(line[len("@(test)"):])
+				if rest == "" { continue }
+				line = rest
+			}
+			if saw_test {
+				if idx := strings.index_string(line, "::"); idx > 0 && strings.contains(line[idx:], "proc") {
+					ident := strings.trim_space(line[:idx])
+					if ident != "" { collections.array_alloc_append(&names, fmt.printf_alloc(context.temp_allocator, "tower.%s", fmt.value(ident))) }
+					saw_test = false
+				} else if !strings.has_prefix(line, "@") {
+					saw_test = false
+				}
+			}
+		}
+	}
+	slice.sort(collections.array_alloc_slice(&names))
+	return collections.array_alloc_slice(&names)
+}
+
+@(private = "file")
+filename_matches_os :: proc(name: string) -> bool {
+	if strings.has_suffix(name, "_linux.fm") || strings.has_suffix(name, "_linux_test.fm") { return target.OS == .Linux }
+	if strings.has_suffix(name, "_windows.fm") || strings.has_suffix(name, "_windows_test.fm") { return target.OS == .Windows }
+	if strings.has_suffix(name, "_darwin.fm") || strings.has_suffix(name, "_darwin_test.fm") { return target.OS == .Darwin }
+	if strings.has_suffix(name, "_other.fm") || strings.has_suffix(name, "_other_test.fm") { return target.OS != .Windows }
+	return true
+}
+
+// Compile `build/test_src[.exe]` once with Formula `--test`.
+build_src_test_exe :: proc(o: toolbox.Build_Options) -> (exe: string, ok: bool) {
+	if !tower_prepare(o) { return "", false }
+	p := o.project
+	_ = os.make_directory_all_err("build")
+	exe = fmt.printf_alloc(context.temp_allocator, "build/test_src%s", fmt.value(EXE))
+	defs := collections.array_alloc_make(context.temp_allocator, string, 12)
+	collections.array_alloc_append_slice(&defs, toolbox.project_defines(p, target.OS, linked = false, lucide = lucide_subset_abs()))
+	collections.array_alloc_append(&defs, "TOOLKIT_BLOCKING_CHECK=true")
+	opts := toolbox.Formula_Build_Options{
+		pkg             = "src",
+		out             = exe,
+		root            = toolbox.toolkit_dir(p),
+		collections     = toolbox.project_collections(p),
+		defines         = collections.array_alloc_slice(&defs),
+		test            = true,
+		link_native     = target.OS != .Windows,
+		link_vt         = .Vt in p.features,
+		link_fontconfig = target.OS == .Linux,
+		extra_libs      = tower_extra_libs(p),
+	}
+	if !toolbox.formula_build_exe(opts, {echo = true}) { return "", false }
+	return exe, true
+}

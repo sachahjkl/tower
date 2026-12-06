@@ -1,0 +1,289 @@
+// The swarm's model: the tree of a session, its sub-agents, their background jobs and what waits for the person, as plain
+// values (src/md/features/swarm.md). The view reads only this; Tower's opencode state feeds it here (swarm_from_tower), and a
+// backend-neutral agent model will feed it later in its place.
+#module tower
+
+
+#import "std:collections"
+mem :: #import "std:memory"
+#import "std:slice"
+#import "std:strings"
+
+Swarm_Kind  :: enum u8 { Session, Subagent, Shell, Script, Image, Video, Wait }
+Swarm_State :: enum u8 { Running, Waiting, Done, Failed, Cancelled }
+// What a node is to its parent: a child session, a job it runs, a request it waits on.
+Swarm_Edge_Kind :: enum u8 { Child, Job, Wait }
+
+Swarm_Node :: struct {
+	id:        string,            // a session's, a job's, a wait's
+	parent:    int,               // its parent's index (-1: the root)
+	edge:      Swarm_Edge_Kind,   // what it is to its parent
+	depth:     int,
+	kind:      Swarm_Kind,
+	state:     Swarm_State,
+	title:     string,
+	agent, model: string,         // a session's
+	label:     string,            // a job's or a wait's line under its title: its kind in a word, where it runs
+	task:      string,            // what it was asked (a sub-agent's prompt)
+	activity:  string,            // what it does now (its current tool and the head of its input)
+	report:    string,            // what it handed back, or printed last
+	started, ended: f64,          // epoch ms (ended 0: it goes on)
+	cost, tokens_in, tokens_out: f64,
+	tools:     int,               // tool calls seen
+	waits:     int,               // the waits under it
+	jobs:      int,               // its running jobs, when the level shows them as a count (no node of their own)
+	shown:     bool,              // the session the main view shows
+	read:      bool,              // its result was seen: a session's end viewed, a job's report or output shown (hide finished)
+}
+
+Swarm_Edge :: struct {
+	from, to: int,   // node indices
+	kind:     Swarm_Edge_Kind,
+}
+
+// The nodes depth-first from the root, the edges in the same order. Its strings are its allocator's.
+Swarm :: struct {
+	nodes: collections.Array(Swarm_Node),
+	edges: collections.Array(Swarm_Edge),
+}
+
+// A node, its edge from its parent with it.
+@(private = "file")
+swarm_add :: proc(sw: ^Swarm, n: Swarm_Node) -> int {
+	collections.array_alloc_append(&sw.nodes, n)
+	i := len(sw.nodes) - 1
+	if n.parent >= 0 {
+		collections.array_alloc_append(&sw.edges, Swarm_Edge{n.parent, i, n.edge})
+		if n.kind == .Wait { to_slice(sw.nodes)[n.parent].waits += 1 }
+	}
+	return i
+}
+
+////////////////////////////////
+// From Tower's opencode state
+
+// The deepest a tree is followed: a cycle in what the server says stops here.
+SWARM_DEPTH_MAX :: 16
+
+// The top of the tree of the session the main view shows: its topmost parent known.
+swarm_root :: proc(app: ^App) -> string {
+	c := &main_pane(app).chat
+	if c.id == "" { return "" }
+	id := c.id
+	parent := c.have_self ? c.self.parent : ""
+	if parent == "" { if s := find_session(app, id); s != nil { parent = s.parent } }
+	for _ in 0 ..< SWARM_DEPTH_MAX {
+		if parent == "" { break }
+		p := find_session(app, parent)
+		if p == nil { break }   // (a parent this client has not read: the tree starts below it)
+		id, parent = p.id, p.parent
+	}
+	return id
+}
+
+// Whether `sid` is a session under `top` (by the list of sessions' parents).
+swarm_descends :: proc(app: ^App, top, sid: string) -> bool {
+	s := find_session(app, sid)
+	for _ in 0 ..< SWARM_DEPTH_MAX {
+		if s == nil || s.parent == "" { return false }
+		if s.parent == top { return true }
+		s = find_session(app, s.parent)
+	}
+	return false
+}
+
+// What a sub-agent's state is in the swarm's words.
+@(private = "file")
+swarm_state_of :: proc(s: Sub_State) -> Swarm_State {
+	#partial switch s {
+	case .Done:      return .Done
+	case .Failed:    return .Failed
+	case .Cancelled: return .Cancelled
+	}
+	return .Running
+}
+
+// The tree under `root`, from what Tower read of the server, in `a` (sw's arrays and strings).
+swarm_from_tower :: proc(app: ^App, sw: ^Swarm, root: string, a: Allocator) {
+	sw.nodes = collections.array_alloc_make(a, Swarm_Node)
+	sw.edges = collections.array_alloc_make(a, Swarm_Edge)
+	if root == "" { return }
+	pane := main_pane(app)
+	c := &pane.chat
+	// (the children of each session: the list's, and the shown session's own list, which no limit cuts; oldest first, so that a
+	// new one comes last)
+	kids := collections.map_alloc_make(context.temp_allocator, string, collections.Array(^Session_Info))
+	seen := collections.map_alloc_make(context.temp_allocator, string, bool)
+	note :: proc(kids: ^collections.Map(string, collections.Array(^Session_Info)), seen: ^collections.Map(string, bool), s: ^Session_Info) {
+		if s.parent == "" || collections.map_alloc_has(seen, s.id) { return }
+		collections.map_alloc_set(seen, s.id, true)
+		list, found := collections.map_alloc_get(kids, s.parent)
+		if !found { list = collections.array_alloc_make(context.temp_allocator, ^Session_Info) }
+		collections.array_alloc_append(&list, s)
+		collections.map_alloc_set(kids, s.parent, list)
+	}
+	for &s in to_slice(c.children) { note(&kids, &seen, &s) }
+	for &s in to_slice(app.sessions) { note(&kids, &seen, &s) }
+	for &e in kids.entries { if e.state != .Occupied { continue }; slice.sort_by(to_slice(e.value), proc(x, y: ^Session_Info) -> bool { return x.created < y.created }) }
+	b := Swarm_Build{app = app, pane = pane, sw = sw, a = a, kids = kids}
+	swarm_session(&b, root, -1, 0)
+}
+
+@(private = "file")
+Swarm_Build :: struct {
+	app:  ^App,
+	pane: ^Chat_Pane,
+	sw:   ^Swarm,
+	a:    Allocator,
+	kids: collections.Map(string, collections.Array(^Session_Info)),
+	jobs_seen: collections.Map(string, bool),
+}
+
+// What Tower knows of a session.
+@(private = "file")
+swarm_info :: proc(app: ^App, c: ^Chat, id: string) -> ^Session_Info {
+	if s := find_child(c, id); s != nil { return s }
+	if c.have_self && c.self.id == id { return &c.self }
+	return find_session(app, id)
+}
+
+// A session's node, then its waits, its sub-agents and its jobs under it.
+@(private = "file")
+swarm_session :: proc(b: ^Swarm_Build, id: string, parent, depth: int) {
+	app, c, a := b.app, &b.pane.chat, b.a
+	n := Swarm_Node{id = strings.clone_or_empty(a, id), parent = parent, edge = .Child, depth = depth, kind = depth == 0 ? .Session : .Subagent, shown = id == c.id}
+	s := swarm_info(app, c, id)
+	busy := collections.map_alloc_get(&app.busy, id) or_else false
+	n.state = .Done
+	if s != nil {
+		n.title, n.agent, n.model = strings.clone_or_empty(a, s.title), strings.clone_or_empty(a, s.agent), strings.clone_or_empty(a, s.model)
+		n.started = s.created
+		n.cost, n.tokens_in, n.tokens_out = s.cost, s.tokens_in + s.cache_read, s.tokens_out
+		if st, ok := state_of_word(s.outcome); ok { n.state = swarm_state_of(st) }
+		if !busy && s.idle > 0 { n.ended = s.idle }
+	}
+	if busy { n.state, n.ended = .Running, 0 }
+	if id == c.id {
+		n.cost, n.tokens_in, n.tokens_out = c.cost, c.tokens_in + c.cache_read, c.tokens_out
+	}
+	if is_child(c, id) {
+		// (the shown session's own sub-agent: its call says what it was asked, its report what it found)
+		v := sub_view(app, b.pane, id)
+		n.state = swarm_state_of(v.state)
+		if n.title == "" { n.title = strings.clone_or_empty(a, v.desc) }
+		// (the task is what the title does not say already)
+		task := v.prompt != "" ? v.prompt : v.desc
+		if task != n.title { n.task = strings.clone_or_empty(a, task) }
+		if n.agent == "" { n.agent = strings.clone_or_empty(a, v.agent) }
+		if n.model == "" { n.model = strings.clone_or_empty(a, v.model) }
+		n.report = strings.clone_or_empty(a, v.result)
+		if v.started > 0 { n.started = v.started }
+		n.ended = v.ended
+	}
+	if l, ok := collections.map_alloc_get(&c.live, id); ok {
+		if swarm_live(n.state) { n.activity = strings.clone_or_empty(a, l.activity) }
+		n.tools = l.tools
+		if l.cost > 0 { n.cost, n.tokens_in, n.tokens_out = l.cost, l.tokens_in, l.tokens_out }
+	}
+	n.read = swarm_session_read(app, c, id, n.parent >= 0 ? to_slice(b.sw.nodes)[n.parent].id : "", n.ended)
+	me := swarm_add(b.sw, n)
+	// what waits on it: it waits
+	for f in to_slice(app.cx.forms) {
+		if f.session != id { continue }
+		swarm_add(b.sw, {id = strings.clone_or_empty(a, f.id), parent = me, edge = .Wait, depth = depth + 1, kind = .Wait, state = .Waiting,
+			title = strings.clone_or_empty(a, f.title), label = f.question ? "question" : "form"})
+	}
+	for p in to_slice(app.permissions) {
+		if p.session != id { continue }
+		swarm_add(b.sw, {id = strings.clone_or_empty(a, p.id), parent = me, edge = .Wait, depth = depth + 1, kind = .Wait, state = .Waiting,
+			title = strings.clone_or_empty(a, p.message != "" ? p.message : p.action), label = "permission", report = strings.clone_or_empty(a, (strings.join(context.temp_allocator, p.resources, "\n") or_else ""))})
+	}
+	if to_slice(b.sw.nodes)[me].waits > 0 { to_slice(b.sw.nodes)[me].state = .Waiting }
+	if depth < SWARM_DEPTH_MAX {
+		if list, ok := collections.map_alloc_get(&b.kids, id); ok { for k in to_slice(list) { swarm_session(b, k.id, me, depth + 1) } }
+	}
+	swarm_jobs(b, id, me, depth + 1)
+}
+
+// Whether a session's result was read (swarm.md, "Hide finished"): its end viewed (in the main view, the swarm's pane, another
+// client), or its parent viewed after it ended (its report is in the parent's conversation). Nothing known of it: read, as
+// nothing would ever say it.
+@(private = "file")
+swarm_session_read :: proc(app: ^App, c: ^Chat, id, parent: string, ended: f64) -> bool {
+	seen :: proc(s: ^Session_Info) -> bool { return s.idle <= 0 || s.viewed >= s.idle }
+	s, k := find_session(app, id), find_child(c, id)
+	if s == nil && k == nil { return true }
+	if (s != nil && seen(s)) || (k != nil && seen(k)) { return true }
+	if p := find_session(app, parent); p != nil && ended > 0 && p.viewed >= ended { return true }
+	return false
+}
+
+// A state that goes on.
+swarm_live :: proc(s: Swarm_State) -> bool { return s == .Running || s == .Waiting }
+
+// The background jobs of session `id`: its shells, its scripts and generations that run, and those its reports say ended.
+@(private = "file")
+swarm_jobs :: proc(b: ^Swarm_Build, id: string, me, depth: int) {
+	app, c, a := b.app, &b.pane.chat, b.a
+	act := &app.activity
+	if b.jobs_seen.entries == nil { b.jobs_seen = collections.map_alloc_make(context.temp_allocator, string, bool) }
+	job :: proc(b: ^Swarm_Build, n: Swarm_Node) {
+		if collections.map_alloc_has(&b.jobs_seen, n.id) { return }
+		collections.map_alloc_set(&b.jobs_seen, n.id, true)
+		swarm_add(b.sw, n)
+	}
+	for &j in to_slice(act.jobs) {
+		owner := j.session != "" ? j.session : c.id   // (one that names no session is the shown session's)
+		if owner != id || job_in_script(app, &j) { continue }
+		st: Swarm_State = .Running
+		switch j.status {
+		case .Running:          st = .Running
+		case .Killed, .Timeout: st = .Cancelled
+		case .Exited:           st = j.has_exit && j.exit != 0 ? .Failed : .Done
+		}
+		job(b, {id = strings.clone_or_empty(a, j.id), parent = me, edge = .Job, depth = depth, kind = .Shell, state = st,
+			title = strings.clone_or_empty(a, first_line(j.command)), label = j.cwd != "" ? strings.clone_or_empty(a, (strings.concatenate(context.temp_allocator, {"shell · ", base_name(j.cwd)}) or_else "")) : "shell",
+			task = strings.clone_or_empty(a, j.command), report = strings.clone_or_empty(a, plain_output(string(to_slice(j.tail)))), started = j.started, ended = j.ended, read = collections.map_alloc_has(&app.swarm.read, j.id)})
+	}
+	gen :: proc(b: ^Swarm_Build, s: Moved_Script, id, owner_default: string, me, depth: int, a: Allocator) {
+		owner := s.session != "" ? s.session : owner_default
+		if owner != id { return }
+		kind: Swarm_Kind = s.kind == .Image ? .Image : s.kind == .Video ? .Video : .Script
+		job(b, {id = strings.clone_or_empty(a, s.id), parent = me, edge = .Job, depth = depth, kind = kind, state = .Running,
+			title = strings.clone_or_empty(a, s.title), label = swarm_kind_word(kind), started = s.started})
+	}
+	for s in to_slice(act.scripts) { gen(b, s, id, c.id, me, depth, a) }
+	for s in to_slice(act.gens) { gen(b, s, id, c.id, me, depth, a) }
+	if id != c.id { return }
+	// (what ended: the reports in its conversation, the newest first so that the last word on a job wins)
+	#reverse for &m in to_slice(c.messages) {
+		for &r in m.jobs {
+			kind: Swarm_Kind
+			switch r.kind {
+			case .Subagent: continue
+			case .Shell:    kind = .Shell
+			case .Script:   kind = .Script
+			case .Image:    kind = .Image
+			case .Video:    kind = .Video
+			}
+			title := r.command != "" ? first_line(r.command) : r.description
+			if title == "" { title = swarm_kind_word(kind) }
+			job(b, {id = strings.clone_or_empty(a, r.id), parent = me, edge = .Job, depth = depth, kind = kind, state = swarm_state_of(r.state),
+				title = strings.clone_or_empty(a, title), label = swarm_kind_word(kind), task = strings.clone_or_empty(a, r.command), report = strings.clone_or_empty(a, r.body), ended = m.created, read = collections.map_alloc_has(&app.swarm.read, r.id)})
+		}
+	}
+}
+
+// A kind in a word (not translated: the agent's place on a card says the same of a session).
+swarm_kind_word :: proc(k: Swarm_Kind) -> string {
+	switch k {
+	case .Session:  return "session"
+	case .Subagent: return "sub-agent"
+	case .Shell:    return "shell"
+	case .Script:   return "script"
+	case .Image:    return "image"
+	case .Video:    return "video"
+	case .Wait:     return "wait"
+	}
+	return ""
+}

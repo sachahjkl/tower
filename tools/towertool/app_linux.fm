@@ -1,0 +1,49 @@
+#module towertool
+
+
+#import "std:collections"
+#import "std:os"
+// The program of live, shots, film and measure on Linux: on a desktop nobody sees (toolbox.Program_Session, its own
+// sway), so no window opens on the user's, its DevTools server on a port the system has free.
+
+fmt :: #import "std:format"
+toolbox :: #import "trame:toolbox"
+
+app_start :: proc(app: ^App, command: []string) -> bool {
+	s := &app.session
+	// (HOME stays the user's: the program finds the local server by what it wrote there, service.json; a picture's program
+	// has no server to find, and keeps its state and cache in its folder too)
+	env := collections.array_alloc_make(context.temp_allocator, string)
+	collections.array_alloc_append(&env, fmt.printf_alloc(context.temp_allocator, "XDG_CONFIG_HOME=%s/config", fmt.value(app.settings))); collections.array_alloc_append(&env, "TOWER_NO_SETUP=1")
+	if app.own_state {
+		collections.array_alloc_append(&env, fmt.printf_alloc(context.temp_allocator, "XDG_STATE_HOME=%s/state", fmt.value(app.settings))); collections.array_alloc_append(&env, fmt.printf_alloc(context.temp_allocator, "XDG_CACHE_HOME=%s/cache", fmt.value(app.settings))); collections.array_alloc_append(&env, fmt.printf_alloc(context.temp_allocator, "XDG_DATA_HOME=%s/data", fmt.value(app.settings)))
+	}
+	o := toolbox.Program_Options{
+		command = command,
+		env     = collections.array_alloc_slice(&env),
+		log     = app.log,
+	}
+	if why := toolbox.program_session_start(s, app.settings, o); why != "" {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "live: %s\n", fmt.value(why)))
+		toolbox.program_session_stop(s)
+		return false
+	}
+	app.started, app.process = s.started, s.program
+	dt, why := toolbox.program_session_connect(s)
+	if why == "" { app.dt = dt; return true }
+	if !s.running && s.ended >= 0 {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "live: the program ended at the start, code %d: see %s\n", fmt.value(s.ended), fmt.value(app.log)))
+	} else {
+		_ = os.write_standard_error(fmt.printf_alloc(context.temp_allocator, "live: %s\n", fmt.value(why)))
+	}
+	toolbox.program_session_stop(s)
+	return false
+}
+
+// Where the pictures' programs keep their settings: a fixed place, since the settings page shows it (nix develop sets
+// TMPDIR to a folder of its own, a new name at each shell).
+shots_temp_root :: proc() -> string { return "/tmp" }
+
+app_stop :: proc(app: ^App) {
+	toolbox.program_session_stop(&app.session)
+}

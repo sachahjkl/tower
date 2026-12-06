@@ -1,0 +1,410 @@
+// What the sidebar lists, and in what order. A mode is a way of dealing the sessions into sections: an entry of Sidebar_Mode, its
+// word and label below, a case of sidebar_sections. Everything else (the search, the rows, the headers, folding, what holds the order
+// under the pointer) is the same for all of them. The rows themselves are in sidebar_rows.odin.
+#module tower
+
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:hash"
+#import "std:math"
+mem :: #import "std:memory"
+
+#import "std:strings"
+#import "trame:draw"
+#import "trame:config"
+#import "trame:ui"
+lucide :: #import "trame:lucide"
+i18n :: #import "trame:i18n"
+
+Sidebar_Mode :: enum u8 { Inbox, Projects, Servers }
+
+// (`word`: the value of sidebar.mode, PREF_DEFS lists the same ones.)
+SIDEBAR_MODES := [Sidebar_Mode]struct { word, label: string }{
+	.Inbox    = {"inbox", i18n.later("Inbox")},
+	.Projects = {"projects", i18n.later("Projects")},
+	.Servers  = {"servers", i18n.later("All servers")},   // (rosters.odin: every server's sessions in one inbox)
+}
+
+sidebar_mode_of :: proc(word: string) -> Sidebar_Mode {
+	for m in Sidebar_Mode { if SIDEBAR_MODES[m].word == word { return m } }
+	return {}
+}
+
+sidebar_mode_set :: proc(app: ^App, m: Sidebar_Mode) { pref_set(app, "sidebar.mode", SIDEBAR_MODES[m].word) }
+
+// The palette's switch: the next one, however many there are.
+sidebar_mode_next :: proc(app: ^App) {
+	sidebar_mode_set(app, Sidebar_Mode((int(app.prefs.sidebar_mode) + 1) % len(Sidebar_Mode)))
+}
+
+// What needs the person first. A session is in the first of these that it can be: one that runs again is no longer finished.
+Inbox_Class :: enum u8 { Waiting, Finished, Running, Rest }
+
+INBOX_TITLES := [Inbox_Class]string{.Waiting = i18n.later("Waits for you"), .Finished = i18n.later("Finished"), .Running = i18n.later("Running"), .Rest = i18n.later("Recent")}
+
+// A section of the list. `items`: indices into app.sessions, in order.
+Side_Section :: struct {
+	key:     u64,      // what folds it
+	lazy_id: string,   // its header's id in the lazy column
+	dir:     string,   // a project's folder
+	title:   string,   // "": it is a project, named after its folder
+	unseen:  bool,     // what it holds can be marked as seen, all at once
+	shut:    bool,     // folded until it is opened (Archived)
+	across:  bool,     // its rows come from several projects and no project header names them: each says its own (Pinned)
+	items:   collections.Array(int),
+}
+
+ARCHIVED_TITLE: string = i18n.later("Archived")   // (a section's title: translated where it is shown)
+PINNED_TITLE:   string = i18n.later("Pinned")
+
+// The server knows what was seen, for every client of it and across restarts: a run ended (time.idle) after the last end someone looked
+// at (time.viewed), POST /view says one was. Its own rule, on the sessions one opens: sub-agents are read through their parent, and
+// nobody ever views them. The one shown is seen; one at work has not finished.
+session_unseen :: proc(app: ^App, s: ^Session_Info) -> bool {
+	return session_end_unseen(app, s) && !(collections.map_alloc_get(&app.busy, s.id) or_else false)
+}
+
+// Says that the end of its last run was seen, once it is known: `idle` must be the server's. (A failure says nothing: the next list
+// shows it as it stands.)
+session_seen :: proc(app: ^App, s: ^Session_Info) {
+	if s.idle <= s.viewed || !caps_has(app, .Viewed) { return }
+	request(app, .Session_Viewed, "POST", fmt.printf_alloc(context.temp_allocator, "/api/session/%s/view", fmt.value(s.id)), fmt.printf_alloc(context.temp_allocator, `{"idle":%.0f}`, fmt.value(s.idle)), s.id)
+	s.viewed = s.idle
+	marks_changed(app)
+}
+
+// A run ended: until the list says when, the row must not go through Recent to get to Finished. (No clock here: only that it is later
+// than what was seen.)
+session_ended :: proc(app: ^App, id, outcome: string) {
+	pane := main_pane(app)
+	s := find_session(app, id)
+	if s == nil || id == pane.chat.id { return }
+	s.idle = max(s.idle, s.viewed + 1)
+	s.outcome = outcome   // (a literal, or the word of the next list)
+	marks_changed(app)
+}
+
+// Someone looked at it, here or elsewhere.
+session_viewed :: proc(app: ^App, id: string, idle: f64) {
+	if s := find_session(app, id); s != nil { s.viewed = max(s.viewed, idle); marks_changed(app) }
+}
+
+// The list says what ended: the one shown was in front of the person.
+sessions_seen_shown :: proc(app: ^App) {
+	pane := main_pane(app)
+	if collections.map_alloc_get(&app.busy, pane.chat.id) or_else false { return }
+	if s := find_session(app, pane.chat.id); s != nil { session_seen(app, s) }
+}
+
+// The rows of the list before they are dealt, in the mode's order: sub-agents as the preference says, what the search leaves.
+// A search keeps a session when each of its words is in one of its fields (session_matches). A sub-agent found while its parent
+// is not has a row of its own: nested under a parent that is not shown, it would not be seen.
+sidebar_rows :: proc(app: ^App, query: string, allocator := context.temp_allocator) -> []int {
+	rows := collections.array_alloc_make(allocator, int, len(app.sessions))
+	nested := app.prefs.subagents != "flat"
+	searching := strings.trim_space(query) != ""
+	shown := collections.map_alloc_make(context.temp_allocator, string, bool)
+	for s, i in to_slice(app.sessions) {
+		if s.parent != "" && nested { continue }
+		if searching && !session_matches(s, query) { continue }
+		collections.array_alloc_append(&rows, i)
+		collections.map_alloc_set(&shown, s.id, true)
+	}
+	if !searching || !nested { return to_slice(rows) }
+	for s, i in to_slice(app.sessions) {
+		if s.parent == "" || collections.map_alloc_get_or_zero(&shown, s.parent) || !session_matches(s, query) { continue }
+		collections.array_alloc_append(&rows, i)
+	}
+	return to_slice(rows)
+}
+
+// What a search of the sessions looks in: each word of `query` in one of these, in any case.
+session_matches :: proc(s: Session_Info, query: string) -> bool {
+	return config.words_match(query, s.title, s.id, s.directory, s.agent, s.model, s.provider, s.parent)
+}
+
+// The one place that knows the modes. What was pinned is in none of their sections: it is in the first one, Pinned, whatever
+// its state (src/md/features/pinned-sessions.md). What was archived is in the last one, Archived, folded until it is opened,
+// even when pinned. Both whatever the mode.
+sidebar_sections :: proc(app: ^App, rows: []int, mode: Sidebar_Mode, allocator := context.temp_allocator) -> []Side_Section {
+	live := collections.array_alloc_make(context.temp_allocator, int, len(rows))
+	archived := collections.array_alloc_make(allocator, int)
+	pinned := collections.array_alloc_make(allocator, int)
+	pins := pins_of(app)
+	for i in rows {
+		s := &to_slice(app.sessions)[i]
+		switch {
+		case s.archived > 0:                                  collections.array_alloc_append(&archived, i)
+		case s.parent == "" && collections.map_alloc_get_or_zero(pins, s.id):   collections.array_alloc_append(&pinned, i)
+		case:                                                 collections.array_alloc_append(&live, i)
+		}
+	}
+	sections := collections.array_alloc_make(allocator, Side_Section)
+	if len(pinned) > 0 {
+		collections.array_alloc_append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)string("pinned")), title = PINNED_TITLE, across = true, items = pinned})
+	}
+	switch mode {
+	case .Inbox, .Servers: collections.array_alloc_append_slice(&sections, to_slice(inbox_sections(app, to_slice(live), allocator)))   // (Servers: the rail's, of the server shown)
+	case .Projects: collections.array_alloc_append_slice(&sections, to_slice(project_sections(app, to_slice(live), allocator)))
+	}
+	if len(archived) > 0 {
+		collections.array_alloc_append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)string("archived")), title = ARCHIVED_TITLE, shut = true, items = archived})
+	}
+	for &sec in to_slice(sections) { sec.lazy_id = side_section_lazy_id(sec.key, allocator) }
+	return to_slice(sections)
+}
+
+@(private = "file")
+side_section_lazy_id :: proc(key: u64, a: Allocator) -> string { return fmt.printf_alloc(a, "###lg%d", fmt.value(key)) }
+
+// The server says a session was archived, or brought back (`at`: when; 0: brought back).
+session_archived_seen :: proc(app: ^App, id: string, at: f64) {
+	s := find_session(app, id)
+	if s == nil || (s.archived > 0) == (at > 0) { return }
+	s.archived = at
+	marks_changed(app)
+}
+
+// Archives a session, or brings it back: at once here, the server's list then says it as it stands.
+session_archive :: proc(app: ^App, id: string, archive: bool) {
+	if s := find_session(app, id); s != nil { s.archived = archive ? max(now_epoch_ms(), 1) : 0; marks_changed(app) }
+	// (the list held under the pointer is for what changes by itself: what the person just did shows at once, the hold
+	// taken again from the sections as they are now)
+	sidebar_hold_end(app)
+	request(app, .Action, "PATCH", fmt.printf_alloc(context.temp_allocator, "/api/session/%s", fmt.value(id)), archive ? `{"archived":true}` : `{"archived":false}`, id)
+	refresh_sessions(app)
+}
+
+session_is_archived :: proc(app: ^App, id: string) -> bool {
+	s := find_session(app, id)
+	return s != nil && s.archived > 0
+}
+
+// The present grouping: a section per folder, the one last active first.
+@(private = "file")
+project_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Array(Side_Section) {
+	sections := collections.array_alloc_make(a, Side_Section)
+	index := collections.map_alloc_make(context.temp_allocator, string, int)
+	for i in rows {
+		dir := to_slice(app.sessions)[i].directory
+		at, ok := collections.map_alloc_get(&index, dir)
+		if !ok {
+			at = len(sections)
+			collections.map_alloc_set(&index, dir, at)
+			collections.array_alloc_append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)dir), dir = dir, items = collections.array_alloc_make(a, int)})
+		}
+		collections.array_alloc_append(&to_slice(sections)[at].items, i)
+	}
+	return sections
+}
+
+// What needs attention first, across projects; those with nothing do not show. What lights a row decides its section: session_waits,
+// app.busy, session_unseen. (app.sessions is by recency: so is each section.)
+@(private = "file")
+inbox_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Array(Side_Section) {
+	waiting := sessions_waiting(app)
+	dealt: [Inbox_Class]collections.Array(int)
+	for c in Inbox_Class { dealt[c] = collections.array_alloc_make(a, int) }
+	for i in rows {
+		s := &to_slice(app.sessions)[i]
+		class := Inbox_Class.Rest
+		switch {
+		case collections.map_alloc_has(&waiting, s.id):                class = .Waiting
+		case collections.map_alloc_get(&app.busy, s.id) or_else false:   class = .Running
+		case session_unseen(app, s):         class = .Finished
+		}
+		collections.array_alloc_append(&dealt[class], i)
+	}
+	sections := collections.array_alloc_make(a, Side_Section)
+	for c in Inbox_Class {
+		if len(dealt[c]) == 0 { continue }
+		key := fmt.printf_alloc(context.temp_allocator, "inbox:%v", fmt.value(int(c)))
+		collections.array_alloc_append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)key), title = INBOX_TITLES[c], unseen = c == .Finished, items = dealt[c]})
+	}
+	return sections
+}
+
+// Rows do not move under a pointer about to click one. While it moves over the list, sections and order stay what they were when it came
+// (the sessions in them stay live: a lamp changes at once, a title too); a run that ends meanwhile moves its row when the pointer has
+// left the list, or has stayed still for SIDEBAR_HOLD_MS. New sessions wait as well: a row added above would push the others down.
+Side_Held :: struct { key: u64, dir, title: string, unseen, shut, across: bool, ids: collections.Array(string) }   // (owned)
+
+Side_Hold :: struct {
+	on:       bool,
+	sections: collections.Array(Side_Held),
+	over:     u64,        // what the list is of: another search, mode or preference is another list
+	ver:      u64,        // moves when a hold starts or ends (Side_Kept)
+}
+
+// What the list shows, kept until what it is made from changes. Its rows: the list of sessions (sessions_ver), the search, the mode and
+// the sub-agents preference. Its sections: the rows, what deals a session or lights it (marks_ver), the session shown (it is never
+// unseen) and the hold. Made at every build, they went through every session, with a map, a string and a hash each.
+Side_Kept :: struct {
+	rows_arena:     mem.Growing_Arena,
+	rows_made:      bool,
+	rows_sessions:  u64,             // sessions_ver they were made at
+	query:          string,          // the search as typed (rows_arena)
+	mode:           Sidebar_Mode,
+	subagents:      string,          // the preference (rows_arena)
+	rows:           []int,
+	kids:           collections.Map(string, collections.Array(int)),   // each session's sub-agents among the loaded ones, newest first (indices into app.sessions)
+	of:             u64,             // what the list is of (Side_Hold.over)
+	rows_ver:       u64,             // counts the rows made: what the sections were made from
+
+	sections_arena: mem.Growing_Arena,
+	sections_made:  bool,
+	sections_rows, sections_marks, sections_hold: u64,   // rows_ver, marks_ver and Side_Hold.ver they were made at
+	shown:          string,          // the main view's chat id they were made with (sections_arena)
+	sections:       []Side_Section,
+
+	rows_computed, sections_computed: int,   // times each was made (tests)
+}
+
+// The sidebar: its search, what is folded or open in it, what it keeps of the list, what its menus are about.
+Sidebar :: struct {
+	search:       ui.Line_Edit,
+	folded:       collections.Map(u64, bool),   // groups folded (hash of the directory)
+	sub_open:     collections.Map(u64, bool),   // sessions whose sub-agents are listed under them
+	hold:         Side_Hold,      // the order, under the pointer
+	kept:         Side_Kept,      // the rows and sections
+	all:          All_Kept,       // ... of the All servers inbox (rosters.odin)
+	rail:         Side_Rail,      // the keyboard among the marks, while minimised (sidebar_rail.odin)
+	menu_session: string,         // the session the context menu is about (owned)
+	menu_project: string,         // the project the project menu is about (owned)
+	delete_id:    string,         // the session the dialog that deletes it is about
+}
+
+// The sections the list shows, made again only when what they come from changed. `wanted`: the pointer is over the list.
+sidebar_view :: proc(app: ^App, query: string, wanted: bool) -> []Side_Section {
+	k := &app.sidebar.kept
+	h := &app.sidebar.hold
+	side_rows_refresh(app, query)
+	if h.on && (!wanted || h.over != k.of) { sidebar_hold_end(app) }
+	side_sections_refresh(app)
+	if !h.on && wanted {
+		h.on, h.over = true, k.of
+		for &sec in k.sections {
+			held := Side_Held{key = sec.key, dir = strings.clone_or_empty(context.allocator, sec.dir), title = strings.clone_or_empty(context.allocator, sec.title), unseen = sec.unseen, shut = sec.shut, across = sec.across}
+			for i in to_slice(sec.items) { collections.array_alloc_append(&held.ids, strings.clone_or_empty(context.allocator, to_slice(app.sessions)[i].id)) }
+			collections.array_alloc_append(&h.sections, held)
+		}
+		h.ver += 1
+		k.sections_hold = h.ver   // (what is held is what shows: nothing to make again)
+	}
+	return k.sections
+}
+
+@(private = "file")
+side_rows_refresh :: proc(app: ^App, query: string) {
+	k := &app.sidebar.kept
+	mode := app.prefs.sidebar_mode
+	if k.rows_made && k.rows_sessions == app.cx.sessions_ver && k.mode == mode && k.query == query && k.subagents == app.prefs.subagents { return }
+	a := arena_renew(&k.rows_arena)
+	k.rows_made, k.rows_sessions, k.mode = true, app.cx.sessions_ver, mode
+	k.query, k.subagents = strings.clone_or_empty(a, query), strings.clone_or_empty(a, app.prefs.subagents)
+	lower := strings.to_lower_alloc(context.temp_allocator, query)
+	k.rows = sidebar_rows(app, lower, a)
+	k.kids = collections.map_alloc_make(a, string, collections.Array(int))
+	for s, i in to_slice(app.sessions) {
+		if s.parent == "" { continue }
+		list := collections.map_alloc_get(&k.kids, s.parent) or_else collections.array_alloc_make(a, int)
+		collections.array_alloc_append(&list, i)
+		collections.map_alloc_set(&k.kids, s.parent, list)
+	}
+	k.of = hash.fnv64a(transmute([]u8)fmt.printf_alloc(context.temp_allocator, "%v %s %s", fmt.value(int(mode)), fmt.value(app.prefs.subagents), fmt.value(lower)))
+	k.rows_ver += 1
+	k.rows_computed += 1
+}
+
+@(private = "file")
+side_sections_refresh :: proc(app: ^App) {
+	pane := main_pane(app)
+	k := &app.sidebar.kept
+	h := &app.sidebar.hold
+	if k.sections_made && k.sections_rows == k.rows_ver && k.sections_marks == app.cx.marks_ver && k.sections_hold == h.ver && k.shown == pane.chat.id { return }
+	a := arena_renew(&k.sections_arena)
+	k.sections = h.on ? held_sections(app, k.rows, a) : sidebar_sections(app, k.rows, k.mode, a)
+	k.sections_made, k.sections_rows, k.sections_marks, k.sections_hold = true, k.rows_ver, app.cx.marks_ver, h.ver
+	k.shown = strings.clone_or_empty(a, pane.chat.id)
+	k.sections_computed += 1
+}
+
+// The sections held, with the sessions in them now. By id: a new list changes the indices.
+@(private = "file")
+held_sections :: proc(app: ^App, rows: []int, a: Allocator) -> []Side_Section {
+	h := &app.sidebar.hold
+	listed := mem.allocator_make_slice(context.temp_allocator, bool, int(len(app.sessions)))
+	for i in rows { listed[i] = true }
+	sections := collections.array_alloc_make(a, Side_Section, len(h.sections))
+	for &held in to_slice(h.sections) {
+		sec := Side_Section{key = held.key, dir = strings.clone_or_empty(a, held.dir), title = strings.clone_or_empty(a, held.title), unseen = held.unseen, shut = held.shut, across = held.across, items = collections.array_alloc_make(a, int, len(held.ids))}
+		for id in to_slice(held.ids) { if i, there := collections.map_alloc_get(&app.session_at, id); there && listed[i] { collections.array_alloc_append(&sec.items, i) } }
+		if len(sec.items) == 0 { continue }
+		sec.lazy_id = side_section_lazy_id(sec.key, a)
+		collections.array_alloc_append(&sections, sec)
+	}
+	return to_slice(sections)
+}
+
+sidebar_hold_end :: proc(app: ^App) {
+	h := &app.sidebar.hold
+	for &sec in to_slice(h.sections) {
+		for id in to_slice(sec.ids) { delete(id) }
+		delete(sec.ids)
+		delete(sec.dir); delete(sec.title)
+	}
+	clear(&h.sections)
+	h.on = false
+	h.ver += 1
+	app.cx.due[.Side_Wake] = {}   // (the frame that lets go, when nothing else would come)
+}
+
+// What the pointer asks of the list, from the box that scrolls it.
+sidebar_hold_wanted :: proc(app: ^App, list: ^ui.Box) -> bool {
+	since := ui.now_ms() - app.cx.pointer_ms
+	if !draw.rect_contains(list.rect, ui.mouse_pos()) || since >= SIDEBAR_HOLD_MS { return false }
+	// (at rest nothing draws: this is what ends the hold if the pointer stays where it is)
+	app.cx.due[.Side_Wake] = {}
+	ui.deferred_ask(&app.cx.due[.Side_Wake], SIDEBAR_HOLD_MS - since + 1)
+	return true
+}
+
+// Marks all that the section shows as seen.
+@(private = "file")
+section_seen :: proc(app: ^App, sec: ^Side_Section) {
+	for i in to_slice(sec.items) { session_seen(app, &to_slice(app.sessions)[i]) }
+}
+
+// The modes, under the search.
+sidebar_mode_switch :: proc(app: ^App, em: f32) {
+	labels: [len(Sidebar_Mode)]string
+	for m in Sidebar_Mode { labels[m] = i18n.tr(SIDEBAR_MODES[m].label) }
+	sel := int(app.prefs.sidebar_mode)
+	if ui.style({font_size = math.round(em * FS_SMALL)}) {
+		ui.next({width = ui.fill(), height = ui.px(math.round(em * SIDE_MODES_H_EM))})
+		ui.a11y({name = i18n.tr("What the sidebar shows")})
+		if ui.segmented("###side_mode", labels[:], &sel) { sidebar_mode_set(app, Sidebar_Mode(sel)) }
+	}
+}
+
+// A section of the inbox: its name, how many, and for what is finished the way to say all of it was seen.
+inbox_header :: proc(app: ^App, sec: ^Side_Section, folded: bool, em: f32) {
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center})
+	hdr := ui.build_box({.Clickable, .Hot_Within}, fmt.printf_alloc(context.temp_allocator, "###g%d", fmt.value(sec.key)))
+	hs := ui.signal(hdr)
+	if hs.clicked { collections.map_alloc_set(&app.sidebar.folded, sec.key, !folded)}
+	if ui.parent(hdr) {
+		ui.space(ui.SPACE_3)
+		glyph(folded ? lucide.CHEVRON_RIGHT : lucide.CHEVRON_DOWN, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 0.9)
+		ui.space(ui.SPACE_1)
+		text("n", strings.to_upper_alloc(context.temp_allocator, i18n.tr(sec.title)), hs.hovering ? ui.theme_color("text") : ui.theme_color("weak text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)})
+		ui.space(ui.SPACE_2)
+		text("c", fmt.printf_alloc(context.temp_allocator, "%d", fmt.value(len(sec.items))), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
+		ui.spacer(ui.fill())
+		if sec.unseen {
+			if hint_action("###seen_all", i18n.tr("Mark as seen"), em) { section_seen(app, sec) }
+			ui.space(ui.SPACE_4)
+		}
+	}
+}
