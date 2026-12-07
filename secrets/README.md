@@ -1,7 +1,7 @@
 # Secrets
 
 The toolkit's
-[docs/licence.md](https://github.com/sachahjkl/gui_toolkit/blob/main/docs/licence.md) says the whole flow. The files are
+[docs/licence.md](https://github.com/sachahjkl/trame/blob/main/docs/licence.md) says the whole flow. The files are
 committed: their values are encrypted with sops for the maintainer's age key.
 
 | File | Use |

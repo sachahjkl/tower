@@ -1,6 +1,6 @@
 # Tower's debug panels
 
-The toolkit's debug window (gt:debug, its intent in `ext/gui_toolkit/src/md/features/debug-panel.md`) with Tower's own
+The toolkit's debug window (trame:debug, its intent in `ext/trame/src/md/features/debug-panel.md`) with Tower's own
 state on it: Ctrl+Alt+Shift+D opens it in every build that has the devtools, the release included
 (`tools/towertool`: `features = {.Devtools, ...}`). The code is `src/debug_panels.fm`.
 

@@ -1,6 +1,6 @@
 # Diagrams
 
-A ```mermaid block is drawn as its diagram (`src/diagrams.fm`) with the toolkit's `gt:mermaid` and `gt:svg` (their
+A ```mermaid block is drawn as its diagram (`src/diagrams.fm`) with the toolkit's `trame:mermaid` and `trame:svg` (their
 intent: the toolkit's `docs/diagrams.md`). A click opens it in the viewer, `DIAGRAM_VIEW`. This program decides when a
 layout runs, what the viewer offers and what it remembers.
 
@@ -38,5 +38,5 @@ layout runs, what the viewer offers and what it remembers.
   differences, is a poor key to keep for weeks. The map grows only with the person's own choices.
 - **The conversation's drawing in the chosen direction.** The conversation shows what the answer says; the viewer is
   where a person looks at it another way. Copy as PNG copies what the place shows.
-- **Other layout engines.** Since gui_toolkit 0.371.0, merman (Mermaid's own parser and layouts) lays diagrams out;
-  `gt:mermaid` offers no engine to choose.
+- **Other layout engines.** Since trame 0.371.0, merman (Mermaid's own parser and layouts) lays diagrams out;
+  `trame:mermaid` offers no engine to choose.

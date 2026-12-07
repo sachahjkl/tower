@@ -1,7 +1,7 @@
 # The composer's bar and the header's actions
 
 Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is
-`ext/gui_toolkit/src/md/features/toolbar.md`). This file says what Tower puts in them, in which order they
+`ext/trame/src/md/features/toolbar.md`). This file says what Tower puts in them, in which order they
 fold, and why.
 
 ## Purpose
@@ -86,5 +86,5 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
 
 ## Toolkit requests
 
-None open. gui_toolkit 0.362.0 answered the six this design asked for: `Toolbar_Group_Options.end`,
+None open. trame 0.362.0 answered the six this design asked for: `Toolbar_Group_Options.end`,
 `Toolbar_Tool.bar_label`, no face at rest for a tool in words, `icon_intent`, `dot` and `badge`, `lit`.

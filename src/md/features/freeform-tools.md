@@ -31,4 +31,4 @@ the input is the normal object `{<field>: <text>}`, the tool's one required stri
   only if the result differs.
 - **A stored string input is a stream, not an input.** Before, it showed as one quoted JSON string. Now it goes through
   the same decoder, and the call has no input until it is called.
-- **This decoder could move to `gt:json`** if another program reads streamed JSON. Tower alone does now.
+- **This decoder could move to `trame:json`** if another program reads streamed JSON. Tower alone does now.

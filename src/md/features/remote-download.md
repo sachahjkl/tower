@@ -23,7 +23,7 @@ system on its chores).
 
 ## The transfer
 
-- **One `GET /api/fs/read/<path>?location[directory]=<folder>`, its body streamed** (`gt:http.receive`, through
+- **One `GET /api/fs/read/<path>?location[directory]=<folder>`, its body streamed** (`trame:http.receive`, through
   `Transport.receive`). Each chunk goes to the disk on the request's thread and is kept nowhere: a file of any size takes
   the memory of one chunk. The path is taken from the location: the server reads an absolute path in the address as a
   relative one. The location is the session's folder when the file is in it (a folder the server has loaded already),
@@ -103,7 +103,7 @@ when it opens the writer and marks it gone when it commits or aborts, under the 
 
 ## Refused
 
-- **Ranges (4 MiB requests with `If-Range`).** They were the stream while gt:http gave bodies whole. One stream makes
+- **Ranges (4 MiB requests with `If-Range`).** They were the stream while trame:http gave bodies whole. One stream makes
   one request, one connection's slow start, and a cancel at the next chunk instead of the next 4 MiB.
 - **A check of the file after the stream** (a one-byte range with `If-Range`): a second request to catch a same-size
   rewrite during a transfer, which an agent rarely does to a file being downloaded. If it matters, it is one request

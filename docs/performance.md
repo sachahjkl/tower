@@ -12,7 +12,7 @@ the sessions it shows and the last one once scrolled to it, typing and streaming
 `-define:TOWER_BENCH=true` it runs 300 frames of each case on the GPU and prints the medians of the frame's steps
 (`App.times`: the builds, the drawing into the draw lists, the submission):
 
-    formula build --emit-obj --test --release --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor --define TOWER_BENCH=true src -o build/bench.o
+    formula build --emit-obj --test --release --collection trame=ext/trame/src --collection vendor=ext/trame/vendor --define TOWER_BENCH=true src -o build/bench.o
     build\bench.exe
 
 | case | what each frame does |
@@ -42,7 +42,7 @@ With `--define TOWER_PROFILE=true` the bench also samples its own thread at 1 kH
 case the functions samples fell in, those on the stack, and the five last frames of the commonest stacks. The GPU's time of
 each step comes from `render.set_gpu_profile`.
 
-    formula build --emit-obj --test --release --collection trame=ext/gui_toolkit/src --collection vendor=ext/gui_toolkit/vendor --define TOWER_BENCH=true --define TOWER_PROFILE=true src -o build/bench.o
+    formula build --emit-obj --test --release --collection trame=ext/trame/src --collection vendor=ext/trame/vendor --define TOWER_BENCH=true --define TOWER_PROFILE=true src -o build/bench.o
 
 Its movements go by the session's clock (16.7 ms a frame, the host's dt), not by the time a frame takes: a scroll travels as
 far in 300 frames on a fast machine as on a slow one. With 300 frames a case, the wheel's case leaves the view near the middle
@@ -54,7 +54,7 @@ about twice as long, its caches cold and the clock down: that is the machine, no
 The sampler is not free: under it `find` read 91 ms and `search` 7 ms where they take 41 and 2.6. Read its shares, not its times, and
 take times with it off.
 
-## Where a frame goes (gui_toolkit 0.80.0, the same since)
+## Where a frame goes (trame 0.80.0, the same since)
 
 CPU per frame (build, draw, submission) in milliseconds, medians of 3 runs before and 4 after, sampler off, 1600 x 1000, RTX 4070
 SUPER. The budget at 180 Hz is 5.5 ms.
@@ -123,7 +123,7 @@ program compiles its shaders (`render` 870 ms at that first frame, 5 ms after).
 
    The frame's temporary memory went from 7 MB to 2 MB: under the temporary allocator's first block (4 MB), so no block is
    mapped and freed at each frame any more (`memory_block_alloc` was 20 % of the samples before).
-2. **The graphics device is made while the program starts** (`render.preload_device`, gui_toolkit 0.63.0), and the fonts
+2. **The graphics device is made while the program starts** (`render.preload_device`, trame 0.63.0), and the fonts
    load before the renderer (`fonts_init`) so that they overlap it: the driver's load is 160 ms of a 200 ms start. First frame
    199.9 (194.1-212.5) -> 183.3 (178.2-192.9) ms.
 
@@ -137,7 +137,7 @@ builds and draws): nothing to measure here; menus are denser and scroll (0.69.0)
 - **Truncation from one shaping** (`ui/draw_ui.fm` `truncate` in the toolkit: the clusters of one `font.shape` of the text
   instead of a `font.glyph` per character): idle 1.56 -> 1.07, stream 2.44 -> 1.53, type 2.49 -> 1.66, scroll 2.36 -> 1.70,
   search 2.60 -> 1.86 ms (5 runs alternated). A change of the toolkit: it comes with a release of it.
-- **A command's grid kept row by row** (2026-11, Linux, offscreen, `-o:speed`, gui_toolkit 0.286.1; `term/widget.fm` in the
+- **A command's grid kept row by row** (2026-11, Linux, offscreen, `-o:speed`, trame 0.286.1; `term/widget.fm` in the
   toolkit): each row of the grid recorded once into a `draw.Picture` and replayed while the row and its look (the face, the
   cell, the selection's colour, the grid's place within a pixel) stay. The pictures are kept by the row's cells, not by its
   place: when the program prints a line, the emulation dirties every row, and each row finds the picture the row under it had

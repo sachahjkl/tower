@@ -3,7 +3,7 @@
 The design of Tower's parts, beside the code (https://srcmd.org). The code says how; these files say why: the
 purpose, the decisions, what was refused.
 
-- The interface is gui_toolkit's. What the toolkit decides is in its own `src/md`; these files record only what this
+- The interface is trame's. What the toolkit decides is in its own `src/md`; these files record only what this
   program decides on top of it.
 
 ## File Index
@@ -86,11 +86,11 @@ purpose, the decisions, what was refused.
   lost and why.
 - [features/hidden-servers.md](features/hidden-servers.md): Hide in a server tab's menu: out of the tabs, the All servers
   inbox and the notifications (disconnected); kept in `servers.txt`; shown again from the chevron menu (opencode 2.4.4).
-- [features/server-passwords.md](features/server-passwords.md): the servers' passwords sealed with `gt:secrets`; the
+- [features/server-passwords.md](features/server-passwords.md): the servers' passwords sealed with `trame:secrets`; the
   field kept per server, the one forget after the seals, a password in clear where no store answers.
 - [features/spacing.md](features/spacing.md): the toolkit's spacing scale in the cards, lists and wells; what keeps
   its own size and why.
-- [features/setup.md](features/setup.md): gt:setup's screen with Tower's content (identity, logo, vendor); no note,
+- [features/setup.md](features/setup.md): trame:setup's screen with Tower's content (identity, logo, vendor); no note,
   no screen of its own.
 - [features/keys.md](features/keys.md): the commands' keys through the toolkit's keymap: a person's key replaces a
   command's own; the keys read elsewhere, shown here.
@@ -113,7 +113,7 @@ purpose, the decisions, what was refused.
   with Tower's panels (connection, sessions, swarm, caches, updates, feature flags); cheap, kept by version.
 - [api/tower-tools.md](api/tower-tools.md): structured MCP / Code Mode tools under `tools.tower.*` (sessions, Swarm,
   views and tabs), shared `client-mcp` WebSocket host, typed contracts, security invariants and phased plan.
-- [features/remote-shells.md](features/remote-shells.md): the server's shells on the toolkit's emulation (`gt:vt`,
+- [features/remote-shells.md](features/remote-shells.md): the server's shells on the toolkit's emulation (`trame:vt`,
   Feature.Vt): what stays Tower's (the socket, the size at every rest); why not `terminal.Group` yet; why the toolbox strips
   Rust's builtins on Windows.
 - [infrastructure/agents.md](infrastructure/agents.md): opencode first, other agents through ACP: opencode v2's wire as
@@ -125,6 +125,6 @@ purpose, the decisions, what was refused.
 - [infrastructure/demo-data.md](infrastructure/demo-data.md): the pictures' build (`TOWER_DEMO`): a transport that
   answers from fixtures in memory, a fixed clock, the state in the answers; no server, no disk of the person's.
 - [infrastructure/transport.md](infrastructure/transport.md): requests, the event stream and the sockets over the
-  toolkit's gt:http; the limits, the stream up at its first event, why sockets send from their own thread.
-  `tests_fm/`) over `gui_toolkit/src_fm` and Formula stdlib: arena-backed model, non-blocking HTTP/SSE workers, and
+  toolkit's trame:http; the limits, the stream up at its first event, why sockets send from their own thread.
+  `tests_fm/`) over `trame/src_fm` and Formula stdlib: arena-backed model, non-blocking HTTP/SSE workers, and
   O(visible) virtualized timeline.

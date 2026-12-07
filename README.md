@@ -25,7 +25,7 @@ from the sources, with its menu entry and its icon); `nix profile upgrade tower`
 
     nix profile add git+https://github.com/sachahjkl/tower
 
-The address is `git+https://`, not `github:`: the build needs the gui_toolkit submodule, and GitHub's archives, which
+The address is `git+https://`, not `github:`: the build needs the trame submodule, and GitHub's archives, which
 `github:` fetches, never hold submodules.
 
 ## Screenshots
@@ -143,7 +143,7 @@ The address is `git+https://`, not `github:`: the build needs the gui_toolkit su
   version and the files placed: the uninstall removes exactly these. On NixOS, Setup advises the Nix package, and still makes a
   classic install on request: nix-build makes a profile of the libraries it needs, and the installed copy runs with it.
   A copy that runs from the Nix store is never offered an install or an update. The `setup` and `desktop` packages of
-  gui_toolkit do the work.
+  trame do the work.
 
 ## The server
 
@@ -182,7 +182,7 @@ Preferences live in `%APPDATA%\FromentSoftware\Tower\prefs.txt` on Windows, `~/.
 what differs from the defaults), the servers in `servers.txt` beside them, what you missed in `notices.txt`, where the dialogs
 and panels are in `views.txt`;
 `TOWER_NO_SETUP=1` never offers Setup. `TRAME_DEVTOOLS=<port>` lets a script drive the window over the Chrome
-DevTools Protocol on 127.0.0.1, and Chrome's own DevTools inspect it (gui_toolkit's docs/devtools.md): for development only,
+DevTools Protocol on 127.0.0.1, and Chrome's own DevTools inspect it (trame's docs/devtools.md): for development only,
 since a program on this computer can then type into a session.
 
 ## Building
@@ -200,7 +200,7 @@ Wayland or X11; libxcb-cursor for the theme's cursors on X11, an emoji font for 
 
 Both are shortcuts of `towertool build`: every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). On Linux the build reuses Trame's prebuilt native libraries; on Windows it builds `native/tower_native` (crates pinned by
 `native/Cargo.lock`), then the program. The toolkit is the submodule
-`ext/gui_toolkit`; `TRAME=<folder>` builds against another copy, `OUT=<file>` writes the program elsewhere.
+`ext/trame`; `TRAME=<folder>` builds against another copy, `OUT=<file>` writes the program elsewhere.
 
 ## Layout
 
@@ -212,7 +212,7 @@ Both are shortcuts of `towertool build`: every step is a command of `tools/tower
 | `src/servers.fm` | the servers: discovery, the saved ones, connections, the tabs, the menu and the dialog |
 | `src/model.fm` | sessions, messages, parts and projects; events applied as they stream |
 | `src/views.fm` | the window's layout: its parts, the conversation the views go around, the application menu |
-| `src/window_views.fm` | the views (gui_toolkit's): every dialog and panel declared, where the user put each, their answers |
+| `src/window_views.fm` | the views (trame's): every dialog and panel declared, where the user put each, their answers |
 | `src/chrome.fm`, `src/sidebar_rows.fm`, `src/sidebar_rail.fm` | the title bar, the conversation's header, the status bar; the sidebar's rows and menus; its rail, minimised |
 | `src/conversation.fm`, `src/message_parts.fm`, `src/text_wells.fm` | the conversation, its messages, the tool timeline and reasoning, text in wells |
 | `src/composer.fm` | the dock and the composer |
@@ -224,15 +224,15 @@ Both are shortcuts of `towertool build`: every step is a command of `tools/tower
 | `src/settings.fm` | preferences (`trame:config`) and the settings dialog, with the server's pages |
 | `src/stats.fm` | the statistics of a session and of its project |
 | `src/style.fm` | the palette, the icons, the machined surfaces |
-| `src/setup.fm`, `src/desktop*.fm`, `src/os_*.fm` | version, Setup (gui_toolkit's `setup`: its Config, the user's answer); what each system is asked |
+| `src/setup.fm`, `src/desktop*.fm`, `src/os_*.fm` | version, Setup (trame's `setup`: its Config, the user's answer); what each system is asked |
 | `src/http.fm`, `src/ws_pump.fm` | the server's requests, event stream and sockets, over the toolkit's `trame:http` |
 | `native/tower_native` | the Rust library: the toolkit's Mermaid and WebP crates and the Preview's WebView2 on Windows (`src/native.fm` links it) |
 | `src/bench_test.fm` | the heavy cases in the test's process (a long conversation, hundreds of sessions); timed with `--define TOWER_BENCH=true` ([docs/performance.md](docs/performance.md)) |
 | `site/` | the GitHub Pages site |
-| `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol, from a build whose server is the demo's fixtures: `src/md/infrastructure/demo-data.md`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `trame doc_check --root . --extra ext/gui_toolkit` |
+| `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol, from a build whose server is the demo's fixtures: `src/md/infrastructure/demo-data.md`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `trame doc_check --root . --extra ext/trame` |
 | `assets/` | the logo and the exe's icon (the toolkit's build makes the exe's resource from `tower_project()`) |
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Hanken Grotesk, Newsreader, DM Mono and Fira Mono: SIL Open Font License, see `assets/fonts/*-LICENSE.txt`. Lucide's icons (gui_toolkit's `lucide`): ISC, see `ext/gui_toolkit/src/lucide/LICENSE.txt`.
+MIT, see [LICENSE](LICENSE). Hanken Grotesk, Newsreader, DM Mono and Fira Mono: SIL Open Font License, see `assets/fonts/*-LICENSE.txt`. Lucide's icons (trame's `lucide`): ISC, see `ext/trame/src/lucide/LICENSE.txt`.
 Tower is a client for opencode ([opencode.ai](https://opencode.ai)).

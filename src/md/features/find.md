@@ -1,6 +1,6 @@
 # Find in the conversation
 
-The find is the toolkit's (gui_toolkit `src/md/features/find-in-view.md`): one find per window, over one view, its bar at
+The find is the toolkit's (trame `src/md/features/find-in-view.md`): one find per window, over one view, its bar at
 the view's top right, its count, its steps, its ticks on the scroll bar, its scopes. This file says what Tower
 gives it and why. The code is `src/find.fm`, `message_text` and its writers (`conversation.fm`), the tests
 `src/find_test.fm`.

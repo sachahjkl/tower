@@ -118,7 +118,7 @@ All outputs are JSON objects with stable field names. Lists are capped (`limit`,
 3. **Hard invariants (refused by design — no tool exists for these):**
    - **No self-approval:** no tool approves, rejects or modifies pending permissions, questions, forms or approval modes.
      `swarm_launch` inherits the current session's approval policy and never widens it.
-   - **No secret access:** no tool reads server passwords, `gt:secrets`, auth tokens, `servers.txt` credentials or
+   - **No secret access:** no tool reads server passwords, `trame:secrets`, auth tokens, `servers.txt` credentials or
      environment variables.
    - **No cross-server mutation:** tools act only on the connection that owns the `client-mcp` socket. No tool switches
      servers, edits `servers.txt` or deletes sessions.
@@ -175,16 +175,16 @@ Manual
 - **No duplicating `tools.opencode.session.search` or file/worktree tools:** agents already have them directly on the
   server.
 
-## Toolkit gaps (`gui_toolkit`)
+## Toolkit gaps (`trame`)
 
-- **Needed (small, generic):** a read-only view placement query in `gt:ui`, such as
+- **Needed (small, generic):** a read-only view placement query in `trame:ui`, such as
   `ui.view_info(vs: ^Views, id: string, instance := "") -> (View_Info, ok: bool)` (returning `open`, `presentation`,
   `edge`, `stack`, `active`, `focused`, `title`). Today `ui.view_is_open`, `ui.view_presentation`, `ui.views_focus`,
   `ui.views_main` and `ui.view_present` are public, but the docked `edge`, `stack` and tab `active` state live in
   private `View_Record` fields. This query also helps debug panels in every toolkit program.
-- **Not needed in `gui_toolkit`:**
+- **Not needed in `trame`:**
   - `ui.node_graph` already emits `Graph_Moved` when a user drags nodes, which suffices for `Manual` mode.
-  - `gt:rpc` is a stdio child-process peer; opencode's `client-mcp` WebSocket host is specific to Tower and stays in
+  - `trame:rpc` is a stdio child-process peer; opencode's `client-mcp` WebSocket host is specific to Tower and stays in
     `src/client_mcp.fm` unless a second program needs an MCP-over-WS server.
 
 ## Phased implementation plan

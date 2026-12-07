@@ -5,15 +5,15 @@
 //!
 //! No call unwinds into the caller: a panic is caught.
 
-// The toolkit's Mermaid diagrams live in this library (gt_mermaid_render is what the mermaid package calls)
-pub extern crate gt_mermaid;
+// The toolkit's Mermaid diagrams live in this library (trame_mermaid_render is what the mermaid package calls)
+pub extern crate trame_mermaid;
 
-// The toolkit's WebP lives in this library too (gt_webp_* is what gt:image calls for a WebP picture)
-pub extern crate gt_webp;
+// The toolkit's WebP lives in this library too (trame_webp_* is what trame:image calls for a WebP picture)
+pub extern crate trame_webp;
 
 // Linux: the toolkit's text backend lives in this library (its exported gt_* functions are what font/backend_native.fm calls)
 #[cfg(target_os = "linux")]
-pub extern crate gt_text;
+pub extern crate trame_text;
 
 ////////////////////////////////
 // The web view of the Preview panel (webview.rs)

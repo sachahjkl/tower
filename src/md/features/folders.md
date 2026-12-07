@@ -1,6 +1,6 @@
 # Folders, install place and title
 
-Tower follows the toolkit's per-publisher layout (gui_toolkit's `src/md/features/folders.md`). This file says
+Tower follows the toolkit's per-publisher layout (trame's `src/md/features/folders.md`). This file says
 what it chose on top of it.
 
 ## Decisions

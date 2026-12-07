@@ -18,4 +18,4 @@ type: Fixed
 
 `towertool changelog new Fixed "**...**: ..."` writes one; `towertool changelog check` (also in `towertool check`) says whether
 they are all well formed; `towertool changelog preview` prints what the next version brings. `towertool prepare <version>`
-assembles them into a `## [<version>]` section, writes the version and deletes them (gui_toolkit's `changelog` package).
+assembles them into a `## [<version>]` section, writes the version and deletes them (trame's `changelog` package).

@@ -47,7 +47,7 @@ one asks one argument at a time on one line, and a swarm has a list of roles.
 
 ### Refused: `ui.form_row` (toolkit bug, reported)
 
-`form_row` (`ext/gui_toolkit/src/ui/widgets_ext.fm`, `form_row`, the label's `next` at line 1759) gives the label
+`form_row` (`ext/trame/src/ui/widgets_ext.fm`, `form_row`, the label's `next` at line 1759) gives the label
 `pct(0.34)`, which shrinks (`pct`'s strictness is 0), and its widget `fill()`, 100 % of the row. A widget of a fixed
 width leaves the label its 34 %; a `fill` widget overflows the row by the label's width, and the overflow is taken from
 both, so the label shrinks and the control moves left. The first form had its controls at three x. The row also
@@ -105,6 +105,6 @@ as workers.
 
 - In `swarm_templates.txt` beside the other stores (`stores.fm`): one line per template, the key
   `<server> <name>` (the server's key as `pins_server`), the value the plan as JSON. Read once at the start; written
-  by `gt:store`'s worker: the interface's thread never waits on the disk.
+  by `trame:store`'s worker: the interface's thread never waits on the disk.
 - Listed in the form's "Start from", and in the palette under `>` as "Swarm: <name>"; choosing one opens the form
   with it.

@@ -2,7 +2,7 @@
 
 The window's button in the task bar (Windows) or the dock (Linux) says what runs and what waits for the person, as
 opencode 2.4's desktop does. The toolkit draws and sends it (`platform.taskbar_progress`, `ui.taskbar_badge`,
-`platform.taskbar_attention`; ext/gui_toolkit/src/md/features/taskbar.md). This file says what Tower shows on it and why.
+`platform.taskbar_attention`; ext/trame/src/md/features/taskbar.md). This file says what Tower shows on it and why.
 
 ## What it says
 

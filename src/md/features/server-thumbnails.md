@@ -1,12 +1,12 @@
 # The server's pictures in the file browser's cards
 
 The toolkit's file browser shows cards with a thumbnail of each file when its source answers
-`File_Source.thumbnail` (gui_toolkit `src/md/features/thumbnails.md`). With a server on another computer, Tower's source
+`File_Source.thumbnail` (trame `src/md/features/thumbnails.md`). With a server on another computer, Tower's source
 (`folders.fm`, `Server_Files`) is the browser's source; `server_thumbs.fm` gives it thumbnails.
 
 ## Decisions
 
-- **Only what `gt:image` decodes, only in the session's folder.** `ui.file_thumbnail_decodes` says it by the name's
+- **Only what `trame:image` decodes, only in the session's folder.** `ui.file_thumbnail_decodes` says it by the name's
   extension (PNG, JPEG, BMP, WebP, GIF): any other file is answered failed at once, without a request, and its card
   shows its kind's icon. The source has the call only with a location, as the preview and the search: the server reads a
   file only inside one of its locations, and loads and keeps one for every folder it is asked about. A picture outside
@@ -21,7 +21,7 @@ The toolkit's file browser shows cards with a thumbnail of each file when its so
 - **`SERVER_THUMB_MAX_BYTES` (20 MiB) at most.** The server's listing says no size, so the bound is checked as the bytes
   come: a `Content-Length` over it, or a body that passes it, stops the request and answers failed. The bytes are kept
   in memory until the decode: at most two times the bound at once.
-- **The decode and the reduction on the worker.** `gt:image` decodes; `image.resize` (box filter, as the local source)
+- **The decode and the reduction on the worker.** `trame:image` decodes; `image.resize` (box filter, as the local source)
   brings the longer side to the size asked, the ratio kept; a smaller picture is sent as it is. The answer is posted to
   the interface's thread, which calls `file_reply_thumbnail` or `file_reply_failed`.
 - **Every ask is answered once**, a failure included: an ask without an answer holds one of the browser's slots. The

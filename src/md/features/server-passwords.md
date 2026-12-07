@@ -1,6 +1,6 @@
 # The servers' passwords
 
-A saved server's password is sealed with the toolkit's `gt:secrets` (app `tower`, the secret's name is the
+A saved server's password is sealed with the toolkit's `trame:secrets` (app `tower`, the secret's name is the
 server's name): DPAPI on Windows, the Secret Service on Linux. `servers.txt` keeps only the field that `seal` returned.
 The toolkit decides how a secret is sealed; this file records what the program decides on top of it.
 
@@ -29,5 +29,5 @@ The toolkit decides how a secret is sealed; this file records what the program d
 - **A migration of the fields of Tower's own store** (`dpapi:` without a version, `secret-service:v1` with the attribute
   `server`). A server saved with them has its password asked for again: the toolkit opens nothing of the old Linux
   items, and reads an old unversioned field as a value in clear.
-- **A copy of the store in Tower** for an option that the toolkit lacks: the program asks nothing that `gt:secrets` does
+- **A copy of the store in Tower** for an option that the toolkit lacks: the program asks nothing that `trame:secrets` does
   not give.

@@ -9,10 +9,10 @@
 
   inputs = {
     # The toolkit, at the submodule's commit: a flake fetched from GitHub is a tarball without submodules
-    # (gui_toolkit docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
+    # (trame docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
     # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
-    gui_toolkit = {
-      url = "github:sachahjkl/trame/ecd19bf0d1c409ca0868aee923adf05f88191c73";
+    trame = {
+      url = "github:sachahjkl/trame/c0e84ed9e6a1824e83c554c3151bcd28867df8e2";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
@@ -26,15 +26,15 @@
   outputs = {
     nixpkgs,
     git-hooks,
-    gui_toolkit,
+    trame,
     ...
   }: let
     system = "x86_64-linux";
     inherit (nixpkgs) lib;
     pkgs = nixpkgs.legacyPackages.${system};
 
-    inherit (gui_toolkit.packages.${system}) formula vt;
-    trameNative = gui_toolkit.packages.${system}.native;
+    inherit (trame.packages.${system}) formula vt;
+    trameNative = trame.packages.${system}.native;
 
     # What the client opens at run time (dlopen): nothing is in a standard path on NixOS. (curl: libcurl.so.4, trame:http's
     # client for every call to the server.)
@@ -69,13 +69,13 @@
       src = lib.fileset.toSource {
         root = ./.;
         # (the site stays out, but the vendor's mark the setup screen #loads from it comes along)
-        fileset = lib.fileset.union ./site/img/froment-software-64.png (lib.fileset.difference ./. (lib.fileset.unions (map lib.fileset.maybeMissing [./site ./docs ./build ./ext/gui_toolkit ./src/md])));
+        fileset = lib.fileset.union ./site/img/froment-software-64.png (lib.fileset.difference ./. (lib.fileset.unions (map lib.fileset.maybeMissing [./site ./docs ./build ./ext/trame ./src/md])));
       };
       # (the toolkit from its input, where the submodule goes)
       postUnpack = ''
         mkdir -p $sourceRoot/ext
-        cp -r ${gui_toolkit} $sourceRoot/ext/gui_toolkit
-        chmod -R u+w $sourceRoot/ext/gui_toolkit
+        cp -r ${trame} $sourceRoot/ext/trame
+        chmod -R u+w $sourceRoot/ext/trame
       '';
 
       TRAME_NATIVE_PREBUILT = trameNative;
@@ -112,8 +112,8 @@
         runHook preBuild
         mkdir -p build
         formula build --emit-obj \
-          --collection trame=ext/gui_toolkit/src \
-          --collection vendor=ext/gui_toolkit/vendor \
+          --collection trame=ext/trame/src \
+          --collection vendor=ext/trame/vendor \
           tools/towertool -o build/towertool.o
         cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool
         rm -f build/towertool.o
@@ -185,7 +185,7 @@
     # nix develop: the compilers of ./build.sh and the libraries the client opens at run time.
     devShells.${system}.default = pkgs.mkShell {
       # (sway: towertool live and shots start the program on a headless desktop of its own, never on the person's;
-      # cargo: metadata only for towertool notices --check; trame_native and libghostty-vt come prebuilt from gui_toolkit)
+      # cargo: metadata only for towertool notices --check; trame_native and libghostty-vt come prebuilt from trame)
       packages = [formula] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       # (nix develop clears LD_LIBRARY_PATH if set as an attribute)

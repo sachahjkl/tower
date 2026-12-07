@@ -26,7 +26,7 @@ This file records what moved and how an installed copy crosses.
 An installed copy of Opencode Native checks a manifest by its product (`"product"`, `.Wrong_Product`), its signature
 over the product's context (`.Bad_Signature`), and the file it names (`<product>-<version>-<platform>`,
 `.Bad_File_Name`), at the URLs compiled into it (`github.com/sachahjkl/opencode_native/releases/...`). It takes only a
-newer version. The toolkit's design is gui_toolkit's `src/md/features/identity-change.md`.
+newer version. The toolkit's design is trame's `src/md/features/identity-change.md`.
 
 - **Tower's own product is `tower`** (`tower_update.PRODUCT`, context `tower-update-v1`), its files
   `tower-<version>-<platform>`, its channels on `github.com/sachahjkl/tower`.

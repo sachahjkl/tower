@@ -4,7 +4,7 @@ Tower keeps its state in one folder per person (`config_dir`): the preferences, 
 views. Two windows on that folder write over each other. A second start (the desktop file, a shortcut, a script with
 `--session`) therefore does not open a second window: it hands what it asks to the window that runs, which shows it and
 comes to the front, and the second start ends. An installer's `--quit` asks that window to end as Quit does. Both are the
-toolkit's (`gt:instance`, `setup.Setup_Options.running` and `quit`; gui_toolkit's `src/md/features/quit.md`).
+toolkit's (`trame:instance`, `setup.Setup_Options.running` and `quit`; trame's `src/md/features/quit.md`).
 
 ## Decisions
 

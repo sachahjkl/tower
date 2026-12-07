@@ -1,6 +1,6 @@
 # Views in Tower
 
-The dialogs and the panels are gui_toolkit's views (its `docs/views.md`, its intent `src/md/features/views.md`). This
+The dialogs and the panels are trame's views (its `docs/views.md`, its intent `src/md/features/views.md`). This
 file records what Tower decided on top of them.
 
 ## What is a view, what is content
@@ -43,7 +43,7 @@ the main zone) and the Aside (`session_view`).
 
 ## The bottom zone's span
 
-The frame's bottom zone goes across the content alone (`View_Span.Content`, gui_toolkit 0.365's default for a window's
+The frame's bottom zone goes across the content alone (`View_Span.Content`, trame 0.365's default for a window's
 frame): the shells docked at the bottom stay under the session's column, the sidebar and the right panel go the
 window's full height. Tower keeps the toolkit's default; the person chooses otherwise on the settings' Window page
 (`Page_Options.views`), and the layout keeps it.
@@ -109,7 +109,7 @@ before the frame ends; the panel closed, it goes back to the main window first (
 the frames of every window (`frame`: `preview_after_frames`), where its panel was laid out.
 
 While the page is shown (`v.shown && p.open && t.view != nil`), `preview_view` registers its page box with
-`ui.native_child(b)` (gui_toolkit `popup-over-native.md`). The toolkit places the main DirectComposition surface below
+`ui.native_child(b)` (trame `popup-over-native.md`). The toolkit places the main DirectComposition surface below
 child windows (`render.set_under_children`), draws overlapping tooltips, menus, toasts, floating views, and dialogs on
 an above-children composition surface, and shields interactive intersections so pointer input reaches them. The page
 stays visible behind them instead of stepping aside.
@@ -170,7 +170,7 @@ picture's area is all the body leaves above the bar, and the picture fits it (`u
 - **The size text keeps the width of its widest zoom** (`VIEW_NATIVE_MAX`). Otherwise a zoom with one more digit
   changes the need, and the dialog resizes under the person's zoom.
 - **The grips stop at the bar's need.** The bar's need is the opening's least width (`ui.view_size`'s `min_width_em`,
-  gui_toolkit 0.324), asked at each build: a grown dialog asks its last size again (`Image_Viewer.asked`), so a new
+  trame 0.324), asked at each build: a grown dialog asks its last size again (`Image_Viewer.asked`), so a new
   least alone keeps the person's size. Before, the least was the kind's, fixed at registration, and the grips went
   under the need.
 - **A window narrower than the bar.** The window's edge still holds the dialog under its least. Then the empty space

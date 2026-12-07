@@ -25,7 +25,7 @@ draws is not looked for again: the result comes as a new one, and the drawing is
 
 ## The threads
 
-- **The picture's pixels are decoded on the chores** (`image_bytes`, then `gt:image`): a screenshot of several MiB
+- **The picture's pixels are decoded on the chores** (`image_bytes`, then `trame:image`): a screenshot of several MiB
   takes longer than a frame. The editor opens when they come, in the window's dialog. Meanwhile the button that asked
   shows busy, and a second ask waits for nothing: one decode at a time (`Draw.asking`).
 - **The result is encoded on the chores**: PNG, then the data URL. The editor's flattening is the toolkit's, on its own

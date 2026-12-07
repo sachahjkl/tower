@@ -48,7 +48,7 @@ One place to browse every image, video, audio file, file and web link of the ses
 - **The program's state says it is open** (`Media_View.open`), as the Statistics': the user's close comes back in
   `views_answers`. Its command and its button close it only when it is seen (`Media_View.built`, cleared at each build
   of the main window). Open under another tab of its stack, they bring its tab to the front (`ui.view_open`, which
-  shows a docked view's tab since gui_toolkit 0.355). The Statistics' command and pills do the same.
+  shows a docked view's tab since trame 0.355). The Statistics' command and pills do the same.
 - **A link opened from it brings the Preview in front of it**, in their stack: the person asked to read that page. The
   panel stays open; its tab, its command or the header's button bring it back, even when a strip too narrow for its
   tabs has scrolled its tab out of sight.

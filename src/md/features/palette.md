@@ -1,8 +1,8 @@
 # The command palette
 
 Tower uses the toolkit's palette (`ui.Command_Palette`), the same in every program of the family. Its design,
-its prefixes, its keys and its look are the toolkit's: `ext/gui_toolkit/src/md/features/palette.md` and
-`ext/gui_toolkit/docs/palette.md`. This file says what Tower gives it (`src/palette.fm`) and why.
+its prefixes, its keys and its look are the toolkit's: `ext/trame/src/md/features/palette.md` and
+`ext/trame/docs/palette.md`. This file says what Tower gives it (`src/palette.fm`) and why.
 
 ## The sources
 

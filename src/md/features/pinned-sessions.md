@@ -6,7 +6,7 @@ their state, as in opencode 2.4.2's desktop. The server has no pins: the client 
 ## The model
 
 - **A pin is a line of `pins.txt`**, in `config_dir()`, beside `drafts.json`: the key "<server> <session id>", an empty
-  value. A `gt:store` Store (`app.stores.pins`): read once at the start with the other stores, before the window;
+  value. A `trame:store` Store (`app.stores.pins`): read once at the start with the other stores, before the window;
   written by its worker once the changes rest, through a temporary file renamed over it. The interface's thread never
   waits on the disk.
 - **The server is its address**: `Server.url`, as the server is reached. This computer's server is the word `local`:

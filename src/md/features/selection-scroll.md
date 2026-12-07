@@ -2,7 +2,7 @@
 
 A person who drags a selection of text to the top or the bottom of the conversation and holds it there sees the
 conversation scroll, and the selection grow with what scrolls in. A copy then has every message the selection spans.
-The toolkit does the scroll and keeps the selection (`ext/gui_toolkit/src/md/features/drag-autoscroll.md`, and
+The toolkit does the scroll and keeps the selection (`ext/trame/src/md/features/drag-autoscroll.md`, and
 `text-selection.md`, "Rows built only in view"). The conversation has one state of its own that stopped it, and it gives
 the toolkit its messages as rows. The code is in `src/scroll.fm` (`chat_selecting`) and `src/conversation.fm`
 (`messages`, `message_text`).
@@ -52,5 +52,5 @@ over a long conversation built thousands of messages at each frame.
 
 ## Left to the toolkit
 
-- The full diff (`gt:diff` `view`) declares its rows already. What you missed (`ui.vlist`) builds only its rows in
+- The full diff (`trame:diff` `view`) declares its rows already. What you missed (`ui.vlist`) builds only its rows in
   view: a selection there ends when its first row leaves.

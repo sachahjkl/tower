@@ -1,7 +1,7 @@
 # Setup: the toolkit's screen with Tower's content
 
 The install's screen, the settings' Installation page and `--install`, `--uninstall`, `--status`, `--quit`, `--setup`
-are gt:setup's, held by `prefs_page.Install` (`app.install`). The program gives only its content, through
+are trame:setup's, held by `prefs_page.Install` (`app.install`). The program gives only its content, through
 `setup_options` (desktop.fm) and the `Install` fields:
 
 - its identity: the name and the description the screen shows under it;

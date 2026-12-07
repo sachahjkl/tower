@@ -97,7 +97,7 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
 ### The ACP backend
 
 - **An agent is a server entry of another kind.** `servers.txt` keeps, for the kind `agent`: its name, its command
-  and arguments, its environment (a key in it sealed with `gt:secrets`, as `server-passwords.md` does), the folder its
+  and arguments, its environment (a key in it sealed with `trame:secrets`, as `server-passwords.md` does), the folder its
   new sessions start in. Presets for Gemini CLI, Antigravity, Claude Code and Codex are proposed when their command is
   found on the PATH. Its tab, its link state and its status bar are a server's.
 - **One process per agent entry, many sessions on it.** It starts when its connection is wanted (its tab, a session of
@@ -105,7 +105,7 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
   A stop closes its stdin (v2's shutdown rule), waits `AGENT_STOP_BOUND`, then kills its process tree.
 - **Restart.** The end of its stdout is the link down: the connection is offline, the process starts again after
   `STREAM_RETRY_S`, `initialize` again, then `session/load` of the sessions shown. Three crashes in a run suspend the
-  entry, as gt:plugins' `CRASHES_TO_SUSPEND`; the person starts it again from its tab.
+  entry, as trame:plugins' `CRASHES_TO_SUSPEND`; the person starts it again from its tab.
 - **v1 first.** Every agent that matters serves v1; Gemini CLI, Antigravity and opencode serve only v1 today; v2 is
   not frozen. The translator is written so that v2 is a second decoder into the same events: v2's `state_update`,
   upserts and `background` list map more directly than v1's.
@@ -144,7 +144,7 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
   --login`, `opencode acp --login`) runs the agent's command in a terminal. Tower shows that command, with Copy, and a
   Try again button; it does not run it (the toolkit has no local PTY). An agent whose session/new fails with ACP's
   `auth_required` (-32000) gets the same card.
-- **Threads.** Per agent process, two threads, none of them the interface's, as gt:plugins' channel: a sender that
+- **Threads.** Per agent process, two threads, none of them the interface's, as trame:plugins' channel: a sender that
   starts the process and writes the queued messages to its stdin (a write can block on a full pipe); a reader that
   reads its stdout line by line, settles the JSON-RPC requests in flight (`Transport.call` returns `done = false`, the
   reader calls `request_finish`), translates the updates, posts them and fills the mirror. stderr goes to a bounded
@@ -177,7 +177,7 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
   child gets `PR_SET_PDEATHSIG`. A trailing `\r` on a line is tolerated.
 - **A remote agent is an SSH command, later.** The first version runs agents on this computer only. ACP has no remote transport. The command `ssh -T host agy acp` carries stdio
   as is: its paths, its folder and its sign-in are that machine's. Windows has OpenSSH's client since Windows 10. When
-  the Draft remote transport (HTTP/2 SSE and WebSocket) lands, it is another `Transport` over gt:http.
+  the Draft remote transport (HTTP/2 SSE and WebSocket) lands, it is another `Transport` over trame:http.
 
 
 ## As built (steps 2 and 3)
@@ -194,7 +194,7 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
 - **`.Action` carries many paths** (rename, delete, compact, interrupt). Its cap is `.Sessions`; the agent's transport
   answers the paths it knows (`/interrupt`) and refuses the others with 501, counted in `Acp.unsupported`. The test
   reads that count too.
-- **gt:rpc drains on a worker of the agent, never on the interface's thread.** Its wake queues a drain on the agent's
+- **trame:rpc drains on a worker of the agent, never on the interface's thread.** Its wake queues a drain on the agent's
   own one-thread pool (`Acp.pool`): one drain at a time, in order. A drain translates under `Acp.lock`, finishes the
   requests that waited for an answer (`request_finish`), and posts the events it made as the event stream does
   (`event_read`, `on_event`). `Transport.call` (on the connection's workers) takes the same lock: the mirror and the
@@ -389,7 +389,7 @@ Each step ships alone; the first two change nothing for opencode.
 
 ## Tests
 
-- **A fake ACP agent.** The test program started again with `--fake-acp-agent=<script>` (gt:plugins' `CHILD_ARG`
+- **A fake ACP agent.** The test program started again with `--fake-acp-agent=<script>` (trame:plugins' `CHILD_ARG`
   pattern; no second binary): it answers `initialize` with the caps that the script names and plays the script's
   updates, permissions and stop reasons. Tests drive Tower against it through the real process, pipes and threads.
 - **The test that breaks the design on day one: no request that an agent cannot answer.** With an agent connection,
@@ -403,17 +403,17 @@ Each step ships alone; the first two change nothing for opencode.
 
 ## Toolkit requests
 
-- **`gt:rpc` (name to decide): a JSON-RPC 2.0 peer over a child process's standard streams.** The start (through
-  `gt:process`'s one lock), sender and reader threads, line frames (a trailing `\r` tolerated, a bound on a line), ids
+- **`trame:rpc` (name to decide): a JSON-RPC 2.0 peer over a child process's standard streams.** The start (through
+  `trame:process`'s one lock), sender and reader threads, line frames (a trailing `\r` tolerated, a bound on a line), ids
   and their answers, the peer's own requests and notifications handed to a callback on the reader thread,
   `$/cancel_request`, stderr to a bounded ring, a bounded stop then a kill of the tree, and the restart count. Generic:
-  an LSP client, an MCP stdio client and Tower's ACP all need it; gt:plugins' channel has the same shape with its own
+  an LSP client, an MCP stdio client and Tower's ACP all need it; trame:plugins' channel has the same shape with its own
   frames.
-- **`gt:process`: a batch file on Windows**, run through `cmd.exe` with safe quoting or refused; a start with no
+- **`trame:process`: a batch file on Windows**, run through `cmd.exe` with safe quoting or refused; a start with no
   console window; a job object (Windows) and a process group with a parent-death signal (Linux), so that a tree ends
   with its parent.
-- **A local PTY** for the agents' sign-in in a terminal, beside `gt:term`'s widget. The first version does not need it.
+- **A local PTY** for the agents' sign-in in a terminal, beside `trame:term`'s widget. The first version does not need it.
 - **The palette: an absent command.** `ui.palette_commands` greys a disabled command; a command that a backend cannot
   feed must not be listed at all. Tower compacts its table today (`Palette.offered`); a `hidden` flag per row in the
   toolkit removes that copy.
-- gt:rpc and `process.tree_start` (v0.365.0) answer the first two requests above.
+- trame:rpc and `process.tree_start` (v0.365.0) answer the first two requests above.

@@ -1,6 +1,6 @@
 # Keys: the toolkit's keymap over COMMANDS
 
-Tower reads its commands' keys through the toolkit's keymap (`ui.Keymap`; gui_toolkit's
+Tower reads its commands' keys through the toolkit's keymap (`ui.Keymap`; trame's
 `src/md/features/keymap.md`). A person sets a key in the palette (Ctrl+Enter on a command) or an alias (Alt+Enter); the
 two standard settings `keys.custom` and `keys.aliases` keep them (`Standard_Set.Keys`, on the Keys page). This file says
 what Tower decides on top of it.

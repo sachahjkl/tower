@@ -1,13 +1,13 @@
 # Context menus
 
-Right-click menus use gui_toolkit's `ui.menu` and `ui.menu_submenu`. Primary actions stay one click away at the top level. Related variants of one verb group into a submenu when they crowd the menu.
+Right-click menus use trame's `ui.menu` and `ui.menu_submenu`. Primary actions stay one click away at the top level. Related variants of one verb group into a submenu when they crowd the menu.
 
 ## Rules
 
 - **Primary actions stay flat.** Open, Pin or Unpin, Rename, Regenerate the title, Fork, Archive or Unarchive, and Delete stay at the top level of a session's menu. Go to message, Inspect the output, Show in the folder, Download, Open in the viewer, and Draw stay at the top level of their menus.
 - **Repeated Copy variants group into a Copy submenu.** When a menu has three or more Copy items, place them in a `Copy` submenu (`ui.menu_submenu` with `lucide.COPY` and `icon_font = ui.lucide_icons()`). Single and pair Copy items stay flat.
 - **Secondary export variants group into an Export submenu.** When a session supports export, `Export…` and `Export without the text…` sit under an `Export` submenu (`lucide.DOWNLOAD`).
-- **Type-to-filter still reaches submenu items.** gui_toolkit lifts submenu items into the parent menu's fuzzy search, so keyboard users reach nested items without opening the submenu first.
+- **Type-to-filter still reaches submenu items.** trame lifts submenu items into the parent menu's fuzzy search, so keyboard users reach nested items without opening the submenu first.
 - **Always use `if ui.menu_submenu(...)`.** The call closes its popup level via `deferred_none`, so its items stay inside the `if` block.
 
 ## Menus

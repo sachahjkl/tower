@@ -27,7 +27,7 @@
 - **Old pinned sessions.** A pinned session older than the 200 sessions the list reads is read by its id, so it still
   leads the sidebar ([pinned-sessions.md](src/md/features/pinned-sessions.md)).
 - **Play videos and audio inline.** The viewer plays a video or an audio file in place of its Play card. This waits for
-  a player in gui_toolkit ([session-media.md](src/md/features/session-media.md)).
+  a player in trame ([session-media.md](src/md/features/session-media.md)).
 - **Preview a remote file outside the session's folder.** Today the Files dialog previews and searches a remote server
   only inside the session's folder, because /api/fs/read reads only inside a location; reopen this if the server reads an
   absolute path or offers a read without a location.

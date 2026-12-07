@@ -75,7 +75,7 @@ panel. A layout now is a function of the tree shown, the place's size and the pe
   fallback: its links cross, and a tree read as a tree is worth a few nodes off the place. Computed when the tree, the
   place's size (by 8 px) or the choice changes, never per frame.
 - **Ports**: Right, Radial and Grid have them on a node's sides; Down and Up on its top and bottom edges
-  (`Graph_Options.direction = .Down`, gui_toolkit 0.365): a link leaves a parent at its bottom and enters a child at
+  (`Graph_Options.direction = .Down`, trame 0.365): a link leaves a parent at its bottom and enters a child at
   its top, and none loops round. Up has the toolkit's top-to-bottom ports too: its links go from a child's bottom down
   to its parent's top (the child's out port), so none climbs back over its node.
 - **One room per node**: the widget's header at its tallest (a title of two lines and a subtitle) and a body of fixed
@@ -145,7 +145,7 @@ graph and the keys read: the arrows walk what shows.
 - **A card at the panel's size at zoom 1** (17 em). The widget's header: the kind's icon, the title on two lines at
   most then "…" (whole in its tooltip), and under it "agent · model" (a job's or a wait's kind and folder). The body:
   the lamp and the state with its run time on one line; the last activity. Rounds 2 to 4 drew the title in the body,
-  the widget's header holding one line; gui_toolkit 0.365's header has two.
+  the widget's header holding one line; trame 0.365's header has two.
 - **One lamp**: the body's (`swarm_lamp`: running breathes yellow, waiting breathes in the accent, an end its sign).
   The widget draws no state of its own but a failure's red and a stop's fade (`swarm_graph_state`).
 - **The session shown has the accent** on its header: it says where the main view is. The others' headers are quiet
@@ -242,7 +242,7 @@ graph and the keys read: the arrows walk what shows.
 
 ## The node's body: aligned
 
-- **Ports beside the body** (gui_toolkit 0.365): on the sides, the ports are spread over the node's edges, and the body
+- **Ports beside the body** (trame 0.365): on the sides, the ports are spread over the node's edges, and the body
   starts right under the header; on the top and the bottom, they stand outside the edges. Rounds 2 to 4 had a row of
   ports between the header and the body, a band above every body.
 - **One in port and one out port** per node, links styled one by one (`link_looks`): a port per kind of link is no

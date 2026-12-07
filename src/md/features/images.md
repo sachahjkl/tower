@@ -1,7 +1,7 @@
 # Images
 
 The images of a conversation (attached to prompts, handed back by tools), the projects' logos and the viewer show
-textures of the toolkit's picture cache, `gt:pictures` (its intent: the toolkit's
+textures of the toolkit's picture cache, `trame:pictures` (its intent: the toolkit's
 `src/md/features/picture-cache.md`). `app.pictures` is the one cache of the program. This program decides only which
 bytes an image is and how it is shown.
 
@@ -26,7 +26,7 @@ bytes an image is and how it is shown.
 
 ## Refused
 
-- **Tower's own cache** (its eviction, its decode queue, its texture bookkeeping): a copy of `gt:pictures` with its own
+- **Tower's own cache** (its eviction, its decode queue, its texture bookkeeping): a copy of `trame:pictures` with its own
   bugs.
 - **The base64 decoded at a miss on the interface's thread**, before the cache had `prepare`: a few milliseconds a
   screenshot, in a frame.

@@ -86,7 +86,7 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
 - **A pane needs no width of its own** (`.Fits_Width` on `###main`, and on the composer's bar, the toolkit's tool bar
   that folds by itself: bars.md). A pane sizes its column and its dock in pixels from the width it had. Counted as what it needs (the
   toolkit's least width), that width never shrank: the panel kept its width and went past the window's edge.
-- **A narrow window keeps the panel in it**: the toolkit fits both side zones (gui_toolkit 0.324,
+- **A narrow window keeps the panel in it**: the toolkit fits both side zones (trame 0.324,
   `side-panels.md`, Two sides). The panel's zone narrows to its least (`PANEL_MIN_EM`), then folds to its rail; then
   the sidebar narrows to `SIDEBAR_MIN_EM` and folds. Tower adds nothing for it. Before, under about 52 em, the two zones
   at their own widths went past the window's edge (`a_narrow_window_keeps_the_panel_in_it` stopped at 55 em).
