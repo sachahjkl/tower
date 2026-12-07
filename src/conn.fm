@@ -9,15 +9,18 @@
 mem :: #import "std:memory"
 tasks :: #import "trame:tasks"
 #import "std:sync"
+thread :: #import "std:threads"
 tk_http :: #import "trame:http"
 #import "trame:ui"
 
 Conn :: struct {
-	app:       ^App,      // (for its threads: the_app is the interface's)
-	http:      Http,
-	transport: Transport,
-	pool:      tasks.Pool,   // its requests' workers
-	stop:      tk_http.Stop,   // its threads stop: the event stream within a second, a shell's at its next read
+	app:          ^App,           // (for its threads: the_app is the interface's)
+	http:         Http,
+	transport:    Transport,
+	pool:         tasks.Pool,     // its requests' workers
+	event_thread: ^thread.Thread, // event stream thread; joined in conn_free or conns_join
+	stop:         tk_http.Stop,   // its threads stop: the event stream within a second, a shell's at its next read
+	stop_wake:    sync.Futex,     // wakes events_thread immediately from its retry wait on conn_stop
 	// What uses it, on the interface's thread only: the App while it is the one connected, each request until its answer ran, each
 	// thread that reads it until its last post ran. A thread lets go by a post: what it posted before, with this pointer in it, has run
 	// by then, and no newer Conn at the same address can be taken for it.
@@ -112,18 +115,37 @@ conn_release_post :: proc(c: ^Conn) {
 // Its threads are told to stop: a server left, the window closed.
 conn_stop :: proc(c: ^Conn) {
 	tk_http.stop_ask(&c.stop)
+	_ = c.stop_wake.add(1, .Seq_Cst)
+	sync.futex_broadcast(&c.stop_wake)
 	if c.acp != nil { acp_stop(c.acp) }
 }
 
 conn_stopped :: proc(c: ^Conn) -> bool { return c.stop.asked.load(.Acquire) }
+
+// Stops and joins every connection's threads before destroying App in a live process (tests).
+conns_join :: proc(app: ^App) {
+	for c in to_slice(app.cx.conns) {
+		conn_stop(c)
+		if c.event_thread != nil {
+			thread.destroy(c.event_thread)
+			c.event_thread = nil
+		}
+		if c.pool.o.threads > 0 { tasks.stop(&c.pool) }
+		if c.acp != nil && c.acp.pool.o.threads > 0 { tasks.stop(&c.acp.pool) }
+	}
+}
 
 // On a chore: nothing holds it, its workers rest and are joined.
 @(private = "file")
 conn_free_work :: proc(data: rawptr) { conn_free((^Conn)(data)) }
 
 conn_free :: proc(c: ^Conn) {
+	if c.event_thread != nil {
+		thread.destroy(c.event_thread)
+		c.event_thread = nil
+	}
 	tasks.stop(&c.pool)
-	c.transport.close(c)
+	if c.transport.close != nil { c.transport.close(c) }
 	delete(c.browsers_left)
 	delete(c.tower_mcp.left)
 	mem.free(c, context.allocator)

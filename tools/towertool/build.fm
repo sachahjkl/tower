@@ -14,6 +14,7 @@ strconv :: #import "std:text/strconv"
 base :: #import "trame:base"
 cli :: #import "trame:cli"
 tk_changelog :: #import "trame:changelog"
+tk_process :: #import "trame:process"
 toolbox :: #import "trame:toolbox"
 
 EXE         :: toolbox.EXE_SUFFIX
@@ -252,6 +253,29 @@ tower_test_env :: proc() -> []string {
 	return toolbox.env_with({"VK_ICD_FILENAMES"}, strings.concatenate([]string{"VK_DRIVER_FILES=", lvp}, context.temp_allocator) or_else "")
 }
 
+// Runs a test executable and reports its exit code (including Windows NTSTATUS crash codes) when it fails.
+@(private = "file")
+run_test_exe :: proc(exe: string, env: []string) -> bool {
+	_ = os.write_standard_output(fmt.temp("> {}\n", exe))
+	desc := os.Process_Desc{command = {exe}, env = env, stdin = os.stdin, stdout = os.stdout, stderr = os.stderr}
+	p, err := tk_process.start(desc)
+	if err != .None {
+		_ = os.write_standard_error(fmt.temp("{} cannot start: {}\n", exe, int(err)))
+		return false
+	}
+	state, wait_err := os.process_wait(&p, os.TIMEOUT_INFINITE)
+	if wait_err != .None {
+		_ = os.write_standard_error(fmt.temp("{}: wait failed ({})\n", exe, int(wait_err)))
+		return false
+	}
+	if !toolbox.succeeded(state) {
+		code := toolbox.exit_code(state)
+		_ = os.write_standard_error(fmt.temp("{}: exited with code {} (0x{:08x})\n", exe, code, u32(code)))
+		return false
+	}
+	return true
+}
+
 tower_run_fast_tests :: proc(o: toolbox.Build_Options) -> bool {
 	p := o.project
 	env := tower_test_env()
@@ -268,7 +292,7 @@ tower_run_fast_tests :: proc(o: toolbox.Build_Options) -> bool {
 			test        = true,
 		}
 		if !toolbox.formula_build_exe(opts, {echo = true}) { return false }
-		if !toolbox.run({exe}, {echo = true, env = env}) { return false }
+		if !run_test_exe(exe, env) { return false }
 	}
 	return true
 }
@@ -278,7 +302,7 @@ tower_test :: proc(o: toolbox.Build_Options) -> bool {
 	exe, ok := build_src_test_exe(o)
 	if !ok { return false }
 	env := tower_test_env()
-	if !toolbox.run({exe}, {echo = true, env = env}) { return false }
+	if !run_test_exe(exe, env) { return false }
 	return true
 }
 
