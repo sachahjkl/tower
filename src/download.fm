@@ -299,10 +299,15 @@ download_wake :: proc(d: ^Download) {
 // The stream to the writer; the writer committed at a whole body, aborted on any other end.
 @(private = "file")
 download_transfer :: proc(d: ^Download) -> Download_State {
+	folder := ""
 	if d.to_downloads {
-		t, why := download_free_target(d.name)
-		if why != "" { d.why = (strings.clone(why, context.allocator) or_else ""); return .Failed }
-		d.target = t
+		folder = platform.known_folder_path(.Downloads, context.temp_allocator)
+		if folder == "" {
+			d.why = (strings.clone(i18n.tr("this computer has no Downloads folder"), context.allocator) or_else "")
+			return .Failed
+		}
+		// Writer stem in Downloads; the final unique numbered path is claimed atomically at commit.
+		d.target = fsx.path_join(folder, d.name, allocator = os.heap_allocator())
 	}
 	s := Download_Sink{d = d}
 	a := d.conn.transport.receive(d.conn, d.read, download_part, &s, &d.stop)
@@ -328,8 +333,12 @@ download_transfer :: proc(d: ^Download) -> Download_State {
 	sync.lock(&d.lock)
 	if s.open {
 		if end == .Done && !d.ending {
-			if download_io_hook != nil { download_io_hook(d.target) }
-			if !fsx.writer_commit(&s.w) { end, why = .Failed, i18n.tr("the file could not be put in its place") }
+			if d.to_downloads {
+				if !download_commit_unique(d, &s.w, folder) { end, why = .Failed, i18n.tr("the file could not be put in its place") }
+			} else {
+				if download_io_hook != nil { download_io_hook(d.target) }
+				if !fsx.writer_commit(&s.w) { end, why = .Failed, i18n.tr("the file could not be put in its place") }
+			}
 		} else {
 			if download_io_hook != nil { download_io_hook(s.w.temp) }
 			fsx.writer_abort(&s.w)
@@ -374,20 +383,28 @@ download_open :: proc(d: ^Download, s: ^Download_Sink) -> bool {
 	return true
 }
 
-// A path in this computer's Downloads for `name` that no file takes: "a.txt", else "a (1).txt", "a (2).txt"...
-@(private = "file")
-download_free_target :: proc(name: string) -> (path, why: string) {
-	folder := platform.known_folder_path(.Downloads, context.temp_allocator)
-	if folder == "" { return "", i18n.tr("this computer has no Downloads folder") }
-	stem, ext := name, ""
-	if dot := strings.last_index_byte(name, '.'); dot > 0 { stem, ext = name[:dot], name[dot:] }
-	for i in 0 ..< 1000 {
-		n := i == 0 ? name : fmt.temp("{} ({}){}", stem, i, ext)
-		p := pjoin({folder, n})
-		if download_io_hook != nil { download_io_hook(p) }
-		if !os.exists(p) { return (strings.clone(p, context.allocator) or_else ""), "" }
+// Claims a free numbered name in `folder` atomically ("a.txt", "a (2).txt", ...) and commits `w` into it.
+download_commit_unique :: proc(d: ^Download, w: ^fsx.Writer, folder: string) -> bool {
+	h := os.heap_allocator()
+	if download_io_hook != nil { download_io_hook(folder) }
+	f, target, ok := fsx.create_unique(folder, d.name, allocator = h)
+	if !ok {
+		fsx.writer_abort(w)
+		return false
 	}
-	return "", i18n.tr("the Downloads folder has too many files of this name")
+	_ = os.close(f)
+	if download_io_hook != nil { download_io_hook(target) }
+	// Replace w.target with the atomically reserved path before writer_commit renames the temp file into place.
+	memory.free(w.target, h)
+	w.target = (strings.clone(target, h) or_else "")
+	if !fsx.writer_commit(w) {
+		fsx.delete_file(target)
+		memory.free(target, h)
+		return false
+	}
+	memory.free(d.target, h)
+	d.target = target
+	return true
 }
 
 // Why the server refused, from its status: receive gives no body of a refusal.

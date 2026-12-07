@@ -342,6 +342,49 @@ a_download_reads_from_the_right_folder :: proc(t: ^testing.T) {
 	testing.expect(t, ok2 && p == "src/main.odin", p)
 }
 
+// Downloads straight to a folder claim unique numbered names atomically without overwriting existing files,
+// and a failed commit cleans up both the temp file and the reserved path.
+@(test)
+unique_downloads_number_without_overwriting :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	dir := dl_dir(t, "unique")
+	defer { _ = fsx.remove_tree(dir); delete(dir) }
+	commit_one :: proc(dir, name, body: string) -> (string, bool) {
+		h := os.heap_allocator()
+		d := Download{name = name, target = fsx.path_join(dir, name, allocator = h), to_downloads = true}
+		w: fsx.Writer
+		if !fsx.writer_open(&w, d.target) { memory.free(d.target, h); return "", false }
+		if !fsx.writer_append(&w, transmute([]u8)body) { fsx.writer_abort(&w); memory.free(d.target, h); return "", false }
+		ok := download_commit_unique(&d, &w, dir)
+		if !ok { memory.free(d.target, h); return "", false }
+		return d.target, true
+	}
+	p1, ok1 := commit_one(dir, "a.txt", "first")
+	defer delete(p1)
+	testing.expect(t, ok1 && strings.has_suffix(p1, "a.txt"), p1)
+	p2, ok2 := commit_one(dir, "a.txt", "second")
+	defer delete(p2)
+	testing.expect(t, ok2 && strings.has_suffix(p2, "a (2).txt"), p2)
+	p3, ok3 := commit_one(dir, "a.txt", "third")
+	defer delete(p3)
+	testing.expect(t, ok3 && strings.has_suffix(p3, "a (3).txt"), p3)
+	b1, e1 := read_file_bytes(context.temp_allocator, p1)
+	b2, e2 := read_file_bytes(context.temp_allocator, p2)
+	b3, e3 := read_file_bytes(context.temp_allocator, p3)
+	testing.expect(t, e1 == nil && string(b1) == "first", "first kept")
+	testing.expect(t, e2 == nil && string(b2) == "second", "second kept")
+	testing.expect(t, e3 == nil && string(b3) == "third", "third kept")
+	// A failed writer leaves neither its temp nor a reserved placeholder behind.
+	h := os.heap_allocator()
+	df := Download{name = "a.txt", target = fsx.path_join(dir, "a.txt", allocator = h), to_downloads = true}
+	defer memory.free(df.target, h)
+	wf: fsx.Writer
+	testing.expect(t, fsx.writer_open(&wf, df.target))
+	wf.failed = true
+	testing.expect(t, !download_commit_unique(&df, &wf, dir))
+	testing.expect_value(t, dl_files(dir), 3)
+}
+
 // A read, edit or write call's menu offers to download its file.
 @(test)
 a_tool_call_s_file_can_be_downloaded :: proc(t: ^testing.T) {

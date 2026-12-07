@@ -13,7 +13,8 @@ agents read and write are there, not here.
 - **A row of the file browser** (`File_Dialog.row_actions`): "Download" in the context menu of a file (a right click, the
   Menu key), in the palette's pick and in the session's files (Ctrl+P). It goes straight to this computer's Downloads
   folder, as a web browser's download does, and the browser stays open: the person goes on choosing. A multiple
-  selection downloads each file. A name already there gets " (1)", " (2)"... before its extension.
+  selection downloads each file. A name already there gets " (2)", " (3)"... before its extension, claimed atomically
+  with `fsx.create_unique`.
 - **Folders: not now.** The server has no archive of a folder. If it offers one (a zip), a folder can come the same way.
 
 The three "Download…" entries ask where the file goes: the toolkit's Save dialog, with the file's name and the overwrite
@@ -30,7 +31,9 @@ system on its chores).
 - **The bytes go through `fsx.Writer`.** The writer's temp file is beside the target and takes its name at the commit:
   the target is never half written. A failure, a cancel or the program's end aborts it: the temp goes, the target is as
   it was. The writer opens at the first chunk: a refusal writes nothing. An empty file (2xx, no chunk) opens and commits
-  at once.
+  at once. A download straight to Downloads claims its unique numbered path with `fsx.create_unique` at commit time, so
+  two concurrent downloads of the same name never overwrite each other and a failed or cancelled transfer leaves no
+  placeholder file behind.
 - **A cancel is the request's `Stop`.** Cancel asks it from the interface's thread; the chunk callback also answers
   `.Stop` when it sees it, so a cancel takes effect at the next chunk, or within about a second of silence.
 - **A body shorter than its `Content-Length` fails** ("the file changed or the connection was cut during the
