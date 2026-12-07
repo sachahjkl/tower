@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.96.3] - 2026-12-07 11:35
+
+### Fixed
+- **Startup crash on empty model pricing**: Tower no longer stops at startup when loading models without pricing data or reading lists, maps, and C strings.
+
 ## [0.96.2] - 2026-12-07 08:45
 
 ### Changed
@@ -2224,6 +2229,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.96.3]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.2]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.1]: https://github.com/sachahjkl/tower/releases/tag/v0.96.1
 [0.96.0]: https://github.com/sachahjkl/tower/releases/tag/v0.96.0
