@@ -2,7 +2,7 @@
 
 A session that launches sub-agents, which launch their own, which run shells and scripts in the background and ask
 for permissions, is a tree that the conversation shows one card at a time. The Swarm view shows that tree whole, as a
-live graph (`src/swarm.odin`, `src/swarm_view.odin`): what runs, what waits, what ended, and how it hangs together.
+live graph (`src/swarm.fm`, `src/swarm_view.fm`): what runs, what waits, what ended, and how it hangs together.
 
 ## The swarm model: the seam
 
@@ -248,7 +248,7 @@ graph and the keys read: the arrows walk what shows.
 - **One in port and one out port** per node, links styled one by one (`link_looks`): a port per kind of link is no
   longer needed for their colours.
 - **One inset above the body and under it, the same** (`SWARM_INSET_EM`, `ui.SPACE_2`): the widget leaves half a pad
-  above and below a body (`node_graph.odin`, `GRAPH_BODY_GAP_PAD`); the body adds the rest at its top and its end, in
+  above and below a body (`node_graph.fm`, `GRAPH_BODY_GAP_PAD`); the body adds the rest at its top and its end, in
   exact lengths, its whole height a whole number of pixels (the widget reads it back from its snapped box). Then
   top-down: the state line, the activity line when it says something (none for a finished agent: round 4's empty line
   was the "empty space at the bottom"), the card ends. Nothing centred.
@@ -276,5 +276,5 @@ graph and the keys read: the arrows walk what shows.
 
 ## Waits for the toolkit
 
-- A node's box and its body's snapped to whole pixels together (`node_graph_draw.odin`, the node's `fixed_h`), and
+- A node's box and its body's snapped to whole pixels together (`node_graph_draw.fm`, the node's `fixed_h`), and
   the same inset above a node's body as under it (`node_graph_geometry`: half a pad above, 0.7 of one under).

@@ -2,7 +2,7 @@
 
 The toolkit's debug window (gt:debug, its intent in `ext/gui_toolkit/src/md/features/debug-panel.md`) with Tower's own
 state on it: Ctrl+Alt+Shift+D opens it in every build that has the devtools, the release included
-(`tools/towertool`: `features = {.Devtools, ...}`). The code is `src/debug_panels.odin`.
+(`tools/towertool`: `features = {.Devtools, ...}`). The code is `src/debug_panels.fm`.
 
 ## Why it was missing
 
@@ -39,7 +39,7 @@ moves (the last check). One comparison per frame otherwise.
   as plots, the requests refused by the caps and the last one's kind, `Backend_Caps` read only.
   - *Drop the connection* puts the link in `Retrying` as a stream that ended does (`stream_down`): it shows what
     the interface does then. The socket itself stays; *Reconnect* (`server_connect` to the same server) reads all
-    again. A real cut of the socket needs a stop per stream in `net.odin`: refused here, the connection's threads
+    again. A real cut of the socket needs a stop per stream in `net.fm`: refused here, the connection's threads
     stop only with the connection.
 - **Sessions**: loaded, running, waiting (the kept set of `sessions_waiting`), pinned; the session shown, *Copy id*;
   its messages and parts.
@@ -55,5 +55,5 @@ moves (the last check). One comparison per frame otherwise.
 
 ## Test
 
-`src/debug_panels_test.odin`: on the bench's offscreen window, the key opens the window and closes it, each panel's
+`src/debug_panels_test.fm`: on the bench's offscreen window, the key opens the window and closes it, each panel's
 tab builds; on a bare App, each panel lists and its acts that have no side effect outside the App run.

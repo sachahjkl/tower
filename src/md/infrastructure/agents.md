@@ -76,13 +76,13 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
   (`session.text.delta`, `session.tool.called`, `permission.asked`…) and posts them as the event stream does; its
   `call` answers the `Req_Kind`s it can (the session list from `session/list`, a prompt as `session/prompt`, a
   permission's reply as the JSON-RPC answer). `apply_event`, `pane_event`, the views, What you missed and the taskbar
-  stay as they are. The seam exists: `Transport` already replaces HTTP in `answers_test.odin`.
+  stay as they are. The seam exists: `Transport` already replaces HTTP in `answers_test.fm`.
 - **opencode stays native.** Its connection is HTTP as today; no request of it goes through a translation. `opencode
   acp` is never offered as an agent: it is a second opencode, with less, beside the real one.
 
 ### Capabilities, read by the views
 
-- **Each connection declares a `Backend_Caps` bit set** (`src/backend.odin`): the sessions' list, history, prompt,
+- **Each connection declares a `Backend_Caps` bit set** (`src/backend.fm`): the sessions' list, history, prompt,
   stop, permissions, questions (forms), models, agents (modes), effort (variants), speeds, slash commands, sub-agents,
   usage, todos (plans), files (`/api/fs`), shells and PTYs, jobs, automations, revert, fork, take back, queue (inbox),
   export and import, integrations, MCP servers, artifacts, plugins, goal, statistics, project logos. opencode: all of
@@ -163,7 +163,7 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
   the paths of its diffs and `locations`), its time and its cost, side by side. The person picks one; Tower does not
   merge.
 - **Later: delegation.** An agent hands work to another through MCP tools that Tower serves (`swarm_launch`,
-  `swarm_status`, `swarm_report`), as it serves `preview` to opencode today (`browser_mcp.odin`). An opencode session
+  `swarm_status`, `swarm_report`), as it serves `preview` to opencode today (`browser_mcp.fm`). An opencode session
   then asks Gemini or Codex for a second opinion, and the result comes back as a report. This waits for several
   connections live at once and for an MCP transport that each agent accepts (opencode's ACP advertises `http`;
   MCP-over-ACP is a Draft).
@@ -184,7 +184,7 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
 
 - **The caps live on the connection** (`Conn.caps`): `conn_make` takes them, HTTP and the tests' bench get
   `BACKEND_ALL`, an agent `AGENT_CAPS`. `caps_has(app, cap)` reads the connected one. Without a connection, all.
-- **Every `Req_Kind` names the cap it needs** (`REQ_CAP` in `src/backend.odin`: an exhaustive table, a new kind does
+- **Every `Req_Kind` names the cap it needs** (`REQ_CAP` in `src/backend.fm`: an exhaustive table, a new kind does
   not compile until it says). `request` refuses a kind outside the connection's caps: nothing is sent, the reading
   settles as failed, `App_Context.refused` counts it, and a debug log says the kind. The views gate first; this is the
   net under them, and the count is what the test reads.
@@ -312,7 +312,7 @@ first part reads all of these. This part adds what the adapter sends only to a c
   clears it.
 - **Speed and other config options.** A select config option of category `speed` (`Acp_Setting.Speed`) is exposed through
   `GET /api/model` as `experimental.speed` tiers (`<base>::speed=<id>`) for every non-standard value, so Tower's existing
-  speed button and menu (`src/speeds.odin`) drive `session/set_config_option` with no second speed control. Any other
+  speed button and menu (`src/speeds.fm`) drive `session/set_config_option` with no second speed control. Any other
   `select` or `boolean` config option (`model_config`, sandbox, custom agent settings) is kept per session, served in
   `GET /api/session/:id` (`options`) and `session.options.updated`, and shown in a compact composer toolbar menu
   (`Options`, absent when a session has none) that sends `POST /api/session/:id/option` -> `session/set_config_option`.
@@ -372,12 +372,12 @@ Each step ships alone; the first two change nothing for opencode.
 
 1. **Toolkit: a JSON-RPC peer over a child's standard streams** (see Toolkit requests). Its test runs the test
    program again as the peer.
-2. **Caps.** `src/backend.odin` and `caps_has`; the opencode connection sets them all; the views that ACP cannot feed
+2. **Caps.** `src/backend.fm` and `caps_has`; the opencode connection sets them all; the views that ACP cannot feed
    check them; the probes (`no_artifacts`…) become caps. No visible change.
 3. **The smallest agent end to end.** An agent entry in the servers' dialog and `servers.txt`; the ACP transport for
    `initialize`, `session/new`, `session/list`, `session/load`, `session/prompt`, `session/cancel`; text, thought,
-   tool calls, plans, usage; permissions. Gemini CLI or Antigravity in the main view. Files: `src/acp_peer.odin`,
-   `src/acp_translate.odin` (ACP to events, and the mirror), `src/acp_transport.odin` (a `Req_Kind` to JSON-RPC or to
+   tool calls, plans, usage; permissions. Gemini CLI or Antigravity in the main view. Files: `src/acp_peer.fm`,
+   `src/acp_translate.fm` (ACP to events, and the mirror), `src/acp_transport.fm` (a `Req_Kind` to JSON-RPC or to
    the mirror).
 4. **The rest of ACP v1.** Config options (models, modes, effort, speed), slash commands, elicitation, sub-agents,
    notices, compaction, authentication, the presets for Claude Code and Codex.

@@ -2,8 +2,8 @@
 
 The find is the toolkit's (gui_toolkit `src/md/features/find-in-view.md`): one find per window, over one view, its bar at
 the view's top right, its count, its steps, its ticks on the scroll bar, its scopes. This file says what Tower
-gives it and why. The code is `src/find.odin`, `message_text` and its writers (`conversation.odin`), the tests
-`src/find_test.odin`.
+gives it and why. The code is `src/find.fm`, `message_text` and its writers (`conversation.fm`), the tests
+`src/find_test.fm`.
 
 ## Purpose
 
@@ -57,7 +57,7 @@ The magnifier above the prompt marks is the toolkit's: it opens and closes this 
 ## The view's place
 
 The toolkit brings a match in by moving the scroll box's target after the layout. The conversation's scroll state
-(scroll.odin) would undo it: following the bottom puts the view back at the end, a way back pins its message. So a move of
+(scroll.fm) would undo it: following the bottom puts the view back at the end, a way back pins its message. So a move of
 the find counts as the reader's move (`chat_scroll_place`): it ends a way back and lets go of the bottom. The find says
 when it moved the view (`Find_Result.scrolled`); Tower no longer guesses it from a target that moved while the find was open,
 which also took any other move of the target for the find's.

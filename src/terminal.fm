@@ -66,7 +66,7 @@ Term :: struct {
 	link:   Term_Link,
 	given_up: bool,           // Lost, and its thread is over: a click, or the server coming back, starts another
 	// The grid on the screen: what is drawn, selected, typed, scrolled and zoomed (gt:term). Its source is the emulation
-	// below (term_source); its read_only is a command's output (output_view.odin): the keys that are not for reading are
+	// below (term_source); its read_only is a command's output (output_view.fm): the keys that are not for reading are
 	// the program's.
 	view:      term.View,
 	emulation: ^vt.Terminal,   // (nil: the library refused)
@@ -172,7 +172,7 @@ term_title_changed :: proc(user: rawptr, title: string) {
 term_send :: proc(t: ^Term, s: string) {
 	if t.conn == nil || len(s) == 0 || t.link >= .Lost { return }
 	sync.lock(&t.conn.lock)
-	if len(t.conn.out) + len(s) <= TERM_OUT_MAX { collections.append_slice(&t.conn.out, transmute([]u8)(s)) }
+	if t.conn.out.count + len(s) <= TERM_OUT_MAX { collections.append_slice(&t.conn.out, transmute([]u8)(s)) }
 	sync.unlock(&t.conn.lock)
 }
 
@@ -180,7 +180,7 @@ term_send :: proc(t: ^Term, s: string) {
 @(private = "file")
 term_flush :: proc(ws: ^tk_http.Socket, c: ^Term_Conn) {
 	sync.lock(&c.lock)
-	data := (memory.make_slice(u8, int(len(c.out)), context.temp_allocator) or_else nil)
+	data := (memory.make_slice(u8, int(c.out.count), context.temp_allocator) or_else nil)
 	copy(data, to_slice(c.out))
 	clear(&c.out)
 	sync.unlock(&c.lock)
@@ -389,7 +389,7 @@ terminals_views :: proc(app: ^App) {
 	for t in to_slice(s.list) {
 		if !ui.view_is_open(vs, TERMINAL_VIEW, t.id) { ui.view_open(vs, TERMINAL_VIEW, app, t.id, owner = &app.state) }
 	}
-	if len(s.list) > 0 {
+	if s.list.count > 0 {
 		ui.view_close(vs, TERMINAL_VIEW)
 	} else if !ui.view_is_open(vs, TERMINAL_VIEW) {
 		ui.view_open(vs, TERMINAL_VIEW, app, owner = &app.state)
@@ -415,7 +415,7 @@ terminal_toggle :: proc(app: ^App) {
 	case !s.open:
 		terminals_show(app)
 	case !terminals_seen(app):
-		t := term_alive(app, s.last) ? s.last : len(s.list) > 0 ? to_slice(s.list)[0] : nil
+		t := term_alive(app, s.last) ? s.last : s.list.count > 0 ? to_slice(s.list)[0] : nil
 		term_front(app, t)
 		term_focus_ask(app, t)
 	case:
@@ -427,7 +427,7 @@ terminal_toggle :: proc(app: ^App) {
 // (the palette) Another shell, the panel opened for it if need be.
 terminal_new :: proc(app: ^App) {
 	if !app.cx.terms.open { terminals_show(app) }
-	if len(app.cx.terms.list) > 0 { term_create(app) }
+	if app.cx.terms.list.count > 0 { term_create(app) }
 }
 
 @(private = "file")
@@ -435,14 +435,14 @@ terminals_show :: proc(app: ^App) {
 	s := &app.cx.terms
 	s.open = true
 	terminals_views(app)
-	t := len(s.list) > 0 ? to_slice(s.list)[0] : nil
+	t := s.list.count > 0 ? to_slice(s.list)[0] : nil
 	if term_alive(app, s.last) { t = s.last }
 	term_focus_ask(app, t)
 	if t != nil { term_front(app, t) }
 	switch {
 	case s.read.state == .Loading:
 	case !remote.shows(&s.read):  terminals_ask(app)
-	case len(s.list) == 0:        term_create(app)
+	case s.list.count == 0:        term_create(app)
 	}
 }
 
@@ -483,10 +483,10 @@ terminals_load :: proc(app: ^App, dir: string, v: json.Value) {
 	for it in to_slice(tk_json.array(v, "data")) { if tk_json.text(it, "status") == "running" && term_add(app, it, dir) != nil { added = true } }
 	if s.open {
 		if added { terminals_views(app) }
-		if len(s.list) == 0 || s.make_after {
+		if s.list.count == 0 || s.make_after {
 			term_make(app, dir, term_next_title(s))
 		} else if s.ask.on && s.ask.term == nil {
-			s.ask.term = to_slice(s.list)[len(s.list) - 1]   // (what was asked for is what was found)
+			s.ask.term = to_slice(s.list)[s.list.count - 1]   // (what was asked for is what was found)
 			term_front(app, s.ask.term)
 		}
 	}
@@ -494,7 +494,7 @@ terminals_load :: proc(app: ^App, dir: string, v: json.Value) {
 }
 
 @(private = "file")
-term_next_title :: proc(s: ^Terminals) -> string { return fmt.temp("Terminal {}", len(s.list) + 1) }
+term_next_title :: proc(s: ^Terminals) -> string { return fmt.temp("Terminal {}", s.list.count + 1) }
 
 // A new shell, asked for by the user. While the list is read, its answer decides: one shell is enough to answer both.
 term_create :: proc(app: ^App) {
@@ -538,7 +538,7 @@ term_made :: proc(app: ^App, dir: string, v: json.Value) {
 term_made_failed :: proc(app: ^App) -> (told: bool) {
 	s := &app.cx.terms
 	s.replaces = nil
-	return s.open && len(s.list) == 0
+	return s.open && s.list.count == 0
 }
 
 // A shell made on a server left, with nobody to use it: it does not stay there.
@@ -574,14 +574,14 @@ term_close :: proc(app: ^App, t: ^Term) {
 	if t.link != .Closed { request(app, .Action, "DELETE", term_path(t), conn = t.server) }
 	ui.zoom_memory_forget(&app.term_zooms, t.id)
 	term_forget_one(app, t)
-	if len(s.list) == 0 {
+	if s.list.count == 0 {
 		s.open = false
 		s.ask = {}
 		if had_keys { pane.composer.focus_next = true }
 	} else if had_keys {
 		for o in to_slice(s.list) { if view_seen(app, TERMINAL_VIEW, o.view.group_shown, o.id) { term_focus_ask(app, o); break } }
 	}
-	if len(s.list) == 0 { terminals_views(app) }
+	if s.list.count == 0 { terminals_views(app) }
 }
 
 // A shell that ended begins again, in the same folder.
@@ -612,7 +612,7 @@ terminals_reread :: proc(app: ^App) {
 terminals_forget :: proc(app: ^App) {
 	s := &app.cx.terms
 	term.group_press_end(&s.group)
-	for len(s.list) > 0 { term_forget_one(app, to_slice(s.list)[len(s.list) - 1]) }
+	for s.list.count > 0 { term_forget_one(app, to_slice(s.list)[s.list.count - 1]) }
 	ui.view_close(&app.program_views, TERMINAL_VIEW)
 	s.open = false
 	s.group.focused = nil
@@ -689,7 +689,7 @@ term_group :: proc(app: ^App) -> ^term.Group {
 		g.is_covered = proc(user: rawptr, st: ^ui.State) -> bool {
 			app := (^App)(user)
 			if st == &app.state { return overlay_open(app) }
-			return len(st.modals_open) > 0 || len(st.menus) > 0
+			return st.modals_open.count > 0 || st.menus.count > 0
 		}
 		// A shell presented as a dialog belongs to the overlay, so its press stays active.
 		g.keeps_press_when_covered = proc(user: rawptr, v: ^term.View) -> bool {
@@ -817,7 +817,7 @@ term_menu :: proc(app: ^App, t: ^Term) {
 	if ui.menu_item(reset, "Ctrl+0", icon = lucide.UNDO_2, disabled = zoom == 1).clicked { ui.zoom_zone_reset(&v.zone) }
 	if o := output_view_of_term(app, t); o != nil {
 		ui.menu_separator()
-		if ui.menu_item(i18n.tr("Copy all the output"), icon = lucide.COPY, disabled = len(o.raw) == 0).clicked { clip_set(plain_output(string(to_slice(o.raw)))) }
+		if ui.menu_item(i18n.tr("Copy all the output"), icon = lucide.COPY, disabled = o.raw.count == 0).clicked { clip_set(plain_output(string(to_slice(o.raw)))) }
 	}
 }
 
@@ -894,7 +894,7 @@ terms_size_due :: proc(app: ^App) {
 }
 
 ////////////////////////////////
-// What the answers to its requests do (net.odin REQ_FACTS)
+// What the answers to its requests do (net.fm REQ_FACTS)
 
 pty_list_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { terminals_load(app, r.tag, v) }
 
@@ -914,7 +914,7 @@ pty_size_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) ->
 	return true
 }
 
-// Path for POST /api/pty in `dir` (shared with tower_mcp.odin tabs_open).
+// Path for POST /api/pty in `dir` (shared with tower_mcp.fm tabs_open).
 term_mcp_list_path :: proc(dir: string) -> string { return term_list_path(dir) }
 
 // Adopts a PTY created by tools.tower.tabs_open into the Terminal panel.

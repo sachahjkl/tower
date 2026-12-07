@@ -13,7 +13,7 @@ connections live, is [connections.md](../infrastructure/connections.md).
 - **A session's identity across servers is the pair (server name, session id)** (`Session_Ref`). A session id is unique
   on its server only (ACP: per agent entry). The name is the key because the servers' dialog keeps names unique and
   every server has one (an agent and this computer's server too); an index moves when a server is removed.
-- **A roster per server** (`Roster`, `src/rosters.odin`): the light rows of its sessions (id, title, folder, last
+- **A roster per server** (`Roster`, `src/rosters.fm`): the light rows of its sessions (id, title, folder, last
   activity, lamp, outcome), not sub-agents, not archived. It lives in the App, not in a world, so it survives a
   Disconnect and a world freed by the bound. It is in memory only: a restart starts with none, and a server's roster
   comes with its first list.

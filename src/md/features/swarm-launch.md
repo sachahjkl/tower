@@ -2,7 +2,7 @@
 
 `/swarm` in the composer, or "Launch a swarm" in the palette, opens a form that starts a hierarchy of agents on
 opencode: a coordinator session whose first prompt names the roles, the limits and how to delegate and report. The
-swarm view then opens on that session (`swarm.md`). Code: `src/swarm_launch.odin`.
+swarm view then opens on that session (`swarm.md`). Code: `src/swarm_launch.fm`.
 
 ## What opencode gives (v2.4.2, verified in its source)
 
@@ -20,7 +20,7 @@ swarm view then opens on that session (`swarm.md`). Code: `src/swarm_launch.odin
   session."). The instruction tells the coordinator to put the context in each prompt.
 - **The model of a child**: the call's `model`, else the agent's configured model, else the parent's.
 - **Approvals**: starting a sub-agent is the permission action `subagent` on the agent's id; the session's rules
-  decide (`approval.odin`'s presets: "Allow everything" asks nothing).
+  decide (`approval.fm`'s presets: "Allow everything" asks nothing).
 
 ## The form
 
@@ -47,7 +47,7 @@ one asks one argument at a time on one line, and a swarm has a list of roles.
 
 ### Refused: `ui.form_row` (toolkit bug, reported)
 
-`form_row` (`ext/gui_toolkit/src/ui/widgets_ext.odin`, `form_row`, the label's `next` at line 1759) gives the label
+`form_row` (`ext/gui_toolkit/src/ui/widgets_ext.fm`, `form_row`, the label's `next` at line 1759) gives the label
 `pct(0.34)`, which shrinks (`pct`'s strictness is 0), and its widget `fill()`, 100 % of the row. A widget of a fixed
 width leaves the label its 34 %; a `fill` widget overflows the row by the label's width, and the overflow is taken from
 both, so the label shrinks and the control moves left. The first form had its controls at three x. The row also
@@ -88,7 +88,7 @@ coordinator ends with a synthesis.
 - **Always a new session**, in the directory of the session shown (or the home page's). Refused: the current
   session when it is empty. Tower makes a session at its first prompt, so an empty one is rare; and its agent, its
   model and its rules were set for another purpose.
-- **The steps are the composer's** (`outgoing.odin`): `POST /api/session` with the chosen approval rules, the
+- **The steps are the composer's** (`outgoing.fm`): `POST /api/session` with the chosen approval rules, the
   coordinator's agent, its model, then the prompt. The Outgoing carries the choice (`Outgoing.launch`): the
   preferences of new sessions are not touched.
 - **The swarm view opens** in the main view when the session is made and shown (`swarm_main_on`, once).
@@ -103,7 +103,7 @@ as workers.
 
 ## Templates
 
-- In `swarm_templates.txt` beside the other stores (`stores.odin`): one line per template, the key
+- In `swarm_templates.txt` beside the other stores (`stores.fm`): one line per template, the key
   `<server> <name>` (the server's key as `pins_server`), the value the plan as JSON. Read once at the start; written
   by `gt:store`'s worker: the interface's thread never waits on the disk.
 - Listed in the form's "Start from", and in the palette under `>` as "Swarm: <name>"; choosing one opens the form

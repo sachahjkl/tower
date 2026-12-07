@@ -1,4 +1,4 @@
-//! The client's native library: what the toolkit has no Odin equivalent for.
+//! The client's native library: what the toolkit has no Formula equivalent for.
 //!
 //! * The toolkit's Mermaid diagrams and WebP decoding (every system) and its text backend (Linux), linked in here.
 //! * Windows: the Preview panel's WebView2 (webview.rs), as C functions.
@@ -11,7 +11,7 @@ pub extern crate gt_mermaid;
 // The toolkit's WebP lives in this library too (gt_webp_* is what gt:image calls for a WebP picture)
 pub extern crate gt_webp;
 
-// Linux: the toolkit's text backend lives in this library (its exported gt_* functions are what font/backend_native.odin calls)
+// Linux: the toolkit's text backend lives in this library (its exported gt_* functions are what font/backend_native.fm calls)
 #[cfg(target_os = "linux")]
 pub extern crate gt_text;
 

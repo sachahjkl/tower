@@ -1,7 +1,7 @@
 # Demo data: the pictures without a server
 
 The pictures of the README and the site (`towertool shots`) come from a build of Tower that carries its own server: a
-`Transport` (`src/demo.odin`) that answers every request from fixtures in memory. No opencode server, no session of a
+`Transport` (`src/demo.fm`) that answers every request from fixtures in memory. No opencode server, no session of a
 person, no model run. A picture is the same from one run to the next.
 
 ## Decisions
@@ -15,7 +15,7 @@ person, no model run. A picture is the same from one run to the next.
 - **The fixtures are opencode v2's JSON, in files: `src/demo/*.json`, embedded by `#load`.** A fixture reads as the
   server's answer it stands for. A route says which file answers which method and path. A path with no route answers 404
   and counts in `Demo.unanswered`; the demo test reads that count.
-- **The test builders stay the tests'.** `bench_test.odin` makes volume (a hundred alike sessions) and `answers_test.odin`
+- **The test builders stay the tests'.** `bench_test.fm` makes volume (a hundred alike sessions) and `answers_test.fm`
   the least that shows one defect. A picture needs a story: a project, its code, its sub-agents. The sharing goes the
   other way: the demo test loads the demo's fixtures and checks that every request of the views the pictures open is
   answered.

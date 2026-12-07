@@ -4,7 +4,7 @@ While a run of the shown session works, Alt+Enter in the composer queues its pro
 already wait for the end of the run (delivery "queue"). Steered prompts are not part of that order and stay as they are.
 With nothing running, Alt+Enter sends as Enter does. opencode 2.3.0's desktop has the same key.
 
-Code: `src/queue.odin` (section "Queue first"), the key in `src/composer.odin`, the request kinds in `src/net.odin`.
+Code: `src/queue.fm` (section "Queue first"), the key in `src/composer.fm`, the request kinds in `src/net.fm`.
 
 ## The server cannot reorder
 

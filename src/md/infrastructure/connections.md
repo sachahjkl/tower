@@ -7,7 +7,7 @@ list": the merged list is not built here.
 
 ## The facts it rests on
 
-- **Every piece of per-server state is listed already.** `Feature` (`src/servers.odin`) names each feature that holds
+- **Every piece of per-server state is listed already.** `Feature` (`src/servers.fm`) names each feature that holds
   something of a server, and `FEATURE_FORGET` frees it. A new feature does not compile until it says what it forgets.
   That list is the boundary of a connection's state.
 - **About 30 files read that state as `app.<field>`** (`app.sessions`, `app.permissions`, `app.cx.forms`,
@@ -18,7 +18,7 @@ list": the merged list is not built here.
 
 ## Decisions
 
-- **A world is the client state of one connection** (`World`, `src/connections.odin`): `Server_Known`, the panes, Back
+- **A world is the client state of one connection** (`World`, `src/connections.fm`): `Server_Known`, the panes, Back
   and Forward, the activity tray, the settings' facts, the statistics, the MCP events, the free limit, and the parts of
   `App_Context` that the forgets reset (forms, busy marks, waits gone, slash commands, prompts on their way, changes,
   integrations, plugins, automations, artifacts, background jobs, the debounced reads, the stream's clock, the effects,

@@ -35,18 +35,18 @@ opencode v2.4.2 maps `/api/experimental/client-mcp?name=<server>&location[direct
 
 ### One shared client-MCP host
 
-Today `src/browser_mcp.odin` bundles WebSocket link management, directory-following links, JSON-RPC 2.0 dispatch and
+Today `src/browser_mcp.fm` bundles WebSocket link management, directory-following links, JSON-RPC 2.0 dispatch and
 Preview-specific DOM calls in one file, and starts only when `preview_available(app)` is true (Windows only).
 
-Extract the transport into `src/client_mcp.odin`:
+Extract the transport into `src/client_mcp.fm`:
 
 - `Client_Mcp_Host` manages one link pool per registered `Mcp_Server_Def` (`preview` and `tower`).
-- Each link follows the active folder and keeps links alive for folders with busy sessions, exactly as `browser_mcp.odin`
+- Each link follows the active folder and keeps links alive for folders with busy sessions, exactly as `browser_mcp.fm`
   does today.
 - `tower` runs on both Linux and Windows, independent of `preview_available(app)`.
 - When `Backend_Caps` changes (server switch or ACP agent), `tools/list` omits tools whose `needs` are absent and
   emits `notifications/tools/list_changed`.
-- Upgrade `preview` (`src/browser_mcp.odin`) to sit on the same host and declare `outputSchema` + `structuredContent`.
+- Upgrade `preview` (`src/browser_mcp.fm`) to sit on the same host and declare `outputSchema` + `structuredContent`.
 
 ## Tool catalogue
 
@@ -167,7 +167,7 @@ Manual
   `tower_session_*`, `tower_swarm_*`, `tower_views_*`, `tower_tabs_*`.
 - **Keep `preview` separate from `tower`:** `preview` holds the 14 DOM/page tools (`navigate`, `snapshot`, `click`,
   `evaluate`...) that match OpenCode Desktop's browser tools and only exist where WebView2 is present. `tower` runs on
-  both Linux and Windows and controls workspace/tabs without DOM automation. Both share `src/client_mcp.odin`.
+  both Linux and Windows and controls workspace/tabs without DOM automation. Both share `src/client_mcp.fm`.
 - **No generic "run any palette command" tool (`command_run(id)`):** refused. Exposing the palette table would bypass
   per-tool schemas, types and opencode permission granularity (a single permission would grant delete, export, quit and
   settings edits).
@@ -185,11 +185,11 @@ Manual
 - **Not needed in `gui_toolkit`:**
   - `ui.node_graph` already emits `Graph_Moved` when a user drags nodes, which suffices for `Manual` mode.
   - `gt:rpc` is a stdio child-process peer; opencode's `client-mcp` WebSocket host is specific to Tower and stays in
-    `src/client_mcp.odin` unless a second program needs an MCP-over-WS server.
+    `src/client_mcp.fm` unless a second program needs an MCP-over-WS server.
 
 ## Phased implementation plan
 
-1. **Extract `src/client_mcp.odin`:** move the link/outbox/JSON-RPC 2.0 host out of `src/browser_mcp.odin`, add
+1. **Extract `src/client_mcp.fm`:** move the link/outbox/JSON-RPC 2.0 host out of `src/browser_mcp.fm`, add
    `outputSchema` + `structuredContent` support, keep all existing `browser_mcp` tests passing.
 2. **Read-only `tower` server:** register `tower` on `Client_Mcp_Host` with `session_list`, `session_state`,
    `swarm_state`, `swarm_node_inspect`, `views_list`, `tabs_list`. Zero UI mutations; validates Code Mode discovery
@@ -204,7 +204,7 @@ Manual
 
 ## Day-one breaking test
 
-In `src/tower_mcp_test.odin`, run one contract suite against a bench `App` with the blocking check on:
+In `src/tower_mcp_test.fm`, run one contract suite against a bench `App` with the blocking check on:
 
 1. Call `tools/list` and verify every tool has a valid `snake_case` name, non-empty `description`, `inputSchema` and
    `outputSchema`, and that no tool name permits approving permissions, reading secrets or deleting sessions.

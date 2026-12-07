@@ -1,7 +1,7 @@
 // What waits in the session's inbox: messages written while a turn runs, the server's until they are delivered. "steer" goes in at
 // the next step of the turn, "queue" when the turn ends, each in its turn. They have one place, the list over the composer: a
 // message shows in the conversation only once delivered, with an image or without, so what waits never reads as sent. (A prompt
-// sent while nothing runs goes at once: it does not wait, it shows in the conversation as it always did. model.odin apply_event.)
+// sent while nothing runs goes at once: it does not wait, it shows in the conversation as it always did. model.fm apply_event.)
 //
 // The list is the server's: read when a session opens and when the stream comes back (chat_read), kept current by the events, so that it
 // survives a restart and another client's changes. An answer replaces it, except what the stream said since it was asked for
@@ -141,7 +141,7 @@ item_of :: proc(id: string, v: json.Value, born: Seq) -> Queue_Item {
 	payload := tk_json.get(v, "payload")
 	return {
 		id = (strings.clone(id, context.allocator) or_else ""), text = (strings.clone(tk_json.text(payload, "text"), context.allocator) or_else ""), payload = (strings.clone(tk_json.to_text(payload), context.allocator) or_else ""),
-		delivery = delivery_of(tk_json.text(v, "delivery")), files = len(tk_json.array(payload, "files")), skills = len(tk_json.array(payload, "skills")) > 0, born = born,
+		delivery = delivery_of(tk_json.text(v, "delivery")), files = tk_json.array(payload, "files").items.count, skills = tk_json.array(payload, "skills").items.count > 0, born = born,
 	}
 }
 
@@ -198,7 +198,7 @@ queue_read :: proc(app: ^App, pane: ^Chat_Pane) {
 queue_load :: proc(app: ^App, pane: ^Chat_Pane, session: string, v: json.Value, asked_at: Seq) {
 	q := &pane.queue
 	if session != q.session { return }
-	next := collections.array_make(Queue_Item, max(len(q.items), 4), context.allocator)
+	next := collections.array_make(Queue_Item, max(q.items.count, 4), context.allocator)
 	for it in to_slice(tk_json.array(v, "data")) {
 		id := tk_json.text(it, "id")
 		if id == "" || tk_json.text(it, "type") != "user" { continue }
@@ -252,7 +252,7 @@ queue_forget :: proc(app: ^App) { for &pane, i in app.panes { if pane_is_shown(a
 prompt_of_payload :: proc(v: json.Value) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	fmt.write(&b, `{{"text":{}`, tk_json.quote(tk_json.text(v, "text")))
-	if files := tk_json.array(v, "files"); len(files) > 0 {
+	if files := tk_json.array(v, "files"); files.items.count > 0 {
 		strings.builder_write_string(&b, `,"files":[`)
 		for f, i in to_slice(files) {
 			if i > 0 { strings.builder_write_byte(&b, ',') }
@@ -263,8 +263,8 @@ prompt_of_payload :: proc(v: json.Value) -> string {
 		}
 		strings.builder_write_byte(&b, ']')
 	}
-	if agents := tk_json.get(v, "agents"); len(tk_json.array(v, "agents")) > 0 { fmt.write(&b, `,"agents":{}`, tk_json.to_text(agents)) }
-	if skills := tk_json.array(v, "skills"); len(skills) > 0 {
+	if agents := tk_json.get(v, "agents"); tk_json.array(v, "agents").items.count > 0 { fmt.write(&b, `,"agents":{}`, tk_json.to_text(agents)) }
+	if skills := tk_json.array(v, "skills"); skills.items.count > 0 {
 		strings.builder_write_string(&b, `,"skills":[`)
 		for s, i in to_slice(skills) {
 			if i > 0 { strings.builder_write_byte(&b, ',') }
@@ -450,7 +450,7 @@ queue_first_dropped :: proc(app: ^App, pane: ^Chat_Pane, out: u64) {
 @(private = "file")
 queue_first_next :: proc(app: ^App, pane: ^Chat_Pane) {
 	f := &pane.queue.first
-	for f.phase == .Idle && len(f.waiting) > 0 {
+	for f.phase == .Idle && f.waiting.count > 0 {
 		id := to_slice(f.waiting)[0]
 		collections.ordered_remove(&f.waiting, 0)
 		queue_first_start(app, pane, id)
@@ -522,8 +522,8 @@ first_copy :: proc(app: ^App, pane: ^Chat_Pane) {
 @(private = "file")
 first_cancel :: proc(app: ^App, pane: ^Chat_Pane) {
 	f := &pane.queue.first
-	for f.at < len(f.moves) && to_slice(f.moves)[f.at].left { f.at += 1 }
-	if f.at == len(f.moves) {
+	for f.at < f.moves.count && to_slice(f.moves)[f.at].left { f.at += 1 }
+	if f.at == f.moves.count {
 		f.phase = .Withdrawing   // (the duplicates' DELETEs may still be on their way)
 		first_settle(app, pane)
 		return
@@ -653,7 +653,7 @@ queue_first_copy_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	}
 	queue_add(app, pane, m.copy, tk_json.get(v, "data"), queue_tick(app))
 	f.at += 1
-	if f.at < len(f.moves) { first_copy(app, pane); return }
+	if f.at < f.moves.count { first_copy(app, pane); return }
 	f.phase, f.at = .Cancelling, 0
 	first_cancel(app, pane)
 }
@@ -826,7 +826,7 @@ queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			if ui.column(id = "###q_rows") {
 				shown := 0
 				// (an action may take its item out: the list is walked by id)
-				ids := (memory.make_slice(string, int(len(q.items)), context.temp_allocator) or_else nil)
+				ids := (memory.make_slice(string, q.items.count, context.temp_allocator) or_else nil)
 				for it, i in to_slice(q.items) { ids[i] = (strings.clone(it.id, context.temp_allocator) or_else "") }
 				for id in ids {
 					it := queue_find(app, pane, id)
@@ -851,7 +851,7 @@ queue_edit_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		glyph(lucide.PENCIL, ui.hue(.Accent), math.round(em * ICON_SMALL), em * 1.1)
 		ui.space(ui.SPACE_1)
 		text("t", i18n.tr("Editing a pending message"), ui.hue(.Accent), ui.Style_Mod{font_size = math.round(em * FS_NOTE)})
-		if len(q.items) > 1 && to_slice(q.items)[len(q.items) - 1].id != q.edit.id && pane.conversation.column_w > em * QUEUE_WORDS_MIN_EM {
+		if q.items.count > 1 && to_slice(q.items)[q.items.count - 1].id != q.edit.id && pane.conversation.column_w > em * QUEUE_WORDS_MIN_EM {
 			ui.space(ui.SPACE_2)
 			text("o", i18n.tr("it goes back last"), ui.theme_color("faint text"), note)
 		}
@@ -903,7 +903,7 @@ inbox_take_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 }
 
 ////////////////////////////////
-// What the answers to the queue's requests do (net.odin REQ_FACTS)
+// What the answers to the queue's requests do (net.fm REQ_FACTS)
 
 queue_list_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { queue_load(app, req_pane(app, r), r.tag, v, r.asked_at) }
 

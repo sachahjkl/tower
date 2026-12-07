@@ -5,7 +5,7 @@ The harness tells a session that a background job ended with a synthetic message
 `shell` (with `command`), `subagent` (with `sessionID`, `description`), `codemode` (a script moved to the
 background), `image` and `video` (`generate_image`, `generate_video`). Before, it was
 `<shell id state command>output</shell>` or `<subagent sessionID state description>report</subagent>`; both are still
-read. One or several in a row. Each report is one card (`src/job_reports.odin`).
+read. One or several in a row. Each report is one card (`src/job_reports.fm`).
 
 ## Decisions
 

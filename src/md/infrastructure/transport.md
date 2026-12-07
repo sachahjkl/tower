@@ -1,6 +1,6 @@
 # The server's transport
 
-Every call to the server goes through the toolkit's `gt:http` (`src/http.odin`): the requests, the event stream
+Every call to the server goes through the toolkit's `gt:http` (`src/http.fm`): the requests, the event stream
 (`/api/event`) and the two WebSockets (a shell's `/api/pty/.../connect`, the browser tools' `client-mcp`). The system
 does HTTP, TLS and the proxy: WinHTTP on Windows, libcurl on Linux. The toolkit's design is in its
 `src/md/features/streams.md`.
@@ -13,7 +13,7 @@ does HTTP, TLS and the proxy: WinHTTP on Windows, libcurl on Linux. The toolkit'
   rule. The toolkit's standard folders (`%APPDATA%`, `%LOCALAPPDATA%`) are not the server's: a service started with
   `XDG_STATE_HOME` set was not found.
 - **No HTTP of its own.** Tower had a Rust copy (ureq, tungstenite, rustls). It was removed: the native library keeps only
-  what the toolkit has no Odin equivalent for (the toolkit's Rust crates, the WebView2 on Windows).
+  what the toolkit has no Formula equivalent for (the toolkit's Rust crates, the WebView2 on Windows).
 - **The credentials are computed once.** `Http` holds the base address and the `Authorization` header (Basic, user
   `opencode`), built when a server is chosen. Threads read it and never change it.
 - **A request is bounded as a whole: `REQUEST_TIMEOUT`, 3 minutes.** The old client bounded the wait for the answer

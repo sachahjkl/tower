@@ -1,0 +1,56 @@
+#module tower
+
+#import "std:encoding/json"
+#import "std:os"
+#import "std:testing"
+
+// Ensures models_load handles empty, missing, and valid cost arrays under both debug and release SROA builds.
+@(test)
+models_load_handles_empty_missing_and_valid_cost :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	defer models_clear(app)
+
+	// Dirty stack slots before parsing so an uninitialized-stack length read cannot accidentally see zero.
+	dirty_stack :: proc() -> int {
+		buf: [64]u64
+		for i in 0 ..< len(buf) { buf[i] = 0xDEAD_BEEF_DEAD_BEEF }
+		return int(buf[7] & 1)
+	}
+	_ = dirty_stack()
+
+	v, err := json.parse(transmute([]u8)(`{"data":[
+		{"id":"empty-cost","providerID":"p1","name":"Empty Cost","cost":[]},
+		{"id":"missing-cost","providerID":"p1","name":"Missing Cost"},
+		{"id":"priced-model","providerID":"p1","name":"Priced","cost":[{"input":3.5,"output":15.0,"cache":{"read":0.35}}],"capabilities":{"tools":true,"input":["text"]},"variants":[{"id":"high"}]}
+	]}`), allocator = context.temp_allocator)
+	testing.expect(t, err.kind == .None, "test model payload parses")
+	models_load(app, v)
+
+	testing.expect_value(t, app.models.count, 3)
+	if app.models.count == 3 {
+		ms := to_slice(app.models)
+		testing.expect_value(t, ms[0].id, "empty-cost")
+		testing.expect(t, !ms[0].priced, "empty cost array leaves model unpriced")
+		testing.expect_value(t, ms[0].inputs, "")
+		testing.expect_value(t, ms[0].efforts, "")
+
+		testing.expect_value(t, ms[1].id, "missing-cost")
+		testing.expect(t, !ms[1].priced, "missing cost leaves model unpriced")
+		testing.expect(t, !ms[1].tools_known, "missing capabilities leaves tools_known false")
+
+		testing.expect_value(t, ms[2].id, "priced-model")
+		testing.expect(t, ms[2].priced, "valid cost marks model priced")
+		testing.expect_value(t, ms[2].price_in, 3.5)
+		testing.expect_value(t, ms[2].price_out, 15.0)
+		testing.expect_value(t, ms[2].price_cached, 0.35)
+		testing.expect(t, ms[2].tools_known && ms[2].tools, "capabilities.tools parsed")
+		testing.expect_value(t, ms[2].inputs, "text")
+		testing.expect_value(t, ms[2].efforts, "high")
+	}
+
+	_ = dirty_stack()
+	empty_v, _ := json.parse(transmute([]u8)(`{"data":[]}`), allocator = context.temp_allocator)
+	models_load(app, empty_v)
+	testing.expect_value(t, app.models.count, 0)
+}

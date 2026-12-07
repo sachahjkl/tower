@@ -126,8 +126,8 @@ todos_remember :: proc(a: ^Activity, session: string) {
 		for t in to_slice(known) { delete(t.content); delete(t.status) }
 		delete(known)
 	}
-	if len(a.todos) == 0 { return }
-	list := collections.array_make(Todo, len(a.todos), context.allocator)
+	if a.todos.count == 0 { return }
+	list := collections.array_make(Todo, a.todos.count, context.allocator)
 	for t in to_slice(a.todos) { collections.append(&list, Todo{(strings.clone(t.content, context.allocator) or_else ""), (strings.clone(t.status, context.allocator) or_else "")}) }
 	collections.set(&a.todos_known, (strings.clone(session, context.allocator) or_else ""), list)
 }
@@ -222,7 +222,7 @@ activity_polls :: proc(app: ^App) -> bool {
 	if pane.chat.id == "" || !online(app) || app.conn == nil { return false }
 	if chat_dir(app) == "" && !pane.chat.have_self { return false }
 	for &j in to_slice(a.jobs) { if j.status == .Running { return true } }
-	if len(a.scripts) > 0 { return true }   // (read until it ends: its call then says "finished in background")
+	if a.scripts.count > 0 { return true }   // (read until it ends: its call then says "finished in background")
 	return a.poll_ms == 0 || a.open
 }
 
@@ -247,7 +247,7 @@ activity_poke :: proc(app: ^App) { app.activity.poll_ms = 0 }
 
 @(private = "file")
 activity_read :: proc(app: ^App) {
-	if !caps_has(app, .Jobs) { return }   // (an agent: its calls run in its own process, backend.odin)
+	if !caps_has(app, .Jobs) { return }   // (an agent: its calls run in its own process, backend.fm)
 	pane := main_pane(app)
 	a := &app.activity
 	dir := chat_dir(app)
@@ -384,7 +384,7 @@ moved_script_part :: proc(app: ^App, id: string) -> ^Part {
 job_in_script :: proc(app: ^App, j: ^Shell_Job) -> bool {
 	if j.call == "" || j.background { return false }
 	c := &main_pane(app).chat
-	for &m in to_slice(c.messages)[max(0, len(c.messages) - ACT_PEEK_LINES):] {
+	for &m in to_slice(c.messages)[max(0, c.messages.count - ACT_PEEK_LINES):] {
 		for &p in to_slice(m.parts) {
 			if p.kind != .Tool || p.tool_id != j.call { continue }
 			return tool_kind(p.tool_name) != .Shell   // (a shell call's own command is that call's row)
@@ -452,7 +452,7 @@ activity_shells_load :: proc(app: ^App, v: json.Value, dir: string) {
 		j := job_find(a, id)
 		if j == nil {
 			collections.append(&a.jobs, Shell_Job{id = (strings.clone(id, context.allocator) or_else ""), command = (strings.clone(tk_json.text(it, "command"), context.allocator) or_else ""), cwd = (strings.clone(tk_json.text(it, "cwd"), context.allocator) or_else ""), session = (strings.clone(tk_json.text(it, "metadata", "sessionID"), context.allocator) or_else ""), call = (strings.clone(tk_json.text(it, "metadata", "callID"), context.allocator) or_else "")})
-			j = &to_slice(a.jobs)[len(a.jobs) - 1]
+			j = &to_slice(a.jobs)[a.jobs.count - 1]
 			job_read(app, j)
 		}
 		was := j.status
@@ -465,7 +465,7 @@ activity_shells_load :: proc(app: ^App, v: json.Value, dir: string) {
 		if j.seen || j.status != .Running { continue }
 		request(app, .Shell_One, "GET", fmt.temp("/api/shell/{}{}{}", j.id, q != "" ? "?" : "", q), tag = j.id)
 	}
-	for len(a.jobs) > ACT_JOBS_MAX {
+	for a.jobs.count > ACT_JOBS_MAX {
 		at := 0
 		for &j, i in to_slice(a.jobs) { if j.status != .Running { at = i; break } }
 		job_free(&to_slice(a.jobs)[at])
@@ -491,7 +491,7 @@ activity_output_load :: proc(app: ^App, v: json.Value, id: string) {
 	out := tk_json.text(v, "data", "output")
 	if out != "" {
 		collections.append_slice(&j.tail, transmute([]u8)(out))
-		if over := len(j.tail) - ACT_TAIL_BYTES; over > 0 { collections.remove_range(&j.tail, 0, over) }
+		if over := j.tail.count - ACT_TAIL_BYTES; over > 0 { collections.remove_range(&j.tail, 0, over) }
 		app.activity.jobs_ver += 1   // (the swarm's detail shows the tail)
 	}
 	if c := int(tk_json.number(v, "data", "cursor")); c > j.cursor { j.cursor = c }
@@ -537,7 +537,7 @@ activity_peek_load :: proc(app: ^App, v: json.Value, id: string) {
 			}
 		}
 	}
-	first := max(0, len(lines) - ACT_PEEK_LINES)
+	first := max(0, lines.count - ACT_PEEK_LINES)
 	delete(p.text)
 	p.text = (strings.join(to_slice(lines)[first:], "\n", context.allocator) or_else "")
 }
@@ -598,8 +598,8 @@ todos_update :: proc(app: ^App) {
 	pane := main_pane(app)
 	a := &app.activity
 	c := &pane.chat
-	sig := c.gen * 1_000_003 + u64(len(c.messages)) * 1009
-	if n := len(c.messages); n > 0 {
+	sig := c.gen * 1_000_003 + u64(c.messages.count) * 1009
+	if n := c.messages.count; n > 0 {
 		for &p in to_slice(to_slice(c.messages)[n - 1].parts) { sig = sig * 31 + u64(p.status) + 1 + u64(len(p.input)) }
 	}
 	if sig == a.todos_sig { return }
@@ -673,7 +673,7 @@ tail_lines :: proc(s: string, n: int) -> []string {
 		t := strings.trim_right_space(l)
 		if strings.trim_space(t) == "" { continue }
 		collections.insert(&out, 0, t)
-		if len(out) == n { break }
+		if out.count == n { break }
 	}
 	return to_slice(out)
 }
@@ -717,7 +717,7 @@ foreground_command :: proc(app: ^App) -> bool {
 	pane := main_pane(app)
 	if !pane.chat.busy { return false }
 	c := &pane.chat
-	for &m in to_slice(c.messages)[max(0, len(c.messages) - ACT_PEEK_LINES):] {
+	for &m in to_slice(c.messages)[max(0, c.messages.count - ACT_PEEK_LINES):] {
 		for &p in to_slice(m.parts) {
 			if script_call_running(&p) { return true }
 			if !shell_call_running(&p) { continue }
@@ -734,7 +734,7 @@ foreground_command :: proc(app: ^App) -> bool {
 tool_rows :: proc(app: ^App, rows: ^collections.Array(Act_Row)) {
 	pane := main_pane(app)
 	c := &pane.chat
-	first := max(0, len(c.messages) - ACT_PEEK_LINES)
+	first := max(0, c.messages.count - ACT_PEEK_LINES)
 	for &m in to_slice(c.messages)[first:] {
 		for &p in to_slice(m.parts) {
 			if script_call_running(&p) {
@@ -794,9 +794,9 @@ activity_rows :: proc(app: ^App) -> []Act_Row {
 activity_counts :: proc(app: ^App) -> (agents, shells: int) {
 	pane := main_pane(app)   // (the activity is the main view's)
 	running := sub_running(app, pane)
-	agents = len(running.listed) + running.unlisted
+	agents = running.listed.count + running.unlisted
 	for &j in to_slice(app.activity.jobs) { if j.status == .Running && job_ours(app, &j) && !job_in_script(app, &j) { shells += 1 } }
-	shells += len(app.activity.scripts)   // (the list asked is the session's and its sub-agents')
+	shells += app.activity.scripts.count   // (the list asked is the session's and its sub-agents')
 	return
 }
 
@@ -883,7 +883,7 @@ activity_strip :: proc(app: ^App, em: f32) {
 	todos_update(app)
 	agents, shells := activity_counts(app)
 	done, doing := todos_done(a)
-	open_todos := len(a.todos) > 0 && done < len(a.todos)
+	open_todos := a.todos.count > 0 && done < a.todos.count
 	// (a script that holds the turn: no command of the list may say so, it runs none or not yet)
 	held := foreground_command(app)
 	if agents + shells == 0 && !open_todos && !a.open && !held { return }
@@ -918,7 +918,7 @@ activity_strip :: proc(app: ^App, em: f32) {
 		if open_todos {
 			glyph(lucide.LIST, ui.theme_color("weak text"), math.round(em * ICON_SMALL))
 			ui.space(ui.SPACE_1)
-			text("t", fmt.temp("{}/{}", done, len(a.todos)), ui.theme_color("soft text"), note)
+			text("t", fmt.temp("{}/{}", done, a.todos.count), ui.theme_color("soft text"), note)
 			ui.space(ui.SPACE_2)
 			if doing != "" { text("d", doing, ui.theme_color("weak text"), ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill()) }
 		}
@@ -1071,9 +1071,9 @@ activity_todos :: proc(app: ^App, em: f32) {
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.7)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###td_head") {
 		ui.space(ui.CARD_PAD)
-		caption_title("h", i18n.tr("TODO"), fmt.temp("{}/{}", done, len(a.todos)), em, ui.hue(.Green))
+		caption_title("h", i18n.tr("TODO"), fmt.temp("{}/{}", done, a.todos.count), em, ui.hue(.Green))
 		ui.spacer(ui.fill())
-		labels := [3]string{i18n.tr("All"), fmt.temp(i18n.tr("Active {}"), active), fmt.temp(i18n.tr("Done {}"), len(a.todos) - active)}   // (Todo_Filter's order)
+		labels := [3]string{i18n.tr("All"), fmt.temp(i18n.tr("Active {}"), active), fmt.temp(i18n.tr("Done {}"), a.todos.count - active)}   // (Todo_Filter's order)
 		sel := int(a.todo_filter)
 		if ui.style({font = app.mono, font_size = math.round(em * FS_CAPTION)}) {
 			ui.next({height = ui.px(math.round(em * 1.4))})
@@ -1171,7 +1171,7 @@ activity_tray :: proc(app: ^App, em: f32) {
 					body := ui.parent_box()
 					if body.size.y > 0 { a.height = body.size.y + 2 * px1() }
 					ui.space(ui.SPACE_2)
-					has_todos := len(a.todos) > 0
+					has_todos := a.todos.count > 0
 					if has_todos && pane.conversation.column_w > em * ACT_COLUMNS_MIN_EM {
 						// side by side: what runs, and the list beside it, whole
 						ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
@@ -1193,7 +1193,7 @@ activity_tray :: proc(app: ^App, em: f32) {
 }
 
 ////////////////////////////////
-// What the answers to its requests do (net.odin REQ_FACTS)
+// What the answers to its requests do (net.fm REQ_FACTS)
 
 shell_list_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { activity_shells_load(app, v, r.tag) }
 

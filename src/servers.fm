@@ -1,6 +1,6 @@
 // Several opencode servers: the desktop app's on this computer (service.json, always first), those the user added
 // (config_dir(): %APPDATA%\FromentSoftware\Tower\servers.txt), the one of --url. Several stay connected, one shown at a time
-// (connections.odin): switching to a live one shows its world as it is; to another, it connects and reads everything.
+// (connections.fm): switching to a live one shows its world as it is; to another, it connects and reads everything.
 #module tower
 
 
@@ -113,7 +113,7 @@ servers_init :: proc(app: ^App) {
 	app.server = 0
 	if argv {
 		collections.append(&app.servers, Server{name = (strings.clone(i18n.later("Command line"), context.allocator) or_else ""), argv = true})
-		app.server = len(app.servers) - 1
+		app.server = app.servers.count - 1
 	} else if last := settings_get(app, "server"); last != "" {
 		for s, i in to_slice(app.servers) { if s.name == last { app.server = i } }
 	}
@@ -125,7 +125,7 @@ servers_init :: proc(app: ^App) {
 
 // The servers that are not hidden, by their index in app.servers: the tabs, in order (temp).
 servers_visible :: proc(app: ^App) -> []int {
-	out := collections.array_make(int, len(app.servers), context.temp_allocator)
+	out := collections.array_make(int, app.servers.count, context.temp_allocator)
 	for s, i in to_slice(app.servers) { if !s.hidden { collections.append(&out, i) } }
 	return to_slice(out)
 }
@@ -137,14 +137,14 @@ server_first_visible :: proc(app: ^App) -> int {
 
 // Whether server `i` can be hidden: a saved one, not the last that shows.
 server_hideable :: proc(app: ^App, i: int) -> bool {
-	if i < 0 || i >= len(app.servers) || to_slice(app.servers)[i].argv || to_slice(app.servers)[i].hidden { return false }
+	if i < 0 || i >= app.servers.count || to_slice(app.servers)[i].argv || to_slice(app.servers)[i].hidden { return false }
 	return len(servers_visible(app)) > 1
 }
 
 // Server `i` hidden (hidden-servers.md): disconnected, its rows out of the All servers inbox, the first server that shows
 // shown in its place when it was the one shown. Shown again (`hide` false): connected and shown.
 server_hide :: proc(app: ^App, i: int, hide: bool) {
-	if i < 0 || i >= len(app.servers) || to_slice(app.servers)[i].hidden == hide { return }
+	if i < 0 || i >= app.servers.count || to_slice(app.servers)[i].hidden == hide { return }
 	if hide {
 		if !server_hideable(app, i) { return }
 		to_slice(app.servers)[i].hidden = true
@@ -198,7 +198,7 @@ rediscover_found :: proc(data: rawptr, word: u64) {
 
 @(private = "file")
 rediscovering :: proc(app: ^App) -> bool {
-	return !online(app) && app.link != .Off && app.server >= 0 && app.server < len(app.servers) && to_slice(app.servers)[app.server].local
+	return !online(app) && app.link != .Off && app.server >= 0 && app.server < app.servers.count && to_slice(app.servers)[app.server].local
 }
 
 // When the next look is due (deferred_tick). 0: not looking.
@@ -378,14 +378,14 @@ server_base :: proc(app: ^App) -> string {
 	return app.conn != nil ? app.conn.http.base : ""
 }
 
-server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server < len(app.servers) ? to_slice(app.servers)[app.server].name : "" }
+server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server < app.servers.count ? to_slice(app.servers)[app.server].name : "" }
 
-// Shows server `i`: its live connection at once, as it is (connections.odin); else a new connection, whose event stream loads
+// Shows server `i`: its live connection at once, as it is (connections.fm); else a new connection, whose event stream loads
 // everything when it connects (stream_up), while the one shown stays live in the background.
 // `all`: every saved password is read, not only this server's (the start: those in clear are sealed then).
 // `again`: its live connection is dropped first, with its world (Try again, a new address or password).
 server_connect :: proc(app: ^App, i: int, all := false, again := false) {
-	if i < 0 || i >= len(app.servers) { return }
+	if i < 0 || i >= app.servers.count { return }
 	// (a server shown has its tab: a hidden one asked for comes back, hidden-servers.md)
 	if to_slice(app.servers)[i].hidden { to_slice(app.servers)[i].hidden = false; servers_save(app) }
 	app.connect_seq += 1
@@ -414,7 +414,7 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 			collections.append(&job.fields, Field_Read{name = (strings.clone(s.name, context.allocator) or_else ""), field = (strings.clone(s.field, context.allocator) or_else "")})
 		}
 	}
-	if !job.local && !job.argv && len(job.fields) == 0 {
+	if !job.local && !job.argv && job.fields.count == 0 {
 		servers_read_free(job)
 		server_connect_now(app, i)
 		return
@@ -425,7 +425,7 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 // Connects to server `i`, all it needs known.
 @(private = "file")
 server_connect_now :: proc(app: ^App, i: int) {
-	if i < 0 || i >= len(app.servers) { return }
+	if i < 0 || i >= app.servers.count { return }
 	s := to_slice(app.servers)[i]
 	c: ^Conn
 	#if TOWER_DEMO {
@@ -434,11 +434,11 @@ server_connect_now :: proc(app: ^App, i: int) {
 		c = s.command != "" ? acp_conn_make(app, s) : conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
 	}
 	c.server = i
-	world_new(app, c)   // (the one shown stays live, parked: connections.odin)
+	world_new(app, c)   // (the one shown stays live, parked: connections.fm)
 	server_shown(app, i)
 	open_next_take(app, i)
 	#if TOWER_DEMO { demo_start(app, c); return }
-	if c.acp != nil { acp_start(c.acp); return }   // (its process is its event stream: acp.odin)
+	if c.acp != nil { acp_start(c.acp); return }   // (its process is its event stream: acp.fm)
 	conn_hold(c)   // (the event thread's: conn_release_post at its end)
 	c.event_thread = thread.create_and_start_with_data(c, events_thread)
 	if c.event_thread == nil { conn_release(app, c) }
@@ -490,7 +490,7 @@ Feature :: enum u8 {
 }
 
 // What only the screen has of a server, gone or closed when its world leaves the screen (a switch, a disconnect), while the rest of
-// the world is parked on its connection (connections.odin): the dialogs that hold its ids, and what is not part of a world. A
+// the world is parked on its connection (connections.fm): the dialogs that hold its ids, and what is not part of a world. A
 // parked world's forget (FEATURE_FORGET) must then touch nothing on the screen: it is another connection's.
 @(rodata) FEATURE_HIDE := [Feature]proc(app: ^App){
 	.View         = btw_close,   // (the panel is a view of the screen; its composer's text waits in the session's draft)
@@ -633,7 +633,7 @@ SERVER_MENU_KEY :: "server_menu"
 SERVER_TAB_MENU_KEY :: "server_tab_menu"
 
 // A tab per server, at the top of the sidebar: the toolkit's Underline tabs (ui.tabs_ex) over the sidebar's ground; a click on
-// another shows it (connections.odin), and a right click (or Menu / Shift+F10) opens that tab's menu (server_tab_menu). Even a single server has its tab:
+// another shows it (connections.fm), and a right click (or Menu / Shift+F10) opens that tab's menu (server_tab_menu). Even a single server has its tab:
 // the choice is always in the same place. After the tabs, the state of the link (a pip when it is up, a lamp that breathes
 // while it is not) and the menu of the servers, which adds a server or an agent (no "+" of its own: two servers' names had
 // no room beside it). Each tab keeps its full natural text width (server_tab_content); when the tabs exceed the row, the
@@ -688,13 +688,13 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 	server_tab_menu(app, SERVER_TAB_MENU_KEY, em)
 }
 
-// What a tab of a live connection in the background shows (connections.odin world_marks): a wait, else a run. nil when no tab has
+// What a tab of a live connection in the background shows (connections.fm world_marks): a wait, else a run. nil when no tab has
 // a mark: the tabs keep no room for an icon. (Temp.)
 server_tab_icons :: proc(app: ^App) -> []string {
 	icons: []string
 	for c in to_slice(app.live) {
-		if c == app.conn || (!c.waiting && !c.running) || c.server < 0 || c.server >= len(app.servers) { continue }
-		if icons == nil { icons = (mem.make_slice(string, int(len(app.servers)), context.temp_allocator) or_else nil) }
+		if c == app.conn || (!c.waiting && !c.running) || c.server < 0 || c.server >= app.servers.count { continue }
+		if icons == nil { icons = (mem.make_slice(string, int(app.servers.count), context.temp_allocator) or_else nil) }
 		icons[c.server] = c.waiting ? lucide.BELL_DOT : lucide.CIRCLE_DOT
 	}
 	return icons
@@ -704,7 +704,7 @@ server_tab_icons :: proc(app: ^App) -> []string {
 server_tab_menu :: proc(app: ^App, key: string, em: f32) {
 	i := app.tab_menu
 	open := ui.menu(key, em * 16)   // (a statement: the menu ends with the procedure, ui.menu)
-	if !open || i < 0 || i >= len(app.servers) { return }
+	if !open || i < 0 || i >= app.servers.count { return }
 	if live := live_find(app, i); live != nil {
 		if ui.menu_item(i18n.tr("Disconnect"), icon = lucide.UNPLUG).clicked { conn_disconnect(app, live) }
 	} else {
@@ -794,7 +794,7 @@ server_menu :: proc(app: ^App, key: string, em: f32) {
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }
 		if ui.menu_item(i18n.tr("Add an agent…"), icon = lucide.BOT).clicked { agent_edit_open(app, -1) }
-		cur := app.server >= 0 && app.server < len(app.servers) ? to_slice(app.servers)[app.server] : Server{local = true}
+		cur := app.server >= 0 && app.server < app.servers.count ? to_slice(app.servers)[app.server] : Server{local = true}
 		if cur.command != "" {
 			if ui.menu_item(i18n.tr("Edit this agent…"), icon = lucide.PENCIL).clicked { agent_edit_open(app, app.server) }
 		} else {
@@ -890,7 +890,7 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 				to_slice(app.servers)[i] = s
 			} else {
 				collections.append(&app.servers, s)
-				i = len(app.servers) - 1
+				i = app.servers.count - 1
 			}
 			servers_save(app, forget = forget)
 			ui.view_end(v, ui.VIEW_CANCELLED)
@@ -949,7 +949,7 @@ server_password_moves :: proc(old, new: Server) -> (field, forget: string) {
 // Moves server `from` to `to` (drag or keyboard reorder on the tab strip): updates the shown index, every live
 // connection's index, any open tab menu or edit dialog, and saves the new order to servers.txt.
 server_move :: proc(app: ^App, from, to: int) {
-	if from == to || from < 0 || from >= len(app.servers) || to < 0 || to >= len(app.servers) { return }
+	if from == to || from < 0 || from >= app.servers.count || to < 0 || to >= app.servers.count { return }
 	app.server = ui.list_move(to_slice(app.servers), from, to, app.server)
 	seen_conn := false
 	for c in to_slice(app.live) {
@@ -966,7 +966,7 @@ server_move :: proc(app: ^App, from, to: int) {
 }
 
 server_remove :: proc(app: ^App, i: int) {
-	if i < 0 || i >= len(app.servers) || to_slice(app.servers)[i].local { return }
+	if i < 0 || i >= app.servers.count || to_slice(app.servers)[i].local { return }
 	if live := live_find(app, i); live != nil { conn_disconnect(app, live) }
 	for c in to_slice(app.live) { if c.server > i { c.server -= 1 } }
 	s := to_slice(app.servers)[i]

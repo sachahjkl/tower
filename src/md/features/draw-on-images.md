@@ -1,7 +1,7 @@
 # Draw on images
 
 A person marks a detail of a picture before they ask about it: a box around a button, an arrow to a line, a word, a
-hidden password (`src/draw_images.odin`). The editor is the toolkit's (`ui.mark_editor_dialog`, its intent: the
+hidden password (`src/draw_images.fm`). The editor is the toolkit's (`ui.mark_editor_dialog`, its intent: the
 toolkit's `src/md/features/mark-editor.md`). Tower writes no drawing code; it decides which picture, where the result
 goes, and the editor's first tools and colours.
 

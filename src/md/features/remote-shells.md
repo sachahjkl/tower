@@ -1,14 +1,14 @@
 # The server's shells
 
 The Terminal panel shows the shells of the opencode server (its PTYs), wherever the server runs
-(`src/terminal.odin`). The bytes come over the server's websocket; the emulation, the grid and the selection are the
+(`src/terminal.fm`). The bytes come over the server's websocket; the emulation, the grid and the selection are the
 toolkit's. A local terminal is the toolkit's `gt:terminal` (its src/md/features/local-terminal.md); Tower has none yet.
 
 ## What is the toolkit's, what is Tower's
 
 - **The emulation is `gt:vt`** (libghostty-vt), declared by `toolbox.Feature.Vt`. The toolkit pins Ghostty and Zig,
   publishes the library prebuilt (`gt-vt-<os>-x64`, the Nix package `.#vt`), and its `build_native` puts it in the
-  toolkit's `build/native`. Tower builds no Zig and keeps no binding: its own copy (`vt.odin`, `vt_gen.odin`, the
+  toolkit's `build/native`. Tower builds no Zig and keeps no binding: its own copy (`vt.fm`, `vt_gen.fm`, the
   `towertool vt` command, the Zig build) went when the toolkit took it (gui_toolkit 0.378.0).
 - **The grid's source is `vt.source`, with one procedure of Tower's: `resize`.** The emulation's own calls the program
   only when the size changed. Tower tells the server the size at every rest, a size the emulation already has

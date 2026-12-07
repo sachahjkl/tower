@@ -1,6 +1,6 @@
 // What the sidebar lists, and in what order. A mode is a way of dealing the sessions into sections: an entry of Sidebar_Mode, its
 // word and label below, a case of sidebar_sections. Everything else (the search, the rows, the headers, folding, what holds the order
-// under the pointer) is the same for all of them. The rows themselves are in sidebar_rows.odin.
+// under the pointer) is the same for all of them. The rows themselves are in sidebar_rows.fm.
 #module tower
 
 
@@ -23,7 +23,7 @@ Sidebar_Mode :: enum u8 { Inbox, Projects, Servers }
 SIDEBAR_MODES := [Sidebar_Mode]struct { word, label: string }{
 	.Inbox    = {"inbox", i18n.later("Inbox")},
 	.Projects = {"projects", i18n.later("Projects")},
-	.Servers  = {"servers", i18n.later("All servers")},   // (rosters.odin: every server's sessions in one inbox)
+	.Servers  = {"servers", i18n.later("All servers")},   // (rosters.fm: every server's sessions in one inbox)
 }
 
 sidebar_mode_of :: proc(word: string) -> Sidebar_Mode {
@@ -101,7 +101,7 @@ sessions_seen_shown :: proc(app: ^App) {
 // A search keeps a session when each of its words is in one of its fields (session_matches). A sub-agent found while its parent
 // is not has a row of its own: nested under a parent that is not shown, it would not be seen.
 sidebar_rows :: proc(app: ^App, query: string, allocator := context.temp_allocator) -> []int {
-	rows := collections.array_make(int, len(app.sessions), allocator)
+	rows := collections.array_make(int, app.sessions.count, allocator)
 	nested := app.prefs.subagents != "flat"
 	searching := strings.trim_space(query) != ""
 	shown := collections.map_make(string, bool, allocator = context.temp_allocator)
@@ -141,14 +141,14 @@ sidebar_sections :: proc(app: ^App, rows: []int, mode: Sidebar_Mode, allocator :
 		}
 	}
 	sections := collections.array_make(Side_Section, allocator = allocator)
-	if len(pinned) > 0 {
+	if pinned.count > 0 {
 		collections.append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)string("pinned")), title = PINNED_TITLE, across = true, items = pinned})
 	}
 	switch mode {
 	case .Inbox, .Servers: collections.append_slice(&sections, to_slice(inbox_sections(app, to_slice(live), allocator)))   // (Servers: the rail's, of the server shown)
 	case .Projects: collections.append_slice(&sections, to_slice(project_sections(app, to_slice(live), allocator)))
 	}
-	if len(archived) > 0 {
+	if archived.count > 0 {
 		collections.append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)string("archived")), title = ARCHIVED_TITLE, shut = true, items = archived})
 	}
 	for &sec in to_slice(sections) { sec.lazy_id = side_section_lazy_id(sec.key, allocator) }
@@ -190,7 +190,7 @@ project_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Ar
 		dir := to_slice(app.sessions)[i].directory
 		at, ok := collections.get(&index, dir)
 		if !ok {
-			at = len(sections)
+			at = sections.count
 			collections.set(&index, dir, at)
 			collections.append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)dir), dir = dir, items = collections.array_make(int, allocator = a)})
 		}
@@ -218,7 +218,7 @@ inbox_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Arra
 	}
 	sections := collections.array_make(Side_Section, allocator = a)
 	for c in Inbox_Class {
-		if len(dealt[c]) == 0 { continue }
+		if dealt[c].count == 0 { continue }
 		key := fmt.temp("inbox:{}", int(c))
 		collections.append(&sections, Side_Section{key = hash.fnv64a(transmute([]u8)key), title = INBOX_TITLES[c], unseen = c == .Finished, items = dealt[c]})
 	}
@@ -268,8 +268,8 @@ Sidebar :: struct {
 	sub_open:     collections.Map(u64, bool),   // sessions whose sub-agents are listed under them
 	hold:         Side_Hold,      // the order, under the pointer
 	kept:         Side_Kept,      // the rows and sections
-	all:          All_Kept,       // ... of the All servers inbox (rosters.odin)
-	rail:         Side_Rail,      // the keyboard among the marks, while minimised (sidebar_rail.odin)
+	all:          All_Kept,       // ... of the All servers inbox (rosters.fm)
+	rail:         Side_Rail,      // the keyboard among the marks, while minimised (sidebar_rail.fm)
 	menu_session: string,         // the session the context menu is about (owned)
 	menu_project: string,         // the project the project menu is about (owned)
 	delete_id:    string,         // the session the dialog that deletes it is about
@@ -334,13 +334,13 @@ side_sections_refresh :: proc(app: ^App) {
 @(private = "file")
 held_sections :: proc(app: ^App, rows: []int, a: Allocator) -> []Side_Section {
 	h := &app.sidebar.hold
-	listed := (mem.make_slice(bool, int(len(app.sessions)), context.temp_allocator) or_else nil)
+	listed := (mem.make_slice(bool, int(app.sessions.count), context.temp_allocator) or_else nil)
 	for i in rows { listed[i] = true }
-	sections := collections.array_make(Side_Section, len(h.sections), a)
+	sections := collections.array_make(Side_Section, h.sections.count, a)
 	for &held in to_slice(h.sections) {
-		sec := Side_Section{key = held.key, dir = (strings.clone(held.dir, a) or_else ""), title = (strings.clone(held.title, a) or_else ""), unseen = held.unseen, shut = held.shut, across = held.across, items = collections.array_make(int, len(held.ids), a)}
+		sec := Side_Section{key = held.key, dir = (strings.clone(held.dir, a) or_else ""), title = (strings.clone(held.title, a) or_else ""), unseen = held.unseen, shut = held.shut, across = held.across, items = collections.array_make(int, held.ids.count, a)}
 		for id in to_slice(held.ids) { if i, there := collections.get(&app.session_at, id); there && listed[i] { collections.append(&sec.items, i) } }
-		if len(sec.items) == 0 { continue }
+		if sec.items.count == 0 { continue }
 		sec.lazy_id = side_section_lazy_id(sec.key, a)
 		collections.append(&sections, sec)
 	}
@@ -400,7 +400,7 @@ inbox_header :: proc(app: ^App, sec: ^Side_Section, folded: bool, em: f32) {
 		ui.space(ui.SPACE_1)
 		text("n", (strings.to_upper(i18n.tr(sec.title), context.temp_allocator) or_else ""), hs.hovering ? ui.theme_color("text") : ui.theme_color("weak text"), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)})
 		ui.space(ui.SPACE_2)
-		text("c", fmt.temp("{}", len(sec.items)), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
+		text("c", fmt.temp("{}", sec.items.count), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
 		ui.spacer(ui.fill())
 		if sec.unseen {
 			if hint_action("###seen_all", i18n.tr("Mark as seen"), em) { section_seen(app, sec) }

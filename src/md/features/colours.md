@@ -1,7 +1,7 @@
 # Colours
 
 Tower draws in the colours of the theme the person chose, by role and by hue, as the toolkit's own widgets
-do. Its own colours are one thing: the theme `OpenCode` (`THEME_OPENCODE` in `src/theme.odin`), a `ui.Theme_Def` like
+do. Its own colours are one thing: the theme `OpenCode` (`THEME_OPENCODE` in `src/theme.fm`), a `ui.Theme_Def` like
 the toolkit's themes. No other file holds a raw colour, except the session lamps (below).
 
 ## How a view asks for a colour
@@ -22,7 +22,7 @@ the toolkit's themes. No other file holds a raw colour, except the session lamps
 
 The toolkit's palette has the five texts of every theme: `faint text`, `weak text`, `soft text` (weak 70 % of the way
 to text, `ui.SOFT_STEP`: tool output, quiet labels), `text`, `bright text`. Tower registers in the toolkit's theme, from
-the version shown (`theme_entries` in `src/style.odin`), only what the palette lacks:
+the version shown (`theme_entries` in `src/style.fm`), only what the palette lacks:
 
 - `link` (blue), `selection` (the accent, translucent), `selection text` (bright); a theme's own text selection
   (`Theme_Look.selections[.Text]`, Old Head's white on navy) replaces both;

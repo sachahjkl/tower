@@ -4,7 +4,7 @@ A person who drags a selection of text to the top or the bottom of the conversat
 conversation scroll, and the selection grow with what scrolls in. A copy then has every message the selection spans.
 The toolkit does the scroll and keeps the selection (`ext/gui_toolkit/src/md/features/drag-autoscroll.md`, and
 `text-selection.md`, "Rows built only in view"). The conversation has one state of its own that stopped it, and it gives
-the toolkit its messages as rows. The code is in `src/scroll.odin` (`chat_selecting`) and `src/conversation.odin`
+the toolkit its messages as rows. The code is in `src/scroll.fm` (`chat_selecting`) and `src/conversation.fm`
 (`messages`, `message_text`).
 
 ## Following the bottom

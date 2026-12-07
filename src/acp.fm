@@ -354,7 +354,7 @@ acp_login_command :: proc(line: string) -> string {
 }
 
 ////////////////////////////////
-// Events, written as opencode's stream writes them (model.odin apply_event reads them)
+// Events, written as opencode's stream writes them (model.fm apply_event reads them)
 
 @(private = "file")
 Ev :: struct {
@@ -558,7 +558,7 @@ acp_choices_read :: proc(a: ^Acp, s: ^Acp_Session, v: json.Value) {
 // kept on the session (s.extras) for the composer's Agent options menu.
 @(private = "file")
 acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
-	if len(options) == 0 { return }
+	if options.items.count == 0 { return }
 	clear(&s.extras)
 	for o in to_slice(options) {
 		kind := tk_json.text(o, "type")
@@ -645,8 +645,8 @@ acp_catalog_note :: proc(a: ^Acp, s: ^Acp_Session) {
 		changed[setting] = true
 	}
 	grow: Backend_Caps
-	if len(a.catalog[.Mode]) > 0 { grow += {.Agents} }
-	if len(a.catalog[.Model]) > 0 { grow += {.Models} }
+	if a.catalog[.Mode].count > 0 { grow += {.Agents} }
+	if a.catalog[.Model].count > 0 { grow += {.Models} }
 	acp_caps_grow(a, grow)
 	if changed[.Mode] { ev_simple(a, "agent.updated", "") }
 	if changed[.Model] || changed[.Effort] || changed[.Speed] { ev_simple(a, "model.updated", "") }
@@ -677,14 +677,14 @@ acp_standard_speed :: proc(values: []Acp_Value) -> string {
 	return len(values) > 0 ? values[0].id : ""
 }
 
-// Whether an ACP speed value is slower than standard (listed before standard in speeds.odin).
+// Whether an ACP speed value is slower than standard (listed before standard in speeds.fm).
 @(private = "file")
 acp_speed_slower :: proc(id: string) -> bool {
 	low := (strings.to_lower(id, context.temp_allocator) or_else "")
 	return low == "flex" || low == "slow" || low == "batch" || low == "economy"
 }
 
-// Encodes (model, speed) into the tier model id speeds.odin expects (the base id alone for the standard speed). (Temp.)
+// Encodes (model, speed) into the tier model id speeds.fm expects (the base id alone for the standard speed). (Temp.)
 @(private = "file")
 acp_model_speed_id :: proc(model, speed, standard: string) -> string {
 	if model == "" || speed == "" || speed == standard { return model }
@@ -698,17 +698,17 @@ acp_model_speed_split :: proc(raw: string) -> (base, speed: string) {
 	return b, sp
 }
 
-// The agent and the model a session is set to, said as opencode says a choice (model.odin reads them).
+// The agent and the model a session is set to, said as opencode says a choice (model.fm reads them).
 @(private = "file")
 acp_selected :: proc(a: ^Acp, s: ^Acp_Session) {
 	if s.loading { return }
-	if len(s.choices[.Mode].values) > 0 {
+	if s.choices[.Mode].values.count > 0 {
 		e: Ev
 		ev_start(&e, "session.agent.selected", s.id)
 		ev_text(&e, "agent", s.choices[.Mode].current)
 		ev_post(a, &e)
 	}
-	if len(s.choices[.Model].values) > 0 {
+	if s.choices[.Model].values.count > 0 {
 		e: Ev
 		ev_start(&e, "session.model.selected", s.id)
 		std := acp_standard_speed(to_slice(s.choices[.Speed].values))
@@ -744,7 +744,7 @@ acp_options_json :: proc(w: ^tk_json.Writer, extras: []Acp_Extra) {
 
 @(private = "file")
 acp_options_post :: proc(a: ^Acp, s: ^Acp_Session) {
-	if s.loading || len(s.extras) == 0 { return }
+	if s.loading || s.extras.count == 0 { return }
 	e: Ev
 	ev_start(&e, "session.options.updated", s.id)
 	tk_json.key(&e.w, "options"); acp_options_json(&e.w, to_slice(s.extras))
@@ -866,7 +866,7 @@ acp_answer :: proc(a: ^Acp, s: ^Acp_Session, id: string) -> ^Acp_Message {
 	mid := id != "" ? (strings.clone(id, a.alloc) or_else "") : acp_id(a, "msg")
 	collections.append(&s.messages, Acp_Message{id = mid, kind = .Assistant, created = now_epoch_ms(), parts = collections.array_make(Acp_Part, allocator = a.alloc),
 		agent = acp_mode(a, s), model = s.choices[.Model].current, variant = s.choices[.Effort].current, speed = s.choices[.Speed].current})
-	s.assistant = len(s.messages) - 1
+	s.assistant = s.messages.count - 1
 	if !s.loading {
 		m := &to_slice(s.messages)[s.assistant]
 		e: Ev
@@ -892,7 +892,7 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 		n := 0
 		for p in to_slice(m.parts) { if p.kind == kind { n += 1 } }
 		collections.append(&m.parts, Acp_Part{kind = kind, ordinal = n, text = collections.array_make(u8, allocator = a.alloc)})
-		s.part = len(m.parts) - 1
+		s.part = m.parts.count - 1
 		if !s.loading {
 			e: Ev
 			ev_start(&e, kind == .Text ? "session.text.started" : "session.reasoning.started", s.id)
@@ -915,7 +915,7 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 // A user's message of a replay (the live one is the prompt's).
 @(private = "file")
 acp_user_text :: proc(a: ^Acp, s: ^Acp_Session, text, id: string) {
-	n := len(s.messages)
+	n := s.messages.count
 	if n > 0 && to_slice(s.messages)[n - 1].kind == .User && (id == "" || to_slice(s.messages)[n - 1].id == id) {
 		collections.append_slice(&to_slice(s.messages)[n - 1].text, transmute([]u8)(text))
 		return
@@ -926,7 +926,7 @@ acp_user_text :: proc(a: ^Acp, s: ^Acp_Session, text, id: string) {
 	collections.append(&s.messages, m)
 }
 
-// The tool an ACP kind is in Tower's views (tool_views.odin reads the name).
+// The tool an ACP kind is in Tower's views (tool_views.fm reads the name).
 @(private = "file")
 acp_tool_name :: proc(kind, title: string) -> string {
 	switch kind {
@@ -978,7 +978,7 @@ acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 		tk_json.key(w, k); tk_json.write_text(w, v)
 	}
 	path := ""
-	if locs := tk_json.array(update, "locations"); len(locs) > 0 { path = tk_json.text(to_slice(locs)[0], "path") }
+	if locs := tk_json.array(update, "locations"); locs.items.count > 0 { path = tk_json.text(to_slice(locs)[0], "path") }
 	for c in to_slice(tk_json.array(update, "content")) {
 		if tk_json.text(c, "type") != "diff" { continue }
 		path = tk_json.text(c, "path")
@@ -987,7 +987,7 @@ acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 	}
 	add(&w, raw, "filePath", path)
 	if name == "bash" { add(&w, raw, "command", tk_json.text(update, "title")) }
-	// (the call that launched a sub-agent: the keys of Tower's sub-agent card, model.odin tool_set_input)
+	// (the call that launched a sub-agent: the keys of Tower's sub-agent card, model.fm tool_set_input)
 	if child := acp_tool_child(update); child != "" {
 		agent := tk_json.text(json.object_get(&raw, "subagent_type") or_else nil)
 		add(&w, raw, "agent", agent != "" ? agent : "agent")
@@ -1045,9 +1045,9 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 		if name == "" { name = tk_json.text(u, "name") }
 		if name == "" { name = acp_tool_name(tk_json.text(u, "kind"), tk_json.text(u, "title")) }
 		collections.append(&m.parts, Acp_Part{kind = .Tool, tool_id = (strings.clone(id, a.alloc) or_else ""), name = (strings.clone(name, a.alloc) or_else ""), status = "running"})
-		p = &to_slice(m.parts)[len(m.parts) - 1]
+		p = &to_slice(m.parts)[m.parts.count - 1]
 	}
-	if fresh || tk_json.has(u, "rawInput") || len(tk_json.array(u, "content")) > 0 || tk_json.has(u, "locations") {
+	if fresh || tk_json.has(u, "rawInput") || tk_json.array(u, "content").items.count > 0 || tk_json.has(u, "locations") {
 		p.input = (strings.clone(acp_tool_input(u, p.name, p.input), a.alloc) or_else "")
 		if !s.loading {
 			e: Ev
@@ -1136,7 +1136,7 @@ acp_plan :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	m := acp_answer(a, s, "")
 	acp_part_close(a, s)
 	collections.append(&m.parts, Acp_Part{kind = .Tool, tool_id = acp_id(a, "plan"), name = "todowrite", status = "completed", input = (strings.clone(strings.to_string(&b), a.alloc) or_else "")})
-	p := &to_slice(m.parts)[len(m.parts) - 1]
+	p := &to_slice(m.parts)[m.parts.count - 1]
 	if s.loading { return }
 	e: Ev
 	ev_start(&e, "session.tool.input.started", s.id)
@@ -1472,7 +1472,7 @@ acp_bg_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 acp_state_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	// Sync background task list if present.
 	if bg_list, has_bg := tk_json.get(u, "background").(json.Array); has_bg {
-		seen := collections.map_make(string, bool, len(bg_list), context.temp_allocator)
+		seen := collections.map_make(string, bool, bg_list.items.count, context.temp_allocator)
 		for it in to_slice(bg_list) {
 			id := tk_json.text(it, "id")
 			if id == "" { id = tk_json.text(it, "taskId") }
@@ -1573,7 +1573,7 @@ acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
 			tk_json.end_object(&w)
 		}
 		listed := tk_json.array(choices, "oneOf")
-		if len(listed) == 0 { listed = tk_json.array(choices, "anyOf") }
+		if listed.items.count == 0 { listed = tk_json.array(choices, "anyOf") }
 		for o in to_slice(listed) {
 			value := tk_json.text(o, "const")
 			label := tk_json.text(o, "title")
@@ -1871,8 +1871,8 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 	case what == "interrupt" && r.method == "POST":
 		rpc.notify(a.peer, "session/cancel", fmt.temp(`{{"sessionId":{}}}`, tk_json.quote(s.id)))
 		// (v1: the client answers the pending permissions with cancelled, prompt-turn.mdx "Cancellation")
-		for i := len(a.perms) - 1; i >= 0; i -= 1 { if to_slice(a.perms)[i].session == s.id { acp_permission_answer(a, i, "") } }
-		for i := len(a.forms) - 1; i >= 0; i -= 1 { if to_slice(a.forms)[i].session == s.id { acp_form_answer(a, i, `{"action":"cancel"}`) } }
+		for i := a.perms.count - 1; i >= 0; i -= 1 { if to_slice(a.perms)[i].session == s.id { acp_permission_answer(a, i, "") } }
+		for i := a.forms.count - 1; i >= 0; i -= 1 { if to_slice(a.forms)[i].session == s.id { acp_form_answer(a, i, `{"action":"cancel"}`) } }
 		return acp_answer_now(r, 200, "{}")
 	case what == "form" && len(parts) == 2 && r.method == "GET":
 		b := strings.builder_make(allocator = context.temp_allocator)
@@ -1988,7 +1988,7 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	id := acp_id(a, "msg")
 	m := Acp_Message{id = id, kind = .User, created = now_epoch_ms(), text = collections.array_make(u8, allocator = a.alloc)}
 	collections.append_slice(&m.text, transmute([]u8)(text))
-	if len(files) > 0 { m.files = (strings.clone(tk_json.to_text(files), a.alloc) or_else "") }
+	if files.items.count > 0 { m.files = (strings.clone(tk_json.to_text(files), a.alloc) or_else "") }
 	collections.append(&s.messages, m)
 	if s.title == "" { s.title = (strings.clone(first_line(text), a.alloc) or_else "") }
 	was_busy := s.busy
@@ -2028,12 +2028,12 @@ acp_session_json :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 		std := acp_standard_speed(to_slice(s.choices[.Speed].values))
 		tk_json.key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(model, s.choices[.Speed].current, std), s.choices[.Effort].current)
 	}
-	if len(s.extras) > 0 { tk_json.key(&w, "options"); acp_options_json(&w, to_slice(s.extras)) }
+	if s.extras.count > 0 { tk_json.key(&w, "options"); acp_options_json(&w, to_slice(s.extras)) }
 	tk_json.end_object(&w)
 	return strings.to_string(&b)
 }
 
-// The connection's catalogue as opencode's lists (model.odin agents_load, models_load, slash.odin slash_on_ok). (Temp.)
+// The connection's catalogue as opencode's lists (model.fm agents_load, models_load, slash.fm slash_on_ok). (Temp.)
 @(private = "file")
 acp_agents_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
@@ -2073,8 +2073,8 @@ acp_models_json :: proc(a: ^Acp) -> string {
 		}
 		tk_json.end_array(&w)
 		tk_json.end_object(&w)
-		// (ACP speed tiers exposed as opencode experimental.speed models so speeds.odin drives them with no second control)
-		if len(a.catalog[.Speed]) > 1 {
+		// (ACP speed tiers exposed as opencode experimental.speed models so speeds.fm drives them with no second control)
+		if a.catalog[.Speed].count > 1 {
 			for sp in to_slice(a.catalog[.Speed]) {
 				if sp.id == std { continue }
 				tk_json.begin_object(&w)
@@ -2141,7 +2141,7 @@ acp_shell_output_json :: proc(j: ^Acp_Job, query: string) -> string {
 		k, _, v := strings.partition(pair, "=")
 		if k == "cursor" { if n, ok := strconv.parse_int(v); ok && n > 0 { cursor = n } }
 	}
-	total := len(j.output)
+	total := j.output.count
 	from := min(cursor, total)
 	chunk := string(to_slice(j.output)[from:total])
 	b := strings.builder_make(allocator = context.temp_allocator)
@@ -2233,7 +2233,7 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 		wanted[.Model], wanted[.Effort] = base, variant_of(v)
 		// (no variant is the model's default level: Claude's adapter names it "default")
 		if wanted[.Effort] == "" { wanted[.Effort] = ACP_DEFAULT }
-		if len(s.choices[.Speed].values) > 0 {
+		if s.choices[.Speed].values.count > 0 {
 			wanted[.Speed] = sp != "" ? sp : acp_standard_speed(to_slice(s.choices[.Speed].values))
 		}
 	}
@@ -2331,7 +2331,7 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 		queue := collections.array_make(string, allocator = context.temp_allocator)
 		collections.append(&queue, "")
 		read := 0
-		walk: for i := 0; i < len(queue) && read < ACP_FIND_BOUND; i += 1 {
+		walk: for i := 0; i < queue.count && read < ACP_FIND_BOUND; i += 1 {
 			rel := to_slice(queue)[i]
 			entries, err := fsx.read_folder(rel == "" ? dir : fsx.path_join(dir, rel), context.temp_allocator)
 			if err != nil { continue }

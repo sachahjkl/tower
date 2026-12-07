@@ -1,7 +1,7 @@
 # Session media
 
-One place to browse every image, video, audio file, file and web link of the session shown (`src/media.odin`,
-`src/media_view.odin`), and an image viewer that walks them (`src/images.odin`).
+One place to browse every image, video, audio file, file and web link of the session shown (`src/media.fm`,
+`src/media_view.fm`), and an image viewer that walks them (`src/images.fm`).
 
 ## The list
 
@@ -98,7 +98,7 @@ One place to browse every image, video, audio file, file and web link of the ses
 - **The neighbours are asked ahead**: each build asks the cache for the previous and the next pictures whole, so a step
   shows at once. It costs two pictures more of the cache's budget.
 - **A video is a card**: its name and Play, which opens it with the system's program, as the panel does. The toolkit has
-  no video decoder and no player (`render/video.odin` converts planes only). Inline playback of a video or an audio
+  no video decoder and no player (`render/video.fm` converts planes only). Inline playback of a video or an audio
   file waits for a player in the toolkit; then the card becomes the player.
 - **A picture that cannot be read is a card too** (its reason) while the viewer walks: a step onto it must not close the
   viewer. Alone, it closes as before.

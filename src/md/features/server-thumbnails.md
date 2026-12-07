@@ -2,7 +2,7 @@
 
 The toolkit's file browser shows cards with a thumbnail of each file when its source answers
 `File_Source.thumbnail` (gui_toolkit `src/md/features/thumbnails.md`). With a server on another computer, Tower's source
-(`folders.odin`, `Server_Files`) is the browser's source; `server_thumbs.odin` gives it thumbnails.
+(`folders.fm`, `Server_Files`) is the browser's source; `server_thumbs.fm` gives it thumbnails.
 
 ## Decisions
 

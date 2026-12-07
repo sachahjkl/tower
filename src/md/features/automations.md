@@ -27,7 +27,7 @@ or on an MCP event. 2.4.2 has no schedule routes left, so the session's dialog m
 - A row's third line is its last run: the first line of the output and its last ("Exit code: 2 · make: *** Error 2"), in
   red when the run failed. It is made when the list is read, not at each frame.
 - What you missed: an automation's prompt has the id `msg_aut_<id>_<run>` and `metadata.automation.name`; the run it
-  starts is an entry "Automation run" (missed.odin), as a schedule's run was.
+  starts is an entry "Automation run" (missed.fm), as a schedule's run was.
 
 ## Refused
 

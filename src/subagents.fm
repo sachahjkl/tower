@@ -299,7 +299,7 @@ go_back :: proc(app: ^App) { collections.append(&app.nav.steps, Nav_Step{kind = 
 // What was asked for during the frame, in order.
 nav_apply :: proc(app: ^App) {
 	pane := main_pane(app)
-	if len(app.nav.steps) == 0 { return }
+	if app.nav.steps.count == 0 { return }
 	for st in to_slice(app.nav.steps) {
 		switch st.kind {
 		case .Root:
@@ -348,7 +348,7 @@ nav_place_free :: proc(p: Nav_Place) { delete(p.id); delete(p.msg) }
 nav_mark :: proc(app: ^App) {
 	pane := main_pane(app)
 	nav := &app.nav
-	if nav.at >= len(nav.visited) { return }
+	if nav.at >= nav.visited.count { return }
 	p := &to_slice(nav.visited)[nav.at]
 	if p.id != pane.chat.id || p.id == "" { return }
 	delete(p.msg)
@@ -362,12 +362,12 @@ nav_visit :: proc(app: ^App, from, id: string) {
 	nav := &app.nav
 	if nav.moving { return }
 	nav_mark(app)
-	if len(nav.visited) == 0 { collections.append(&nav.visited, Nav_Place{id = (strings.clone(from, context.allocator) or_else "")}); nav.at = 0 }
+	if nav.visited.count == 0 { collections.append(&nav.visited, Nav_Place{id = (strings.clone(from, context.allocator) or_else "")}); nav.at = 0 }
 	if to_slice(nav.visited)[nav.at].id == id { return }
-	for len(nav.visited) > nav.at + 1 { nav_place_free((collections.pop(&nav.visited) or_else {})) }
+	for nav.visited.count > nav.at + 1 { nav_place_free((collections.pop(&nav.visited) or_else {})) }
 	collections.append(&nav.visited, Nav_Place{id = (strings.clone(id, context.allocator) or_else "")})
 	nav.at += 1
-	if len(nav.visited) > NAV_HISTORY_MAX {
+	if nav.visited.count > NAV_HISTORY_MAX {
 		nav_place_free(to_slice(nav.visited)[0])
 		collections.ordered_remove(&nav.visited, 0)
 		nav.at -= 1
@@ -377,7 +377,7 @@ nav_visit :: proc(app: ^App, from, id: string) {
 // Whether there is somewhere `d` steps from here (-1: back, 1: forward).
 nav_can :: proc(app: ^App, d: int) -> bool {
 	i := app.nav.at + d
-	return i >= 0 && i < len(app.nav.visited)
+	return i >= 0 && i < app.nav.visited.count
 }
 
 nav_step :: proc(app: ^App, d: int) {
@@ -393,7 +393,7 @@ nav_step :: proc(app: ^App, d: int) {
 nav_restore :: proc(app: ^App, id: string) {
 	pane := main_pane(app)   // (the history is the main view's)
 	nav := &app.nav
-	if nav.at < len(nav.visited) {
+	if nav.at < nav.visited.count {
 		p := to_slice(nav.visited)[nav.at]
 		if p.id == id && id != "" && !p.bottom && p.msg != "" {
 			chat_scroll_event(pane, Scroll_Restore{p.msg, p.dy})
@@ -418,9 +418,9 @@ nav_forget :: proc(app: ^App, id: string) {
 		if i <= nav.at && nav.at > 0 { nav.at -= 1 }
 	}
 	gone := (strings.clone(id, context.temp_allocator) or_else "")   // (it may be one of them)
-	for i := len(nav.visited) - 1; i >= 0; i -= 1 { if to_slice(nav.visited)[i].id == gone { drop(nav, i) } }
-	for i := len(nav.visited) - 1; i > 0; i -= 1 { if to_slice(nav.visited)[i].id == to_slice(nav.visited)[i - 1].id { drop(nav, i) } }
-	for i := len(app.nav.drilled) - 1; i >= 0; i -= 1 {
+	for i := nav.visited.count - 1; i >= 0; i -= 1 { if to_slice(nav.visited)[i].id == gone { drop(nav, i) } }
+	for i := nav.visited.count - 1; i > 0; i -= 1 { if to_slice(nav.visited)[i].id == to_slice(nav.visited)[i - 1].id { drop(nav, i) } }
+	for i := app.nav.drilled.count - 1; i >= 0; i -= 1 {
 		if to_slice(app.nav.drilled)[i] == gone { delete(to_slice(app.nav.drilled)[i]); collections.ordered_remove(&app.nav.drilled, i) }
 	}
 }
@@ -437,14 +437,14 @@ nav_clear :: proc(app: ^App) {
 // The session to go back to: the one drilled down from, else the parent.
 back_target :: proc(app: ^App) -> string {
 	pane := main_pane(app)
-	if len(app.nav.drilled) > 0 { return to_slice(app.nav.drilled)[len(app.nav.drilled) - 1] }
+	if app.nav.drilled.count > 0 { return to_slice(app.nav.drilled)[app.nav.drilled.count - 1] }
 	return pane.chat.self.parent
 }
 
 @(private = "file")
 nav_back :: proc(app: ^App) {
 	pane := main_pane(app)
-	if len(app.nav.drilled) > 0 {
+	if app.nav.drilled.count > 0 {
 		id := (collections.pop(&app.nav.drilled) or_else {})
 		defer delete(id)
 		open_chat(app, id)
@@ -832,9 +832,9 @@ SUBAGENTS_MENU :: "subagents_menu"
 // folds first (the past ones are history). Its menu lists the running ones, then the finished ones.
 subagents_tool :: proc(app: ^App, pane: ^Chat_Pane) {
 	c := &pane.chat
-	if len(c.children) == 0 { return }
-	past := fmt.temp(i18n.tr(len(c.children), "{} past sub-agents", "{} past sub-agents"), len(c.children))
-	if active := len(sub_running(app, pane).listed); active > 0 {
+	if c.children.count == 0 { return }
+	past := fmt.temp(i18n.tr(c.children.count, "{} past sub-agents", "{} past sub-agents"), c.children.count)
+	if active := sub_running(app, pane).listed.count; active > 0 {
 		ui.toolbar_tool("subs", {label = fmt.temp(i18n.tr("{} active"), active), icon = lucide.BOT, words = true, priority = 3, dot = .Pulse, badge_intent = .Warning, menu = SUBAGENTS_MENU, tip = fmt.temp("{} · {}", fmt.temp(i18n.tr("{} active"), active), past)})
 	} else {
 		ui.toolbar_tool("subs", {label = past, icon = lucide.BOT, menu = SUBAGENTS_MENU})
@@ -844,11 +844,11 @@ subagents_tool :: proc(app: ^App, pane: ^Chat_Pane) {
 // The sub-agents' menu, built after the header's bar: its tool opens it, in the bar or from the "…" menu.
 subagents_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	c := &pane.chat
-	if len(c.children) == 0 { return }
+	if c.children.count == 0 { return }
 	active := active_children(app, pane)
 	if ui.menu(SUBAGENTS_MENU, em * 32) {
-		if len(active) > 0 {
-			ui.menu_heading(fmt.temp(i18n.tr("Active now ({})"), len(active)))
+		if active.count > 0 {
+			ui.menu_heading(fmt.temp(i18n.tr("Active now ({})"), active.count))
 			for s in to_slice(active) {
 				v := sub_view(app, pane, s.id)
 				what := v.has_live && v.live.activity != "" ? v.live.activity : s.agent
@@ -856,12 +856,12 @@ subagents_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			}
 			ui.menu_separator()
 		}
-		ui.menu_heading(fmt.temp(i18n.tr("Finished ({})"), len(c.children) - len(active)))
+		ui.menu_heading(fmt.temp(i18n.tr("Finished ({})"), c.children.count - active.count))
 		shown := 0
 		running := sub_running(app, pane)
 		for &s in to_slice(c.children) {
 			if collections.has(&running.ids, s.id) { continue }
-			if shown == FINISHED_SHOWN { ui.menu_item(fmt.temp(i18n.tr(len(c.children) - len(active) - shown, "… and {} more", "… and {} more"), len(c.children) - len(active) - shown), disabled = true); break }
+			if shown == FINISHED_SHOWN { ui.menu_item(fmt.temp(i18n.tr(c.children.count - active.count - shown, "… and {} more", "… and {} more"), c.children.count - active.count - shown), disabled = true); break }
 			v := sub_view(app, pane, s.id)
 			mark := "·"
 			#partial switch v.state {
@@ -898,7 +898,7 @@ glyph_label_button :: proc(app: ^App, id, label: string, em: f32) -> ui.Signal {
 // plate, the lamp the only colour, what it does now and for how long quietly after its name. A click opens it.
 active_strip :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	active := active_children(app, pane)
-	if len(active) == 0 { return }
+	if active.count == 0 { return }
 	animate(app)
 	now := now_epoch_ms()
 	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_2, em * ui.SPACE_2}})

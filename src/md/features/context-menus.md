@@ -12,18 +12,18 @@ Right-click menus use gui_toolkit's `ui.menu` and `ui.menu_submenu`. Primary act
 
 ## Menus
 
-- **Session menu (`session_menu`, `src/sidebar_rows.odin`)**:
+- **Session menu (`session_menu`, `src/sidebar_rows.fm`)**:
   - `Copy` submenu: `Title` (session title, disabled when empty), `Session ID` (`ses_…`), `Project name` (folder base name, when the session has a folder), and `Folder path` (full folder path, when present). Each copies the string to the clipboard and announces it.
   - `Export` submenu: `Export…` and `Export without the text…`.
   - Folder actions (`Show the folder`, `Open a terminal here`) appear when the session has a folder.
   - `Regenerate the title` follows `Rename…` (opencode 2.4.4's desktop has it there). The server writes the title from the
     conversation when it receives an empty one (`PATCH /api/session/:id` `{"title":""}`); 2.4.4 has no route of its own for
     it. The palette's command `session.title_generate` and `/rename` with no title do the same.
-- **Tool call menu (`tool_menu`, `src/context_menus.odin`)**:
+- **Tool call menu (`tool_menu`, `src/context_menus.fm`)**:
   - A tool call always offers Output and Input, plus optional Diff, Command, and Path. When three or more Copy variants are present, they group into a `Copy` submenu (`Output`, `Diff`, `Command`, `Path`, `Input`). With only Output and Input, both stay flat.
-- **Message, media, image, diagram, and folder menus (`src/context_menus.odin`)**:
+- **Message, media, image, diagram, and folder menus (`src/context_menus.fm`)**:
   - Each has one or two Copy items and few total actions, so all stay flat.
-- **Servers menu (`server_menu`, `src/servers.odin`)**:
+- **Servers menu (`server_menu`, `src/servers.fm`)**:
   - Keeps its `Terminal shell` submenu with `icon_font = ui.lucide_icons()`.
 
 ## Refused

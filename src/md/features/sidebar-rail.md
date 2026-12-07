@@ -8,7 +8,7 @@ on hover. A person keeps their sessions in reach and gives the conversation the 
 - **The rail is the sidebar view minimised.** The sidebar is a view of the toolkit (`SIDEBAR_VIEW`, at the left), with
   `View_Options.rail_em = SIDEBAR_RAIL_EM` (3.5: an avatar, its lamp and the toolkit's insets). Its zone's Minimise, and
   the toolkit's fold when the window leaves the conversation less than `DOCK_MIN_EM`, keep that column and build the
-  view in it with `View.rail`: `sidebar_pane` then builds `sidebar_rail` (`src/sidebar_rail.odin`) in place of the list.
+  view in it with `View.rail`: `sidebar_pane` then builds `sidebar_rail` (`src/sidebar_rail.fm`) in place of the list.
   No preference and no command of Tower's own fold it: one gesture for every side panel of every program. The toolkit's
   rule (`ext/gui_toolkit/src/md/features/side-panels.md`): the zone first narrows to its least (`SIDEBAR_MIN_EM`), and
   folds when even that leaves the conversation less than `DOCK_MIN_EM`; it opens again 1 em past it. A panel at the

@@ -2,7 +2,7 @@
 
 MCP Events is a draft MCP extension: a server pushes events (a job ended, a message came) instead of being polled.
 opencode 2.3.0 turns it on with its `mcp_events` flag, which Tower sets as it sets every experimental switch
-(`experimental.odin`). The events reach Tower by two roads, and each shows where a person looks for it.
+(`experimental.fm`). The events reach Tower by two roads, and each shows where a person looks for it.
 
 ## What the server sends
 

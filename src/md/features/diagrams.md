@@ -1,6 +1,6 @@
 # Diagrams
 
-A ```mermaid block is drawn as its diagram (`src/diagrams.odin`) with the toolkit's `gt:mermaid` and `gt:svg` (their
+A ```mermaid block is drawn as its diagram (`src/diagrams.fm`) with the toolkit's `gt:mermaid` and `gt:svg` (their
 intent: the toolkit's `docs/diagrams.md`). A click opens it in the viewer, `DIAGRAM_VIEW`. This program decides when a
 layout runs, what the viewer offers and what it remembers.
 

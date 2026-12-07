@@ -1,8 +1,8 @@
 # Conversation detail levels and collapsible tool groups
 
 How much of an agent's work shows in a conversation, and how consecutive routine tool calls collapse into a single
-timeline row. The code is `src/detail_levels.odin`, wired into `conversation.odin`, `message_parts.odin`,
-`settings.odin`, `chrome.odin` and `commands.odin`; the tests are `src/detail_levels_test.odin`.
+timeline row. The code is `src/detail_levels.fm`, wired into `conversation.fm`, `message_parts.fm`,
+`settings.fm`, `chrome.fm` and `commands.fm`; the tests are `src/detail_levels_test.fm`.
 
 ## Purpose
 

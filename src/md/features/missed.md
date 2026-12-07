@@ -1,6 +1,6 @@
 # What you missed: several entries at once
 
-The list of the view (`src/missed_view.odin`) selects several entries by gui_toolkit's model (`Item_Selection`, its
+The list of the view (`src/missed_view.fm`) selects several entries by gui_toolkit's model (`Item_Selection`, its
 `src/md/features/selection.md`): Ctrl+click, Shift+click, Ctrl+Shift+click, Shift and Ctrl with the moves, Ctrl+Space,
 Ctrl+A. The rows are the program's own boxes, not `list_row`: a press on a row gives the model the press and its
 modifiers (`item_selection_click`); the list's keys are the toolkit's.

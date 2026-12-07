@@ -62,7 +62,7 @@ form_add :: proc(app: ^App, v: json.Value) {
 // What the server says a session asks: as permissions_replace. A form that stays keeps what the person has filled in.
 forms_replace :: proc(app: ^App, session: string, list: json.Array, asked_at: Seq) {
 	forms := &app.cx.forms
-	for i := len(forms^) - 1; i >= 0; i -= 1 {
+	for i := forms.count - 1; i >= 0; i -= 1 {
 		f := to_slice(forms^)[i]
 		if f.session != session || f.sending || newer(f.born, asked_at) { continue }
 		listed := false
@@ -79,7 +79,7 @@ form_new :: proc(id, session, title: string, question: bool, list: json.Array) -
 	_ = arena_init_growing(&f.arena)
 	a := arena_alloc(&f.arena)
 	f.id, f.session, f.title, f.question = (strings.clone(id, a) or_else ""), (strings.clone(session, a) or_else ""), (strings.clone(title, a) or_else ""), question
-	f.fields = (mem.make_slice(Form_Field, int(len(list)), a) or_else nil)
+	f.fields = (mem.make_slice(Form_Field, list.items.count, a) or_else nil)
 	for it, i in to_slice(list) {
 		fd := &f.fields[i]
 		fd.key, fd.title, fd.description = (strings.clone(tk_json.text(it, "key"), a) or_else ""), (strings.clone(tk_json.text(it, "title"), a) or_else ""), (strings.clone(tk_json.text(it, "description"), a) or_else "")
@@ -89,11 +89,11 @@ form_new :: proc(id, session, title: string, question: bool, list: json.Array) -
 		if tk_json.has(it, "maximum") { fd.max = tk_json.number(it, "maximum") }
 		fd.choice = -1
 		opts := tk_json.array(it, "options")
-		fd.options = (mem.make_slice(Form_Option, int(len(opts)), a) or_else nil)
+		fd.options = (mem.make_slice(Form_Option, opts.items.count, a) or_else nil)
 		for o, k in to_slice(opts) { fd.options[k] = {(strings.clone(tk_json.text(o, "value"), a) or_else ""), (strings.clone(tk_json.text(o, "label"), a) or_else ""), (strings.clone(tk_json.text(o, "description"), a) or_else "")} }
-		fd.picks = (mem.make_slice(bool, int(len(opts)), a) or_else nil)
+		fd.picks = (mem.make_slice(bool, opts.items.count, a) or_else nil)
 		conds := tk_json.array(it, "when")
-		fd.shown_if = (mem.make_slice(Form_When, int(len(conds)), a) or_else nil)
+		fd.shown_if = (mem.make_slice(Form_When, conds.items.count, a) or_else nil)
 		for c, k in to_slice(conds) {
 			// (a string as it is; a boolean or a number in the words field_value gives it: "true", "3")
 			w := tk_json.get(c, "value")
@@ -114,7 +114,7 @@ form_new :: proc(id, session, title: string, question: bool, list: json.Array) -
 			if !known { ui.text_edit_set(&fd.text, s) }
 		}
 		fd.start_text, fd.start_choice, fd.start_on = (strings.clone(ui.text_edit_string(&fd.text), a) or_else ""), fd.choice, fd.on
-		fd.start_picks = (mem.make_slice(bool, int(len(opts)), a) or_else nil)
+		fd.start_picks = (mem.make_slice(bool, opts.items.count, a) or_else nil)
 		copy(fd.start_picks, fd.picks)
 	}
 	return f
@@ -152,7 +152,7 @@ form_remove :: proc(app: ^App, id: string) {
 }
 
 forms_clear :: proc(app: ^App) {
-	for len(app.cx.forms) > 0 { form_remove(app, to_slice(app.cx.forms)[0].id) }
+	for app.cx.forms.count > 0 { form_remove(app, to_slice(app.cx.forms)[0].id) }
 }
 
 // The sessions that wait for the person, kept until a wait comes or goes or the list changes: every row of the sidebar asks it.
@@ -321,9 +321,9 @@ forms_dock :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 form_card :: proc(app: ^App, pane: ^Chat_Pane, f: ^Form_Req, others: int, em: f32) {
 	pages := collections.array_make(int, len(f.fields), context.temp_allocator)   // the fields shown
 	for &fd, i in f.fields { if field_shown(f, &fd) { collections.append(&pages, i) } }
-	wizard := len(pages) > 1
-	f.page = clamp(f.page, 0, wizard ? len(pages) : max(len(pages) - 1, 0))
-	reviewing := wizard && f.page == len(pages)
+	wizard := pages.count > 1
+	f.page = clamp(f.page, 0, wizard ? pages.count : max(pages.count - 1, 0))
+	reviewing := wizard && f.page == pages.count
 	sub := f.session != pane.chat.id
 	send, dismiss, next := false, false, false
 	if ui.card("", id = fmt.temp("###form_{}", f.id), o = warm_card(ui.hue(.Accent))) {
@@ -338,11 +338,11 @@ form_card :: proc(app: ^App, pane: ^Chat_Pane, f: ^Form_Req, others: int, em: f3
 		ui.space(ui.LINE_GAP)
 		if wizard {
 			form_tabs(f, to_slice(pages), em)
-			reviewing = f.page == len(pages)   // (a tab just clicked: this frame shows it)
+			reviewing = f.page == pages.count   // (a tab just clicked: this frame shows it)
 		}
 		room := min(FORM_BODY_H_EM, app.state.window_size.y * FORM_BODY_WINDOW / em)
-		want := f32(len(pages)) * FORM_LINE_EM
-		if !reviewing && len(pages) > 0 { want = field_height(&f.fields[to_slice(pages)[f.page]]) }
+		want := f32(pages.count) * FORM_LINE_EM
+		if !reviewing && pages.count > 0 { want = field_height(&f.fields[to_slice(pages)[f.page]]) }
 		// (too much at once scrolls: the conversation stays in sight, and nothing is crushed)
 		if want > room {
 			ui.next({width = ui.fill(), height = ui.px(math.round(em * room))})
@@ -360,7 +360,7 @@ form_card :: proc(app: ^App, pane: ^Chat_Pane, f: ^Form_Req, others: int, em: f3
 				ui.space(ui.CONTROL_GAP)
 			}
 			// (the last question sends, as its Enter does: the review stays a tab away)
-			if wizard && !reviewing && f.page < len(pages) - 1 {
+			if wizard && !reviewing && f.page < pages.count - 1 {
 				if ui.button("form_next", i18n.tr("Next"), lucide.ARROW_RIGHT, {intent = .Primary}).clicked { next = true }
 			} else {
 				if ui.button("form_send", i18n.tr("Send"), lucide.CHECK, {intent = .Primary, disabled = f.sending}).clicked { send = true }
@@ -503,11 +503,11 @@ form_line :: proc(fd: ^Form_Field, em: f32, placeholder: string, done: ^bool) {
 		}
 		ui.space(ui.SPACE_2)
 	}
-	if len(fd.text.buf) > 0 { fd.choice = -1 }   // (one's own words instead of an option)
+	if fd.text.buf.count > 0 { fd.choice = -1 }   // (one's own words instead of an option)
 }
 
 ////////////////////////////////
-// What the answers to its requests do (net.odin REQ_FACTS)
+// What the answers to its requests do (net.fm REQ_FACTS)
 
 forms_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { forms_replace(app, r.tag, tk_json.array(v, "data"), r.asked_at) }
 

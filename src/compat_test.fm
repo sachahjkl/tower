@@ -1,0 +1,68 @@
+#module tower
+
+#import "base:runtime"
+#import "std:collections"
+mem :: #import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+
+// Ensures delete_cstring frees the NUL-terminated byte span (len + 1) and ignores nil.
+@(test)
+delete_cstring_frees_exact_byte_count :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	Tracker :: struct {
+		backing:     Allocator,
+		allocs:      collections.Map(rawptr, int),
+		frees:       int,
+		bad_frees:   int,
+		wrong_sizes: int,
+	}
+	tracker_proc :: proc(allocator_data: rawptr, mode: mem.Allocator_Mode, size: int, alignment: int, old_memory: rawptr, old_size: int) -> (data: []u8, err: mem.Allocator_Error) {
+		tr := (^Tracker)(allocator_data)
+		cb := transmute(mem.Allocator_Proc)tr.backing.procedure
+		res, res_err := cb(tr.backing.data, mode, size, alignment, old_memory, old_size)
+		#partial switch mode {
+		case .Allocate, .Allocate_Non_Zeroed:
+			if res_err == .None && len(res) > 0 { collections.set(&tr.allocs, rawptr(raw_data(res)), len(res)) }
+		case .Free:
+			tr.frees += 1
+			if old_memory != nil {
+				if exp, ok := collections.get(&tr.allocs, old_memory); ok {
+					if old_size != exp { tr.wrong_sizes += 1 }
+					collections.remove(&tr.allocs, old_memory)
+				} else {
+					tr.bad_frees += 1
+				}
+			}
+		}
+		return res, res_err
+	}
+
+	track := Tracker{backing = os.heap_allocator(), allocs = collections.map_make(rawptr, int, allocator = os.heap_allocator())}
+	defer delete(track.allocs)
+	alloc := Allocator{procedure = rawptr(tracker_proc), data = &track}
+
+	c_nonempty, err1 := strings.clone_to_cstring("hello", alloc)
+	testing.expect(t, err1 == .None && c_nonempty != nil, "clone non-empty cstring")
+	c_empty, err2 := strings.clone_to_cstring("", alloc)
+	testing.expect(t, err2 == .None && c_empty != nil, "clone empty cstring")
+	testing.expect_value(t, track.allocs.count, 2)
+
+	// Dirty stack slots so any uninitialized-stack cstring length read sees garbage instead of len.
+	dirty_stack :: proc() -> int {
+		buf: [32]u64
+		for i in 0 ..< len(buf) { buf[i] = 0x1234_5678_9ABC_DEF0 }
+		return int(buf[1] & 1)
+	}
+	_ = dirty_stack()
+
+	delete(c_nonempty, alloc)
+	delete(c_empty, alloc)
+	delete(cstring(nil), alloc)
+
+	testing.expect_value(t, track.allocs.count, 0)
+	testing.expect_value(t, track.frees, 2)
+	testing.expect_value(t, track.bad_frees, 0)
+	testing.expect_value(t, track.wrong_sizes, 0)
+}

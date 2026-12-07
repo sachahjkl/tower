@@ -134,10 +134,10 @@ builds and draws): nothing to measure here; menus are denser and scroll (0.69.0)
 
 ## Measured and not kept
 
-- **Truncation from one shaping** (`ui/draw_ui.odin` `truncate` in the toolkit: the clusters of one `font.shape` of the text
+- **Truncation from one shaping** (`ui/draw_ui.fm` `truncate` in the toolkit: the clusters of one `font.shape` of the text
   instead of a `font.glyph` per character): idle 1.56 -> 1.07, stream 2.44 -> 1.53, type 2.49 -> 1.66, scroll 2.36 -> 1.70,
   search 2.60 -> 1.86 ms (5 runs alternated). A change of the toolkit: it comes with a release of it.
-- **A command's grid kept row by row** (2026-11, Linux, offscreen, `-o:speed`, gui_toolkit 0.286.1; `term/widget.odin` in the
+- **A command's grid kept row by row** (2026-11, Linux, offscreen, `-o:speed`, gui_toolkit 0.286.1; `term/widget.fm` in the
   toolkit): each row of the grid recorded once into a `draw.Picture` and replayed while the row and its look (the face, the
   cell, the selection's colour, the grid's place within a pixel) stay. The pictures are kept by the row's cells, not by its
   place: when the program prints a line, the emulation dirties every row, and each row finds the picture the row under it had

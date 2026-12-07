@@ -20,10 +20,10 @@ Composer :: struct {
 	focused:     bool,
 	focus_next:  bool,                    // the composer takes the focus at its next build
 	edit_key:    ui.Key,                  // the editor's box: what a paste of its menu (ui.edit_menu) answers to
-	history:     History,                 // Up and Down: the session's prompts (history.odin)
-	mentions:    Mentions,                // @ (files.odin)
-	slash_pick:  Slash_Pick,              // / (slash.odin)
-	attachments: collections.Array(Attachment),     // what goes with the prompt (attachments.odin)
+	history:     History,                 // Up and Down: the session's prompts (history.fm)
+	mentions:    Mentions,                // @ (files.fm)
+	slash_pick:  Slash_Pick,              // / (slash.fm)
+	attachments: collections.Array(Attachment),     // what goes with the prompt (attachments.fm)
 	attaching:   collections.Array(^Attach_Job),    // files being read and encoded for a composer, on threads (attach_done takes them out)
 	fork_prompt: string,                  // the prompt a fork left out, for the composer of the new session (owned)
 	drafts_seen: string,                  // the composer's text when drafts_track last looked (owned)
@@ -94,7 +94,7 @@ permission_card :: proc(app: ^App, p: ^Permission, em: f32) {
 }
 
 COMPOSER_MAX_LINES   :: 12
-COMPOSER_HINT_ROOM_EM :: 1   // the room before the keys' hint in the bar: a group's (toolbar.odin), rounded up
+COMPOSER_HINT_ROOM_EM :: 1   // the room before the keys' hint in the bar: a group's (toolbar.fm), rounded up
 COMPOSER_BUTTON_W_EM :: 2.6
 
 composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
@@ -239,7 +239,7 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 				ui.toolbar_tool("variant", {label = fmt.temp(i18n.tr("Thinking: {}"), word), bar_label = word, icon = lucide.GAUGE, words = set, priority = set ? 2 : 0, menu = VARIANT_MENU, tip = fmt.temp(i18n.tr("How hard the model thinks: {}"), word)})
 			}
 			if caps_has(app, .Models) { speed_tool(app, pane, speeds) }
-			if len(pane.chat.options) > 0 { session_options_tool(pane) }
+			if pane.chat.options.count > 0 { session_options_tool(pane) }
 			if pane.chat.id != "" && caps_has(app, .Approval) { approval_tool(app, mode) }   // (a session's: a new one has none yet)
 		}
 		if hint.shown {
@@ -272,7 +272,7 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 	// (the tools' menus, built where they always are: a tool opens its own under itself, or as its row's submenu in "…")
 	if len(variants) > 0 { variant_menu(app, pane, em, variants, variant) }
 	speed_menu(app, pane, em, speeds)
-	if len(pane.chat.options) > 0 { session_options_menu(app, pane, em) }
+	if pane.chat.options.count > 0 { session_options_menu(app, pane, em) }
 	if pane.chat.id != "" { approval_menu(app, pane, mode) }
 	return
 }
@@ -347,7 +347,7 @@ composer_hint :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: b
 		// (a panel waiting for its fork says it on its prompt: btw_pending_prompt)
 		if !pane_forking(pane) { text("hint", attaching(app, pane) ? i18n.tr("reading the attachment…") : i18n.tr("starting the session…"), faint, style) }
 	} else if history_browsing(app, pane) {
-		text("hint", fmt.temp(i18n.tr("history {}/{}   ·   "), pane.composer.history.at, len(pane.composer.history.view)), faint, style)
+		text("hint", fmt.temp(i18n.tr("history {}/{}   ·   "), pane.composer.history.at, pane.composer.history.view.count), faint, style)
 		if hint_action("###hist_back", i18n.tr("Esc  back to your text"), em, app.mono) { history_leave(app, pane, true) }
 	} else if queue_editing(app, pane) {
 		if hint_action("###h_save", app.prefs.ctrl_enter ? i18n.tr("Ctrl+Enter  save") : i18n.tr("Enter  save"), em, app.mono, intent = .Success) { submit = true }
@@ -366,7 +366,7 @@ composer_hint :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: b
 // Send, or what it does while that is not what it usually does (Save, Queue, Steer). Narrow, its glyph alone says it.
 @(private = "file")
 composer_send_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> bool {
-	empty := len(strings.trim_space(ui.text_edit_string(&pane.composer.area))) == 0 && len(pane.composer.attachments) == 0
+	empty := len(strings.trim_space(ui.text_edit_string(&pane.composer.area))) == 0 && pane.composer.attachments.count == 0
 	label, icon, intent := "", lucide.SEND_HORIZONAL, ui.Intent.Primary
 	if queue_editing(app, pane) {
 		label, icon, intent = i18n.tr("Save"), lucide.CHECK, .Success
@@ -447,7 +447,7 @@ choice_remember :: proc(app: ^App, pane: ^Chat_Pane) {
 // The caret is on the first line the composer shows, wrapped or not (as last drawn).
 composer_on_first_line :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 	a := &pane.composer.area
-	if len(a.buf) == 0 { return true }
+	if a.buf.count == 0 { return true }
 	caret, _, ok := ui.text_edit_caret_rect(a)
 	b := ui.prev_box("###composer")
 	if !ok || b == nil { return false }
@@ -474,14 +474,14 @@ prompt_restore :: proc(app: ^App, pane: ^Chat_Pane, text: string) {
 // `first` (Alt+Enter): while a turn runs it is queued first (queue_first_start); otherwise it is Enter.
 submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := false) {
 	t := (strings.clone(strings.trim_space(ui.text_edit_string(&pane.composer.area)), context.temp_allocator) or_else "")
-	empty := t == "" && len(pane.composer.attachments) == 0
+	empty := t == "" && pane.composer.attachments.count == 0
 	// (the other way, nothing written, while a run works: the first queued prompt is steered into it, as opencode 2.3.0's
 	// desktop does)
 	if empty && other && !first && pane.chat.busy && caps_has(app, .Queue) && !queue_editing(app, pane) { queue_steer_first(app, pane); return }
 	if empty || !online(app) || composer_held(app, pane) { return }
 	history_leave(app, pane, false)
 	if queue_editing(app, pane) { queue_edit_commit(app, pane, t); return }
-	// (a command of this program, before the server's: slash.odin CLIENT_COMMANDS)
+	// (a command of this program, before the server's: slash.fm CLIENT_COMMANDS)
 	if client_command_run(app, pane, t) { return }
 	if first && composer_send_as(app, pane) != .Idle {
 		fields := send_as_fields(.Queue)

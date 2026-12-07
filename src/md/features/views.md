@@ -10,7 +10,7 @@ file records what Tower decided on top of them.
 - Views: the sessions' sidebar (home Panel left, open at the first start), the Preview, the Statistics and the session's media
   (home Panel right of the session's space: one stack, a tab each; session-media.md), the shells (home Panel bottom, an instance per shell, named by the server's id; the
   instance `""` stands there while there is no shell), each command's output (home Dialog, an instance per command),
-  every dialog (`window_views.odin` declares them all).
+  every dialog (`window_views.fm` declares them all).
 
 ## Two dock spaces: the window's and the session's
 

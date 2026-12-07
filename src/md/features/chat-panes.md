@@ -73,7 +73,7 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
 
 - **One panel, one pane**: `App.btw` is the slot of the pane `BTW_VIEW` shows (0: none). A second `/btw` shows its fork
   in the same pane. Several asides at once would need a view instance per pane; nothing asks for it yet.
-- **`pane_show` and `pane_close`** (chat_pane.odin): a pane other than the main view shows a session as `open_chat` does,
+- **`pane_show` and `pane_close`** (chat_pane.fm): a pane other than the main view shows a session as `open_chat` does,
   without what is the main view's (Back and Forward, the last session kept, the activity, What you missed). Closing it
   keeps its composer's text in the session's draft, frees its slot and moves its mark: what was asked for it is dropped.
 - **The panel's title is its tab**: `BTW_VIEW` has `tabs_always`, its tab says the fork's title (`ui.view_title`), the
@@ -154,10 +154,10 @@ person's caret under the other's typing, and the toolkit's undo would undo the o
 
 ## Layer 3 decisions: /btw
 
-- **A client command** (`CLIENT_COMMANDS`, slash.odin): listed first in the composer's `/` list and the palette's `>`,
+- **A client command** (`CLIENT_COMMANDS`, slash.fm): listed first in the composer's `/` list and the palette's `>`,
   read before a server command (`submit_prompt` runs it before `slash_send`). With no text, or no session shown, it does
   nothing: the text stays.
-- **One Outgoing** carries it (outgoing.odin, stages `Forking` then `Aside`): its text comes back to the composer it
+- **One Outgoing** carries it (outgoing.fm, stages `Forking` then `Aside`): its text comes back to the composer it
   came from when the fork fails (`/btw ...` as typed), and to the fork's when the prompt fails. A server switch on the
   way gives it back to the home page, as any prompt not sent.
 - **The fork point**: the last message; while a run streams, before the answer that streams (`fork_before`).

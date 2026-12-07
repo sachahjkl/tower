@@ -50,7 +50,7 @@ newer version. The toolkit's design is gui_toolkit's `src/md/features/identity-c
 
 ## The adoption at the start
 
-`tower_adopt_earlier` (desktop.odin) calls `setup.adopt_earlier` first in `main`, before `--status`, the single instance,
+`tower_adopt_earlier` (desktop.fm) calls `setup.adopt_earlier` first in `main`, before `--status`, the single instance,
 the log and the settings, with `Setup_Options.earlier` (`earlier()`: the old identity's facts in `earlier_identity` and
 `EARLIER_*`) and `program_folder` (`APP_FOLDER`). One mechanism moves the folders and the install: the toolkit's.
 
@@ -65,8 +65,8 @@ the log and the settings, with `Setup_Options.earlier` (`earlier()`: the old ide
   ends. Another copy (a download) installs nothing; the setup offers the install, and the old install goes after.
 - **The news is said once**, in the window, as a toast (`tower_adopt_announce`): what came along, a folder left, the new
   command, a taskbar pin to make again (Windows).
-- A test adopts no real install: the start's decisions are tested with fakes (`adopt_test.odin`), and the folders' move
-  with the real adoption in test folders on Linux (`app_folders_linux_test.odin`).
+- A test adopts no real install: the start's decisions are tested with fakes (`adopt_test.fm`), and the folders' move
+  with the real adoption in test folders on Linux (`app_folders_linux_test.fm`).
 - When the words of a `stop` are said, a start from a menu has no console to show them: the person sees no window and
   starts Tower again. The toolkit gives no message box before a window.
 

@@ -92,7 +92,7 @@ system on its chores).
   A change while `Asking` is sent once the id came (`note_again`). A download whose
   notification is `Asking` is never freed: the answer's callback holds it. A `Shown` one that ended is freed when its
   notification is closed (`Notification_Closed`); a notification event of an id that is no download's goes on to
-  what was missed (settings.odin `notify_event`).
+  what was missed (settings.fm `notify_event`).
 
 ## The program's end
 

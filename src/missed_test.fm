@@ -4,7 +4,7 @@
 #import "std:collections"
 #import "std:memory"
 #import "std:os"
-// What was missed (missed.odin) against what the program knows: the log is a projection of it, never a second truth. Each test
+// What was missed (missed.fm) against what the program knows: the log is a projection of it, never a second truth. Each test
 // fails without what it tests.
 
 #import "base:runtime"
@@ -80,7 +80,7 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 	pick :: proc(app: ^App, state: ^rand.Generator, roots_only := false) -> string {
 		ids := collections.array_make(string, allocator = context.temp_allocator)
 		for s in to_slice(app.sessions) { if !roots_only || s.parent == "" { collections.append(&ids, (strings.clone(s.id, context.temp_allocator) or_else "")) } }
-		return to_slice(ids)[rand.int_max(len(ids), state)]
+		return to_slice(ids)[rand.int_max(ids.count, state)]
 	}
 	has_children :: proc(app: ^App, id: string) -> bool {
 		for s in to_slice(app.sessions) { if s.parent == id { return true } }
@@ -101,7 +101,7 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 		case 3:      // the list comes
 			relisted(app)
 		case 4:      // a session is deleted (the server cancels what it asked)
-			if len(app.sessions) <= 3 { continue }
+			if app.sessions.count <= 3 { continue }
 			id := pick(app, &state)
 			if has_children(app, id) { continue }
 			for {
@@ -133,8 +133,8 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 			collections.append(&perms, id)
 			bench_event(app, fmt.temp(`{{"type":"permission.asked","data":{{"request":{{"id":"{}","sessionID":"{}","action":"bash"}}}}}}`, id, pick(app, &state)))
 		case 6:      // ... and answered
-			if len(perms) == 0 { continue }
-			i := rand.int_max(len(perms), &state)
+			if perms.count == 0 { continue }
+			i := rand.int_max(perms.count, &state)
 			bench_event(app, fmt.temp(`{{"type":"permission.replied","data":{{"id":"{}"}}}}`, to_slice(perms)[i]))
 			collections.unordered_remove(&perms, i)
 		case 7:      // a question is asked
@@ -143,8 +143,8 @@ what_was_missed_is_what_the_program_knows :: proc(t: ^testing.T) {
 			collections.append(&forms, id)
 			bench_event(app, fmt.temp(`{{"type":"form.created","data":{{"form":{{"id":"{}","sessionID":"{}","title":"Which?","fields":[]}}}}}}`, id, pick(app, &state)))
 		case 8:      // ... and cancelled
-			if len(forms) == 0 { continue }
-			i := rand.int_max(len(forms), &state)
+			if forms.count == 0 { continue }
+			i := rand.int_max(forms.count, &state)
 			bench_event(app, fmt.temp(`{{"type":"form.cancelled","data":{{"id":"{}"}}}}`, to_slice(forms)[i]))
 			collections.unordered_remove(&forms, i)
 		case 9:      // the person opens a session, or goes home
@@ -330,10 +330,10 @@ acknowledging_closes_the_notification :: proc(t: ^testing.T) {
 	missed_system_set(app, ended, 41)
 	testing.expect_value(t, missed_system_of(app, ended), 41)
 	missed_system_set(app, ended, 42)   // (a second one of the same entry: the first goes)
-	testing.expect_value(t, len(closed), 1)
+	testing.expect_value(t, closed.count, 1)
 	missed_acknowledge(app, ended)
-	testing.expect_value(t, len(closed), 2)
-	if len(closed) == 2 { testing.expect_value(t, to_slice(closed)[1], 42) }
+	testing.expect_value(t, closed.count, 2)
+	if closed.count == 2 { testing.expect_value(t, to_slice(closed)[1], 42) }
 
 	bench_event(app, `{"type":"form.created","data":{"form":{"id":"f1","sessionID":"waits","title":"Which branch?","fields":[]}}}`)
 	missed_sync(app)
@@ -341,17 +341,17 @@ acknowledging_closes_the_notification :: proc(t: ^testing.T) {
 	missed_system_set(app, question, 43)
 	bench_event(app, `{"type":"form.replied","data":{"id":"f1"}}`)
 	missed_sync(app)
-	testing.expect_value(t, len(closed), 3)
-	if len(closed) == 3 { testing.expect_value(t, to_slice(closed)[2], 43) }
+	testing.expect_value(t, closed.count, 3)
+	if closed.count == 3 { testing.expect_value(t, to_slice(closed)[2], 43) }
 
 	never := missed_key(app, .End, "never")
 	missed_system_set(app, never, 44)
 	missed_notification_closed(app, 44)
 	testing.expect_value(t, missed_system_of(app, never), 0)
 	missed_acknowledge(app, never)
-	testing.expect_value(t, len(closed), 3)   // (the system closed it already)
+	testing.expect_value(t, closed.count, 3)   // (the system closed it already)
 	missed_system_set(app, never, 45)          // (shown after its entry was acknowledged: it goes at once)
-	testing.expect_value(t, len(closed), 4)
+	testing.expect_value(t, closed.count, 4)
 }
 
 // Two servers never mix: the entries of one are not shown, counted or acknowledged under the other.
@@ -368,7 +368,7 @@ what_was_missed_is_each_servers :: proc(t: ^testing.T) {
 	app.server = 1
 	missed_rows_refresh(app)
 	testing.expect_value(t, app.missed.new_here, 0)
-	testing.expect_value(t, len(app.missed.rows), 0)
+	testing.expect_value(t, app.missed.rows.count, 0)
 	testing.expect_value(t, missed_acknowledge_all(app), 0)
 	app.server = 0
 	testing.expect(t, open_entry(app, .End, "ended") != nil, "the other server's stays")
@@ -404,11 +404,11 @@ a_report_is_what_the_run_did :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.request, "Fix the loader\nand say what broke")
 	testing.expect_value(t, r.answer, "All done: the loader is fixed.")
 	testing.expect_value(t, r.tools, 4)
-	if testing.expect_value(t, len(r.files), 2) {
+	if testing.expect_value(t, r.files.count, 2) {
 		testing.expect_value(t, to_slice(r.files)[0], "a/b.odin")
 		testing.expect_value(t, to_slice(r.files)[1], "c.md")
 	}
-	if testing.expect_value(t, len(r.todos), 3) {
+	if testing.expect_value(t, r.todos.count, 3) {
 		testing.expect_value(t, to_slice(r.todos)[0], Todo{"read", "completed"})
 		testing.expect_value(t, to_slice(r.todos)[1], Todo{"fix", "in_progress"})
 		testing.expect_value(t, to_slice(r.todos)[2], Todo{"ship", "pending"})
@@ -419,8 +419,8 @@ a_report_is_what_the_run_did :: proc(t: ^testing.T) {
 	missed_report_read(&r, again)
 	testing.expect_value(t, r.request, "Again")
 	testing.expect_value(t, r.answer, "")
-	testing.expect_value(t, len(r.files), 0)
-	testing.expect_value(t, len(r.todos), 0)
+	testing.expect_value(t, r.files.count, 0)
+	testing.expect_value(t, r.todos.count, 0)
 }
 
 // An end that is put asks for its report, once: a sync that puts nothing, the view that opens, ask nothing more while it is

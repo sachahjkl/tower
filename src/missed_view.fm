@@ -1,6 +1,6 @@
-// "What you missed": the bell of the title bar and the view of the log (missed.odin). The view shows the entries of this
+// "What you missed": the bell of the title bar and the view of the log (missed.fm). The view shows the entries of this
 // server by session, the newest session first, what waits before what ended in each, in one of two ways (notices.view):
-// one card at a time, its whole report (missed_report.odin), or a list whose rows unfold in place. Only the rows in view
+// one card at a time, its whole report (missed_report.fm), or a list whose rows unfold in place. Only the rows in view
 // are built: the rows are made again when the log, the server or the history toggle changes, never at a frame that
 // changes none of them.
 #module tower
@@ -52,7 +52,7 @@ missed_rows_refresh :: proc(app: ^App) {
 		for waits_pass in ([2]bool{true, false}) {
 			for e in g.entries {
 				if missed_is_wait(e) != waits_pass { continue }
-				collections.append(&m.cards_rows, len(m.rows))
+				collections.append(&m.cards_rows, m.rows.count)
 				collections.append(&m.rows, Missed_Row{entry = e, root = root, group = g.group})
 				collections.append(&m.ids, e.id | ((collections.get(&m.unfolded, e.id) or_else {}) ? MISSED_OPEN_BIT : 0))
 				collections.append(&m.selectable, true)
@@ -61,7 +61,7 @@ missed_rows_refresh :: proc(app: ^App) {
 	}
 	// (what is unfolded and no longer listed is forgotten; the reports no entry refers to go)
 	if m.unfolded.count > 0 {
-		listed := collections.map_make(u64, bool, len(m.rows), context.temp_allocator)
+		listed := collections.map_make(u64, bool, m.rows.count, context.temp_allocator)
 		for r in to_slice(m.rows) { if r.entry != nil { collections.set(&listed, r.entry.id, true)} }
 		gone := collections.array_make(u64, allocator = context.temp_allocator)
 		for _me in m.unfolded.entries { if _me.state != .Occupied { continue }; id := _me.key; if !collections.has(&listed, id) { collections.append(&gone, id) } }
@@ -127,7 +127,7 @@ Missed_Row_Draw :: struct { selected, cursor: bool }
 // The list's rows as the selection sees them now (made again when the log changes, an entry unfolds).
 @(private = "file")
 missed_item_rows :: proc(m: ^Missed) -> ui.Item_Rows {
-	return {count = len(m.ids), ids = to_slice(m.ids), selectable = to_slice(m.selectable)}
+	return {count = m.ids.count, ids = to_slice(m.ids), selectable = to_slice(m.selectable)}
 }
 
 // The keys of the entries the rows selected hold, in the list's order; the cursor's when none is selected.
@@ -140,8 +140,8 @@ missed_selected_keys :: proc(app: ^App) -> []string {
 			if r.entry != nil && collections.has(&m.vl.selected, to_slice(m.ids)[k]) { collections.append(&keys, (strings.clone(r.entry.key, context.temp_allocator) or_else "")) }
 		}
 	}
-	if len(keys) == 0 {
-		if k := m.vl.sel; k >= 0 && k < len(m.rows) && to_slice(m.rows)[k].entry != nil { collections.append(&keys, (strings.clone(to_slice(m.rows)[k].entry.key, context.temp_allocator) or_else "")) }
+	if keys.count == 0 {
+		if k := m.vl.sel; k >= 0 && k < m.rows.count && to_slice(m.rows)[k].entry != nil { collections.append(&keys, (strings.clone(to_slice(m.rows)[k].entry.key, context.temp_allocator) or_else "")) }
 	}
 	return to_slice(keys)
 }
@@ -185,7 +185,7 @@ missed_view :: proc(v: ^ui.View, app: ^App) {
 missed_list :: proc(app: ^App, em: f32) -> (act: Missed_Act, act_row: int) {
 	m := &app.missed
 	vl := &m.vl
-	n := len(m.rows)
+	n := m.rows.count
 	act_row = -1
 	vl.no_typeahead = true   // (letters are the view's keys)
 	// (several entries: the toolkit's clicks and keys, Shift and Ctrl with the moves, Ctrl+Space, Ctrl+A)
@@ -244,7 +244,7 @@ missed_list :: proc(app: ^App, em: f32) -> (act: Missed_Act, act_row: int) {
 missed_cards :: proc(app: ^App, em: f32) -> (act: Missed_Act, act_row: int) {
 	m := &app.missed
 	st := &m.cards
-	count := len(m.cards_rows)
+	count := m.cards_rows.count
 	act_row = -1
 	st.at = clamp(st.at, 0, max(count - 1, 0))
 	opts: ui.Card_Stack_Options
@@ -282,8 +282,8 @@ missed_cards :: proc(app: ^App, em: f32) -> (act: Missed_Act, act_row: int) {
 @(private = "file")
 missed_card_waits :: proc(app: ^App) -> bool {
 	m := &app.missed
-	if len(m.cards_rows) == 0 || app.conn == nil { return false }
-	e := to_slice(m.rows)[to_slice(m.cards_rows)[clamp(m.cards.at, 0, len(m.cards_rows) - 1)]].entry
+	if m.cards_rows.count == 0 || app.conn == nil { return false }
+	e := to_slice(m.rows)[to_slice(m.cards_rows)[clamp(m.cards.at, 0, m.cards_rows.count - 1)]].entry
 	sid := e != nil ? missed_report_session(app, e) : ""
 	return sid != "" && missed_report_waits(missed_report_find(app, sid))
 }
@@ -327,7 +327,7 @@ missed_act :: proc(app: ^App, act: Missed_Act, at: int) {
 		}
 	case .Open, .Acknowledge_Row, .Acknowledge_Group, .Fold_Toggle, .Retry, .Settle:
 	}
-	if at < 0 || at >= len(m.rows) { return }
+	if at < 0 || at >= m.rows.count { return }
 	r := to_slice(m.rows)[at]
 	#partial switch act {
 	case .Open:
@@ -359,7 +359,7 @@ missed_open_row :: proc(app: ^App, r: ^Missed_Row) {
 @(private = "file")
 missed_row_unfolded :: proc(app: ^App, k: int) -> bool {
 	m := &app.missed
-	if k < 0 || k >= len(m.rows) || to_slice(m.rows)[k].entry == nil { return false }
+	if k < 0 || k >= m.rows.count || to_slice(m.rows)[k].entry == nil { return false }
 	return (collections.get(&m.unfolded, to_slice(m.rows)[k].entry.id) or_else {})
 }
 
@@ -367,7 +367,7 @@ missed_row_unfolded :: proc(app: ^App, k: int) -> bool {
 @(private = "file")
 missed_fold :: proc(app: ^App, k: int, open: bool) {
 	m := &app.missed
-	if k < 0 || k >= len(m.rows) || to_slice(m.rows)[k].entry == nil || missed_row_unfolded(app, k) == open { return }
+	if k < 0 || k >= m.rows.count || to_slice(m.rows)[k].entry == nil || missed_row_unfolded(app, k) == open { return }
 	id := to_slice(m.rows)[k].entry.id
 	if open { collections.set(&m.unfolded, id, true)} else { collections.remove(&m.unfolded, id) }
 	old := to_slice(m.ids)[k]
@@ -509,11 +509,11 @@ missed_brief :: proc(app: ^App, e: ^notices.Entry, em: f32) -> (retry: bool) {
 		} else {
 			missed_faint("na", i18n.tr("No answer"), em)
 		}
-		if len(rep.files) > 0 {
+		if rep.files.count > 0 {
 			section_label("fl", i18n.tr("FILES"), em)
-			shown := to_slice(rep.files)[:min(len(rep.files), MISSED_FILES_BRIEF)]
+			shown := to_slice(rep.files)[:min(rep.files.count, MISSED_FILES_BRIEF)]
 			line := (strings.join(shown, "   ", context.temp_allocator) or_else "")
-			if more := len(rep.files) - len(shown); more > 0 { line = fmt.temp("{}   {}", line, fmt.temp(i18n.tr(more, "and {} more", "and {} more"), more)) }
+			if more := rep.files.count - len(shown); more > 0 { line = fmt.temp("{}   {}", line, fmt.temp(i18n.tr(more, "and {} more", "and {} more"), more)) }
 			missed_para("fl_t", line, ui.theme_color("soft text"), em, mono = true)
 		}
 	}
@@ -619,13 +619,13 @@ missed_report_card :: proc(app: ^App, rep: ^Missed_Report, em: f32) -> (retry: b
 	} else {
 		missed_faint("na", i18n.tr("No answer"), em)
 	}
-	if len(rep.files) > 0 {
+	if rep.files.count > 0 {
 		ui.space(ui.SPACE_2)
 		ui.next({width = ui.fill(), height = ui.px(em * 1.4), axis = .X, cross = .Center})
-		if ui.row(.Center, id = "###sl_fl") { caption_title("l", i18n.tr("FILES"), fmt.temp("{}", len(rep.files)), em) }
+		if ui.row(.Center, id = "###sl_fl") { caption_title("l", i18n.tr("FILES"), fmt.temp("{}", rep.files.count), em) }
 		for f, k in to_slice(rep.files) {
 			if k >= MISSED_FILES_MAX {
-				more := len(rep.files) - k
+				more := rep.files.count - k
 				missed_faint("fl_more", fmt.temp(i18n.tr(more, "and {} more", "and {} more"), more), em)
 				break
 			}
@@ -637,7 +637,7 @@ missed_report_card :: proc(app: ^App, rep: ^Missed_Report, em: f32) -> (retry: b
 			}
 		}
 	}
-	if len(rep.todos) > 0 {
+	if rep.todos.count > 0 {
 		ui.space(ui.SPACE_2)
 		section_label("td", i18n.tr("TODO"), em)
 		for t, k in to_slice(rep.todos) { todo_row(app, t, k, em) }
@@ -663,7 +663,7 @@ missed_shell_exit :: proc(app: ^App, e: ^notices.Entry, em: f32) {
 @(private = "file")
 missed_shell_tail :: proc(app: ^App, e: ^notices.Entry, em: f32) {
 	j := missed_shell_job(app, e)
-	if j == nil || len(j.tail) == 0 { return }
+	if j == nil || j.tail.count == 0 { return }
 	out := strings.trim_right_space(string(to_slice(j.tail)))
 	at, lines := len(out), 0
 	for at > 0 && lines < MISSED_TAIL_LINES {

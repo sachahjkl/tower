@@ -2,7 +2,7 @@
 
 Tower uses the toolkit's palette (`ui.Command_Palette`), the same in every program of the family. Its design,
 its prefixes, its keys and its look are the toolkit's: `ext/gui_toolkit/src/md/features/palette.md` and
-`ext/gui_toolkit/docs/palette.md`. This file says what Tower gives it (`src/palette.odin`) and why.
+`ext/gui_toolkit/docs/palette.md`. This file says what Tower gives it (`src/palette.fm`) and why.
 
 ## The sources
 
@@ -125,7 +125,7 @@ source and no prefix: the toolkit's chooser (no Recent, no hint row). Its agents
 ## What was lost, and why
 
 - **The six last sessions with nothing typed**: the toolkit lists Recent and the commands then; `@` lists the sessions.
-- **The composer's own picker** (`picker.odin`) went for the chooser, and the form came beside it. What the picker
+- **The composer's own picker** (`picker.fm`) went for the chooser, and the form came beside it. What the picker
   showed and they do not:
   - **A model's tooltip** (context, output, prices, inputs, tools, thinking, release, status). A row of the form's list
     has its label only; a row of the chooser, its label and its context size.
