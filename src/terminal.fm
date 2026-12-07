@@ -76,8 +76,6 @@ Term :: struct {
 	told_ms:  f64,             // when the shell took a size: what it paints then comes in pieces (0: nothing is awaited)
 	fed_ms:   f64,             // when it last wrote
 	asked_ms: f64,             // when the size on its way left (0: none is)
-	shown:  bool,              // its view was built in this frame, and seen (term_shown_reset at the main window's build)
-	built_in: ^ui.State,       // the window's State its last build ran in: the main one's input goes to it by term_events
 }
 
 // The user asked for a shell to have the keyboard. It takes it when it is there, unless the focus went elsewhere meanwhile: an answer
@@ -85,6 +83,7 @@ Term :: struct {
 Term_Focus_Ask :: struct { on: bool, term: ^Term, from: ui.Key }
 
 Terminals :: struct {
+	group:   term.Group,       // routes window keys and pointer events across server shells and command outputs
 	open:    bool,             // the shells have their views (hidden: they run on, closed)
 	read:    remote.Remote,           // the list of the server's shells
 	made:    remote.Remote,           // a new shell on its way
@@ -95,10 +94,8 @@ Terminals :: struct {
 	replaces: ^Term,           // a shell restarted: the new one takes its place
 	close_due: ^Term,          // a shell to close once the frame is built
 	waiting_built: bool,       // what stands there while there is no shell was built in the last frame
-	focused: ^Term,            // has the keyboard, in its last build (its grid has the focus of its window)
 	ask:     Term_Focus_Ask,
-	pressed: ^Term,            // a button is held on its grid (Term.view.press): the pointer goes to it until it is let go
-	menu_for: ^Term,           // a right click asked for its menu (at menu_at): its next build opens it
+	menu_for: ^term.View,      // a right click asked for its menu (at menu_at): its next build opens it
 	menu_at:  [2]f32,
 }
 
@@ -407,7 +404,7 @@ term_front :: proc(app: ^App, t: ^Term) {
 // Whether one of the shells can be seen.
 @(private = "file")
 terminals_seen :: proc(app: ^App) -> bool {
-	for t in to_slice(app.cx.terms.list) { if view_seen(app, TERMINAL_VIEW, t.shown, t.id) { return true } }
+	for t in to_slice(app.cx.terms.list) { if view_seen(app, TERMINAL_VIEW, t.view.group_shown, t.id) { return true } }
 	return view_seen(app, TERMINAL_VIEW, app.cx.terms.waiting_built)
 }
 
@@ -453,10 +450,10 @@ terminals_show :: proc(app: ^App) {
 terminals_hide :: proc(app: ^App) {
 	pane := main_pane(app)
 	s := &app.cx.terms
-	had_keys := s.focused != nil
-	term_press_end(s)
+	had_keys := s.group.focused != nil
+	term.group_press_end(&s.group)
 	s.open = false
-	s.focused = nil
+	s.group.focused = nil
 	s.ask = {}
 	s.make_after = false
 	terminals_views(app)
@@ -473,6 +470,7 @@ term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 	t.view.zone.memory = &app.term_zooms   // (its grid's zoom is remembered by its id: term.build's zoom_key)
 	t.server = app.conn
 	t.app = app
+	if t.emulation != nil { term.group_add(term_group(app), &t.view) }
 	collections.append(&s.list, t)
 	term_connect(app, t)
 	return t
@@ -557,8 +555,8 @@ pty_made_on_left :: proc(app: ^App, r: ^Request) {
 @(private = "file")
 term_forget_one :: proc(app: ^App, t: ^Term) {
 	s := &app.cx.terms
-	if s.pressed == t { term_press_end(s) }
-	if s.focused == t { s.focused = nil }
+	term.group_remove(&s.group, &t.view)
+	if s.menu_for == &t.view { s.menu_for = nil }
 	if s.last == t { s.last = nil }
 	if s.close_due == t { s.close_due = nil }
 	if s.ask.term == t { s.ask = {} }
@@ -572,7 +570,7 @@ term_forget_one :: proc(app: ^App, t: ^Term) {
 term_close :: proc(app: ^App, t: ^Term) {
 	pane := main_pane(app)
 	s := &app.cx.terms
-	had_keys := s.focused == t
+	had_keys := s.group.focused == &t.view
 	if t.link != .Closed { request(app, .Action, "DELETE", term_path(t), conn = t.server) }
 	ui.zoom_memory_forget(&app.term_zooms, t.id)
 	term_forget_one(app, t)
@@ -581,7 +579,7 @@ term_close :: proc(app: ^App, t: ^Term) {
 		s.ask = {}
 		if had_keys { pane.composer.focus_next = true }
 	} else if had_keys {
-		for o in to_slice(s.list) { if view_seen(app, TERMINAL_VIEW, o.shown, o.id) { term_focus_ask(app, o); break } }
+		for o in to_slice(s.list) { if view_seen(app, TERMINAL_VIEW, o.view.group_shown, o.id) { term_focus_ask(app, o); break } }
 	}
 	if len(s.list) == 0 { terminals_views(app) }
 }
@@ -613,11 +611,11 @@ terminals_reread :: proc(app: ^App) {
 // panel closes (the next server's list is read when it opens: no shell is made on a server for having been open on another).
 terminals_forget :: proc(app: ^App) {
 	s := &app.cx.terms
-	term_press_end(s)
+	term.group_press_end(&s.group)
 	for len(s.list) > 0 { term_forget_one(app, to_slice(s.list)[len(s.list) - 1]) }
 	ui.view_close(&app.program_views, TERMINAL_VIEW)
 	s.open = false
-	s.focused = nil
+	s.group.focused = nil
 	s.ask = {}
 	s.make_after = false
 	s.last, s.replaces, s.close_due = nil, nil, nil
@@ -667,95 +665,48 @@ term_text :: proc(t: ^Term) -> string { return vt.text(t.emulation, context.temp
 ////////////////////////////////
 // Input
 
-// Whether the grid of `t`, built in the window of `st`, is under `p` with nothing over it (a floating window, a dialog's
-// scrim): by that window's last layout, at the event's own position. (No box of the last layout: nothing over it.)
-@(private = "file")
-term_under :: proc(st: ^ui.State, t: ^Term, p: [2]f32) -> bool {
-	if t == nil || t.emulation == nil || !t.shown || t.built_in != st || !term.contains(&t.view, p) { return false }
-	b := ui.box_of(st, t.view.box)
-	return b == nil || ui.pointer_on_at(b, p)
-}
-
-// The grid of the window of `st` under `p`: a shell's, or a command's output's.
-term_at :: proc(app: ^App, st: ^ui.State, p: [2]f32) -> ^Term {
-	for t in to_slice(app.cx.terms.list) { if term_under(st, t, p) { return t } }
-	for v in to_slice(app.cx.outputs.list) { if !v.gone && term_under(st, v.term, p) { return v.term } }
-	return nil
-}
-
-// What the button held on a grid stops, wherever it was let go or whatever took it away (term.press_end).
-term_press_end :: proc(s: ^Terminals) {
-	t := s.pressed
-	s.pressed = nil
-	if t != nil { term.press_end(&t.view) }
-}
-
-// Before a window's interface sees them (its input hook: the main window's, a view's window's): what goes to a grid built in
-// it (a shell's, a command's output's) is taken out. Returns what is left. The keys go to the grid that has the keyboard (a
-// dialog that opens over it takes the focus, and the keys with it); none while a menu is open. The pointer goes to the grid
-// that holds a press, else to the one it is over, with nothing over it.
-term_events :: proc(app: ^App, st: ^ui.State, events: []platform.Event) -> []platform.Event {
-	s := &app.cx.terms
-	keyboard := s.focused
-	if keyboard != nil && (keyboard.built_in != st || len(st.menus) > 0) { keyboard = nil }
-	pressed := s.pressed
-	if pressed != nil && pressed.built_in != st { pressed = nil }
-	// (a dialog or a menu opened over a shell's selection: the release will not come to it. A selection inside the dialog
-	// is the dialog's own: a command's output, a shell the user put in a dialog)
-	covered := st == &app.state ? overlay_open(app) : len(st.modals_open) > 0 || len(st.menus) > 0
-	if pressed != nil && covered && !pressed.view.read_only && ui.view_presentation(&app.program_views, TERMINAL_VIEW, pressed.id) != .Dialog {
-		term_press_end(s)
-		pressed = nil
-	}
-	kept := 0
-	for e in events {
-		out := term.Outcome.Ignored
-		t: ^Term
-		#partial switch e.kind {
-		case .Key_Press, .Key_Release, .Text:
-			t = keyboard
-			if t == nil || t.emulation == nil { t = nil; break }
-			if e.kind == .Key_Press && e.key == .T && e.mods == {.Ctrl, .Shift} { break }   // (the key that hides the shells works from inside them)
-			out = term.event(&t.view, e)
-		case .Scroll, .Mouse_Press:
-			t = term_at(app, st, e.pos)
-			if t == nil { break }
-			out = term.event(&t.view, e)
-			if t.view.press != .None && s.pressed != t {
-				term_press_end(s)
-				s.pressed, pressed = t, t
+// Returns Tower's terminal event group, wiring its hooks on first use.
+term_group :: proc(app: ^App) -> ^term.Group {
+	g := &app.cx.terms.group
+	if g.user == nil {
+		g.user = app
+		g.on_menu = proc(user: rawptr, v: ^term.View, at: [2]f32) {
+			s := &(^App)(user).cx.terms
+			s.menu_for, s.menu_at = v, at
+		}
+		g.on_copy = proc(user: rawptr, v: ^term.View, text: string) { clip_set(text) }
+		g.on_focus = proc(user: rawptr, v: ^term.View) {
+			app := (^App)(user)
+			for t in to_slice(app.cx.terms.list) {
+				if &t.view == v { app.cx.terms.last = t; return }
 			}
-		case .Mouse_Release, .Mouse_Move:
-			t = pressed
-			if t == nil { t = term_at(app, st, e.pos) }
-			if t == nil || t.emulation == nil { t = nil; break }
-			out = term.event(&t.view, e)
-			if s.pressed == t && t.view.press == .None { s.pressed, pressed = nil, nil }
 		}
-		term_outcome(app, t, out, e.pos)
-		if out == .Ignored {
-			events[kept] = e
-			kept += 1
+		// Ctrl+Shift+T hides the terminal panel from inside a focused shell.
+		g.pass_key = proc(user: rawptr, v: ^term.View, e: platform.Event) -> bool {
+			return e.kind == .Key_Press && e.key == .T && e.mods == {.Ctrl, .Shift}
+		}
+		// Main-window overlays (views, modals, menus) cover docked shells.
+		g.is_covered = proc(user: rawptr, st: ^ui.State) -> bool {
+			app := (^App)(user)
+			if st == &app.state { return overlay_open(app) }
+			return len(st.modals_open) > 0 || len(st.menus) > 0
+		}
+		// A shell presented as a dialog belongs to the overlay, so its press stays active.
+		g.keeps_press_when_covered = proc(user: rawptr, v: ^term.View) -> bool {
+			app := (^App)(user)
+			for t in to_slice(app.cx.terms.list) {
+				if &t.view == v { return ui.view_presentation(&app.program_views, TERMINAL_VIEW, t.id) == .Dialog }
+			}
+			return false
 		}
 	}
-	return events[:kept]
+	return g
 }
 
-// What the grid could not do alone.
-@(private = "file")
-term_outcome :: proc(app: ^App, t: ^Term, out: term.Outcome, at: [2]f32) {
-	s := &app.cx.terms
-	switch out {
-	case .Ignored, .Taken:
-	case .Copy:   clip_set(term.selection_text(&t.view))
-	case .Paste:  term_paste(app, t)
-	case .Menu:   s.menu_for, s.menu_at = t, at
-	}
-}
-
-@(private = "file")
-term_paste :: proc(app: ^App, t: ^Term) {
-	ui.paste_request(t.view.box)   // (the clipboard's owner may be slow: its text comes in a later build, terminal_panel)
+// Before a window's interface sees them (its input hook: the main window's, a view's window's): routes events to grids
+// built in `st` (server shells and command outputs) via `term.Group`. Returns what is left.
+term_events :: proc(app: ^App, st: ^ui.State, events: []platform.Event) -> []platform.Event {
+	return term.group_events(term_group(app), st, events)
 }
 
 ////////////////////////////////
@@ -763,35 +714,14 @@ term_paste :: proc(app: ^App, t: ^Term) {
 
 // Before the views of the main window's build: what was shown is shown again only if it is built.
 terminals_begin :: proc(app: ^App) {
-	s := &app.cx.terms
-	for t in to_slice(s.list) { t.shown = false }
-	for v in to_slice(app.cx.outputs.list) { v.term.shown = false }
-	s.waiting_built = false
+	term.group_begin(term_group(app), &app.state)
+	app.cx.terms.waiting_built = false
 }
 
 // After the main window's build, its late views too (end_build): a grid of this window that was not built (its view closed,
 // under another tab, in a folded stack) has neither the keys nor the pointer.
 terminals_end :: proc(app: ^App) {
-	s := &app.cx.terms
-	// (a button held on a grid that lost the press to something else, a menu, another box, is let go too)
-	if t := s.pressed; t != nil && t.built_in == &app.state && (!t.shown || ui.active_key() != t.view.box) { term_press_end(s) }
-	if t := s.focused; t != nil && t.built_in == &app.state && !t.shown { s.focused = nil }
-}
-
-// In a grid's build: who has the keyboard, from what is really built (a shell hidden, under another tab, in a folded stack
-// has neither the keys nor the pointer). A button held on it that lost the press to something else (a menu, another box) is
-// let go.
-@(private = "file")
-term_settle :: proc(app: ^App, t: ^Term) {
-	s := &app.cx.terms
-	t.shown, t.built_in = true, ui.current_state()
-	if ui.focus_key() == t.view.box && t.view.box != 0 {
-		s.focused = t
-		if term_alive(app, t) { s.last = t }
-	} else if s.focused == t {
-		s.focused = nil
-	}
-	if s.pressed == t && ui.active_key() != t.view.box { term_press_end(s) }
+	term.group_end(term_group(app), &app.state)
 }
 
 // What says a shell is not there, and what can be done about it.
@@ -859,10 +789,13 @@ terminal_panel :: proc(app: ^App, em: f32, t: ^Term, shown := true, focus := fal
 	// (a shell of the server keeps its zoom by its id, found again at the next start; an output's grid has its own while open)
 	zoom_key := term_find(app, t.id) == t ? t.id : ""
 	term.build(&t.view, term_style(app, em), focus || term_takes_focus(s, t, ui.focus_key()), zoom_key = zoom_key)
-	if a, ok := ui.paste_answer(t.view.box, {.Text}); ok { term.paste(&t.view, a.text) }
-	if shown { term_settle(app, t) }
+	// An unseen view measured offscreen must not receive input until shown.
+	if !shown {
+		t.view.group_shown = false
+		if s.group.focused == &t.view { s.group.focused = nil }
+	}
 	menu := fmt.temp("term_menu_{:x}", u64(t.view.box))
-	if s.menu_for == t { ui.menu_open(menu, s.menu_at); s.menu_for = nil }
+	if s.menu_for == &t.view { ui.menu_open(menu, s.menu_at); s.menu_for = nil }
 	if ui.menu(menu, em * TERM_MENU_EM) { term_menu(app, t) }
 }
 
@@ -873,7 +806,7 @@ term_menu :: proc(app: ^App, t: ^Term) {
 	if ui.menu_item(i18n.tr("Copy"), v.read_only ? "Ctrl+C" : platform.key_text("Ctrl+Shift+C"), icon = lucide.COPY, disabled = !term.has_selection(v)).clicked {
 		clip_set(term.selection_text(v))
 	}
-	if !v.read_only && ui.menu_item(i18n.tr("Paste"), platform.key_text("Ctrl+Shift+V"), icon = lucide.CLIPBOARD_PASTE).clicked { term_paste(app, t) }
+	if !v.read_only && ui.menu_item(i18n.tr("Paste"), platform.key_text("Ctrl+Shift+V"), icon = lucide.CLIPBOARD_PASTE).clicked { ui.paste_request(v.box) }
 	if ui.menu_item(i18n.tr("Select all"), icon = lucide.TEXT_CURSOR_INPUT, disabled = t.emulation == nil).clicked { term.select_all(v) }
 	ui.menu_separator()
 	step := ui.feel(&app.state).zoom_step

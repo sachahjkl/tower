@@ -96,9 +96,9 @@ no `over`: it works over a dialog already. The toolkit's `ui.chord_pressed` take
 The grid of a shell (and of a command's output) must read its input before the interface does: Ctrl+K, Escape,
 Ctrl+= are the shell's when it has the keyboard. This is the one exception to the window's commands: a shell gets
 Ctrl+K, Ctrl+Shift+P, F1 and Ctrl+, too, and Ctrl+Shift+T alone comes through, to hide the shells from inside them. Every window's `input` hook takes them out (`term_events`): the main
-window's, and a view's window's, which is the main window's hook (host.view_windows gives it). Each window gives its
-input to the grids built in it (`Term.built_in`); the pointer to the grid in front at the event's own position
-(`ui.pointer_on_at`). In a view's window the hook does nothing else: the main window's own work (the conversation's
+window's, and a view's window's, which is the main window's hook (host.view_windows gives it). `term.Group` routes each
+window's input to the grids built in it (`term.View.group_built_in`) and routes the pointer to the grid in front at the
+event's own position (`ui.pointer_on_at`). In a view's window the hook does nothing else: the main window's own work (the conversation's
 zoom, the drops, the side buttons of the mouse) stays the main window's.
 
 ## The Preview's page
