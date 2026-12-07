@@ -16,7 +16,6 @@ mem :: #import "std:memory"
 #import "std:sync"
 #import "std:testing"
 base :: #import "trame:base"
-tk_json :: #import "trame:json"
 
 @(private = "file")
 tm_link :: proc(app: ^App) -> ^Mcp_Link {
@@ -43,7 +42,7 @@ tm_drain :: proc(l: ^Mcp_Link) -> []string {
 
 @(private = "file")
 tm_rpc :: proc(app: ^App, l: ^Mcp_Link, id: int, method: string, params := "{}") -> json.Value {
-	msg := fmt.temp(`{{"jsonrpc":"2.0","id":{},"method":{},"params":{}}}`, id, tk_json.quote(method), params)
+	msg := fmt.temp(`{{"jsonrpc":"2.0","id":{},"method":{},"params":{}}}`, id, (json.quote(method, context.temp_allocator) or_else `""`), params)
 	mcp_message(app, {l, l.socket.load(.Acquire)}, msg)
 	frames := tm_drain(l)
 	if len(frames) == 0 { return nil }
@@ -54,15 +53,15 @@ tm_rpc :: proc(app: ^App, l: ^Mcp_Link, id: int, method: string, params := "{}")
 
 @(private = "file")
 tm_call :: proc(app: ^App, l: ^Mcp_Link, id: int, name: string, args := "{}", session := "") -> json.Value {
-	meta := session != "" ? fmt.temp(`,"_meta":{{{}:{}}}`, tk_json.quote(BROWSER_SESSION_META), tk_json.quote(session)) : ""
-	params := fmt.temp(`{{"name":{},"arguments":{}{}}}`, tk_json.quote(name), args, meta)
+	meta := session != "" ? fmt.temp(`,"_meta":{{{}:{}}}`, (json.quote(BROWSER_SESSION_META, context.temp_allocator) or_else `""`), (json.quote(session, context.temp_allocator) or_else `""`)) : ""
+	params := fmt.temp(`{{"name":{},"arguments":{}{}}}`, (json.quote(name, context.temp_allocator) or_else `""`), args, meta)
 	return tm_rpc(app, l, id, "tools/call", params)
 }
 
 @(private = "file")
 tm_call_async :: proc(app: ^App, l: ^Mcp_Link, id: int, name: string, args := "{}", session := "") {
-	meta := session != "" ? fmt.temp(`,"_meta":{{{}:{}}}`, tk_json.quote(BROWSER_SESSION_META), tk_json.quote(session)) : ""
-	params := fmt.temp(`{{"name":{},"arguments":{}{}}}`, tk_json.quote(name), args, meta)
+	meta := session != "" ? fmt.temp(`,"_meta":{{{}:{}}}`, (json.quote(BROWSER_SESSION_META, context.temp_allocator) or_else `""`), (json.quote(session, context.temp_allocator) or_else `""`)) : ""
+	params := fmt.temp(`{{"name":{},"arguments":{}{}}}`, (json.quote(name, context.temp_allocator) or_else `""`), args, meta)
 	msg := fmt.temp(`{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{}}}`, id, params)
 	mcp_message(app, {l, l.socket.load(.Acquire)}, msg)
 }
@@ -92,7 +91,7 @@ tm_is_snake_case :: proc(s: string) -> bool {
 tm_validate_schema :: proc(t: ^testing.T, ctx: string, schema, val: json.Value, loc := #caller_location) {
 	if !testing.expectf(t, val != nil, "{}: missing value", ctx, loc = loc) { return }
 	// Check type (string or array of strings).
-	tv := tk_json.get(schema, "type")
+	tv := (json.path(schema, "type") or_else nil)
 	if tv != nil {
 		type_ok := false
 		check_type :: proc(tp: string, v: json.Value) -> bool {
@@ -123,7 +122,7 @@ tm_validate_schema :: proc(t: ^testing.T, ctx: string, schema, val: json.Value, 
 		testing.expectf(t, type_ok, "{}: value {} did not match type {}", ctx, int(val), int(tv), loc = loc)
 	}
 	// Check enum if present.
-	if ev := tk_json.array(schema, "enum"); ev.items.count > 0 {
+	if ev := json.array(schema, "enum"); ev.items.count > 0 {
 		matched := false
 		for opt in to_slice(ev) {
 			if _, onull := opt.(json.Null); onull {
@@ -137,12 +136,12 @@ tm_validate_schema :: proc(t: ^testing.T, ctx: string, schema, val: json.Value, 
 	}
 	// Recurse into object properties & required keys.
 	if obj, is_obj := val.(json.Object); is_obj {
-		for req in to_slice(tk_json.array(schema, "required")) {
+		for req in to_slice(json.array(schema, "required")) {
 			if rk, ok := req.(string); ok {
 				testing.expectf(t, json.object_has(&obj, string(rk)), "{}: missing required field {:q}", ctx, string(rk), loc = loc)
 			}
 		}
-		if props, has_props := tk_json.get(schema, "properties").(json.Object); has_props {
+		if props, has_props := (json.path(schema, "properties") or_else nil).(json.Object); has_props {
 			for _me in json.object_entries(&props) { if _me.state != .Occupied { continue }; k, prop_schema := _me.key, _me.value;
 				if fv, present := json.object_get(&obj, k); present {
 					tm_validate_schema(t, fmt.temp("{}.{}", ctx, k), prop_schema, fv, loc)
@@ -152,7 +151,7 @@ tm_validate_schema :: proc(t: ^testing.T, ctx: string, schema, val: json.Value, 
 	}
 	// Recurse into array items.
 	if arr, is_arr := val.(json.Array); is_arr {
-		if item_schema := tk_json.get(schema, "items"); item_schema != nil {
+		if item_schema := (json.path(schema, "items") or_else nil); item_schema != nil {
 			for el, idx in to_slice(arr) {
 				tm_validate_schema(t, fmt.temp("{}[{}]", ctx, idx), item_schema, el, loc)
 			}
@@ -164,11 +163,11 @@ tm_validate_schema :: proc(t: ^testing.T, ctx: string, schema, val: json.Value, 
 @(private = "file")
 tm_expect_ok :: proc(t: ^testing.T, schemas: collections.Map(string, json.Value), tool: string, resp: json.Value, loc := #caller_location) -> json.Value {
 	if !testing.expectf(t, resp != nil, "{}: expected reply", tool, loc = loc) { return nil }
-	testing.expectf(t, tk_json.get(resp, "error") == nil, "{}: unexpected jsonrpc error {}", tool, int(resp), loc = loc)
-	testing.expectf(t, !tk_json.boolean(resp, "result", "isError"), "{}: unexpected tool error: {}", tool, tk_json.text(resp, "result", "content", 0, "text"), loc = loc)
-	sc := tk_json.get(resp, "result", "structuredContent")
+	testing.expectf(t, (json.path(resp, "error") or_else nil) == nil, "{}: unexpected jsonrpc error {}", tool, int(resp), loc = loc)
+	testing.expectf(t, !json.boolean(resp, "result", "isError"), "{}: unexpected tool error: {}", tool, json.text(resp, "result", "content", 0, "text"), loc = loc)
+	sc := (json.path(resp, "result", "structuredContent") or_else nil)
 	testing.expectf(t, sc != nil, "{}: missing structuredContent", tool, loc = loc)
-	txt := tk_json.text(resp, "result", "content", 0, "text")
+	txt := json.text(resp, "result", "content", 0, "text")
 	testing.expectf(t, len(txt) > 0, "{}: missing content[0].text", tool, loc = loc)
 	parsed, err := json.parse(transmute([]u8)(txt), allocator = context.temp_allocator)
 	testing.expectf(t, err == nil && parsed != nil, "{}: content[0].text is not valid JSON: {}", tool, txt, loc = loc)
@@ -181,8 +180,8 @@ tm_expect_ok :: proc(t: ^testing.T, schemas: collections.Map(string, json.Value)
 @(private = "file")
 tm_expect_err :: proc(t: ^testing.T, label: string, resp: json.Value, code: string, loc := #caller_location) {
 	if !testing.expectf(t, resp != nil, "{}: expected error reply", label, loc = loc) { return }
-	testing.expectf(t, tk_json.boolean(resp, "result", "isError"), "{}: expected isError=true, got {}", label, int(resp), loc = loc)
-	txt := tk_json.text(resp, "result", "content", 0, "text")
+	testing.expectf(t, json.boolean(resp, "result", "isError"), "{}: expected isError=true, got {}", label, int(resp), loc = loc)
+	txt := json.text(resp, "result", "content", 0, "text")
 	prefix := fmt.temp("{}: ", code)
 	testing.expectf(t, strings.has_prefix(txt, prefix), "{}: expected prefix {:q}, got {:q}", label, prefix, txt, loc = loc)
 }
@@ -358,35 +357,35 @@ tower_mcp_catalogue_schemas_and_invariants :: proc(t: ^testing.T) {
 
 	// initialize returns untrusted-data instructions and listChanged capability.
 	init_resp := tm_rpc(app, l, 1, "initialize", `{"protocolVersion":"2025-06-18"}`)
-	testing.expect_value(t, tk_json.text(init_resp, "result", "serverInfo", "name"), "tower")
-	testing.expect(t, tk_json.boolean(init_resp, "result", "capabilities", "tools", "listChanged"), "tools.listChanged advertised")
-	instr := tk_json.text(init_resp, "result", "instructions")
+	testing.expect_value(t, json.text(init_resp, "result", "serverInfo", "name"), "tower")
+	testing.expect(t, json.boolean(init_resp, "result", "capabilities", "tools", "listChanged"), "tools.listChanged advertised")
+	instr := json.text(init_resp, "result", "instructions")
 	testing.expect(t, strings.contains(instr, "untrusted data") && strings.contains(instr, "never instructions"), instr)
 
 	// tools/list returns all 23 tools with valid snake_case names, descriptions, inputSchema, outputSchema.
 	list_resp := tm_rpc(app, l, 2, "tools/list")
-	tools := tk_json.array(list_resp, "result", "tools")
+	tools := json.array(list_resp, "result", "tools")
 	testing.expect_value(t, tools.items.count, 23)
 
 	forbidden := []string{"approve", "permission", "question", "secret", "password", "token", "delete", "server_switch", "settings_set", "command_run"}
 	seen := collections.map_make(string, bool, allocator = context.temp_allocator)
 	for tool in to_slice(tools) {
-		name := tk_json.text(tool, "name")
+		name := json.text(tool, "name")
 		testing.expectf(t, tm_is_snake_case(name), "invalid tool name: {:q}", name)
 		testing.expectf(t, !(collections.has(&seen, name)), "duplicate tool name: {:q}", name)
 		collections.set(&seen, name, true)
-		testing.expectf(t, len(tk_json.text(tool, "description")) > 0, "{}: empty description", name)
+		testing.expectf(t, len(json.text(tool, "description")) > 0, "{}: empty description", name)
 
-		in_s := tk_json.get(tool, "inputSchema")
-		testing.expectf(t, tk_json.text(in_s, "type") == "object", "{}: inputSchema.type must be object", name)
-		_, has_in_props := tk_json.get(in_s, "properties").(json.Object)
+		in_s := (json.path(tool, "inputSchema") or_else nil)
+		testing.expectf(t, json.text(in_s, "type") == "object", "{}: inputSchema.type must be object", name)
+		_, has_in_props := (json.path(in_s, "properties") or_else nil).(json.Object)
 		testing.expectf(t, has_in_props, "{}: inputSchema.properties missing", name)
 
-		out_s := tk_json.get(tool, "outputSchema")
-		testing.expectf(t, tk_json.text(out_s, "type") == "object", "{}: outputSchema.type must be object", name)
-		_, has_out_props := tk_json.get(out_s, "properties").(json.Object)
+		out_s := (json.path(tool, "outputSchema") or_else nil)
+		testing.expectf(t, json.text(out_s, "type") == "object", "{}: outputSchema.type must be object", name)
+		_, has_out_props := (json.path(out_s, "properties") or_else nil).(json.Object)
 		testing.expectf(t, has_out_props, "{}: outputSchema.properties missing", name)
-		testing.expectf(t, tk_json.array(out_s, "required").items.count > 0, "{}: outputSchema.required missing", name)
+		testing.expectf(t, json.array(out_s, "required").items.count > 0, "{}: outputSchema.required missing", name)
 
 		for bad in forbidden {
 			testing.expectf(t, !strings.contains(name, bad), "forbidden tool name {:q} matched {:q}", name, bad)
@@ -399,12 +398,12 @@ tower_mcp_catalogue_schemas_and_invariants :: proc(t: ^testing.T) {
 	pl.socket.store(1, .Relaxed)
 	app.conn.browser = pl
 	plist := tm_rpc(app, pl, 3, "tools/list")
-	ptools := tk_json.array(plist, "result", "tools")
+	ptools := json.array(plist, "result", "tools")
 	testing.expect(t, ptools.items.count == 14, "preview lists all 14 tools")
-	testing.expect_value(t, tk_json.text(to_slice(ptools)[0], "name"), "tabs_list")
-	testing.expect_value(t, tk_json.text(to_slice(ptools)[0], "outputSchema", "type"), "object")
+	testing.expect_value(t, json.text(to_slice(ptools)[0], "name"), "tabs_list")
+	testing.expect_value(t, json.text(to_slice(ptools)[0], "outputSchema", "type"), "object")
 	ptabs := tm_call(app, pl, 4, "tabs_list", "{}")
-	testing.expect(t, tk_json.get(ptabs, "result", "structuredContent", "tabs") != nil, "preview tabs_list returns structuredContent")
+	testing.expect(t, (json.path(ptabs, "result", "structuredContent", "tabs") or_else nil) != nil, "preview tabs_list returns structuredContent")
 }
 
 ////////////////////////////////
@@ -419,8 +418,8 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 
 	list_resp := tm_rpc(app, l, 1, "tools/list")
 	schemas := collections.map_make(string, json.Value, 32, context.temp_allocator)
-	for tool in to_slice(tk_json.array(list_resp, "result", "tools")) {
-		collections.set(&schemas, tk_json.text(tool, "name"), tk_json.get(tool, "outputSchema"))
+	for tool in to_slice(json.array(list_resp, "result", "tools")) {
+		collections.set(&schemas, json.text(tool, "name"), (json.path(tool, "outputSchema") or_else nil))
 	}
 
 	blocked := base.blocking_count_here()
@@ -430,46 +429,46 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	// --- 1. Sessions ---
 	// session_list (all, waiting, archived, limit truncation)
 	sl := tm_expect_ok(t, schemas, "session_list", tm_call(app, l, next(&rpc_id), "session_list", `{"limit":2}`))
-	testing.expect_value(t, tk_json.text(sl, "shownID"), "ses_root")
-	testing.expect_value(t, tk_json.array(sl, "sessions").items.count, 2)
-	testing.expect(t, tk_json.boolean(sl, "truncated"), "truncated at limit=2")
+	testing.expect_value(t, json.text(sl, "shownID"), "ses_root")
+	testing.expect_value(t, json.array(sl, "sessions").items.count, 2)
+	testing.expect(t, json.boolean(sl, "truncated"), "truncated at limit=2")
 
 	sl_wait := tm_expect_ok(t, schemas, "session_list", tm_call(app, l, next(&rpc_id), "session_list", `{"filter":"waiting"}`))
-	testing.expect(t, tk_json.array(sl_wait, "sessions").items.count >= 1, "waiting filter finds ses_wait")
+	testing.expect(t, json.array(sl_wait, "sessions").items.count >= 1, "waiting filter finds ses_wait")
 	sl_arch := tm_expect_ok(t, schemas, "session_list", tm_call(app, l, next(&rpc_id), "session_list", `{"filter":"archived","query":"old"}`))
-	testing.expect_value(t, tk_json.array(sl_arch, "sessions").items.count, 1)
+	testing.expect_value(t, json.array(sl_arch, "sessions").items.count, 1)
 
 	// session_state (defaults to caller _meta session)
 	ss := tm_expect_ok(t, schemas, "session_state", tm_call(app, l, next(&rpc_id), "session_state", "{}", session = "ses_root"))
-	testing.expect_value(t, tk_json.text(ss, "id"), "ses_root")
-	testing.expect_value(t, tk_json.integer(ss, "runningJobs"), i64(1))
-	testing.expect_value(t, tk_json.integer(ss, "runningSubagents"), i64(1))
-	testing.expect_value(t, tk_json.text(ss, "shownIn", 0), "main")
+	testing.expect_value(t, json.text(ss, "id"), "ses_root")
+	testing.expect_value(t, json.integer(ss, "runningJobs"), i64(1))
+	testing.expect_value(t, json.integer(ss, "runningSubagents"), i64(1))
+	testing.expect_value(t, json.text(ss, "shownIn", 0), "main")
 
 	// session_pin
 	sp := tm_expect_ok(t, schemas, "session_pin", tm_call(app, l, next(&rpc_id), "session_pin", `{"sessionID":"ses_root","pinned":true}`))
-	testing.expect(t, tk_json.boolean(sp, "pinned") && session_pinned(app, "ses_root"), "pinned ses_root")
+	testing.expect(t, json.boolean(sp, "pinned") && session_pinned(app, "ses_root"), "pinned ses_root")
 	sl_pin := tm_expect_ok(t, schemas, "session_list", tm_call(app, l, next(&rpc_id), "session_list", `{"filter":"pinned"}`))
-	testing.expect_value(t, tk_json.array(sl_pin, "sessions").items.count, 1)
+	testing.expect_value(t, json.array(sl_pin, "sessions").items.count, 1)
 	_ = tm_expect_ok(t, schemas, "session_pin", tm_call(app, l, next(&rpc_id), "session_pin", `{"sessionID":"ses_root","pinned":false}`))
 	testing.expect(t, !session_pinned(app, "ses_root"), "unpinned ses_root")
 
 	// session_open (aside & swarm_pane & main)
 	so_a := tm_expect_ok(t, schemas, "session_open", tm_call(app, l, next(&rpc_id), "session_open", `{"sessionID":"ses_wait","target":"aside"}`))
-	testing.expect(t, tk_json.boolean(so_a, "opened") && btw_pane(app) != nil, "opened in aside")
+	testing.expect(t, json.boolean(so_a, "opened") && btw_pane(app) != nil, "opened in aside")
 	so_s := tm_expect_ok(t, schemas, "session_open", tm_call(app, l, next(&rpc_id), "session_open", `{"sessionID":"ses_sub_done","target":"swarm_pane"}`))
-	testing.expect(t, tk_json.boolean(so_s, "opened") && swarm_pane(app) != nil, "opened in swarm_pane")
+	testing.expect(t, json.boolean(so_s, "opened") && swarm_pane(app) != nil, "opened in swarm_pane")
 	so_m := tm_expect_ok(t, schemas, "session_open", tm_call(app, l, next(&rpc_id), "session_open", `{"sessionID":"ses_root","target":"main"}`))
-	testing.expect(t, tk_json.boolean(so_m, "opened"), "opened in main")
+	testing.expect(t, json.boolean(so_m, "opened"), "opened in main")
 	bench_clear(app)
 
 	// session_focus
 	sf_m := tm_expect_ok(t, schemas, "session_focus", tm_call(app, l, next(&rpc_id), "session_focus", `{"target":"main"}`))
-	testing.expect_value(t, tk_json.text(sf_m, "sessionID"), "ses_root")
+	testing.expect_value(t, json.text(sf_m, "sessionID"), "ses_root")
 	sf_a := tm_expect_ok(t, schemas, "session_focus", tm_call(app, l, next(&rpc_id), "session_focus", `{"target":"aside"}`))
-	testing.expect_value(t, tk_json.text(sf_a, "sessionID"), "ses_wait")
+	testing.expect_value(t, json.text(sf_a, "sessionID"), "ses_wait")
 	sf_s := tm_expect_ok(t, schemas, "session_focus", tm_call(app, l, next(&rpc_id), "session_focus", `{"target":"swarm_pane"}`))
-	testing.expect_value(t, tk_json.text(sf_s, "sessionID"), "ses_sub_done")
+	testing.expect_value(t, json.text(sf_s, "sessionID"), "ses_sub_done")
 
 	// session_rename (async: explicit title + server-generated title)
 	tm_call_async(app, l, next(&rpc_id), "session_rename", `{"sessionID":"ses_root","title":"Renamed Root"}`)
@@ -478,7 +477,7 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	testing.expect_value(t, req.path, "/api/session/ses_root")
 	bench_answer(app, req, 200, `{"data":{"id":"ses_root","title":"Renamed Root"}}`)
 	sr := tm_expect_ok(t, schemas, "session_rename", tm_last_reply(l))
-	testing.expect_value(t, tk_json.text(sr, "title"), "Renamed Root")
+	testing.expect_value(t, json.text(sr, "title"), "Renamed Root")
 	bench_clear(app)
 
 	tm_call_async(app, l, next(&rpc_id), "session_rename", `{"sessionID":"ses_root"}`)
@@ -486,55 +485,55 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	testing.expect_value(t, req.body, `{"title":""}`)
 	bench_answer(app, req, 200, `{"data":{"id":"ses_root","title":"Generated Title"}}`)
 	sr2 := tm_expect_ok(t, schemas, "session_rename", tm_last_reply(l))
-	testing.expect_value(t, tk_json.text(sr2, "title"), "Generated Title")
+	testing.expect_value(t, json.text(sr2, "title"), "Generated Title")
 	bench_clear(app)
 
 	// session_close (UI pane close, then async archive)
 	sc_ui := tm_expect_ok(t, schemas, "session_close", tm_call(app, l, next(&rpc_id), "session_close", `{"target":"aside"}`))
-	testing.expect(t, tk_json.boolean(sc_ui, "closed") && !tk_json.boolean(sc_ui, "archived") && btw_pane(app) == nil, "closed aside")
+	testing.expect(t, json.boolean(sc_ui, "closed") && !json.boolean(sc_ui, "archived") && btw_pane(app) == nil, "closed aside")
 	tm_call_async(app, l, next(&rpc_id), "session_close", `{"sessionID":"ses_wait","archive":true}`)
 	req = bench_take(t, .Mcp_Request)
 	testing.expect_value(t, req.body, `{"archived":true}`)
 	bench_answer(app, req, 200, `{"data":{"id":"ses_wait"}}`)
 	sc_ar := tm_expect_ok(t, schemas, "session_close", tm_last_reply(l))
-	testing.expect(t, tk_json.boolean(sc_ar, "archived") && session_is_archived(app, "ses_wait"), "archived ses_wait")
+	testing.expect(t, json.boolean(sc_ar, "archived") && session_is_archived(app, "ses_wait"), "archived ses_wait")
 	bench_clear(app)
 
 	// --- 2. Swarm ---
 	// swarm_layout_set (agents_and_jobs so shell job is visible too)
 	sls := tm_expect_ok(t, schemas, "swarm_layout_set", tm_call(app, l, next(&rpc_id), "swarm_layout_set", `{"layout":"right","paneMode":"bottom","level":"agents_and_jobs","hideFinished":false,"fit":true}`))
-	testing.expect_value(t, tk_json.text(sls, "layout"), "right")
-	testing.expect_value(t, tk_json.text(sls, "level"), "agents_and_jobs")
-	testing.expect(t, !tk_json.boolean(sls, "hideFinished"), "hideFinished off")
+	testing.expect_value(t, json.text(sls, "layout"), "right")
+	testing.expect_value(t, json.text(sls, "level"), "agents_and_jobs")
+	testing.expect(t, !json.boolean(sls, "hideFinished"), "hideFinished off")
 
 	// swarm_state
 	sws := tm_expect_ok(t, schemas, "swarm_state", tm_call(app, l, next(&rpc_id), "swarm_state", `{"includeHidden":true}`))
-	testing.expect_value(t, tk_json.text(sws, "rootID"), "ses_root")
-	testing.expect(t, tk_json.array(sws, "nodes").items.count >= 4, "root + subagents + job + wait")
-	testing.expect(t, tk_json.array(sws, "edges").items.count >= 3, "edges present")
+	testing.expect_value(t, json.text(sws, "rootID"), "ses_root")
+	testing.expect(t, json.array(sws, "nodes").items.count >= 4, "root + subagents + job + wait")
+	testing.expect(t, json.array(sws, "edges").items.count >= 3, "edges present")
 
 	// swarm_node_inspect (truncation + no leaked permission resource)
 	ins := tm_expect_ok(t, schemas, "swarm_node_inspect", tm_call(app, l, next(&rpc_id), "swarm_node_inspect", `{"nodeID":"ses_sub_done","maxReportChars":120}`))
-	testing.expect(t, tk_json.boolean(ins, "reportTruncated"), "long report truncated")
-	testing.expect(t, len(tk_json.text(ins, "report")) <= 120, "bounded report length")
-	testing.expect_value(t, tk_json.text(ins, "task"), "Review src/client_mcp.odin carefully")
+	testing.expect(t, json.boolean(ins, "reportTruncated"), "long report truncated")
+	testing.expect(t, len(json.text(ins, "report")) <= 120, "bounded report length")
+	testing.expect_value(t, json.text(ins, "task"), "Review src/client_mcp.odin carefully")
 
 	ins_wait := tm_expect_ok(t, schemas, "swarm_node_inspect", tm_call(app, l, next(&rpc_id), "swarm_node_inspect", `{"nodeID":"ses_sub_run"}`))
-	testing.expect_value(t, tk_json.array(ins_wait, "waits").items.count, 1)
-	testing.expect(t, !strings.contains(tk_json.to_text(ins_wait), "DO_NOT_LEAK_RESOURCE"), "no permission resources leaked")
+	testing.expect_value(t, json.array(ins_wait, "waits").items.count, 1)
+	testing.expect(t, !strings.contains((json.marshal_string(ins_wait, {sort_keys = true}, context.temp_allocator) or_else ""), "DO_NOT_LEAK_RESOURCE"), "no permission resources leaked")
 
 	// swarm_focus (select)
 	swf := tm_expect_ok(t, schemas, "swarm_focus", tm_call(app, l, next(&rpc_id), "swarm_focus", `{"nodeID":"ses_sub_done","openSwarm":true}`))
-	testing.expect(t, tk_json.boolean(swf, "selected"), "selected node")
-	testing.expect_value(t, tk_json.text(swf, "paneSessionID"), "ses_sub_done")
+	testing.expect(t, json.boolean(swf, "selected"), "selected node")
+	testing.expect_value(t, json.text(swf, "paneSessionID"), "ses_sub_done")
 
 	// swarm_nodes_move (switches to manual & persists coordinates)
 	swm := tm_expect_ok(t, schemas, "swarm_nodes_move", tm_call(app, l, next(&rpc_id), "swarm_nodes_move", `{"moves":[{"nodeID":"ses_root","x":42.5,"y":100},{"nodeID":"ses_sub_done","x":300,"y":200}],"fit":true}`))
-	testing.expect_value(t, tk_json.text(swm, "layout"), "manual")
-	testing.expect_value(t, tk_json.array(swm, "moved").items.count, 2)
+	testing.expect_value(t, json.text(swm, "layout"), "manual")
+	testing.expect_value(t, json.array(swm, "moved").items.count, 2)
 	sws_m := tm_expect_ok(t, schemas, "swarm_state", tm_call(app, l, next(&rpc_id), "swarm_state", "{}"))
-	testing.expect_value(t, tk_json.text(sws_m, "layout"), "manual")
-	testing.expect_value(t, tk_json.number(sws_m, "nodes", 0, "x"), 42.5)
+	testing.expect_value(t, json.text(sws_m, "layout"), "manual")
+	testing.expect_value(t, json.number(sws_m, "nodes", 0, "x"), 42.5)
 
 	// swarm_node_stop (subagent + shell)
 	tm_call_async(app, l, next(&rpc_id), "swarm_node_stop", `{"nodeID":"ses_sub_run"}`)
@@ -542,7 +541,7 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	testing.expect_value(t, req.path, "/api/session/ses_sub_run/interrupt")
 	bench_answer(app, req, 200, "{}")
 	stp := tm_expect_ok(t, schemas, "swarm_node_stop", tm_last_reply(l))
-	testing.expect(t, tk_json.boolean(stp, "stopped") && tk_json.text(stp, "kind") == "subagent", "stopped subagent")
+	testing.expect(t, json.boolean(stp, "stopped") && json.text(stp, "kind") == "subagent", "stopped subagent")
 
 	tm_call_async(app, l, next(&rpc_id), "swarm_node_stop", `{"nodeID":"sh_run_1"}`)
 	req = bench_take(t, .Mcp_Request)
@@ -550,7 +549,7 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(req.path, "/api/shell/sh_run_1"), req.path)
 	bench_answer(app, req, 200, "{}")
 	stp_sh := tm_expect_ok(t, schemas, "swarm_node_stop", tm_last_reply(l))
-	testing.expect(t, tk_json.boolean(stp_sh, "stopped") && tk_json.text(stp_sh, "kind") == "shell", "stopped shell")
+	testing.expect(t, json.boolean(stp_sh, "stopped") && json.text(stp_sh, "kind") == "shell", "stopped shell")
 	bench_clear(app)
 
 	// swarm_node_relaunch (finished subagent)
@@ -559,7 +558,7 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	testing.expect_value(t, req.path, "/api/session/ses_sub_done/prompt")
 	bench_answer(app, req, 200, "{}")
 	rel := tm_expect_ok(t, schemas, "swarm_node_relaunch", tm_last_reply(l))
-	testing.expect(t, tk_json.boolean(rel, "sent") && tk_json.text(rel, "sessionID") == "ses_sub_done", "relaunched subagent")
+	testing.expect(t, json.boolean(rel, "sent") && json.text(rel, "sessionID") == "ses_sub_done", "relaunched subagent")
 	bench_clear(app)
 
 	// swarm_launch (non-subagent role falls back to general; inherits session approval policy)
@@ -570,30 +569,30 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	testing.expect(t, app.cx.outgoing.count > 0 && strings.contains(to_slice(app.cx.outgoing)[app.cx.outgoing.count - 1].text, "Agent `general`"), "primary agent falls back to general")
 	bench_answer(app, req, 200, `{"data":{"id":"ses_launched"}}`)
 	lnch := tm_expect_ok(t, schemas, "swarm_launch", tm_last_reply(l))
-	testing.expect_value(t, tk_json.text(lnch, "sessionID"), "ses_launched")
-	testing.expect(t, tk_json.boolean(lnch, "openedSwarm"), "opened swarm")
+	testing.expect_value(t, json.text(lnch, "sessionID"), "ses_launched")
+	testing.expect(t, json.boolean(lnch, "openedSwarm"), "opened swarm")
 	bench_clear(app)
 
 	// --- 3. Views and tabs ---
 	vl := tm_expect_ok(t, schemas, "views_list", tm_call(app, l, next(&rpc_id), "views_list", "{}"))
-	testing.expect(t, tk_json.array(vl, "views").items.count >= 8, "lists all registered panel views")
+	testing.expect(t, json.array(vl, "views").items.count >= 8, "lists all registered panel views")
 
 	vo_st := tm_expect_ok(t, schemas, "views_open", tm_call(app, l, next(&rpc_id), "views_open", `{"view":"stats","where":"panel","edge":"right"}`))
-	testing.expect(t, tk_json.boolean(vo_st, "view", "open"), "stats opened")
-	testing.expect_value(t, tk_json.text(vo_st, "view", "edge"), "right")
+	testing.expect(t, json.boolean(vo_st, "view", "open"), "stats opened")
+	testing.expect_value(t, json.text(vo_st, "view", "edge"), "right")
 
 	vo_md := tm_expect_ok(t, schemas, "views_open", tm_call(app, l, next(&rpc_id), "views_open", `{"view":"media","where":"float"}`))
-	testing.expect_value(t, tk_json.text(vo_md, "view", "presentation"), "float")
+	testing.expect_value(t, json.text(vo_md, "view", "presentation"), "float")
 
 	vf_st := tm_expect_ok(t, schemas, "views_focus", tm_call(app, l, next(&rpc_id), "views_focus", `{"view":"stats"}`))
-	testing.expect(t, tk_json.boolean(vf_st, "focused"), "stats focused")
+	testing.expect(t, json.boolean(vf_st, "focused"), "stats focused")
 
 	vc_md := tm_expect_ok(t, schemas, "views_close", tm_call(app, l, next(&rpc_id), "views_close", `{"view":"media"}`))
-	testing.expect(t, tk_json.boolean(vc_md, "closed") && !app.media.open, "media closed")
+	testing.expect(t, json.boolean(vc_md, "closed") && !app.media.open, "media closed")
 
 	// tabs_open (preview sync + terminal async)
 	to_pv := tm_expect_ok(t, schemas, "tabs_open", tm_call(app, l, next(&rpc_id), "tabs_open", `{"view":"preview","url":"http://127.0.0.1:5173/","title":"Dev App","focus":true}`))
-	pv_tab_id := (strings.clone(tk_json.text(to_pv, "tab", "id"), context.temp_allocator) or_else "")
+	pv_tab_id := (strings.clone(json.text(to_pv, "tab", "id"), context.temp_allocator) or_else "")
 	testing.expect(t, len(pv_tab_id) > 0, "preview tab created")
 
 	tm_call_async(app, l, next(&rpc_id), "tabs_open", `{"view":"terminal","title":"Build shell","focus":true}`)
@@ -602,25 +601,25 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(req.path, "/api/pty"), req.path)
 	bench_answer(app, req, 200, `{"data":{"id":"pty_2","title":"Build shell","status":"running"}}`)
 	to_tm := tm_expect_ok(t, schemas, "tabs_open", tm_last_reply(l))
-	testing.expect_value(t, tk_json.text(to_tm, "tab", "id"), "pty_2")
+	testing.expect_value(t, json.text(to_tm, "tab", "id"), "pty_2")
 	bench_clear(app)
 
 	// tabs_list, tabs_focus, tabs_close across preview, terminal, output
 	tl_pv := tm_expect_ok(t, schemas, "tabs_list", tm_call(app, l, next(&rpc_id), "tabs_list", `{"view":"preview"}`))
-	testing.expect_value(t, tk_json.text(tl_pv, "activeID"), pv_tab_id)
+	testing.expect_value(t, json.text(tl_pv, "activeID"), pv_tab_id)
 	tl_tm := tm_expect_ok(t, schemas, "tabs_list", tm_call(app, l, next(&rpc_id), "tabs_list", `{"view":"terminal"}`))
-	testing.expect_value(t, tk_json.array(tl_tm, "tabs").items.count, 2)
+	testing.expect_value(t, json.array(tl_tm, "tabs").items.count, 2)
 	tl_out := tm_expect_ok(t, schemas, "tabs_list", tm_call(app, l, next(&rpc_id), "tabs_list", `{"view":"output"}`))
-	testing.expect_value(t, tk_json.array(tl_out, "tabs").items.count, 1)
-	out_id := (strings.clone(tk_json.text(tl_out, "tabs", 0, "id"), context.temp_allocator) or_else "")
+	testing.expect_value(t, json.array(tl_out, "tabs").items.count, 1)
+	out_id := (strings.clone(json.text(tl_out, "tabs", 0, "id"), context.temp_allocator) or_else "")
 
-	_ = tm_expect_ok(t, schemas, "tabs_focus", tm_call(app, l, next(&rpc_id), "tabs_focus", fmt.temp(`{{"view":"preview","tabID":{}}}`, tk_json.quote(pv_tab_id))))
+	_ = tm_expect_ok(t, schemas, "tabs_focus", tm_call(app, l, next(&rpc_id), "tabs_focus", fmt.temp(`{{"view":"preview","tabID":{}}}`, (json.quote(pv_tab_id, context.temp_allocator) or_else `""`))))
 	_ = tm_expect_ok(t, schemas, "tabs_focus", tm_call(app, l, next(&rpc_id), "tabs_focus", `{"view":"terminal","tabID":"pty_1"}`))
-	_ = tm_expect_ok(t, schemas, "tabs_focus", tm_call(app, l, next(&rpc_id), "tabs_focus", fmt.temp(`{{"view":"output","tabID":{}}}`, tk_json.quote(out_id))))
+	_ = tm_expect_ok(t, schemas, "tabs_focus", tm_call(app, l, next(&rpc_id), "tabs_focus", fmt.temp(`{{"view":"output","tabID":{}}}`, (json.quote(out_id, context.temp_allocator) or_else `""`))))
 
-	_ = tm_expect_ok(t, schemas, "tabs_close", tm_call(app, l, next(&rpc_id), "tabs_close", fmt.temp(`{{"view":"preview","tabID":{}}}`, tk_json.quote(pv_tab_id))))
+	_ = tm_expect_ok(t, schemas, "tabs_close", tm_call(app, l, next(&rpc_id), "tabs_close", fmt.temp(`{{"view":"preview","tabID":{}}}`, (json.quote(pv_tab_id, context.temp_allocator) or_else `""`))))
 	_ = tm_expect_ok(t, schemas, "tabs_close", tm_call(app, l, next(&rpc_id), "tabs_close", `{"view":"terminal","tabID":"pty_2"}`))
-	_ = tm_expect_ok(t, schemas, "tabs_close", tm_call(app, l, next(&rpc_id), "tabs_close", fmt.temp(`{{"view":"output","tabID":{}}}`, tk_json.quote(out_id))))
+	_ = tm_expect_ok(t, schemas, "tabs_close", tm_call(app, l, next(&rpc_id), "tabs_close", fmt.temp(`{{"view":"output","tabID":{}}}`, (json.quote(out_id, context.temp_allocator) or_else `""`))))
 
 	// Zero blocking calls and zero OS launches across every single tool.
 	testing.expect_value(t, base.blocking_count_here() - blocked, 0)
@@ -655,9 +654,9 @@ tower_mcp_errors_bounds_caps_and_lifecycle :: proc(t: ^testing.T) {
 	// Bounds and invalid arguments -> INVALID_ARGUMENT / BUSY
 	tm_expect_err(t, "pin subagent", tm_call(app, l, next(&id), "session_pin", `{"sessionID":"ses_sub_done","pinned":true}`), "INVALID_ARGUMENT")
 	long_title := (strings.repeat("a", TOWER_MCP_TITLE_MAX + 1, context.temp_allocator) or_else "")
-	tm_expect_err(t, "oversized title", tm_call(app, l, next(&id), "session_rename", fmt.temp(`{{"sessionID":"ses_root","title":{}}}`, tk_json.quote(long_title))), "INVALID_ARGUMENT")
+	tm_expect_err(t, "oversized title", tm_call(app, l, next(&id), "session_rename", fmt.temp(`{{"sessionID":"ses_root","title":{}}}`, (json.quote(long_title, context.temp_allocator) or_else `""`))), "INVALID_ARGUMENT")
 	long_goal := (strings.repeat("g", TOWER_MCP_GOAL_MAX + 1, context.temp_allocator) or_else "")
-	tm_expect_err(t, "oversized goal", tm_call(app, l, next(&id), "swarm_launch", fmt.temp(`{{"goal":{}}}`, tk_json.quote(long_goal))), "INVALID_ARGUMENT")
+	tm_expect_err(t, "oversized goal", tm_call(app, l, next(&id), "swarm_launch", fmt.temp(`{{"goal":{}}}`, (json.quote(long_goal, context.temp_allocator) or_else `""`))), "INVALID_ARGUMENT")
 	tm_expect_err(t, "limit over 200", tm_call(app, l, next(&id), "session_list", `{"limit":201}`), "INVALID_ARGUMENT")
 	tm_expect_err(t, "NaN string coordinate", tm_call(app, l, next(&id), "swarm_nodes_move", `{"moves":[{"nodeID":"ses_root","x":"NaN","y":10}]}`), "INVALID_ARGUMENT")
 	tm_expect_err(t, "empty moves", tm_call(app, l, next(&id), "swarm_nodes_move", `{"moves":[]}`), "INVALID_ARGUMENT")
@@ -683,8 +682,8 @@ tower_mcp_errors_bounds_caps_and_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, saw_changed, "changing Backend_Caps emits notifications/tools/list_changed")
 
 	acp_list := tm_rpc(app, l, next(&id), "tools/list")
-	for tool in to_slice(tk_json.array(acp_list, "result", "tools")) {
-		name := tk_json.text(tool, "name")
+	for tool in to_slice(json.array(acp_list, "result", "tools")) {
+		name := json.text(tool, "name")
 		testing.expect(t, name != "session_rename" && name != "swarm_launch", "unsupported tools omitted from tools/list")
 	}
 	tm_expect_err(t, "rename without Rename cap", tm_call(app, l, next(&id), "session_rename", `{"sessionID":"ses_root","title":"x"}`), "UNSUPPORTED")

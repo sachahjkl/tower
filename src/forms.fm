@@ -6,7 +6,6 @@
 
 #import "std:collections"
 host :: #import "trame:host"
-tk_json :: #import "trame:json"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:math"
@@ -50,9 +49,9 @@ Form_Req :: struct {
 }
 
 form_add :: proc(app: ^App, v: json.Value) {
-	id := tk_json.text(v, "id")
+	id := json.text(v, "id")
 	if id == "" || form_find(app, id) != nil || waits_were_answered(app, id) { return }
-	f := form_new(id, tk_json.text(v, "sessionID"), tk_json.text(v, "title"), tk_json.text(v, "metadata", "kind") == "question", tk_json.array(v, "fields"))
+	f := form_new(id, json.text(v, "sessionID"), json.text(v, "title"), json.text(v, "metadata", "kind") == "question", json.array(v, "fields"))
 	f.born = app.cx.stream_seq
 	collections.append(&app.cx.forms, f)
 	marks_changed(app)
@@ -66,7 +65,7 @@ forms_replace :: proc(app: ^App, session: string, list: json.Array, asked_at: Se
 		f := to_slice(forms^)[i]
 		if f.session != session || f.sending || newer(f.born, asked_at) { continue }
 		listed := false
-		for it in to_slice(list) { if tk_json.text(it, "id") == f.id { listed = true; break } }
+		for it in to_slice(list) { if json.text(it, "id") == f.id { listed = true; break } }
 		if !listed { form_remove(app, f.id) }
 	}
 	for it in to_slice(list) { form_add(app, it) }
@@ -82,32 +81,32 @@ form_new :: proc(id, session, title: string, question: bool, list: json.Array) -
 	f.fields = (mem.make_slice(Form_Field, list.items.count, a) or_else nil)
 	for it, i in to_slice(list) {
 		fd := &f.fields[i]
-		fd.key, fd.title, fd.description = (strings.clone(tk_json.text(it, "key"), a) or_else ""), (strings.clone(tk_json.text(it, "title"), a) or_else ""), (strings.clone(tk_json.text(it, "description"), a) or_else "")
-		fd.kind, fd.placeholder, fd.url = (strings.clone(tk_json.text(it, "type"), a) or_else ""), (strings.clone(tk_json.text(it, "placeholder"), a) or_else ""), (strings.clone(tk_json.text(it, "url"), a) or_else "")
-		fd.required, fd.custom, fd.hidden = tk_json.boolean(it, "required"), tk_json.boolean(it, "custom"), tk_json.boolean(it, "hidden")
-		if tk_json.has(it, "minimum") { fd.min = tk_json.number(it, "minimum") }
-		if tk_json.has(it, "maximum") { fd.max = tk_json.number(it, "maximum") }
+		fd.key, fd.title, fd.description = (strings.clone(json.text(it, "key"), a) or_else ""), (strings.clone(json.text(it, "title"), a) or_else ""), (strings.clone(json.text(it, "description"), a) or_else "")
+		fd.kind, fd.placeholder, fd.url = (strings.clone(json.text(it, "type"), a) or_else ""), (strings.clone(json.text(it, "placeholder"), a) or_else ""), (strings.clone(json.text(it, "url"), a) or_else "")
+		fd.required, fd.custom, fd.hidden = json.boolean(it, "required"), json.boolean(it, "custom"), json.boolean(it, "hidden")
+		if json.has(it, "minimum") { fd.min = json.number(it, "minimum") }
+		if json.has(it, "maximum") { fd.max = json.number(it, "maximum") }
 		fd.choice = -1
-		opts := tk_json.array(it, "options")
+		opts := json.array(it, "options")
 		fd.options = (mem.make_slice(Form_Option, opts.items.count, a) or_else nil)
-		for o, k in to_slice(opts) { fd.options[k] = {(strings.clone(tk_json.text(o, "value"), a) or_else ""), (strings.clone(tk_json.text(o, "label"), a) or_else ""), (strings.clone(tk_json.text(o, "description"), a) or_else "")} }
+		for o, k in to_slice(opts) { fd.options[k] = {(strings.clone(json.text(o, "value"), a) or_else ""), (strings.clone(json.text(o, "label"), a) or_else ""), (strings.clone(json.text(o, "description"), a) or_else "")} }
 		fd.picks = (mem.make_slice(bool, opts.items.count, a) or_else nil)
-		conds := tk_json.array(it, "when")
+		conds := json.array(it, "when")
 		fd.shown_if = (mem.make_slice(Form_When, conds.items.count, a) or_else nil)
 		for c, k in to_slice(conds) {
 			// (a string as it is; a boolean or a number in the words field_value gives it: "true", "3")
-			w := tk_json.get(c, "value")
-			s := w == nil ? "" : tk_json.text(w, default = tk_json.to_text(w))
-			fd.shown_if[k] = {(strings.clone(tk_json.text(c, "key"), a) or_else ""), (strings.clone(tk_json.text(c, "op"), a) or_else ""), (strings.clone(s, a) or_else "")}
+			w := (json.path(c, "value") or_else nil)
+			s := w == nil ? "" : json.text(w, default = (json.marshal_string(w, {sort_keys = true}, context.temp_allocator) or_else ""))
+			fd.shown_if[k] = {(strings.clone(json.text(c, "key"), a) or_else ""), (strings.clone(json.text(c, "op"), a) or_else ""), (strings.clone(s, a) or_else "")}
 		}
 		// what it starts with
-		def := tk_json.get(it, "default")
+		def := (json.path(it, "default") or_else nil)
 		#partial switch x in def {
 		case bool: fd.on = x
 		case json.Array:
-			for d in to_slice(x) { for o, k in fd.options { if o.value == tk_json.text(d, default = tk_json.to_text(d)) { fd.picks[k] = true } } }
+			for d in to_slice(x) { for o, k in fd.options { if o.value == json.text(d, default = (json.marshal_string(d, {sort_keys = true}, context.temp_allocator) or_else "")) { fd.picks[k] = true } } }
 		case string, i64, f64:
-			s := tk_json.text(def, default = tk_json.to_text(def))
+			s := json.text(def, default = (json.marshal_string(def, {sort_keys = true}, context.temp_allocator) or_else ""))
 			if s == "" { break }
 			known := false
 			for o, k in fd.options { if o.value == s { fd.choice, known = k, true } }
@@ -221,7 +220,7 @@ form_answer :: proc(f: ^Form_Req) -> (body, problem: string, at: int) {
 	put :: proc(b: ^strings.Builder, first: ^bool, key, raw: string) {
 		if !first^ { strings.builder_write_byte(b, ',') }
 		first^ = false
-		fmt.write(b, "{}:{}", tk_json.quote(key), raw)
+		fmt.write(b, "{}:{}", (json.quote(key, context.temp_allocator) or_else `""`), raw)
 	}
 	for &fd in f.fields {
 		if !field_shown(f, &fd) { continue }
@@ -250,12 +249,12 @@ form_answer :: proc(f: ^Form_Req) -> (body, problem: string, at: int) {
 			for o, k in fd.options {
 				if !fd.picks[k] { continue }
 				if n > 0 { strings.builder_write_byte(&l, ',') }
-				strings.builder_write_string(&l, tk_json.quote(o.value))
+				strings.builder_write_string(&l, (json.quote(o.value, context.temp_allocator) or_else `""`))
 				n += 1
 			}
 			if own := field_value(&fd); own != "" {
 				if n > 0 { strings.builder_write_byte(&l, ',') }
-				strings.builder_write_string(&l, tk_json.quote(own))
+				strings.builder_write_string(&l, (json.quote(own, context.temp_allocator) or_else `""`))
 				n += 1
 			}
 			strings.builder_write_byte(&l, ']')
@@ -267,7 +266,7 @@ form_answer :: proc(f: ^Form_Req) -> (body, problem: string, at: int) {
 				if must { return "", fmt.temp(i18n.tr("Answer: {}"), name), page }
 				continue
 			}
-			put(&b, &first, fd.key, tk_json.quote(s))
+			put(&b, &first, fd.key, (json.quote(s, context.temp_allocator) or_else `""`))
 		}
 	}
 	strings.builder_write_string(&b, "}}")
@@ -509,7 +508,7 @@ form_line :: proc(fd: ^Form_Field, em: f32, placeholder: string, done: ^bool) {
 ////////////////////////////////
 // What the answers to its requests do (net module REQ_FACTS)
 
-forms_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { forms_replace(app, r.tag, tk_json.array(v, "data"), r.asked_at) }
+forms_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { forms_replace(app, r.tag, json.array(v, "data"), r.asked_at) }
 
 // A reply or a dismissal (the tag: the form).
 form_answer_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {

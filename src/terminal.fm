@@ -21,7 +21,6 @@
 #import "std:memory"
 #import "std:os"
 host :: #import "trame:host"
-tk_json :: #import "trame:json"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 tk_http :: #import "trame:http"
@@ -204,8 +203,8 @@ term_frame :: proc(c: ^Term_Conn, frame: string) -> (output: bool) {
 	if len(frame) == 0 { return false }
 	if frame[0] == 0 {
 		v, err := json.parse(transmute([]u8)(frame[1:]), allocator = context.temp_allocator)
-		if err == nil && tk_json.get(v, "cursor") != nil {
-			c.cursor = i64(tk_json.number(v, "cursor"))
+		if err == nil && (json.path(v, "cursor") or_else nil) != nil {
+			c.cursor = i64(json.number(v, "cursor"))
 			return false
 		}
 	}
@@ -223,7 +222,7 @@ term_backoff_ms :: proc(tries: int) -> int { return min(TERM_RETRY_MS << uint(cl
 term_listed :: proc(list: string, id: string) -> bool {
 	v, err := json.parse(transmute([]u8)(list), allocator = context.temp_allocator)
 	if err != nil { return true }   // (nothing can be said from that: tried again)
-	for it in to_slice(tk_json.array(v, "data")) { if tk_json.text(it, "id") == id { return tk_json.text(it, "status") == "running" } }
+	for it in to_slice(json.array(v, "data")) { if json.text(it, "id") == id { return json.text(it, "status") == "running" } }
 	return false
 }
 
@@ -464,9 +463,9 @@ terminals_hide :: proc(app: ^App) {
 @(private = "file")
 term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 	s := &app.cx.terms
-	id := tk_json.text(it, "id")
+	id := json.text(it, "id")
 	if id == "" || term_find(app, id) != nil { return nil }
-	t := term_new(id, tk_json.text(it, "title"), dir)
+	t := term_new(id, json.text(it, "title"), dir)
 	t.view.zone.memory = &app.term_zooms   // (its grid's zoom is remembered by its id: term.build's zoom_key)
 	t.server = app.conn
 	t.app = app
@@ -480,7 +479,7 @@ term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 terminals_load :: proc(app: ^App, dir: string, v: json.Value) {
 	s := &app.cx.terms
 	added := false
-	for it in to_slice(tk_json.array(v, "data")) { if tk_json.text(it, "status") == "running" && term_add(app, it, dir) != nil { added = true } }
+	for it in to_slice(json.array(v, "data")) { if json.text(it, "status") == "running" && term_add(app, it, dir) != nil { added = true } }
 	if s.open {
 		if added { terminals_views(app) }
 		if s.list.count == 0 || s.make_after {
@@ -514,12 +513,12 @@ term_make :: proc(app: ^App, dir, title: string) {
 	s := &app.cx.terms
 	if s.made.state == .Loading { return }
 	remote.begin(&s.made)
-	request(app, .Pty_Made, "POST", term_list_path(dir), fmt.temp(`{{"title":{}}}`, tk_json.quote(title)), dir, reading = &s.made)
+	request(app, .Pty_Made, "POST", term_list_path(dir), fmt.temp(`{{"title":{}}}`, (json.quote(title, context.temp_allocator) or_else `""`)), dir, reading = &s.made)
 }
 
 term_made :: proc(app: ^App, dir: string, v: json.Value) {
 	s := &app.cx.terms
-	t := term_add(app, tk_json.get(v, "data"), dir)
+	t := term_add(app, (json.path(v, "data") or_else nil), dir)
 	if t == nil {
 		remote.settle(&s.made, .Failed, i18n.tr("Unreadable answer"))
 		s.replaces = nil
@@ -545,7 +544,7 @@ term_made_failed :: proc(app: ^App) -> (told: bool) {
 pty_made_on_left :: proc(app: ^App, r: ^Request) {
 	if !r.ok || r.status >= 400 { return }
 	v, _ := json.parse(transmute([]u8)(r.resp), allocator = context.temp_allocator)
-	id := tk_json.text(v, "data", "id")
+	id := json.text(v, "data", "id")
 	if id == "" { return }
 	q := location_query(r.tag)
 	request(app, .Action, "DELETE", fmt.temp("/api/pty/{}{}{}", tk_http.component_encode(id, context.temp_allocator), q != "" ? "?" : "", q), conn = r.conn)
@@ -919,7 +918,7 @@ term_mcp_list_path :: proc(dir: string) -> string { return term_list_path(dir) }
 
 // Adopts a PTY created by tools.tower.tabs_open into the Terminal panel.
 term_mcp_add :: proc(app: ^App, dir: string, v: json.Value, focus: bool) -> ^Term {
-	t := term_add(app, tk_json.get(v, "data"), dir)
+	t := term_add(app, (json.path(v, "data") or_else nil), dir)
 	if t == nil { return nil }
 	app.cx.terms.open = true
 	terminals_views(app)

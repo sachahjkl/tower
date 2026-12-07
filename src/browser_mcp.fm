@@ -13,7 +13,6 @@ base64 :: #import "std:encoding/base"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:strings"
-tk_json :: #import "trame:json"
 #import "trame:ui"
 
 // What a call waits for. A load is a navigation of its own: `nav` 0 until the next one that starts, then that one.
@@ -127,7 +126,7 @@ reply_text :: proc(to: Browser_To, id, s: string, is_error := false) { mcp_reply
 
 @(private = "file")
 tab_json :: proc(t: ^Preview_Tab) -> string {
-	return fmt.temp(`{{"id":{},"url":{},"title":{},"loading":{},"canGoBack":{},"canGoForward":{},"generation":0}}`, tk_json.quote(t.id), tk_json.quote(t.url), tk_json.quote(t.title), preview_loading(t), web_can(t, .Back), web_can(t, .Forward))
+	return fmt.temp(`{{"id":{},"url":{},"title":{},"loading":{},"canGoBack":{},"canGoForward":{},"generation":0}}`, (json.quote(t.id, context.temp_allocator) or_else `""`), (json.quote(t.url, context.temp_allocator) or_else `""`), (json.quote(t.title, context.temp_allocator) or_else `""`), preview_loading(t), web_can(t, .Back), web_can(t, .Forward))
 }
 
 @(private = "file")
@@ -138,7 +137,7 @@ tabs_json :: proc(p: ^Preview) -> string {
 		strings.builder_write_string(&b, tab_json(t))
 	}
 	front := preview_front(p)
-	return fmt.temp(`{{"tabs":[{}],"focusedTabID":{}}}`, strings.to_string(&b), front != nil ? tk_json.quote(front.id) : "null")
+	return fmt.temp(`{{"tabs":[{}],"focusedTabID":{}}}`, strings.to_string(&b), front != nil ? (json.quote(front.id, context.temp_allocator) or_else `""`) : "null")
 }
 
 @(private = "file")
@@ -164,7 +163,7 @@ run_script :: proc(app: ^App, t: ^Preview_Tab, to: Browser_To, id, code: string)
 
 @(private = "file")
 element_js :: proc(ref, body: string) -> string {
-	return fmt.temp(`(()=>{{const e=document.querySelector('[data-tower-ref="'+ {} +'"]');if(!e)return 'no element with that ref: take a new snapshot';{}}})()`, tk_json.quote(ref), body)
+	return fmt.temp(`(()=>{{const e=document.querySelector('[data-tower-ref="'+ {} +'"]');if(!e)return 'no element with that ref: take a new snapshot';{}}})()`, (json.quote(ref, context.temp_allocator) or_else `""`), body)
 }
 
 @(private = "file")
@@ -197,7 +196,7 @@ browser_tab :: proc(app: ^App, session, tab: string) -> (^Preview, ^Preview_Tab)
 @(private = "file")
 browser_new_tab :: proc(app: ^App, p: ^Preview, args: json.Value) -> ^Preview_Tab {
 	if f := preview_front(p); f != nil && preview_tab_blank(f) { return f }
-	focus, given := tk_json.get(args, "focus").(bool)
+	focus, given := (json.path(args, "focus") or_else nil).(bool)
 	return preview_tab_add(app, p, front = !given || bool(focus))
 }
 
@@ -208,7 +207,7 @@ tool_call :: proc(app: ^App, to: Browser_To, id, name: string, args: json.Value,
 		return
 	}
 	t: ^Preview_Tab
-	if tab := tk_json.text(args, "tabID"); tab != "" {
+	if tab := json.text(args, "tabID"); tab != "" {
 		p, t = browser_tab(app, session, tab)
 		if t == nil {
 			reply_text(to, id, fmt.temp("There is no tab {} in this session: tabs_list says which there are.", tab), true)
@@ -236,7 +235,7 @@ tool_call :: proc(app: ^App, to: Browser_To, id, name: string, args: json.Value,
 		if p == &app.preview && p.open { ui.view_open(&app.program_views, PREVIEW_VIEW, app, owner = &app.state) }
 		reply_tab(t, to, id)
 	case "tabs_open", "navigate":
-		url := tk_json.text(args, "url")
+		url := json.text(args, "url")
 		if url == "" { url = "about:blank" }
 		wait_for(app, t, to, id, Wait_Load{}, true)
 		preview_go(app, t, url)
@@ -248,14 +247,14 @@ tool_call :: proc(app: ^App, to: Browser_To, id, name: string, args: json.Value,
 	case "snapshot":
 		run_script(app, t, to, id, SNAPSHOT_JS)
 	case "click":
-		run_script(app, t, to, id, element_js(tk_json.text(args, "ref"), `e.scrollIntoView({block:'center'});e.click();return 'clicked'`))
+		run_script(app, t, to, id, element_js(json.text(args, "ref"), `e.scrollIntoView({block:'center'});e.click();return 'clicked'`))
 	case "fill":
-		body := fmt.temp(`e.focus();const t={};if('value' in e){{e.value=t}}else{{e.textContent=t}}e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return 'filled'`, tk_json.quote(tk_json.text(args, "text")))
-		run_script(app, t, to, id, element_js(tk_json.text(args, "ref"), body))
+		body := fmt.temp(`e.focus();const t={};if('value' in e){{e.value=t}}else{{e.textContent=t}}e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return 'filled'`, (json.quote(json.text(args, "text"), context.temp_allocator) or_else `""`))
+		run_script(app, t, to, id, element_js(json.text(args, "ref"), body))
 	case "scroll":
-		run_script(app, t, to, id, fmt.temp(`window.scrollBy({:f},{:f});'x='+scrollX+' y='+scrollY`, tk_json.number(args, "deltaX"), tk_json.number(args, "deltaY")))
+		run_script(app, t, to, id, fmt.temp(`window.scrollBy({:f},{:f});'x='+scrollX+' y='+scrollY`, json.number(args, "deltaX"), json.number(args, "deltaY")))
 	case "evaluate":
-		run_script(app, t, to, id, tk_json.text(args, "expression"))
+		run_script(app, t, to, id, json.text(args, "expression"))
 	case "console":
 		run_script(app, t, to, id, `(window.__tower_log||[]).join('\n')||'(nothing logged)'`)
 	case "screenshot":

@@ -7,7 +7,6 @@
 
 
 #import "std:collections"
-tk_json :: #import "trame:json"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 tk_http :: #import "trame:http"
@@ -114,30 +113,30 @@ integrations_load :: proc(app: ^App, v: json.Value) {
 	integrations_free(n)
 	_ = arena_init_growing(&n.arena)
 	a := arena_alloc(&n.arena)
-	list := tk_json.array(v, "data")
+	list := json.array(v, "data")
 	for pass in 0 ..< 2 {
 		for it in to_slice(list) {
-			if (tk_json.array(it, "connections").items.count > 0) != (pass == 0) { continue }
-			one := Integration{id = (strings.clone(tk_json.text(it, "id"), a) or_else ""), name = (strings.clone(tk_json.text(it, "name"), a) or_else "")}
+			if (json.array(it, "connections").items.count > 0) != (pass == 0) { continue }
+			one := Integration{id = (strings.clone(json.text(it, "id"), a) or_else ""), name = (strings.clone(json.text(it, "name"), a) or_else "")}
 			methods := collections.array_make(Int_Method, allocator = a)
-			for m in to_slice(tk_json.array(it, "methods")) {
-				kind, known := method_kind(tk_json.text(m, "type"))
+			for m in to_slice(json.array(it, "methods")) {
+				kind, known := method_kind(json.text(m, "type"))
 				if !known { continue }
-				im := Int_Method{kind = kind, id = (strings.clone(tk_json.text(m, "id"), a) or_else ""), label = (strings.clone(tk_json.text(m, "label"), a) or_else "")}
-				words := tk_json.array(m, kind == .Env ? "names" : "command")
+				im := Int_Method{kind = kind, id = (strings.clone(json.text(m, "id"), a) or_else ""), label = (strings.clone(json.text(m, "label"), a) or_else "")}
+				words := json.array(m, kind == .Env ? "names" : "command")
 				im.names = (mem.make_slice(string, words.items.count, a) or_else nil)
 				for w, k in to_slice(words) { s, _ := w.(string); im.names[k] = (strings.clone(string(s), a) or_else "") }
-				if fields := tk_json.array(m, "form"); fields.items.count > 0 { im.form = form_new("", "", "", false, fields) }
+				if fields := json.array(m, "form"); fields.items.count > 0 { im.form = form_new("", "", "", false, fields) }
 				collections.append(&methods, im)
 			}
 			one.methods = to_slice(methods)
-			conns := tk_json.array(it, "connections")
+			conns := json.array(it, "connections")
 			one.connections = (mem.make_slice(Connection, conns.items.count, a) or_else nil)
 			for c, k in to_slice(conns) {
-				env := tk_json.text(c, "type") == "env"
+				env := json.text(c, "type") == "env"
 				one.connections[k] = {
-					credential = !env, id = (strings.clone(tk_json.text(c, "id"), a) or_else ""), label = (strings.clone(tk_json.text(c, env ? "name" : "label"), a) or_else ""), method = (strings.clone(tk_json.text(c, "method"), a) or_else ""),
-					needs_auth = tk_json.text(c, "status", "status") == "needs_auth", message = (strings.clone(tk_json.text(c, "status", "message"), a) or_else ""), url = (strings.clone(tk_json.text(c, "status", "url"), a) or_else ""),
+					credential = !env, id = (strings.clone(json.text(c, "id"), a) or_else ""), label = (strings.clone(json.text(c, env ? "name" : "label"), a) or_else ""), method = (strings.clone(json.text(c, "method"), a) or_else ""),
+					needs_auth = json.text(c, "status", "status") == "needs_auth", message = (strings.clone(json.text(c, "status", "message"), a) or_else ""), url = (strings.clone(json.text(c, "status", "url"), a) or_else ""),
 				}
 			}
 			collections.append(&n.list, one)
@@ -150,9 +149,9 @@ integrations_load :: proc(app: ^App, v: json.Value) {
 // Which account of each integration is in use: the only thing read from this list.
 credentials_load :: proc(app: ^App, v: json.Value) {
 	n := &app.cx.integrations
-	for c in to_slice(tk_json.array(v, "data")) {
-		active, _ := tk_json.get(c, "active").(bool)
-		id := tk_json.text(c, "id")
+	for c in to_slice(json.array(v, "data")) {
+		active, _ := (json.path(c, "active") or_else nil).(bool)
+		id := json.text(c, "id")
 		for it in to_slice(n.list) { for &k in it.connections { if k.id == id { k.active = bool(active) } } }
 	}
 }
@@ -243,7 +242,7 @@ connect_extra :: proc(form: ^Form_Req, label: string) -> (extra, problem: string
 		answer = body[1:len(body) - 1]
 	}
 	trimmed := strings.trim_space(label)
-	return trimmed != "" ? fmt.temp(`{},"label":{}`, answer, tk_json.quote(trimmed)) : answer, ""
+	return trimmed != "" ? fmt.temp(`{},"label":{}`, answer, (json.quote(trimmed, context.temp_allocator) or_else `""`)) : answer, ""
 }
 
 // (`method`: `m`'s place in the integration.)
@@ -259,18 +258,18 @@ connect_send :: proc(app: ^App, it: ^Integration, m: ^Int_Method, method: int) {
 	remote.begin(&n.sending)
 	switch m.kind {
 	case .Key:
-		request(app, .Connected, "POST", fmt.temp("{}/key", base), fmt.temp(`{{"key":{},{}}}`, tk_json.quote(key), extra), reading = &n.sending)
+		request(app, .Connected, "POST", fmt.temp("{}/key", base), fmt.temp(`{{"key":{},{}}}`, (json.quote(key, context.temp_allocator) or_else `""`), extra), reading = &n.sending)
 		ui.line_edit_set(&n.key, "")
 	case .External:
-		request(app, .Connected, "POST", fmt.temp("{}/external", base), fmt.temp(`{{"methodID":{},{}}}`, tk_json.quote(m.id), extra), reading = &n.sending)
+		request(app, .Connected, "POST", fmt.temp("{}/external", base), fmt.temp(`{{"methodID":{},{}}}`, (json.quote(m.id, context.temp_allocator) or_else `""`), extra), reading = &n.sending)
 	case .Oauth:
 		kind = "oauth"
-		request(app, .Connect_Begin, "POST", fmt.temp("{}/oauth", base), fmt.temp(`{{"methodID":{},{}}}`, tk_json.quote(m.id), extra), reading = &n.sending)
+		request(app, .Connect_Begin, "POST", fmt.temp("{}/oauth", base), fmt.temp(`{{"methodID":{},{}}}`, (json.quote(m.id, context.temp_allocator) or_else `""`), extra), reading = &n.sending)
 	case .Command:
 		kind = "command"
 		trimmed := strings.trim_space(ui.line_edit_string(&n.label))
-		label := trimmed != "" ? fmt.temp(`,"label":{}`, tk_json.quote(trimmed)) : ""
-		request(app, .Connect_Begin, "POST", fmt.temp("{}/command", base), fmt.temp(`{{"methodID":{}{}}}`, tk_json.quote(m.id), label), reading = &n.sending)
+		label := trimmed != "" ? fmt.temp(`,"label":{}`, (json.quote(trimmed, context.temp_allocator) or_else `""`)) : ""
+		request(app, .Connect_Begin, "POST", fmt.temp("{}/command", base), fmt.temp(`{{"methodID":{}{}}}`, (json.quote(m.id, context.temp_allocator) or_else `""`), label), reading = &n.sending)
 	case .Env:
 		remote.reset(&n.sending)
 		return
@@ -305,9 +304,9 @@ connect_begun :: proc(app: ^App, v: json.Value) {
 	n := &app.cx.integrations
 	s, sending := n.step.(Connect_Sending)
 	if !sending { return }
-	attempt := tk_json.text(v, "data", "attemptID")
+	attempt := json.text(v, "data", "attemptID")
 	if attempt == "" { connect_failed(app, i18n.tr("The server did not say how to go on")); return }
-	w := Connect_Waiting{attempt = (strings.clone(attempt, context.allocator) or_else ""), url = (strings.clone(tk_json.text(v, "data", "url"), context.allocator) or_else ""), instructions = (strings.clone(tk_json.text(v, "data", "instructions"), context.allocator) or_else ""), kind = s.kind, by_code = tk_json.text(v, "data", "mode") == "code"}
+	w := Connect_Waiting{attempt = (strings.clone(attempt, context.allocator) or_else ""), url = (strings.clone(json.text(v, "data", "url"), context.allocator) or_else ""), instructions = (strings.clone(json.text(v, "data", "instructions"), context.allocator) or_else ""), kind = s.kind, by_code = json.text(v, "data", "mode") == "code"}
 	n.step = w
 	if w.url != "" { system_open(w.url, .Url) }
 	if !w.by_code { connect_poll(app) }
@@ -318,17 +317,17 @@ connect_status :: proc(app: ^App, v: json.Value) {
 	w, waiting := &n.step.(Connect_Waiting)
 	if !waiting { return }
 	w.misses = 0
-	switch tk_json.text(v, "data", "status") {
+	switch json.text(v, "data", "status") {
 	case "complete": connect_done(app)
 	case "failed":
-		msg := tk_json.text(v, "data", "message")
+		msg := json.text(v, "data", "message")
 		set_text(&n.failed, msg != "" ? msg : i18n.tr("It did not work"))
 		connect_reset(app)
 	case "expired":
 		set_text(&n.failed, i18n.tr("It took too long: the attempt expired"))
 		connect_reset(app)
 	case:
-		if msg := tk_json.text(v, "data", "message"); msg != "" { set_text(&w.instructions, msg) }
+		if msg := json.text(v, "data", "message"); msg != "" { set_text(&w.instructions, msg) }
 		connect_poll(app)
 	}
 }
@@ -381,7 +380,7 @@ connect_finish :: proc(app: ^App) {
 	set_text(&n.failed, "")
 	n.step = Connect_Finishing{wait = w}
 	remote.begin(&n.sending)
-	request(app, .Connected, "POST", fmt.temp("{}/complete", attempt_path(n, w)), fmt.temp(`{{"code":{}}}`, tk_json.quote(code)), reading = &n.sending)
+	request(app, .Connected, "POST", fmt.temp("{}/complete", attempt_path(n, w)), fmt.temp(`{{"code":{}}}`, (json.quote(code, context.temp_allocator) or_else `""`)), reading = &n.sending)
 }
 
 // A login left open when the settings close would wait for nothing.
@@ -512,7 +511,7 @@ connection_row :: proc(app: ^App, c: ^Connection, i: int, em: f32) {
 			res := line("###int_rename", &n.rename, i18n.tr("A name"), em)
 			ui.set_focus(res.box.key)
 			if res.committed {
-				request(app, .Credential_Done, "PATCH", fmt.temp("/api/credential/{}", tk_http.component_encode(c.id, context.temp_allocator)), fmt.temp(`{{"label":{}}}`, tk_json.quote(strings.trim_space(ui.line_edit_string(&n.rename)))))
+				request(app, .Credential_Done, "PATCH", fmt.temp("/api/credential/{}", tk_http.component_encode(c.id, context.temp_allocator)), fmt.temp(`{{"label":{}}}`, (json.quote(strings.trim_space(ui.line_edit_string(&n.rename)), context.temp_allocator) or_else `""`)))
 				set_text(&n.renaming, "")
 			}
 			if res.cancelled { set_text(&n.renaming, "") }
@@ -662,7 +661,7 @@ connect_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> 
 connect_begin_on_left :: proc(app: ^App, r: ^Request) {
 	if !r.ok || r.status >= 400 { return }
 	v, _ := json.parse(transmute([]u8)(r.resp), allocator = context.temp_allocator)
-	if id := tk_json.text(v, "data", "attemptID"); id != "" { request(app, .Action, "DELETE", fmt.temp("{}/{}", r.path, tk_http.component_encode(id, context.temp_allocator)), conn = r.conn) }
+	if id := json.text(v, "data", "attemptID"); id != "" { request(app, .Action, "DELETE", fmt.temp("{}/{}", r.path, tk_http.component_encode(id, context.temp_allocator)), conn = r.conn) }
 }
 
 connect_status_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { connect_status(app, v) }

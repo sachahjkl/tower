@@ -20,7 +20,6 @@
 
 #import "std:collections"
 #import "std:memory"
-tk_json :: #import "trame:json"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:math"
@@ -138,10 +137,10 @@ item_free :: proc(it: Queue_Item) { delete(it.id); delete(it.text); delete(it.pa
 // An item as the list, an event or a prompt's answer gives it: its type, its delivery, its payload.
 @(private = "file")
 item_of :: proc(id: string, v: json.Value, born: Seq) -> Queue_Item {
-	payload := tk_json.get(v, "payload")
+	payload := (json.path(v, "payload") or_else nil)
 	return {
-		id = (strings.clone(id, context.allocator) or_else ""), text = (strings.clone(tk_json.text(payload, "text"), context.allocator) or_else ""), payload = (strings.clone(tk_json.to_text(payload), context.allocator) or_else ""),
-		delivery = delivery_of(tk_json.text(v, "delivery")), files = tk_json.array(payload, "files").items.count, skills = tk_json.array(payload, "skills").items.count > 0, born = born,
+		id = (strings.clone(id, context.allocator) or_else ""), text = (strings.clone(json.text(payload, "text"), context.allocator) or_else ""), payload = (strings.clone((json.marshal_string(payload, {sort_keys = true}, context.temp_allocator) or_else ""), context.allocator) or_else ""),
+		delivery = delivery_of(json.text(v, "delivery")), files = json.array(payload, "files").items.count, skills = json.array(payload, "skills").items.count > 0, born = born,
 	}
 }
 
@@ -156,12 +155,12 @@ queue_add :: proc(app: ^App, pane: ^Chat_Pane, id: string, v: json.Value, born: 
 // The answer to a prompt: the server has it. Should the stream be late or down, the list is right all the same.
 queue_prompt_answered :: proc(app: ^App, pane: ^Chat_Pane, r: ^Request, v: json.Value) {
 	session := r.tag
-	item := tk_json.get(v, "data")
-	defer queue_first_admitted(app, pane, r.out, tk_json.text(item, "id"))   // (whatever the list does with it: the reorder reads it again)
-	if session != pane.chat.id || tk_json.text(item, "type") != "user" { return }
-	if !pane.chat.busy && delivery_of(tk_json.text(item, "delivery")) == .Steer { return }   // (it goes at once)
-	if queue_shown_as_sent(app, pane, tk_json.text(item, "id")) { return }
-	queue_add(app, pane, tk_json.text(item, "id"), item, queue_tick(app))
+	item := (json.path(v, "data") or_else nil)
+	defer queue_first_admitted(app, pane, r.out, json.text(item, "id"))   // (whatever the list does with it: the reorder reads it again)
+	if session != pane.chat.id || json.text(item, "type") != "user" { return }
+	if !pane.chat.busy && delivery_of(json.text(item, "delivery")) == .Steer { return }   // (it goes at once)
+	if queue_shown_as_sent(app, pane, json.text(item, "id")) { return }
+	queue_add(app, pane, json.text(item, "id"), item, queue_tick(app))
 }
 
 // It left the list: delivered, cancelled, here or elsewhere.
@@ -199,18 +198,18 @@ queue_load :: proc(app: ^App, pane: ^Chat_Pane, session: string, v: json.Value, 
 	q := &pane.queue
 	if session != q.session { return }
 	next := collections.array_make(Queue_Item, max(q.items.count, 4), context.allocator)
-	for it in to_slice(tk_json.array(v, "data")) {
-		id := tk_json.text(it, "id")
-		if id == "" || tk_json.text(it, "type") != "user" { continue }
+	for it in to_slice(json.array(v, "data")) {
+		id := json.text(it, "id")
+		if id == "" || json.text(it, "type") != "user" { continue }
 		if g := gone_find(&q.gone, id); g != nil && newer(g.at, asked_at) { continue }
 		if old := queue_find(app, pane, id); old != nil {
-			if !newer(old.changed, asked_at) { old.delivery = delivery_of(tk_json.text(it, "delivery")) }
+			if !newer(old.changed, asked_at) { old.delivery = delivery_of(json.text(it, "delivery")) }
 			collections.append(&next, old^)
 			old.id = ""   // (it moved)
 			continue
 		}
 		// (sent while nothing ran, on its way to the run that takes it: it shows already)
-		if delivery_of(tk_json.text(it, "delivery")) == .Steer && queue_shown_as_sent(app, pane, id) { continue }
+		if delivery_of(json.text(it, "delivery")) == .Steer && queue_shown_as_sent(app, pane, id) { continue }
 		collections.append(&next, item_of(id, it, 0))
 	}
 	dropped := collections.array_make(string, allocator = context.temp_allocator)
@@ -251,30 +250,30 @@ queue_forget :: proc(app: ^App) { for &pane, i in app.panes { if pane_is_shown(a
 // uri. A skill goes by its id. Out of the inbox it has to be said again.
 prompt_of_payload :: proc(v: json.Value) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	fmt.write(&b, `{{"text":{}`, tk_json.quote(tk_json.text(v, "text")))
-	if files := tk_json.array(v, "files"); files.items.count > 0 {
+	fmt.write(&b, `{{"text":{}`, (json.quote(json.text(v, "text"), context.temp_allocator) or_else `""`))
+	if files := json.array(v, "files"); files.items.count > 0 {
 		strings.builder_write_string(&b, `,"files":[`)
 		for f, i in to_slice(files) {
 			if i > 0 { strings.builder_write_byte(&b, ',') }
-			fmt.write(&b, `{{"uri":{}`, tk_json.quote(payload_file_uri(f)))
-			if name := tk_json.text(f, "name"); name != "" { fmt.write(&b, `,"name":{}`, tk_json.quote(name)) }
-			if m := tk_json.get(f, "mention"); m != nil { fmt.write(&b, `,"mention":{}`, tk_json.to_text(m)) }
+			fmt.write(&b, `{{"uri":{}`, (json.quote(payload_file_uri(f), context.temp_allocator) or_else `""`))
+			if name := json.text(f, "name"); name != "" { fmt.write(&b, `,"name":{}`, (json.quote(name, context.temp_allocator) or_else `""`)) }
+			if m := (json.path(f, "mention") or_else nil); m != nil { fmt.write(&b, `,"mention":{}`, (json.marshal_string(m, {sort_keys = true}, context.temp_allocator) or_else "")) }
 			strings.builder_write_byte(&b, '}')
 		}
 		strings.builder_write_byte(&b, ']')
 	}
-	if agents := tk_json.get(v, "agents"); tk_json.array(v, "agents").items.count > 0 { fmt.write(&b, `,"agents":{}`, tk_json.to_text(agents)) }
-	if skills := tk_json.array(v, "skills"); skills.items.count > 0 {
+	if agents := (json.path(v, "agents") or_else nil); json.array(v, "agents").items.count > 0 { fmt.write(&b, `,"agents":{}`, (json.marshal_string(agents, {sort_keys = true}, context.temp_allocator) or_else "")) }
+	if skills := json.array(v, "skills"); skills.items.count > 0 {
 		strings.builder_write_string(&b, `,"skills":[`)
 		for s, i in to_slice(skills) {
 			if i > 0 { strings.builder_write_byte(&b, ',') }
-			fmt.write(&b, `{{"id":{}`, tk_json.quote(tk_json.text(s, "id")))
-			if m := tk_json.get(s, "mention"); m != nil { fmt.write(&b, `,"mention":{}`, tk_json.to_text(m)) }
+			fmt.write(&b, `{{"id":{}`, (json.quote(json.text(s, "id"), context.temp_allocator) or_else `""`))
+			if m := (json.path(s, "mention") or_else nil); m != nil { fmt.write(&b, `,"mention":{}`, (json.marshal_string(m, {sort_keys = true}, context.temp_allocator) or_else "")) }
 			strings.builder_write_byte(&b, '}')
 		}
 		strings.builder_write_byte(&b, ']')
 	}
-	if meta := tk_json.get(v, "metadata"); meta != nil { fmt.write(&b, `,"metadata":{}`, tk_json.to_text(meta)) }
+	if meta := (json.path(v, "metadata") or_else nil); meta != nil { fmt.write(&b, `,"metadata":{}`, (json.marshal_string(meta, {sort_keys = true}, context.temp_allocator) or_else "")) }
 	strings.builder_write_byte(&b, '}')
 	return strings.to_string(&b)
 }
@@ -282,9 +281,9 @@ prompt_of_payload :: proc(v: json.Value) -> string {
 // Where a file of a payload can be read from again: what it came from, else its data.
 @(private = "file")
 payload_file_uri :: proc(f: json.Value) -> string {
-	if u := tk_json.text(f, "uri"); u != "" { return u }
-	if tk_json.text(f, "source", "type") == "uri" { if u := tk_json.text(f, "source", "uri"); u != "" { return u } }
-	return fmt.temp("data:{};base64,{}", tk_json.text(f, "mime"), tk_json.text(f, "data"))
+	if u := json.text(f, "uri"); u != "" { return u }
+	if json.text(f, "source", "type") == "uri" { if u := json.text(f, "source", "uri"); u != "" { return u } }
+	return fmt.temp("data:{};base64,{}", json.text(f, "mime"), json.text(f, "data"))
 }
 
 ////////////////////////////////
@@ -513,7 +512,7 @@ first_copy :: proc(app: ^App, pane: ^Chat_Pane) {
 	m := &to_slice(f.moves)[f.at]
 	m.copy = message_id_new(context.allocator)
 	body := prompt_of_payload(json_of_own(app, "queued payload", m.payload))
-	body = fmt.temp(`{{"id":{},{},"delivery":"queue","resume":false}}`, tk_json.quote(m.copy), body[1:len(body) - 1])
+	body = fmt.temp(`{{"id":{},{},"delivery":"queue","resume":false}}`, (json.quote(m.copy, context.temp_allocator) or_else `""`), body[1:len(body) - 1])
 	f.copying = true
 	request(app, .Queue_First_Copy, "POST", fmt.temp("/api/session/{}/prompt", pane.queue.session), body, first_tag(f.run, m.copy), pane = pane)
 }
@@ -651,7 +650,7 @@ queue_first_copy_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 		first_settle(app, pane)
 		return
 	}
-	queue_add(app, pane, m.copy, tk_json.get(v, "data"), queue_tick(app))
+	queue_add(app, pane, m.copy, (json.path(v, "data") or_else nil), queue_tick(app))
 	f.at += 1
 	if f.at < f.moves.count { first_copy(app, pane); return }
 	f.phase, f.at = .Cancelling, 0
@@ -877,12 +876,12 @@ inbox_resume :: proc(app: ^App, id: string) {
 inbox_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	newest: json.Value
 	last: f64
-	for item in to_slice(tk_json.array(v, "data")) {
-		if tk_json.text(item, "type") != "user" || delivery_of(tk_json.text(item, "delivery")) == .Queue { continue }
-		if t := tk_json.number(item, "time", "created"); t >= last { last, newest = t, item }
+	for item in to_slice(json.array(v, "data")) {
+		if json.text(item, "type") != "user" || delivery_of(json.text(item, "delivery")) == .Queue { continue }
+		if t := json.number(item, "time", "created"); t >= last { last, newest = t, item }
 	}
 	if newest == nil { return }
-	request(app, .Inbox_Take, "DELETE", fmt.temp("/api/session/{}/inbox/{}", r.tag, tk_json.text(newest, "id")), prompt_of_payload(tk_json.get(newest, "payload")), r.tag)
+	request(app, .Inbox_Take, "DELETE", fmt.temp("/api/session/{}/inbox/{}", r.tag, json.text(newest, "id")), prompt_of_payload((json.path(newest, "payload") or_else nil)), r.tag)
 }
 
 // (a server without one: nothing to say)

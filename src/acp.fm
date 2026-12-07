@@ -22,7 +22,6 @@ strconv :: #import "std:text/strconv"
 #import "std:sync"
 time :: #import "std:temporal"
 fsx :: #import "trame:fsx"
-tk_json :: #import "trame:json"
 rpc :: #import "trame:rpc"
 tasks :: #import "trame:tasks"
 #import "trame:ui"
@@ -220,7 +219,7 @@ acp_spawn_peer :: proc(a: ^Acp) {
 	// (sub-agents as sessions, questions as forms, a command's output as text: agents.md, "As built (step 4, what Claude
 	// Code offers)"; the terminal_output keys are the _meta extension of Claude's and Codex's adapters)
 	proto := a.want_v2 ? ACP_PROTOCOL_V2 : ACP_PROTOCOL
-	params := fmt.temp(`{{"protocolVersion":{},"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false,"subagents":{{}},"elicitation":{{"form":{{}}}},"_meta":{{"terminal_output":true,"terminal_output_delta":true}}}},"clientInfo":{{"name":"Tower","version":{}}}}}`, proto, tk_json.quote(APP_VERSION))
+	params := fmt.temp(`{{"protocolVersion":{},"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false,"subagents":{{}},"elicitation":{{"form":{{}}}},"_meta":{{"terminal_output":true,"terminal_output_delta":true}}}},"clientInfo":{{"name":"Tower","version":{}}}}}`, proto, (json.quote(APP_VERSION, context.temp_allocator) or_else `""`))
 	rpc.call(a.peer, "initialize", params, tag = u64(Tag.Initialize), timeout = ACP_CALL_TIMEOUT)
 }
 
@@ -359,27 +358,27 @@ acp_login_command :: proc(line: string) -> string {
 @(private = "file")
 Ev :: struct {
 	b: strings.Builder,
-	w: tk_json.Writer,
+	w: json.Writer,
 }
 
 @(private = "file")
 ev_start :: proc(e: ^Ev, kind, sid: string) {
 	e.b = strings.builder_make(allocator = context.temp_allocator)
-	e.w = tk_json.writer_make(&e.b)
-	tk_json.begin_object(&e.w)
-	tk_json.key(&e.w, "type"); tk_json.write_text(&e.w, kind)
-	tk_json.key(&e.w, "created"); tk_json.write_number(&e.w, now_epoch_ms())
-	tk_json.key(&e.w, "data"); tk_json.begin_object(&e.w)
-	if sid != "" { tk_json.key(&e.w, "sessionID"); tk_json.write_text(&e.w, sid) }
+	e.w = json.writer_make(&e.b)
+	json.write_object_begin(&e.w)
+	json.write_key(&e.w, "type"); json.write_string(&e.w, kind)
+	json.write_key(&e.w, "created"); json.write_float(&e.w, now_epoch_ms())
+	json.write_key(&e.w, "data"); json.write_object_begin(&e.w)
+	if sid != "" { json.write_key(&e.w, "sessionID"); json.write_string(&e.w, sid) }
 }
 
 @(private = "file")
-ev_text :: proc(e: ^Ev, k, v: string) { tk_json.key(&e.w, k); tk_json.write_text(&e.w, v) }
+ev_text :: proc(e: ^Ev, k, v: string) { json.write_key(&e.w, k); json.write_string(&e.w, v) }
 
 @(private = "file")
 ev_post :: proc(a: ^Acp, e: ^Ev) {
-	tk_json.end_object(&e.w)
-	tk_json.end_object(&e.w)
+	json.write_object_end(&e.w)
+	json.write_object_end(&e.w)
 	m := event_read(a.conn, strings.to_string(&e.b))
 	if !ui.post(&a.app.state, on_event, m, EVENT_WORD) { event_free(m) }
 }
@@ -419,25 +418,25 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 			return
 		}
 		a.up = true
-		proto := int(tk_json.number(m.result, "protocolVersion"))
+		proto := int(json.number(m.result, "protocolVersion"))
 		a.protocol = proto >= ACP_PROTOCOL_V2 ? proto : ACP_PROTOCOL
-		caps := tk_json.get(m.result, "agentCapabilities")
-		a.load_session = tk_json.boolean(caps, "loadSession")
-		a.can_list = tk_json.get(caps, "sessionCapabilities", "list") != nil
-		a.version = (strings.clone(tk_json.text(m.result, "agentInfo", "version"), a.alloc) or_else "")
-		a.image = tk_json.boolean(caps, "promptCapabilities", "image")
-		a.embedded = tk_json.boolean(caps, "promptCapabilities", "embeddedContext")
+		caps := (json.path(m.result, "agentCapabilities") or_else nil)
+		a.load_session = json.boolean(caps, "loadSession")
+		a.can_list = (json.path(caps, "sessionCapabilities", "list") or_else nil) != nil
+		a.version = (strings.clone(json.text(m.result, "agentInfo", "version"), a.alloc) or_else "")
+		a.image = json.boolean(caps, "promptCapabilities", "image")
+		a.embedded = json.boolean(caps, "promptCapabilities", "embeddedContext")
 		if a.image || a.embedded { acp_caps_grow(a, {.Attachments}) }   // (before the stream is up: the composer is built with it)
 		ui.post(&a.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, a.conn)
 		if a.can_list { rpc.call(a.peer, "session/list", "{}", tag = u64(Tag.List), timeout = ACP_CALL_TIMEOUT) }
 	case .List:
 		if !m.ok { return }   // (the list is a help: new sessions work without it)
-		for it in to_slice(tk_json.array(m.result, "sessions")) {
-			id := tk_json.text(it, "sessionId")
+		for it in to_slice(json.array(m.result, "sessions")) {
+			id := json.text(it, "sessionId")
 			if id == "" || acp_session(a, id) != nil { continue }
-			s := acp_session_add(a, id, tk_json.text(it, "cwd"))
-			s.title = (strings.clone(tk_json.text(it, "title"), a.alloc) or_else "")
-			if t := acp_time(tk_json.text(it, "updatedAt")); t > 0 { s.created, s.updated = t, t }
+			s := acp_session_add(a, id, json.text(it, "cwd"))
+			s.title = (strings.clone(json.text(it, "title"), a.alloc) or_else "")
+			if t := acp_time(json.text(it, "updatedAt")); t > 0 { s.created, s.updated = t, t }
 		}
 		ev_simple(a, "session.updated", "")   // (the list is read again: refresh_soon)
 	case .New:
@@ -448,13 +447,13 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 			acp_finish(n.r, m.error.code == ACP_AUTH_REQUIRED ? 403 : 502, acp_error_body(acp_failure(m)))
 			return
 		}
-		id := tk_json.text(m.result, "sessionId")
+		id := json.text(m.result, "sessionId")
 		s := acp_session_add(a, id, n.cwd)
 		s.loaded = true
 		// (its caps before its answer: the new session's first prompt sets its mode and model when the caps allow it)
 		acp_choices_read(a, s, m.result)
 		acp_catalog_note(a, s)
-		acp_finish(n.r, 200, fmt.temp(`{{"data":{{"id":{}}}}}`, tk_json.quote(id)))
+		acp_finish(n.r, 200, fmt.temp(`{{"data":{{"id":{}}}}}`, (json.quote(id, context.temp_allocator) or_else `""`)))
 		ev_simple(a, "session.created", id)
 		acp_options_post(a, s)
 	case .Load:
@@ -477,7 +476,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		s := (^Acp_Session)(m.user)
 		if s.prompts_in_flight > 0 { s.prompts_in_flight -= 1 }
 		// (ACP v2 acknowledges insertion with messageId; state_update drives the turn's end)
-		if a.protocol >= ACP_PROTOCOL_V2 && m.ok && tk_json.text(m.result, "stopReason") == "" { return }
+		if a.protocol >= ACP_PROTOCOL_V2 && m.ok && json.text(m.result, "stopReason") == "" { return }
 		if s.prompts_in_flight > 0 {
 			// (an earlier prompt resolved while a follow-up prompt is still running: keep the turn active;
 			// if an agent rejected a follow-up prompt with an error, show it without ending the active turn)
@@ -494,7 +493,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		s := set.s
 		if m.ok {
 			// (set_config_option answers with every option: a model may change the levels it offers)
-			if options, is := tk_json.get(m.result, "configOptions").(json.Array); is {
+			if options, is := (json.path(m.result, "configOptions") or_else nil).(json.Array); is {
 				acp_options_read(a, s, options)
 			} else {
 				s.choices[call.setting].current = (strings.clone(call.value, a.alloc) or_else "")
@@ -516,7 +515,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		call := (^Acp_Option_Call)(m.user)
 		s := call.s
 		if m.ok {
-			if options, is := tk_json.get(m.result, "configOptions").(json.Array); is {
+			if options, is := (json.path(m.result, "configOptions") or_else nil).(json.Array); is {
 				acp_options_read(a, s, options)
 				acp_catalog_note(a, s)
 				acp_selected(a, s)
@@ -540,18 +539,18 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 // an agent that gives both says that they win.
 @(private = "file")
 acp_choices_read :: proc(a: ^Acp, s: ^Acp_Session, v: json.Value) {
-	if modes, is := tk_json.get(v, "modes").(json.Object); is {
+	if modes, is := (json.path(v, "modes") or_else nil).(json.Object); is {
 		c := &s.choices[.Mode]
-		acp_choice_reset(a, c, tk_json.text(modes, "currentModeId"), "")
-		for it in to_slice(tk_json.array(modes, "availableModes")) { acp_value_add(a, &c.values, tk_json.text(it, "id"), it) }
+		acp_choice_reset(a, c, json.text(modes, "currentModeId"), "")
+		for it in to_slice(json.array(modes, "availableModes")) { acp_value_add(a, &c.values, json.text(it, "id"), it) }
 	}
 	// (removed from the schema on 2026-06-01; Antigravity 1.5.18 still sends it)
-	if models, is := tk_json.get(v, "models").(json.Object); is {
+	if models, is := (json.path(v, "models") or_else nil).(json.Object); is {
 		c := &s.choices[.Model]
-		acp_choice_reset(a, c, tk_json.text(models, "currentModelId"), "")
-		for it in to_slice(tk_json.array(models, "availableModels")) { acp_value_add(a, &c.values, tk_json.text(it, "modelId"), it) }
+		acp_choice_reset(a, c, json.text(models, "currentModelId"), "")
+		for it in to_slice(json.array(models, "availableModels")) { acp_value_add(a, &c.values, json.text(it, "modelId"), it) }
 	}
-	acp_options_read(a, s, tk_json.array(v, "configOptions"))
+	acp_options_read(a, s, json.array(v, "configOptions"))
 }
 
 // The config options: mode, model, thought_level, speed map to Tower's pickers; any other select or boolean option is
@@ -561,8 +560,8 @@ acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
 	if options.items.count == 0 { return }
 	clear(&s.extras)
 	for o in to_slice(options) {
-		kind := tk_json.text(o, "type")
-		cat := tk_json.text(o, "category")
+		kind := json.text(o, "type")
+		cat := json.text(o, "category")
 		setting: Acp_Setting
 		mapped := false
 		if kind == "select" {
@@ -575,27 +574,27 @@ acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
 		}
 		if mapped {
 			c := &s.choices[setting]
-			acp_choice_reset(a, c, tk_json.text(o, "currentValue"), tk_json.text(o, "id"))
+			acp_choice_reset(a, c, json.text(o, "currentValue"), json.text(o, "id"))
 			acp_select_values_read(a, &c.values, o)
 			continue
 		}
-		id := tk_json.text(o, "id")
+		id := json.text(o, "id")
 		if id == "" || (kind != "select" && kind != "boolean") { continue }
 		ex := Acp_Extra{
 			id          = (strings.clone(id, a.alloc) or_else ""),
-			name        = (strings.clone(tk_json.text(o, "name"), a.alloc) or_else ""),
-			description = (strings.clone(tk_json.text(o, "description"), a.alloc) or_else ""),
+			name        = (strings.clone(json.text(o, "name"), a.alloc) or_else ""),
+			description = (strings.clone(json.text(o, "description"), a.alloc) or_else ""),
 			category    = (strings.clone(cat, a.alloc) or_else ""),
 			is_bool     = kind == "boolean",
 			values      = collections.array_make(Acp_Value, allocator = a.alloc),
 		}
 		if ex.is_bool {
-			cur := tk_json.get(o, "currentValue")
+			cur := (json.path(o, "currentValue") or_else nil)
 			on := false
 			if b, is_b := cur.(bool); is_b { on = bool(b) } else if str, is_s := cur.(string); is_s { on = string(str) == "true" }
 			ex.current = on ? "true" : "false"
 		} else {
-			ex.current = (strings.clone(tk_json.text(o, "currentValue"), a.alloc) or_else "")
+			ex.current = (strings.clone(json.text(o, "currentValue"), a.alloc) or_else "")
 			acp_select_values_read(a, &ex.values, o)
 		}
 		collections.append(&s.extras, ex)
@@ -604,11 +603,11 @@ acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
 
 @(private = "file")
 acp_select_values_read :: proc(a: ^Acp, out: ^collections.Array(Acp_Value), o: json.Value) {
-	for it in to_slice(tk_json.array(o, "options")) {
-		if tk_json.has(it, "group") {
-			for x in to_slice(tk_json.array(it, "options")) { acp_value_add(a, out, tk_json.text(x, "value"), x) }
+	for it in to_slice(json.array(o, "options")) {
+		if json.has(it, "group") {
+			for x in to_slice(json.array(it, "options")) { acp_value_add(a, out, json.text(x, "value"), x) }
 		} else {
-			acp_value_add(a, out, tk_json.text(it, "value"), it)
+			acp_value_add(a, out, json.text(it, "value"), it)
 		}
 	}
 }
@@ -623,7 +622,7 @@ acp_choice_reset :: proc(a: ^Acp, c: ^Acp_Choice, current, option: string) {
 @(private = "file")
 acp_value_add :: proc(a: ^Acp, list: ^collections.Array(Acp_Value), id: string, it: json.Value) {
 	if id == "" { return }
-	collections.append(list, Acp_Value{(strings.clone(id, a.alloc) or_else ""), (strings.clone(tk_json.text(it, "name"), a.alloc) or_else ""), (strings.clone(tk_json.text(it, "description"), a.alloc) or_else "")})
+	collections.append(list, Acp_Value{(strings.clone(id, a.alloc) or_else ""), (strings.clone(json.text(it, "name"), a.alloc) or_else ""), (strings.clone(json.text(it, "description"), a.alloc) or_else "")})
 }
 
 @(private = "file")
@@ -712,34 +711,34 @@ acp_selected :: proc(a: ^Acp, s: ^Acp_Session) {
 		e: Ev
 		ev_start(&e, "session.model.selected", s.id)
 		std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-		tk_json.key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(s.choices[.Model].current, s.choices[.Speed].current, std), s.choices[.Effort].current)
+		json.write_key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(s.choices[.Model].current, s.choices[.Speed].current, std), s.choices[.Effort].current)
 		ev_post(a, &e)
 	}
 }
 
 @(private = "file")
-acp_options_json :: proc(w: ^tk_json.Writer, extras: []Acp_Extra) {
-	tk_json.begin_array(w)
+acp_options_json :: proc(w: ^json.Writer, extras: []Acp_Extra) {
+	json.write_array_begin(w)
 	for ex in extras {
-		tk_json.begin_object(w)
-		tk_json.key(w, "id"); tk_json.write_text(w, ex.id)
-		tk_json.key(w, "name"); tk_json.write_text(w, ex.name != "" ? ex.name : ex.id)
-		tk_json.key(w, "description"); tk_json.write_text(w, ex.description)
-		tk_json.key(w, "category"); tk_json.write_text(w, ex.category)
-		tk_json.key(w, "boolean"); tk_json.write_boolean(w, ex.is_bool)
-		tk_json.key(w, "currentValue"); tk_json.write_text(w, ex.current)
-		tk_json.key(w, "options"); tk_json.begin_array(w)
+		json.write_object_begin(w)
+		json.write_key(w, "id"); json.write_string(w, ex.id)
+		json.write_key(w, "name"); json.write_string(w, ex.name != "" ? ex.name : ex.id)
+		json.write_key(w, "description"); json.write_string(w, ex.description)
+		json.write_key(w, "category"); json.write_string(w, ex.category)
+		json.write_key(w, "boolean"); json.write_bool(w, ex.is_bool)
+		json.write_key(w, "currentValue"); json.write_string(w, ex.current)
+		json.write_key(w, "options"); json.write_array_begin(w)
 		for v in to_slice(ex.values) {
-			tk_json.begin_object(w)
-			tk_json.key(w, "value"); tk_json.write_text(w, v.id)
-			tk_json.key(w, "name"); tk_json.write_text(w, v.name)
-			tk_json.key(w, "description"); tk_json.write_text(w, v.description)
-			tk_json.end_object(w)
+			json.write_object_begin(w)
+			json.write_key(w, "value"); json.write_string(w, v.id)
+			json.write_key(w, "name"); json.write_string(w, v.name)
+			json.write_key(w, "description"); json.write_string(w, v.description)
+			json.write_object_end(w)
 		}
-		tk_json.end_array(w)
-		tk_json.end_object(w)
+		json.write_array_end(w)
+		json.write_object_end(w)
 	}
-	tk_json.end_array(w)
+	json.write_array_end(w)
 }
 
 @(private = "file")
@@ -747,17 +746,17 @@ acp_options_post :: proc(a: ^Acp, s: ^Acp_Session) {
 	if s.loading || s.extras.count == 0 { return }
 	e: Ev
 	ev_start(&e, "session.options.updated", s.id)
-	tk_json.key(&e.w, "options"); acp_options_json(&e.w, to_slice(s.extras))
+	json.write_key(&e.w, "options"); acp_options_json(&e.w, to_slice(s.extras))
 	ev_post(a, &e)
 }
 
 @(private = "file")
-acp_model_json :: proc(w: ^tk_json.Writer, a: ^Acp, model, variant: string) {
-	tk_json.begin_object(w)
-	tk_json.key(w, "id"); tk_json.write_text(w, model)
-	tk_json.key(w, "providerID"); tk_json.write_text(w, a.name)
-	if variant != "" { tk_json.key(w, "variant"); tk_json.write_text(w, variant) }
-	tk_json.end_object(w)
+acp_model_json :: proc(w: ^json.Writer, a: ^Acp, model, variant: string) {
+	json.write_object_begin(w)
+	json.write_key(w, "id"); json.write_string(w, model)
+	json.write_key(w, "providerID"); json.write_string(w, a.name)
+	if variant != "" { json.write_key(w, "variant"); json.write_string(w, variant) }
+	json.write_object_end(w)
 }
 
 // What an answer of the session is by: its mode, else the agent's own name (an agent with no modes).
@@ -779,7 +778,7 @@ acp_failure :: proc(m: ^rpc.Message) -> string {
 }
 
 @(private = "file")
-acp_error_body :: proc(message: string) -> string { return fmt.temp(`{{"message":{}}}`, tk_json.quote(message)) }
+acp_error_body :: proc(message: string) -> string { return fmt.temp(`{{"message":{}}}`, (json.quote(message, context.temp_allocator) or_else `""`)) }
 
 // A request that waited for the agent, answered: as a worker ends one (request_finish), from the drain.
 @(private = "file")
@@ -836,7 +835,7 @@ acp_part_close :: proc(a: ^Acp, s: ^Acp_Session) {
 	e: Ev
 	ev_start(&e, p.kind == .Text ? "session.text.ended" : "session.reasoning.ended", s.id)
 	ev_text(&e, "assistantMessageID", m.id)
-	tk_json.key(&e.w, "ordinal"); tk_json.write_integer(&e.w, i64(p.ordinal))
+	json.write_key(&e.w, "ordinal"); json.write_int(&e.w, i64(p.ordinal))
 	ev_text(&e, "text", string(to_slice(p.text)))
 	ev_post(a, &e)
 }
@@ -875,9 +874,9 @@ acp_answer :: proc(a: ^Acp, s: ^Acp_Session, id: string) -> ^Acp_Message {
 		ev_text(&e, "agent", m.agent)
 		if m.model != "" {
 			std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-			tk_json.key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
+			json.write_key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
 		}
-		tk_json.key(&e.w, "started"); tk_json.write_number(&e.w, now_epoch_ms())
+		json.write_key(&e.w, "started"); json.write_float(&e.w, now_epoch_ms())
 		ev_post(a, &e)
 	}
 	return &to_slice(s.messages)[s.assistant]
@@ -897,7 +896,7 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 			e: Ev
 			ev_start(&e, kind == .Text ? "session.text.started" : "session.reasoning.started", s.id)
 			ev_text(&e, "assistantMessageID", m.id)
-			tk_json.key(&e.w, "ordinal"); tk_json.write_integer(&e.w, i64(n))
+			json.write_key(&e.w, "ordinal"); json.write_int(&e.w, i64(n))
 			ev_post(a, &e)
 		}
 	}
@@ -907,7 +906,7 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 	e: Ev
 	ev_start(&e, kind == .Text ? "session.text.delta" : "session.reasoning.delta", s.id)
 	ev_text(&e, "assistantMessageID", m.id)
-	tk_json.key(&e.w, "ordinal"); tk_json.write_integer(&e.w, i64(p.ordinal))
+	json.write_key(&e.w, "ordinal"); json.write_int(&e.w, i64(p.ordinal))
 	ev_text(&e, "delta", delta)
 	ev_post(a, &e)
 }
@@ -945,7 +944,7 @@ acp_tool_name :: proc(kind, title: string) -> string {
 // Claude's own name of a call (_meta.claudeCode.toolName), when it is one of Tower's tools. "": not one.
 @(private = "file")
 acp_claude_tool :: proc(u: json.Value) -> string {
-	name := (strings.to_lower(tk_json.text(u, "_meta", "claudeCode", "toolName"), context.temp_allocator) or_else "")
+	name := (strings.to_lower(json.text(u, "_meta", "claudeCode", "toolName"), context.temp_allocator) or_else "")
 	switch name {
 	case "bash", "edit", "write", "read", "grep", "glob", "webfetch", "websearch": return name
 	}
@@ -955,7 +954,7 @@ acp_claude_tool :: proc(u: json.Value) -> string {
 // The child session a call operates on (a `session` reference in its content). "": none.
 @(private = "file")
 acp_tool_child :: proc(u: json.Value) -> string {
-	for c in to_slice(tk_json.array(u, "content")) { if tk_json.text(c, "type") == "session" { return tk_json.text(c, "sessionId") } }
+	for c in to_slice(json.array(u, "content")) { if json.text(c, "type") == "session" { return json.text(c, "sessionId") } }
 	return ""
 }
 
@@ -964,40 +963,40 @@ acp_tool_child :: proc(u: json.Value) -> string {
 @(private = "file")
 acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	raw := tk_json.object(update, "rawInput")
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	raw := json.object(update, "rawInput")
 	// (an update without rawInput adds to what the call had: Claude's last update of a sub-agent carries only its result)
-	if !tk_json.has(update, "rawInput") && prev != "" {
+	if !json.has(update, "rawInput") && prev != "" {
 		v, _ := json.parse(transmute([]u8)(prev), allocator = context.temp_allocator)
-		raw = tk_json.object(v)
+		raw = json.object(v)
 	}
-	for _me in json.object_entries(&raw) { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value; tk_json.key(&w, k); tk_json.write_value(&w, v) }
-	add :: proc(w: ^tk_json.Writer, raw: json.Object, k, v: string) {
+	for _me in json.object_entries(&raw) { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value; json.write_key(&w, k); json.write_value(&w, v) }
+	add :: proc(w: ^json.Writer, raw: json.Object, k, v: string) {
 		if v == "" || json.object_has(&raw, k) { return }
-		tk_json.key(w, k); tk_json.write_text(w, v)
+		json.write_key(w, k); json.write_string(w, v)
 	}
 	path := ""
-	if locs := tk_json.array(update, "locations"); locs.items.count > 0 { path = tk_json.text(to_slice(locs)[0], "path") }
-	for c in to_slice(tk_json.array(update, "content")) {
-		if tk_json.text(c, "type") != "diff" { continue }
-		path = tk_json.text(c, "path")
-		add(&w, raw, "oldString", tk_json.text(c, "oldText"))
-		add(&w, raw, "newString", tk_json.text(c, "newText"))
+	if locs := json.array(update, "locations"); locs.items.count > 0 { path = json.text(to_slice(locs)[0], "path") }
+	for c in to_slice(json.array(update, "content")) {
+		if json.text(c, "type") != "diff" { continue }
+		path = json.text(c, "path")
+		add(&w, raw, "oldString", json.text(c, "oldText"))
+		add(&w, raw, "newString", json.text(c, "newText"))
 	}
 	add(&w, raw, "filePath", path)
-	if name == "bash" { add(&w, raw, "command", tk_json.text(update, "title")) }
+	if name == "bash" { add(&w, raw, "command", json.text(update, "title")) }
 	// (the call that launched a sub-agent: the keys of Tower's sub-agent card, model tool_set_input)
 	if child := acp_tool_child(update); child != "" {
-		agent := tk_json.text(json.object_get(&raw, "subagent_type") or_else nil)
+		agent := json.text(json.object_get(&raw, "subagent_type") or_else nil)
 		add(&w, raw, "agent", agent != "" ? agent : "agent")
-		prompt := tk_json.text(json.object_get(&raw, "prompt") or_else nil)
-		add(&w, raw, "prompt", prompt != "" ? prompt : tk_json.text(update, "title"))
-		add(&w, raw, "description", tk_json.text(update, "title"))
+		prompt := json.text(json.object_get(&raw, "prompt") or_else nil)
+		add(&w, raw, "prompt", prompt != "" ? prompt : json.text(update, "title"))
+		add(&w, raw, "description", json.text(update, "title"))
 		add(&w, raw, "sessionID", child)
 	}
-	if json.object_len(&raw) == 0 && path == "" && name != "bash" { add(&w, raw, "title", tk_json.text(update, "title")) }
-	tk_json.end_object(&w)
+	if json.object_len(&raw) == 0 && path == "" && name != "bash" { add(&w, raw, "title", json.text(update, "title")) }
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -1005,20 +1004,20 @@ acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 @(private = "file")
 acp_tool_output :: proc(update: json.Value) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	for c in to_slice(tk_json.array(update, "content")) {
+	for c in to_slice(json.array(update, "content")) {
 		t := ""
-		switch tk_json.text(c, "type") {
-		case "content": t = tk_json.text(c, "content", "text")
-		case "diff":    t = tk_json.text(c, "path")
+		switch json.text(c, "type") {
+		case "content": t = json.text(c, "content", "text")
+		case "diff":    t = json.text(c, "path")
 		}
 		if t == "" { continue }
 		if strings.builder_len(&b) > 0 { strings.builder_write_byte(&b, '\n') }
 		strings.builder_write_string(&b, t)
 	}
 	if strings.builder_len(&b) == 0 {
-		raw := tk_json.get(update, "rawOutput")
+		raw := (json.path(update, "rawOutput") or_else nil)
 		if text, is := raw.(string); is { return string(text) }
-		if raw != nil { return tk_json.to_text(raw) }
+		if raw != nil { return (json.marshal_string(raw, {sort_keys = true}, context.temp_allocator) or_else "") }
 	}
 	return strings.to_string(&b)
 }
@@ -1034,7 +1033,7 @@ acp_tool_find :: proc(s: ^Acp_Session, id: string) -> (^Acp_Message, ^Acp_Part) 
 // A call made (tool_call), or a call said again with what it now knows (tool_call_update).
 @(private = "file")
 acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
-	id := tk_json.text(u, "toolCallId")
+	id := json.text(u, "toolCallId")
 	m, p := acp_tool_find(s, id)
 	fresh := p == nil
 	if fresh {
@@ -1042,12 +1041,12 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 		m = acp_answer(a, s, "")
 		acp_part_close(a, s)
 		name := acp_claude_tool(u)
-		if name == "" { name = tk_json.text(u, "name") }
-		if name == "" { name = acp_tool_name(tk_json.text(u, "kind"), tk_json.text(u, "title")) }
+		if name == "" { name = json.text(u, "name") }
+		if name == "" { name = acp_tool_name(json.text(u, "kind"), json.text(u, "title")) }
 		collections.append(&m.parts, Acp_Part{kind = .Tool, tool_id = (strings.clone(id, a.alloc) or_else ""), name = (strings.clone(name, a.alloc) or_else ""), status = "running"})
 		p = &to_slice(m.parts)[m.parts.count - 1]
 	}
-	if fresh || tk_json.has(u, "rawInput") || tk_json.array(u, "content").items.count > 0 || tk_json.has(u, "locations") {
+	if fresh || json.has(u, "rawInput") || json.array(u, "content").items.count > 0 || json.has(u, "locations") {
 		p.input = (strings.clone(acp_tool_input(u, p.name, p.input), a.alloc) or_else "")
 		if !s.loading {
 			e: Ev
@@ -1058,41 +1057,41 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 			}
 			ev_start(&e, "session.tool.called", s.id)
 			ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-			tk_json.key(&e.w, "input"); tk_json.write_raw(&e.w, p.input)
+			json.write_key(&e.w, "input"); json.write_raw(&e.w, p.input)
 			ev_post(a, &e)
 		}
 	}
 	if out := acp_tool_output(u); out != "" { p.output = (strings.clone(out, a.alloc) or_else "") }
 	// (a display terminal: its whole output, or what it added; agents.md "A command's output is its terminal's")
-	meta := tk_json.get(u, "_meta")
-	if t := tk_json.get(meta, "terminal_output"); t != nil {
-		data := tk_json.text(t, "data")
+	meta := (json.path(u, "_meta") or_else nil)
+	if t := (json.path(meta, "terminal_output") or_else nil); t != nil {
+		data := json.text(t, "data")
 		p.output = (strings.clone(data, a.alloc) or_else "")
-		if tid := tk_json.text(t, "terminal_id"); tid != "" { acp_job_output(a, tid, data, true) }
+		if tid := json.text(t, "terminal_id"); tid != "" { acp_job_output(a, tid, data, true) }
 	}
-	if t := tk_json.get(meta, "terminal_output_delta"); t != nil {
-		data := tk_json.text(t, "data")
+	if t := (json.path(meta, "terminal_output_delta") or_else nil); t != nil {
+		data := json.text(t, "data")
 		p.output = (strings.concatenate({p.output, data}, a.alloc) or_else "")
-		if tid := tk_json.text(t, "terminal_id"); tid != "" { acp_job_output(a, tid, data, false) }
+		if tid := json.text(t, "terminal_id"); tid != "" { acp_job_output(a, tid, data, false) }
 	}
-	if bg := tk_json.get(meta, "background_task"); bg != nil { acp_job_from_meta(a, s, p.tool_id, bg) }
-	if bg := tk_json.get(meta, "claudeCode", "backgroundTask"); bg != nil { acp_job_from_meta(a, s, p.tool_id, bg) }
-	if ti := tk_json.get(meta, "terminal_info"); ti != nil && (tk_json.boolean(ti, "background") || tk_json.boolean(meta, "background")) {
-		tid := tk_json.text(ti, "terminal_id")
+	if bg := (json.path(meta, "background_task") or_else nil); bg != nil { acp_job_from_meta(a, s, p.tool_id, bg) }
+	if bg := (json.path(meta, "claudeCode", "backgroundTask") or_else nil); bg != nil { acp_job_from_meta(a, s, p.tool_id, bg) }
+	if ti := (json.path(meta, "terminal_info") or_else nil); ti != nil && (json.boolean(ti, "background") || json.boolean(meta, "background")) {
+		tid := json.text(ti, "terminal_id")
 		if tid == "" { tid = p.tool_id }
-		cmd := tk_json.text(u, "rawInput", "command")
-		if cmd == "" { cmd = tk_json.text(u, "title") }
+		cmd := json.text(u, "rawInput", "command")
+		if cmd == "" { cmd = json.text(u, "title") }
 		acp_job_upsert(a, s, tid, p.tool_id, cmd, "running", 0, false)
 	}
-	if te := tk_json.get(meta, "terminal_exit"); te != nil {
-		if tid := tk_json.text(te, "terminal_id"); tid != "" {
+	if te := (json.path(meta, "terminal_exit") or_else nil); te != nil {
+		if tid := json.text(te, "terminal_id"); tid != "" {
 			if j := acp_job_find(a, tid); j != nil {
-				st := tk_json.text(te, "signal") != "" ? "killed" : "exited"
-				acp_job_upsert(a, s, tid, j.call, j.command, st, int(tk_json.number(te, "exit_code")), true)
+				st := json.text(te, "signal") != "" ? "killed" : "exited"
+				acp_job_upsert(a, s, tid, j.call, j.command, st, int(json.number(te, "exit_code")), true)
 			}
 		}
 	}
-	switch tk_json.text(u, "status") {
+	switch json.text(u, "status") {
 	case "completed": acp_tool_end(a, s, m, p, "completed")
 	case "failed":    acp_tool_end(a, s, m, p, "error")
 	}
@@ -1106,13 +1105,13 @@ acp_tool_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^Acp_Message, p: ^Acp_Part, st
 	if status == "completed" {
 		ev_start(&e, "session.tool.success", s.id)
 		ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-		tk_json.key(&e.w, "content"); tk_json.begin_array(&e.w)
-		tk_json.begin_object(&e.w); ev_text(&e, "type", "text"); ev_text(&e, "text", p.output); tk_json.end_object(&e.w)
-		tk_json.end_array(&e.w)
+		json.write_key(&e.w, "content"); json.write_array_begin(&e.w)
+		json.write_object_begin(&e.w); ev_text(&e, "type", "text"); ev_text(&e, "text", p.output); json.write_object_end(&e.w)
+		json.write_array_end(&e.w)
 	} else {
 		ev_start(&e, "session.tool.failed", s.id)
 		ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-		tk_json.key(&e.w, "error"); tk_json.begin_object(&e.w); ev_text(&e, "message", p.output); tk_json.end_object(&e.w)
+		json.write_key(&e.w, "error"); json.write_object_begin(&e.w); ev_text(&e, "message", p.output); json.write_object_end(&e.w)
 	}
 	ev_post(a, &e)
 }
@@ -1121,18 +1120,18 @@ acp_tool_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^Acp_Message, p: ^Acp_Part, st
 @(private = "file")
 acp_plan :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "todos"); tk_json.begin_array(&w)
-	for it in to_slice(tk_json.array(u, "entries")) {
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "content"); tk_json.write_text(&w, tk_json.text(it, "content"))
-		tk_json.key(&w, "status"); tk_json.write_text(&w, tk_json.text(it, "status"))
-		tk_json.key(&w, "priority"); tk_json.write_text(&w, tk_json.text(it, "priority"))
-		tk_json.end_object(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "todos"); json.write_array_begin(&w)
+	for it in to_slice(json.array(u, "entries")) {
+		json.write_object_begin(&w)
+		json.write_key(&w, "content"); json.write_string(&w, json.text(it, "content"))
+		json.write_key(&w, "status"); json.write_string(&w, json.text(it, "status"))
+		json.write_key(&w, "priority"); json.write_string(&w, json.text(it, "priority"))
+		json.write_object_end(&w)
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	m := acp_answer(a, s, "")
 	acp_part_close(a, s)
 	collections.append(&m.parts, Acp_Part{kind = .Tool, tool_id = acp_id(a, "plan"), name = "todowrite", status = "completed", input = (strings.clone(strings.to_string(&b), a.alloc) or_else "")})
@@ -1144,29 +1143,29 @@ acp_plan :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	ev_post(a, &e)
 	ev_start(&e, "session.tool.called", s.id)
 	ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-	tk_json.key(&e.w, "input"); tk_json.write_raw(&e.w, p.input)
+	json.write_key(&e.w, "input"); json.write_raw(&e.w, p.input)
 	ev_post(a, &e)
 	acp_tool_end(a, s, m, p, "completed")
 }
 
 @(private = "file")
 acp_update :: proc(a: ^Acp, params: json.Value) {
-	u := tk_json.get(params, "update")
-	if tk_json.text(u, "sessionUpdate") == "available_commands_update" {
+	u := (json.path(params, "update") or_else nil)
+	if json.text(u, "sessionUpdate") == "available_commands_update" {
 		// (the connection's, whatever the session: it may come before session/new's answer names it)
 		clear(&a.commands)
-		for it in to_slice(tk_json.array(u, "availableCommands")) { acp_value_add(a, &a.commands, tk_json.text(it, "name"), it) }
+		for it in to_slice(json.array(u, "availableCommands")) { acp_value_add(a, &a.commands, json.text(it, "name"), it) }
 		acp_caps_grow(a, {.Commands})
 		ev_simple(a, "command.updated", "")
 		return
 	}
-	s := acp_session(a, tk_json.text(params, "sessionId"))
+	s := acp_session(a, json.text(params, "sessionId"))
 	if s == nil { return }   // (a session this connection never named: a sub-agent's, later)
-	mid := tk_json.text(u, "messageId")
-	switch tk_json.text(u, "sessionUpdate") {
-	case "agent_message_chunk": if t := tk_json.text(u, "content", "text"); t != "" { acp_text(a, s, .Text, t, mid) }
-	case "agent_thought_chunk": if t := tk_json.text(u, "content", "text"); t != "" { acp_text(a, s, .Reasoning, t, mid) }
-	case "user_message_chunk":  if s.loading { acp_user_text(a, s, tk_json.text(u, "content", "text"), mid) }
+	mid := json.text(u, "messageId")
+	switch json.text(u, "sessionUpdate") {
+	case "agent_message_chunk": if t := json.text(u, "content", "text"); t != "" { acp_text(a, s, .Text, t, mid) }
+	case "agent_thought_chunk": if t := json.text(u, "content", "text"); t != "" { acp_text(a, s, .Reasoning, t, mid) }
+	case "user_message_chunk":  if s.loading { acp_user_text(a, s, json.text(u, "content", "text"), mid) }
 	case "tool_call":           acp_tool(a, s, u, true)
 	case "tool_call_update":    acp_tool(a, s, u, false)
 	case "plan", "plan_update": acp_plan(a, s, u)
@@ -1178,25 +1177,25 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 	case "subagent_update":      acp_child(a, s, u)
 	case "session_message", "session_message_chunk": acp_message(a, s, u, mid)
 	case "current_mode_update":
-		s.choices[.Mode].current = (strings.clone(tk_json.text(u, "currentModeId"), a.alloc) or_else "")
+		s.choices[.Mode].current = (strings.clone(json.text(u, "currentModeId"), a.alloc) or_else "")
 		acp_selected(a, s)
 	case "config_option_update":
-		acp_options_read(a, s, tk_json.array(u, "configOptions"))
+		acp_options_read(a, s, json.array(u, "configOptions"))
 		acp_catalog_note(a, s)
 		acp_selected(a, s)
 		acp_options_post(a, s)
 	case "session_info_update":
-		if t := tk_json.text(u, "title"); t != "" { s.title = (strings.clone(t, a.alloc) or_else "") }
+		if t := json.text(u, "title"); t != "" { s.title = (strings.clone(t, a.alloc) or_else "") }
 		s.updated = now_epoch_ms()
 		if !s.loading { ev_simple(a, "session.updated", s.id) }
 	case "usage_update":
 		if s.loading { return }
 		e: Ev
 		ev_start(&e, "session.usage.updated", s.id)
-		tk_json.key(&e.w, "cost"); tk_json.write_number(&e.w, tk_json.number(u, "cost", "amount"))
-		tk_json.key(&e.w, "tokens"); tk_json.begin_object(&e.w)
-		tk_json.key(&e.w, "input"); tk_json.write_number(&e.w, tk_json.number(u, "used"))
-		tk_json.end_object(&e.w)
+		json.write_key(&e.w, "cost"); json.write_float(&e.w, json.number(u, "cost", "amount"))
+		json.write_key(&e.w, "tokens"); json.write_object_begin(&e.w)
+		json.write_key(&e.w, "input"); json.write_float(&e.w, json.number(u, "used"))
+		json.write_object_end(&e.w)
 		ev_post(a, &e)
 	}
 }
@@ -1204,34 +1203,34 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 // A sub-agent announced by its parent, or what it does now (the subagents RFD): a child session of the connection.
 @(private = "file")
 acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
-	id := tk_json.text(u, "sessionId")
+	id := json.text(u, "sessionId")
 	if id == "" || id == parent.id { return }
 	c := acp_session(a, id)
 	fresh := c == nil
 	if fresh {
-		cwd := tk_json.text(u, "cwd")
+		cwd := json.text(u, "cwd")
 		c = acp_session_add(a, id, cwd != "" ? cwd : parent.cwd)
 		c.parent = (strings.clone(parent.id, a.alloc) or_else "")
 		c.loaded = true
 		c.loading = parent.loading   // (announced in a replay: its updates are history too)
 		acp_caps_grow(a, {.Children})
 	}
-	title := tk_json.text(u, "title")
-	if title == "" && c.title == "" { title = tk_json.text(u, "description") }
+	title := json.text(u, "title")
+	if title == "" && c.title == "" { title = json.text(u, "description") }
 	if title != "" { c.title = (strings.clone(title, a.alloc) or_else "") }
-	if d := tk_json.text(u, "description"); d != "" && c.agent == "" { c.agent = (strings.clone(d, a.alloc) or_else "") }
+	if d := json.text(u, "description"); d != "" && c.agent == "" { c.agent = (strings.clone(d, a.alloc) or_else "") }
 	c.updated = now_epoch_ms()
 	if !c.loading { ev_simple(a, fresh ? "session.created" : "session.updated", c.id) }
-	state, is := tk_json.get(u, "state").(json.Object)
+	state, is := (json.path(u, "state") or_else nil).(json.Object)
 	if !is { return }
-	switch tk_json.text(state, "state") {
+	switch json.text(state, "state") {
 	case "running", "requires_action":
 		if c.busy { return }
 		c.busy = true
 		if !c.loading { ev_simple(a, "session.execution.started", c.id) }
 	case "idle":
 		if !c.busy { return }
-		reason := tk_json.text(state, "stopReason")
+		reason := json.text(state, "stopReason")
 		acp_answer_close(a, c, reason)
 		c.busy = false
 		switch reason {
@@ -1251,18 +1250,18 @@ acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
 @(private = "file")
 acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	strings.builder_write_string(&b, tk_json.text(u, "content", "text"))   // (a chunk carries one block)
-	for c in to_slice(tk_json.array(u, "content")) {
-		t := tk_json.text(c, "text")
+	strings.builder_write_string(&b, json.text(u, "content", "text"))   // (a chunk carries one block)
+	for c in to_slice(json.array(u, "content")) {
+		t := json.text(c, "text")
 		if strings.has_prefix(t, "<tools-used-before-summary>") { continue }   // (the adapter's note for the model)
 		strings.builder_write_string(&b, t)
 	}
 	text := strings.to_string(&b)
-	if tk_json.text(u, "sessionUpdate") == "session_message_chunk" {
+	if json.text(u, "sessionUpdate") == "session_message_chunk" {
 		if s.parent != "" && text != "" { acp_user_text(a, s, text, mid) }
 		return
 	}
-	from, to := tk_json.text(u, "senderSessionId"), tk_json.text(u, "recipientSessionId")
+	from, to := json.text(u, "senderSessionId"), json.text(u, "recipientSessionId")
 	if to == s.id {
 		if c := acp_session(a, from); c != nil && c.parent == s.id {
 			acp_card_end(a, s, c, text, "completed")
@@ -1275,18 +1274,18 @@ acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
 	if from != s.id || c == nil || c.parent != s.id || c.card != "" || mid == "" { return }
 	c.card = (strings.clone(mid, a.alloc) or_else "")
 	vb := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&vb)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "toolCallId"); tk_json.write_text(&w, mid)
-	tk_json.key(&w, "name"); tk_json.write_text(&w, "subagent")
-	tk_json.key(&w, "status"); tk_json.write_text(&w, "pending")
-	tk_json.key(&w, "rawInput"); tk_json.begin_object(&w)
-	tk_json.key(&w, "agent"); tk_json.write_text(&w, c.agent != "" ? c.agent : "agent")
-	tk_json.key(&w, "description"); tk_json.write_text(&w, c.title)
-	tk_json.key(&w, "prompt"); tk_json.write_text(&w, text)
-	tk_json.key(&w, "sessionID"); tk_json.write_text(&w, c.id)
-	tk_json.end_object(&w)
-	tk_json.end_object(&w)
+	w := json.writer_make(&vb)
+	json.write_object_begin(&w)
+	json.write_key(&w, "toolCallId"); json.write_string(&w, mid)
+	json.write_key(&w, "name"); json.write_string(&w, "subagent")
+	json.write_key(&w, "status"); json.write_string(&w, "pending")
+	json.write_key(&w, "rawInput"); json.write_object_begin(&w)
+	json.write_key(&w, "agent"); json.write_string(&w, c.agent != "" ? c.agent : "agent")
+	json.write_key(&w, "description"); json.write_string(&w, c.title)
+	json.write_key(&w, "prompt"); json.write_string(&w, text)
+	json.write_key(&w, "sessionID"); json.write_string(&w, c.id)
+	json.write_object_end(&w)
+	json.write_object_end(&w)
 	v, _ := json.parse(transmute([]u8)(strings.to_string(&vb)), allocator = context.temp_allocator)
 	acp_tool(a, s, v, true)
 }
@@ -1296,18 +1295,18 @@ acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
 acp_card_end :: proc(a: ^Acp, parent, c: ^Acp_Session, report, status: string) {
 	if c.card == "" { return }
 	vb := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&vb)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "toolCallId"); tk_json.write_text(&w, c.card)
-	tk_json.key(&w, "status"); tk_json.write_text(&w, status)
+	w := json.writer_make(&vb)
+	json.write_object_begin(&w)
+	json.write_key(&w, "toolCallId"); json.write_string(&w, c.card)
+	json.write_key(&w, "status"); json.write_string(&w, status)
 	if report != "" {
-		tk_json.key(&w, "content"); tk_json.begin_array(&w); tk_json.begin_object(&w)
-		tk_json.key(&w, "type"); tk_json.write_text(&w, "content")
-		tk_json.key(&w, "content"); tk_json.begin_object(&w)
-		tk_json.key(&w, "type"); tk_json.write_text(&w, "text"); tk_json.key(&w, "text"); tk_json.write_text(&w, report)
-		tk_json.end_object(&w); tk_json.end_object(&w); tk_json.end_array(&w)
+		json.write_key(&w, "content"); json.write_array_begin(&w); json.write_object_begin(&w)
+		json.write_key(&w, "type"); json.write_string(&w, "content")
+		json.write_key(&w, "content"); json.write_object_begin(&w)
+		json.write_key(&w, "type"); json.write_string(&w, "text"); json.write_key(&w, "text"); json.write_string(&w, report)
+		json.write_object_end(&w); json.write_object_end(&w); json.write_array_end(&w)
 	}
-	tk_json.end_object(&w)
+	json.write_object_end(&w)
 	v, _ := json.parse(transmute([]u8)(strings.to_string(&vb)), allocator = context.temp_allocator)
 	c.card = ""
 	acp_tool(a, parent, v, false)
@@ -1316,7 +1315,7 @@ acp_card_end :: proc(a: ^Acp, parent, c: ^Acp_Session, report, status: string) {
 // The prompt's answer is the turn's end (v1), or a v2 error / state_update idle.
 @(private = "file")
 acp_turn_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^rpc.Message) {
-	reason := m.ok ? tk_json.text(m.result, "stopReason") : "error"
+	reason := m.ok ? json.text(m.result, "stopReason") : "error"
 	if !m.ok { log.warn(fmt.temp("agent {}: the turn failed: {}", a.name, acp_failure(m))) }
 	acp_turn_end_reason(a, s, reason, m.ok)
 }
@@ -1354,19 +1353,19 @@ acp_notice_post :: proc(a: ^Acp, sid, level, title, message: string) {
 @(private = "file")
 acp_notice :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	if s.loading { return }
-	level := tk_json.text(u, "level")
-	if level == "" { level = tk_json.text(u, "severity") }
-	title := tk_json.text(u, "title")
-	msg := tk_json.text(u, "message")
-	if msg == "" { msg = tk_json.text(u, "text") }
-	if msg == "" { msg = tk_json.text(u, "description") }
+	level := json.text(u, "level")
+	if level == "" { level = json.text(u, "severity") }
+	title := json.text(u, "title")
+	msg := json.text(u, "message")
+	if msg == "" { msg = json.text(u, "text") }
+	if msg == "" { msg = json.text(u, "description") }
 	acp_notice_post(a, s.id, level, title, msg)
 }
 
 @(private = "file")
 acp_compaction :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
-	st := tk_json.text(u, "status")
-	if st == "" { st = tk_json.text(u, "state") }
+	st := json.text(u, "status")
+	if st == "" { st = json.text(u, "state") }
 	if st != "" && st != "completed" && st != "done" { return }
 	acp_answer_close(a, s, "")
 	id := acp_id(a, "cmp")
@@ -1445,43 +1444,43 @@ acp_job_output :: proc(a: ^Acp, id, data: string, replace: bool) {
 
 @(private = "file")
 acp_job_from_meta :: proc(a: ^Acp, s: ^Acp_Session, call: string, v: json.Value) {
-	id := tk_json.text(v, "taskId")
-	if id == "" { id = tk_json.text(v, "id") }
-	if id == "" { id = tk_json.text(v, "terminal_id") }
+	id := json.text(v, "taskId")
+	if id == "" { id = json.text(v, "id") }
+	if id == "" { id = json.text(v, "terminal_id") }
 	if id == "" { id = call }
-	cmd := tk_json.text(v, "command")
-	if cmd == "" { cmd = tk_json.text(v, "title") }
-	if cmd == "" { cmd = tk_json.text(v, "description") }
-	st := tk_json.text(v, "status")
+	cmd := json.text(v, "command")
+	if cmd == "" { cmd = json.text(v, "title") }
+	if cmd == "" { cmd = json.text(v, "description") }
+	st := json.text(v, "status")
 	if st == "" { st = "running" }
-	has_exit := tk_json.has(v, "exitCode") || tk_json.has(v, "exit_code")
-	code := tk_json.has(v, "exitCode") ? int(tk_json.number(v, "exitCode")) : int(tk_json.number(v, "exit_code"))
+	has_exit := json.has(v, "exitCode") || json.has(v, "exit_code")
+	code := json.has(v, "exitCode") ? int(json.number(v, "exitCode")) : int(json.number(v, "exit_code"))
 	j := acp_job_upsert(a, s, id, call, cmd, st, code, has_exit)
 	if j != nil {
-		if out := tk_json.text(v, "output"); out != "" { acp_job_output(a, j.id, out, false) }
+		if out := json.text(v, "output"); out != "" { acp_job_output(a, j.id, out, false) }
 	}
 }
 
 @(private = "file")
 acp_bg_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
-	acp_job_from_meta(a, s, tk_json.text(u, "toolCallId"), u)
+	acp_job_from_meta(a, s, json.text(u, "toolCallId"), u)
 }
 
 // ACP v2 state_update: turn lifecycle (running, requires_action, idle with stopReason) and background task list.
 @(private = "file")
 acp_state_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	// Sync background task list if present.
-	if bg_list, has_bg := tk_json.get(u, "background").(json.Array); has_bg {
+	if bg_list, has_bg := (json.path(u, "background") or_else nil).(json.Array); has_bg {
 		seen := collections.map_make(string, bool, bg_list.items.count, context.temp_allocator)
 		for it in to_slice(bg_list) {
-			id := tk_json.text(it, "id")
-			if id == "" { id = tk_json.text(it, "taskId") }
+			id := json.text(it, "id")
+			if id == "" { id = json.text(it, "taskId") }
 			if id == "" { continue }
 			collections.set(&seen, id, true)
-			cmd := tk_json.text(it, "title")
-			if cmd == "" { cmd = tk_json.text(it, "description") }
-			if cmd == "" { cmd = tk_json.text(it, "command") }
-			st := tk_json.text(it, "status")
+			cmd := json.text(it, "title")
+			if cmd == "" { cmd = json.text(it, "description") }
+			if cmd == "" { cmd = json.text(it, "command") }
+			st := json.text(it, "status")
 			if st == "" { st = "running" }
 			acp_job_upsert(a, s, id, "", cmd, st, 0, false)
 		}
@@ -1491,11 +1490,11 @@ acp_state_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 			}
 		}
 	}
-	st := tk_json.text(u, "state")
-	reason := tk_json.text(u, "stopReason")
-	if obj, is_obj := tk_json.get(u, "state").(json.Object); is_obj {
-		st = tk_json.text(obj, "state")
-		if reason == "" { reason = tk_json.text(obj, "stopReason") }
+	st := json.text(u, "state")
+	reason := json.text(u, "stopReason")
+	if obj, is_obj := (json.path(u, "state") or_else nil).(json.Object); is_obj {
+		st = json.text(obj, "state")
+		if reason == "" { reason = json.text(obj, "stopReason") }
 	}
 	switch st {
 	case "running", "requires_action":
@@ -1526,74 +1525,74 @@ acp_request :: proc(a: ^Acp, m: ^rpc.Message) {
 // their keys.
 @(private = "file")
 acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
-	sid := tk_json.text(m.params, "sessionId")
-	if tk_json.text(m.params, "mode") != "form" || acp_session(a, sid) == nil {
+	sid := json.text(m.params, "sessionId")
+	if json.text(m.params, "mode") != "form" || acp_session(a, sid) == nil {
 		// (a URL is not advertised; a question outside a session has no place to show)
 		rpc.reply(a.peer, m.id, `{"action":"decline"}`)
 		return
 	}
-	schema := tk_json.get(m.params, "requestedSchema")
-	props := tk_json.object(schema, "properties")
+	schema := (json.path(m.params, "requestedSchema") or_else nil)
+	props := json.object(schema, "properties")
 	keys := collections.array_make(string, allocator = context.temp_allocator)
 	for _me in json.object_entries(&props) { if _me.state != .Occupied { continue }; k := _me.key; collections.append(&keys, k) }
 	slice.sort(to_slice(keys))
-	required := tk_json.array(schema, "required")
+	required := json.array(schema, "required")
 	id := acp_id(a, "frm")
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "id"); tk_json.write_text(&w, id)
-	tk_json.key(&w, "sessionID"); tk_json.write_text(&w, sid)
-	tk_json.key(&w, "title"); tk_json.write_text(&w, tk_json.text(m.params, "message"))
-	tk_json.key(&w, "fields"); tk_json.begin_array(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "id"); json.write_string(&w, id)
+	json.write_key(&w, "sessionID"); json.write_string(&w, sid)
+	json.write_key(&w, "title"); json.write_string(&w, json.text(m.params, "message"))
+	json.write_key(&w, "fields"); json.write_array_begin(&w)
 	for k in to_slice(keys) {
 		f := (json.object_get(&props, k) or_else nil)
-		kind := tk_json.text(f, "type")
+		kind := json.text(f, "type")
 		choices := f
 		switch kind {
-		case "array":                       kind, choices = "multiselect", tk_json.get(f, "items")
+		case "array":                       kind, choices = "multiselect", (json.path(f, "items") or_else nil)
 		case "number", "integer", "boolean":
 		case:                               kind = "string"
 		}
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "key"); tk_json.write_text(&w, k)
-		tk_json.key(&w, "type"); tk_json.write_text(&w, kind)
-		tk_json.key(&w, "title"); tk_json.write_text(&w, tk_json.text(f, "title"))
-		tk_json.key(&w, "description"); tk_json.write_text(&w, tk_json.text(f, "description"))
+		json.write_object_begin(&w)
+		json.write_key(&w, "key"); json.write_string(&w, k)
+		json.write_key(&w, "type"); json.write_string(&w, kind)
+		json.write_key(&w, "title"); json.write_string(&w, json.text(f, "title"))
+		json.write_key(&w, "description"); json.write_string(&w, json.text(f, "description"))
 		must := false
-		for r in to_slice(required) { if tk_json.text(r) == k { must = true } }
-		tk_json.key(&w, "required"); tk_json.write_boolean(&w, must)
-		if tk_json.has(f, "minimum") { tk_json.key(&w, "minimum"); tk_json.write_number(&w, tk_json.number(f, "minimum")) }
-		if tk_json.has(f, "maximum") { tk_json.key(&w, "maximum"); tk_json.write_number(&w, tk_json.number(f, "maximum")) }
-		if d := tk_json.get(f, "default"); d != nil { tk_json.key(&w, "default"); tk_json.write_value(&w, d) }
-		tk_json.key(&w, "options"); tk_json.begin_array(&w)
-		for e in to_slice(tk_json.array(choices, "enum")) {
-			tk_json.begin_object(&w)
-			tk_json.key(&w, "value"); tk_json.write_text(&w, tk_json.text(e)); tk_json.key(&w, "label"); tk_json.write_text(&w, tk_json.text(e))
-			tk_json.end_object(&w)
+		for r in to_slice(required) { if json.text(r) == k { must = true } }
+		json.write_key(&w, "required"); json.write_bool(&w, must)
+		if json.has(f, "minimum") { json.write_key(&w, "minimum"); json.write_float(&w, json.number(f, "minimum")) }
+		if json.has(f, "maximum") { json.write_key(&w, "maximum"); json.write_float(&w, json.number(f, "maximum")) }
+		if d := (json.path(f, "default") or_else nil); d != nil { json.write_key(&w, "default"); json.write_value(&w, d) }
+		json.write_key(&w, "options"); json.write_array_begin(&w)
+		for e in to_slice(json.array(choices, "enum")) {
+			json.write_object_begin(&w)
+			json.write_key(&w, "value"); json.write_string(&w, json.text(e)); json.write_key(&w, "label"); json.write_string(&w, json.text(e))
+			json.write_object_end(&w)
 		}
-		listed := tk_json.array(choices, "oneOf")
-		if listed.items.count == 0 { listed = tk_json.array(choices, "anyOf") }
+		listed := json.array(choices, "oneOf")
+		if listed.items.count == 0 { listed = json.array(choices, "anyOf") }
 		for o in to_slice(listed) {
-			value := tk_json.text(o, "const")
-			label := tk_json.text(o, "title")
-			tk_json.begin_object(&w)
-			tk_json.key(&w, "value"); tk_json.write_text(&w, value)
-			tk_json.key(&w, "label"); tk_json.write_text(&w, label != "" ? label : value)
-			tk_json.key(&w, "description"); tk_json.write_text(&w, tk_json.text(o, "description"))
-			tk_json.end_object(&w)
+			value := json.text(o, "const")
+			label := json.text(o, "title")
+			json.write_object_begin(&w)
+			json.write_key(&w, "value"); json.write_string(&w, value)
+			json.write_key(&w, "label"); json.write_string(&w, label != "" ? label : value)
+			json.write_key(&w, "description"); json.write_string(&w, json.text(o, "description"))
+			json.write_object_end(&w)
 		}
-		tk_json.end_array(&w)
-		tk_json.end_object(&w)
+		json.write_array_end(&w)
+		json.write_object_end(&w)
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	form := Acp_Form{id = id, rpc_id = m.id, session = (strings.clone(sid, a.alloc) or_else ""), json = (strings.clone(strings.to_string(&b), a.alloc) or_else "")}
 	collections.append(&a.forms, form)
 	acp_caps_grow(a, {.Questions})
 	e: Ev
 	ev_start(&e, "form.created", sid)
-	tk_json.key(&e.w, "form"); tk_json.write_raw(&e.w, form.json)
+	json.write_key(&e.w, "form"); json.write_raw(&e.w, form.json)
 	ev_post(a, &e)
 }
 
@@ -1611,32 +1610,32 @@ acp_form_answer :: proc(a: ^Acp, i: int, result: string) {
 
 @(private = "file")
 acp_permission_ask :: proc(a: ^Acp, m: ^rpc.Message) {
-	sid := tk_json.text(m.params, "sessionId")
-	call := tk_json.get(m.params, "toolCall")
+	sid := json.text(m.params, "sessionId")
+	call := (json.path(m.params, "toolCall") or_else nil)
 	perm := Acp_Permission{id = acp_id(a, "per"), rpc_id = m.id, session = (strings.clone(sid, a.alloc) or_else ""), options = collections.array_make(Acp_Option, allocator = a.alloc)}
-	for o in to_slice(tk_json.array(m.params, "options")) {
-		collections.append(&perm.options, Acp_Option{(strings.clone(tk_json.text(o, "optionId"), a.alloc) or_else ""), (strings.clone(tk_json.text(o, "kind"), a.alloc) or_else "")})
+	for o in to_slice(json.array(m.params, "options")) {
+		collections.append(&perm.options, Acp_Option{(strings.clone(json.text(o, "optionId"), a.alloc) or_else ""), (strings.clone(json.text(o, "kind"), a.alloc) or_else "")})
 	}
 	collections.append(&a.perms, perm)
 	e: Ev
 	ev_start(&e, "permission.asked", sid)
-	tk_json.key(&e.w, "request"); tk_json.begin_object(&e.w)
+	json.write_key(&e.w, "request"); json.write_object_begin(&e.w)
 	ev_text(&e, "id", perm.id)
 	ev_text(&e, "sessionID", sid)
-	kind := tk_json.text(call, "kind")
+	kind := json.text(call, "kind")
 	ev_text(&e, "action", kind != "" ? kind : "tool")
-	ev_text(&e, "message", tk_json.text(call, "title"))
-	tk_json.key(&e.w, "resources"); tk_json.begin_array(&e.w)
-	for l in to_slice(tk_json.array(call, "locations")) { tk_json.write_text(&e.w, tk_json.text(l, "path")) }
-	if c := tk_json.text(call, "rawInput", "command"); c != "" { tk_json.write_text(&e.w, c) }
-	tk_json.end_array(&e.w)
+	ev_text(&e, "message", json.text(call, "title"))
+	json.write_key(&e.w, "resources"); json.write_array_begin(&e.w)
+	for l in to_slice(json.array(call, "locations")) { json.write_string(&e.w, json.text(l, "path")) }
+	if c := json.text(call, "rawInput", "command"); c != "" { json.write_string(&e.w, c) }
+	json.write_array_end(&e.w)
 	// (the agent keeps the rule itself: the list only says that an "Always" exists, as opencode's save does)
 	for o in to_slice(perm.options) {
 		if o.kind != "allow_always" { continue }
-		tk_json.key(&e.w, "save"); tk_json.begin_array(&e.w); tk_json.write_text(&e.w, o.id); tk_json.end_array(&e.w)
+		json.write_key(&e.w, "save"); json.write_array_begin(&e.w); json.write_string(&e.w, o.id); json.write_array_end(&e.w)
 		break
 	}
-	tk_json.end_object(&e.w)
+	json.write_object_end(&e.w)
 	ev_post(a, &e)
 }
 
@@ -1656,7 +1655,7 @@ acp_permission_answer :: proc(a: ^Acp, i: int, decision: string) {
 	if option == "" {
 		rpc.reply(a.peer, perm.rpc_id, `{"outcome":{"outcome":"cancelled"}}`)
 	} else {
-		rpc.reply(a.peer, perm.rpc_id, fmt.temp(`{{"outcome":{{"outcome":"selected","optionId":{}}}}}`, tk_json.quote(option)))
+		rpc.reply(a.peer, perm.rpc_id, fmt.temp(`{{"outcome":{{"outcome":"selected","optionId":{}}}}}`, (json.quote(option, context.temp_allocator) or_else `""`)))
 	}
 	e: Ev
 	ev_start(&e, "permission.replied", perm.session)
@@ -1821,7 +1820,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		b := strings.builder_make(allocator = context.temp_allocator)
 		strings.builder_write_string(&b, `{"data":{`)
 		n := 0
-		for s in to_slice(a.sessions) { if s.busy { fmt.write(&b, "{}{}:{{}}", n > 0 ? "," : "", tk_json.quote(s.id)); n += 1 } }
+		for s in to_slice(a.sessions) { if s.busy { fmt.write(&b, "{}{}:{{}}", n > 0 ? "," : "", (json.quote(s.id, context.temp_allocator) or_else `""`)); n += 1 } }
 		strings.builder_write_string(&b, "}}")
 		return acp_answer_now(r, 200, strings.to_string(&b))
 	}
@@ -1845,7 +1844,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 					c.assistant, c.part = -1, -1
 					c.loading = true
 				}
-				params := fmt.temp(`{{"sessionId":{},"cwd":{},"mcpServers":[]}}`, tk_json.quote(s.id), tk_json.quote(acp_cwd(a, s.cwd)))
+				params := fmt.temp(`{{"sessionId":{},"cwd":{},"mcpServers":[]}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(acp_cwd(a, s.cwd), context.temp_allocator) or_else `""`))
 				if _, err := rpc.call(a.peer, "session/load", params, tag = u64(Tag.Load), user = s, timeout = ACP_CALL_TIMEOUT); err != .None {
 					s.loading = false
 					for c in to_slice(a.sessions) { if c.parent == s.id { c.loading = false } }
@@ -1858,18 +1857,18 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		return acp_answer_now(r, 200, acp_page(a, s))
 	case what == "prompt" && r.method == "POST":
 		v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
-		return acp_prompt(a, s, r, tk_json.text(v, "text"), tk_json.array(v, "files"))
+		return acp_prompt(a, s, r, json.text(v, "text"), json.array(v, "files"))
 	case what == "command" && r.method == "POST":
 		// (ACP v1 runs a command from the prompt's text)
 		v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
-		name, words := tk_json.text(v, "name"), tk_json.text(v, "text")
+		name, words := json.text(v, "name"), json.text(v, "text")
 		return acp_prompt(a, s, r, words != "" ? fmt.temp("/{} {}", name, words) : fmt.temp("/{}", name), nil)
 	case (what == "agent" || what == "model") && len(parts) == 2 && r.method == "POST":
 		return acp_choose(a, s, r, what == "agent")
 	case what == "option" && len(parts) == 2 && r.method == "POST":
 		return acp_choose_option(a, s, r)
 	case what == "interrupt" && r.method == "POST":
-		rpc.notify(a.peer, "session/cancel", fmt.temp(`{{"sessionId":{}}}`, tk_json.quote(s.id)))
+		rpc.notify(a.peer, "session/cancel", fmt.temp(`{{"sessionId":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`)))
 		// (v1: the client answers the pending permissions with cancelled, prompt-turn.mdx "Cancellation")
 		for i := a.perms.count - 1; i >= 0; i -= 1 { if to_slice(a.perms)[i].session == s.id { acp_permission_answer(a, i, "") } }
 		for i := a.forms.count - 1; i >= 0; i -= 1 { if to_slice(a.forms)[i].session == s.id { acp_form_answer(a, i, `{"action":"cancel"}`) } }
@@ -1892,8 +1891,8 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 			result := `{"action":"decline"}`
 			if r.method == "POST" {
 				v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
-				answer := tk_json.get(v, "answer")
-				result = fmt.temp(`{{"action":"accept","content":{}}}`, answer != nil ? tk_json.to_text(answer) : "{}")
+				answer := (json.path(v, "answer") or_else nil)
+				result = fmt.temp(`{{"action":"accept","content":{}}}`, answer != nil ? (json.marshal_string(answer, {sort_keys = true}, context.temp_allocator) or_else "") : "{}")
 			}
 			acp_form_answer(a, i, result)
 			return acp_answer_now(r, 200, "{}")
@@ -1905,7 +1904,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		n := 0
 		for perm in to_slice(a.perms) {
 			if perm.session != s.id { continue }
-			fmt.write(&b, `{}{{"id":{},"sessionID":{}}}`, n > 0 ? "," : "", tk_json.quote(perm.id), tk_json.quote(perm.session))
+			fmt.write(&b, `{}{{"id":{},"sessionID":{}}}`, n > 0 ? "," : "", (json.quote(perm.id, context.temp_allocator) or_else `""`), (json.quote(perm.session, context.temp_allocator) or_else `""`))
 			n += 1
 		}
 		strings.builder_write_string(&b, "]}")
@@ -1913,7 +1912,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 	case what == "permission" && len(parts) == 4 && parts[3] == "reply" && r.method == "POST":
 		v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
 		for perm, i in to_slice(a.perms) {
-			if perm.id == parts[2] { acp_permission_answer(a, i, tk_json.text(v, "decision")); return acp_answer_now(r, 200, "{}") }
+			if perm.id == parts[2] { acp_permission_answer(a, i, json.text(v, "decision")); return acp_answer_now(r, 200, "{}") }
 		}
 		return acp_answer_now(r, 404, acp_error_body(i18n.tr("That request was answered")))
 	}
@@ -1940,10 +1939,10 @@ acp_cwd :: proc(a: ^Acp, asked: string) -> string {
 @(private = "file")
 acp_new :: proc(a: ^Acp, r: ^Request) -> bool {
 	v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
-	cwd := acp_cwd(a, tk_json.text(v, "location", "directory"))
+	cwd := acp_cwd(a, json.text(v, "location", "directory"))
 	n := (mem.new(Acp_New, context.allocator) or_else nil)
 	n^ = {r, (strings.clone(cwd, context.allocator) or_else "")}
-	params := fmt.temp(`{{"cwd":{},"mcpServers":[]}}`, tk_json.quote(cwd))
+	params := fmt.temp(`{{"cwd":{},"mcpServers":[]}}`, (json.quote(cwd, context.temp_allocator) or_else `""`))
 	if _, err := rpc.call(a.peer, "session/new", params, tag = u64(Tag.New), user = n, timeout = ACP_CALL_TIMEOUT); err != .None {
 		delete(n.cwd); mem.free(n, context.allocator)
 		return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running")))
@@ -1959,24 +1958,24 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	if s.parent != "" { return acp_answer_now(r, 409, acp_error_body(i18n.tr("A sub-agent takes its work from its parent"))) }
 	if s.loading { return acp_answer_now(r, 409, acp_error_body(i18n.tr("The session is still loading"))) }
 	b := strings.builder_make(allocator = context.temp_allocator)
-	fmt.write(&b, `{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}`, tk_json.quote(s.id), tk_json.quote(text))
+	fmt.write(&b, `{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(text, context.temp_allocator) or_else `""`))
 	for f in to_slice(files) {
-		uri, name := tk_json.text(f, "uri"), tk_json.text(f, "name")
-		if tk_json.has(f, "mention") {
+		uri, name := json.text(f, "uri"), json.text(f, "name")
+		if json.has(f, "mention") {
 			// (a link is baseline in v1: the agent reads the file itself, it runs on this computer)
-			fmt.write(&b, `,{{"type":"resource_link","uri":{},"name":{}}}`, tk_json.quote(uri), tk_json.quote(name))
+			fmt.write(&b, `,{{"type":"resource_link","uri":{},"name":{}}}`, (json.quote(uri, context.temp_allocator) or_else `""`), (json.quote(name, context.temp_allocator) or_else `""`))
 			continue
 		}
 		mime, data, is_data := acp_data_url(uri)
 		switch {
 		case is_data && strings.has_prefix(mime, "image/") && a.image:
-			fmt.write(&b, `,{{"type":"image","mimeType":{},"data":`, tk_json.quote(mime))
+			fmt.write(&b, `,{{"type":"image","mimeType":{},"data":`, (json.quote(mime, context.temp_allocator) or_else `""`))
 		case is_data && a.embedded:
-			fmt.write(&b, `,{{"type":"resource","resource":{{"uri":{},"mimeType":{},"blob":`, tk_json.quote((strings.concatenate({"attachment:", name}, context.temp_allocator) or_else "")), tk_json.quote(mime))
+			fmt.write(&b, `,{{"type":"resource","resource":{{"uri":{},"mimeType":{},"blob":`, (json.quote((strings.concatenate({"attachment:", name}, context.temp_allocator) or_else ""), context.temp_allocator) or_else `""`), (json.quote(mime, context.temp_allocator) or_else `""`))
 		case:
 			return acp_answer_now(r, 415, acp_error_body(fmt.temp(i18n.tr("This agent does not take this file: {}"), name)))
 		}
-		tk_json.quote_into(&b, data)   // (megabytes: quoted once, into the params)
+		json.quote_into(&b, data)   // (megabytes: quoted once, into the params)
 		strings.builder_write_string(&b, a.image && strings.has_prefix(mime, "image/") ? "}" : "}}")
 	}
 	strings.builder_write_string(&b, "]}")
@@ -1988,7 +1987,7 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	id := acp_id(a, "msg")
 	m := Acp_Message{id = id, kind = .User, created = now_epoch_ms(), text = collections.array_make(u8, allocator = a.alloc)}
 	collections.append_slice(&m.text, transmute([]u8)(text))
-	if files.items.count > 0 { m.files = (strings.clone(tk_json.to_text(files), a.alloc) or_else "") }
+	if files.items.count > 0 { m.files = (strings.clone((json.marshal_string(files, {sort_keys = true}, context.temp_allocator) or_else ""), a.alloc) or_else "") }
 	collections.append(&s.messages, m)
 	if s.title == "" { s.title = (strings.clone(first_line(text), a.alloc) or_else "") }
 	was_busy := s.busy
@@ -1997,13 +1996,13 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	e: Ev
 	ev_start(&e, "session.inbox.enqueued", s.id)
 	ev_text(&e, "inboxID", id)
-	tk_json.key(&e.w, "item"); tk_json.begin_object(&e.w)
+	json.write_key(&e.w, "item"); json.write_object_begin(&e.w)
 	ev_text(&e, "type", "user")
 	ev_text(&e, "delivery", "steer")
-	tk_json.key(&e.w, "payload"); tk_json.begin_object(&e.w); ev_text(&e, "text", text)
-	if m.files != "" { tk_json.key(&e.w, "files"); tk_json.write_raw(&e.w, m.files) }
-	tk_json.end_object(&e.w)
-	tk_json.end_object(&e.w)
+	json.write_key(&e.w, "payload"); json.write_object_begin(&e.w); ev_text(&e, "text", text)
+	if m.files != "" { json.write_key(&e.w, "files"); json.write_raw(&e.w, m.files) }
+	json.write_object_end(&e.w)
+	json.write_object_end(&e.w)
 	ev_post(a, &e)
 	if !was_busy { ev_simple(a, "session.execution.started", s.id) }
 	ev_simple(a, "session.updated", s.id)
@@ -2013,23 +2012,23 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 @(private = "file")
 acp_session_json :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "id"); tk_json.write_text(&w, s.id)
-	tk_json.key(&w, "title"); tk_json.write_text(&w, s.title)
-	if s.parent != "" { tk_json.key(&w, "parentID"); tk_json.write_text(&w, s.parent) }
-	tk_json.key(&w, "location"); tk_json.begin_object(&w); tk_json.key(&w, "directory"); tk_json.write_text(&w, s.cwd); tk_json.end_object(&w)
-	tk_json.key(&w, "time"); tk_json.begin_object(&w)
-	tk_json.key(&w, "created"); tk_json.write_number(&w, s.created)
-	tk_json.key(&w, "updated"); tk_json.write_number(&w, s.updated)
-	tk_json.end_object(&w)
-	if mode := s.choices[.Mode].current; mode != "" { tk_json.key(&w, "agent"); tk_json.write_text(&w, mode) }
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "id"); json.write_string(&w, s.id)
+	json.write_key(&w, "title"); json.write_string(&w, s.title)
+	if s.parent != "" { json.write_key(&w, "parentID"); json.write_string(&w, s.parent) }
+	json.write_key(&w, "location"); json.write_object_begin(&w); json.write_key(&w, "directory"); json.write_string(&w, s.cwd); json.write_object_end(&w)
+	json.write_key(&w, "time"); json.write_object_begin(&w)
+	json.write_key(&w, "created"); json.write_float(&w, s.created)
+	json.write_key(&w, "updated"); json.write_float(&w, s.updated)
+	json.write_object_end(&w)
+	if mode := s.choices[.Mode].current; mode != "" { json.write_key(&w, "agent"); json.write_string(&w, mode) }
 	if model := s.choices[.Model].current; model != "" {
 		std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-		tk_json.key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(model, s.choices[.Speed].current, std), s.choices[.Effort].current)
+		json.write_key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(model, s.choices[.Speed].current, std), s.choices[.Effort].current)
 	}
-	if s.extras.count > 0 { tk_json.key(&w, "options"); acp_options_json(&w, to_slice(s.extras)) }
-	tk_json.end_object(&w)
+	if s.extras.count > 0 { json.write_key(&w, "options"); acp_options_json(&w, to_slice(s.extras)) }
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2037,85 +2036,85 @@ acp_session_json :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 @(private = "file")
 acp_agents_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "data"); tk_json.begin_array(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "data"); json.write_array_begin(&w)
 	for v in to_slice(a.catalog[.Mode]) {
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "id"); tk_json.write_text(&w, v.id)
-		tk_json.key(&w, "name"); tk_json.write_text(&w, v.name)
-		tk_json.key(&w, "description"); tk_json.write_text(&w, v.description)
-		tk_json.key(&w, "mode"); tk_json.write_text(&w, "primary")
-		tk_json.end_object(&w)
+		json.write_object_begin(&w)
+		json.write_key(&w, "id"); json.write_string(&w, v.id)
+		json.write_key(&w, "name"); json.write_string(&w, v.name)
+		json.write_key(&w, "description"); json.write_string(&w, v.description)
+		json.write_key(&w, "mode"); json.write_string(&w, "primary")
+		json.write_object_end(&w)
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
 @(private = "file")
 acp_models_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "data"); tk_json.begin_array(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "data"); json.write_array_begin(&w)
 	std := acp_standard_speed(to_slice(a.catalog[.Speed]))
 	for v in to_slice(a.catalog[.Model]) {
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "id"); tk_json.write_text(&w, v.id)
-		tk_json.key(&w, "providerID"); tk_json.write_text(&w, a.name)
-		tk_json.key(&w, "name"); tk_json.write_text(&w, v.name)
+		json.write_object_begin(&w)
+		json.write_key(&w, "id"); json.write_string(&w, v.id)
+		json.write_key(&w, "providerID"); json.write_string(&w, a.name)
+		json.write_key(&w, "name"); json.write_string(&w, v.name)
 		// (ACP sets the level per session: each model has the session's levels)
-		tk_json.key(&w, "variants"); tk_json.begin_array(&w)
+		json.write_key(&w, "variants"); json.write_array_begin(&w)
 		for e in to_slice(a.catalog[.Effort]) {
 			if e.id == ACP_DEFAULT { continue }   // (the composer's own "default" is it: acp_choose)
-			tk_json.begin_object(&w); tk_json.key(&w, "id"); tk_json.write_text(&w, e.id); tk_json.end_object(&w)
+			json.write_object_begin(&w); json.write_key(&w, "id"); json.write_string(&w, e.id); json.write_object_end(&w)
 		}
-		tk_json.end_array(&w)
-		tk_json.end_object(&w)
+		json.write_array_end(&w)
+		json.write_object_end(&w)
 		// (ACP speed tiers exposed as opencode experimental.speed models so the speeds module drives them with no second control)
 		if a.catalog[.Speed].count > 1 {
 			for sp in to_slice(a.catalog[.Speed]) {
 				if sp.id == std { continue }
-				tk_json.begin_object(&w)
-				tk_json.key(&w, "id"); tk_json.write_text(&w, acp_model_speed_id(v.id, sp.id, std))
-				tk_json.key(&w, "providerID"); tk_json.write_text(&w, a.name)
-				tk_json.key(&w, "name"); tk_json.write_text(&w, v.name)
-				tk_json.key(&w, "experimental"); tk_json.begin_object(&w)
-				tk_json.key(&w, "speed"); tk_json.begin_object(&w)
-				tk_json.key(&w, "base"); tk_json.write_text(&w, v.id)
-				tk_json.key(&w, "id"); tk_json.write_text(&w, sp.id)
-				tk_json.key(&w, "faster"); tk_json.write_boolean(&w, !acp_speed_slower(sp.id))
-				tk_json.end_object(&w)
-				tk_json.end_object(&w)
-				tk_json.end_object(&w)
+				json.write_object_begin(&w)
+				json.write_key(&w, "id"); json.write_string(&w, acp_model_speed_id(v.id, sp.id, std))
+				json.write_key(&w, "providerID"); json.write_string(&w, a.name)
+				json.write_key(&w, "name"); json.write_string(&w, v.name)
+				json.write_key(&w, "experimental"); json.write_object_begin(&w)
+				json.write_key(&w, "speed"); json.write_object_begin(&w)
+				json.write_key(&w, "base"); json.write_string(&w, v.id)
+				json.write_key(&w, "id"); json.write_string(&w, sp.id)
+				json.write_key(&w, "faster"); json.write_bool(&w, !acp_speed_slower(sp.id))
+				json.write_object_end(&w)
+				json.write_object_end(&w)
+				json.write_object_end(&w)
 			}
 		}
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
 @(private = "file")
 acp_shell_json :: proc(j: ^Acp_Job) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "id"); tk_json.write_text(&w, j.id)
-	tk_json.key(&w, "command"); tk_json.write_text(&w, j.command)
-	tk_json.key(&w, "cwd"); tk_json.write_text(&w, j.cwd)
-	tk_json.key(&w, "status"); tk_json.write_text(&w, j.status)
-	if j.has_exit { tk_json.key(&w, "exit"); tk_json.write_integer(&w, i64(j.exit_code)) }
-	tk_json.key(&w, "time"); tk_json.begin_object(&w)
-	tk_json.key(&w, "started"); tk_json.write_number(&w, j.started)
-	if j.ended > 0 { tk_json.key(&w, "completed"); tk_json.write_number(&w, j.ended) }
-	tk_json.end_object(&w)
-	tk_json.key(&w, "metadata"); tk_json.begin_object(&w)
-	if j.session != "" { tk_json.key(&w, "sessionID"); tk_json.write_text(&w, j.session) }
-	if j.call != "" { tk_json.key(&w, "callID"); tk_json.write_text(&w, j.call) }
-	tk_json.end_object(&w)
-	tk_json.end_object(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "id"); json.write_string(&w, j.id)
+	json.write_key(&w, "command"); json.write_string(&w, j.command)
+	json.write_key(&w, "cwd"); json.write_string(&w, j.cwd)
+	json.write_key(&w, "status"); json.write_string(&w, j.status)
+	if j.has_exit { json.write_key(&w, "exit"); json.write_int(&w, i64(j.exit_code)) }
+	json.write_key(&w, "time"); json.write_object_begin(&w)
+	json.write_key(&w, "started"); json.write_float(&w, j.started)
+	if j.ended > 0 { json.write_key(&w, "completed"); json.write_float(&w, j.ended) }
+	json.write_object_end(&w)
+	json.write_key(&w, "metadata"); json.write_object_begin(&w)
+	if j.session != "" { json.write_key(&w, "sessionID"); json.write_string(&w, j.session) }
+	if j.call != "" { json.write_key(&w, "callID"); json.write_string(&w, j.call) }
+	json.write_object_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2145,13 +2144,13 @@ acp_shell_output_json :: proc(j: ^Acp_Job, query: string) -> string {
 	from := min(cursor, total)
 	chunk := string(to_slice(j.output)[from:total])
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "data"); tk_json.begin_object(&w)
-	tk_json.key(&w, "output"); tk_json.write_text(&w, chunk)
-	tk_json.key(&w, "cursor"); tk_json.write_integer(&w, i64(total))
-	tk_json.end_object(&w)
-	tk_json.end_object(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "data"); json.write_object_begin(&w)
+	json.write_key(&w, "output"); json.write_string(&w, chunk)
+	json.write_key(&w, "cursor"); json.write_int(&w, i64(total))
+	json.write_object_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2166,46 +2165,46 @@ acp_jobs_json :: proc(a: ^Acp, query: string) -> string {
 		}
 	}
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "data"); tk_json.begin_array(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "data"); json.write_array_begin(&w)
 	for j in to_slice(a.jobs) {
 		if want_status != "" && j.status != want_status { continue }
 		if want_sid != "" && j.session != want_sid {
 			c := acp_session(a, j.session)
 			if c == nil || c.parent != want_sid { continue }
 		}
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "id"); tk_json.write_text(&w, j.id)
-		tk_json.key(&w, "shellID"); tk_json.write_text(&w, j.id)
-		tk_json.key(&w, "sessionID"); tk_json.write_text(&w, j.session)
-		tk_json.key(&w, "kind"); tk_json.write_text(&w, "shell")
-		tk_json.key(&w, "title"); tk_json.write_text(&w, j.command)
-		tk_json.key(&w, "status"); tk_json.write_text(&w, j.status)
-		tk_json.key(&w, "time"); tk_json.begin_object(&w)
-		tk_json.key(&w, "started"); tk_json.write_number(&w, j.started)
-		tk_json.end_object(&w)
-		tk_json.end_object(&w)
+		json.write_object_begin(&w)
+		json.write_key(&w, "id"); json.write_string(&w, j.id)
+		json.write_key(&w, "shellID"); json.write_string(&w, j.id)
+		json.write_key(&w, "sessionID"); json.write_string(&w, j.session)
+		json.write_key(&w, "kind"); json.write_string(&w, "shell")
+		json.write_key(&w, "title"); json.write_string(&w, j.command)
+		json.write_key(&w, "status"); json.write_string(&w, j.status)
+		json.write_key(&w, "time"); json.write_object_begin(&w)
+		json.write_key(&w, "started"); json.write_float(&w, j.started)
+		json.write_object_end(&w)
+		json.write_object_end(&w)
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
 @(private = "file")
 acp_commands_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "data"); tk_json.begin_array(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "data"); json.write_array_begin(&w)
 	for v in to_slice(a.commands) {
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "name"); tk_json.write_text(&w, v.id)
-		tk_json.key(&w, "description"); tk_json.write_text(&w, v.description)
-		tk_json.end_object(&w)
+		json.write_object_begin(&w)
+		json.write_key(&w, "name"); json.write_string(&w, v.id)
+		json.write_key(&w, "description"); json.write_string(&w, v.description)
+		json.write_object_end(&w)
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2227,9 +2226,9 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 	v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
 	wanted: [Acp_Setting]string
 	if agent {
-		wanted[.Mode] = tk_json.text(v, "agent")
+		wanted[.Mode] = json.text(v, "agent")
 	} else {
-		base, sp := acp_model_speed_split(tk_json.text(v, "model", "id"))
+		base, sp := acp_model_speed_split(json.text(v, "model", "id"))
 		wanted[.Model], wanted[.Effort] = base, variant_of(v)
 		// (no variant is the model's default level: Claude's adapter names it "default")
 		if wanted[.Effort] == "" { wanted[.Effort] = ACP_DEFAULT }
@@ -2250,13 +2249,13 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 		switch {
 		case c.option != "":
 			method = "session/set_config_option"
-			params = fmt.temp(`{{"sessionId":{},"configId":{},"value":{}}}`, tk_json.quote(s.id), tk_json.quote(c.option), tk_json.quote(value))
+			params = fmt.temp(`{{"sessionId":{},"configId":{},"value":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(c.option, context.temp_allocator) or_else `""`), (json.quote(value, context.temp_allocator) or_else `""`))
 		case setting == .Mode:
 			method = "session/set_mode"
-			params = fmt.temp(`{{"sessionId":{},"modeId":{}}}`, tk_json.quote(s.id), tk_json.quote(value))
+			params = fmt.temp(`{{"sessionId":{},"modeId":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(value, context.temp_allocator) or_else `""`))
 		case setting == .Model:
 			method = "session/set_model"
-			params = fmt.temp(`{{"sessionId":{},"modelId":{}}}`, tk_json.quote(s.id), tk_json.quote(value))
+			params = fmt.temp(`{{"sessionId":{},"modelId":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(value, context.temp_allocator) or_else `""`))
 		case:
 			continue   // (a level is only ever a config option)
 		}
@@ -2280,12 +2279,12 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 @(private = "file")
 acp_choose_option :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request) -> bool {
 	v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
-	id := tk_json.text(v, "id")
+	id := json.text(v, "id")
 	if id == "" { return acp_answer_now(r, 400, acp_error_body(i18n.tr("Missing option id"))) }
-	is_bool := tk_json.boolean(v, "boolean")
-	val_str := is_bool ? (tk_json.boolean(v, "value") ? "true" : "false") : tk_json.text(v, "value")
-	val_json := is_bool ? val_str : tk_json.quote(val_str)
-	params := fmt.temp(`{{"sessionId":{},"configId":{},"value":{}}}`, tk_json.quote(s.id), tk_json.quote(id), val_json)
+	is_bool := json.boolean(v, "boolean")
+	val_str := is_bool ? (json.boolean(v, "value") ? "true" : "false") : json.text(v, "value")
+	val_json := is_bool ? val_str : (json.quote(val_str, context.temp_allocator) or_else `""`)
+	params := fmt.temp(`{{"sessionId":{},"configId":{},"value":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(id, context.temp_allocator) or_else `""`), val_json)
 	call := (mem.new(Acp_Option_Call, context.allocator) or_else nil)
 	call^ = {r = r, s = s, id = (strings.clone(id, context.allocator) or_else ""), value = (strings.clone(val_str, context.allocator) or_else "")}
 	if _, err := rpc.call(a.peer, "session/set_config_option", params, tag = u64(Tag.Set_Option), user = call, timeout = ACP_CALL_TIMEOUT); err != .None {
@@ -2312,10 +2311,10 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 	}
 	if dir == "" { dir = acp_cwd(a, "") }
 	b := strings.builder_make(allocator = context.temp_allocator)
-	fmt.write(&b, `{{"location":{{"directory":{}}},"data":[`, tk_json.quote(dir))
+	fmt.write(&b, `{{"location":{{"directory":{}}},"data":[`, (json.quote(dir, context.temp_allocator) or_else `""`))
 	n := 0
 	entry :: proc(b: ^strings.Builder, n: ^int, rel: string, folder: bool) {
-		fmt.write(b, `{}{{"path":{},"type":{}}}`, n^ > 0 ? "," : "", tk_json.quote(rel), folder ? `"directory"` : `"file"`)
+		fmt.write(b, `{}{{"path":{},"type":{}}}`, n^ > 0 ? "," : "", (json.quote(rel, context.temp_allocator) or_else `""`), folder ? `"directory"` : `"file"`)
 		n^ += 1
 	}
 	switch path {
@@ -2373,66 +2372,66 @@ acp_list :: proc(a: ^Acp, parent: string, children: bool) -> string {
 // Its messages as opencode's page (newest first), from what was kept. (Temp.)
 acp_page :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	w := tk_json.writer_make(&b)
-	tk_json.begin_object(&w)
-	tk_json.key(&w, "data"); tk_json.begin_array(&w)
+	w := json.writer_make(&b)
+	json.write_object_begin(&w)
+	json.write_key(&w, "data"); json.write_array_begin(&w)
 	#reverse for &m in to_slice(s.messages) {
-		tk_json.begin_object(&w)
-		tk_json.key(&w, "id"); tk_json.write_text(&w, m.id)
-		tk_json.key(&w, "type"); tk_json.write_text(&w, m.kind == .User ? "user" : m.kind == .Compaction ? "compaction" : "assistant")
-		tk_json.key(&w, "time"); tk_json.begin_object(&w)
-		tk_json.key(&w, "created"); tk_json.write_number(&w, m.created)
-		if m.completed > 0 { tk_json.key(&w, "completed"); tk_json.write_number(&w, m.completed) }
-		tk_json.end_object(&w)
+		json.write_object_begin(&w)
+		json.write_key(&w, "id"); json.write_string(&w, m.id)
+		json.write_key(&w, "type"); json.write_string(&w, m.kind == .User ? "user" : m.kind == .Compaction ? "compaction" : "assistant")
+		json.write_key(&w, "time"); json.write_object_begin(&w)
+		json.write_key(&w, "created"); json.write_float(&w, m.created)
+		if m.completed > 0 { json.write_key(&w, "completed"); json.write_float(&w, m.completed) }
+		json.write_object_end(&w)
 		switch m.kind {
 		case .User:
-			tk_json.key(&w, "text"); tk_json.write_text(&w, string(to_slice(m.text)))
-			if m.files != "" { tk_json.key(&w, "files"); tk_json.write_raw(&w, m.files) }
+			json.write_key(&w, "text"); json.write_string(&w, string(to_slice(m.text)))
+			if m.files != "" { json.write_key(&w, "files"); json.write_raw(&w, m.files) }
 		case .Compaction:
 		case .Assistant:
-			tk_json.key(&w, "finish"); tk_json.write_text(&w, m.finish)
-			if m.agent != "" { tk_json.key(&w, "agent"); tk_json.write_text(&w, m.agent) }
+			json.write_key(&w, "finish"); json.write_string(&w, m.finish)
+			if m.agent != "" { json.write_key(&w, "agent"); json.write_string(&w, m.agent) }
 			if m.model != "" {
 				std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-				tk_json.key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
+				json.write_key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
 			}
-			tk_json.key(&w, "content"); tk_json.begin_array(&w)
+			json.write_key(&w, "content"); json.write_array_begin(&w)
 			for &p in to_slice(m.parts) { acp_part_json(&w, &p) }
-			tk_json.end_array(&w)
+			json.write_array_end(&w)
 		}
-		tk_json.end_object(&w)
+		json.write_object_end(&w)
 	}
-	tk_json.end_array(&w)
-	tk_json.end_object(&w)
+	json.write_array_end(&w)
+	json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
 @(private = "file")
-acp_part_json :: proc(w: ^tk_json.Writer, p: ^Acp_Part) {
-	tk_json.begin_object(w)
-	defer tk_json.end_object(w)
+acp_part_json :: proc(w: ^json.Writer, p: ^Acp_Part) {
+	json.write_object_begin(w)
+	defer json.write_object_end(w)
 	if p.kind != .Tool {
-		tk_json.key(w, "type"); tk_json.write_text(w, p.kind == .Text ? "text" : "reasoning")
-		tk_json.key(w, "text"); tk_json.write_text(w, string(to_slice(p.text)))
+		json.write_key(w, "type"); json.write_string(w, p.kind == .Text ? "text" : "reasoning")
+		json.write_key(w, "text"); json.write_string(w, string(to_slice(p.text)))
 		return
 	}
-	tk_json.key(w, "type"); tk_json.write_text(w, "tool")
-	tk_json.key(w, "id"); tk_json.write_text(w, p.tool_id)
-	tk_json.key(w, "name"); tk_json.write_text(w, p.name)
-	tk_json.key(w, "state"); tk_json.begin_object(w)
-	tk_json.key(w, "status"); tk_json.write_text(w, p.status)
-	tk_json.key(w, "input"); tk_json.write_raw(w, p.input != "" ? p.input : "{}")
+	json.write_key(w, "type"); json.write_string(w, "tool")
+	json.write_key(w, "id"); json.write_string(w, p.tool_id)
+	json.write_key(w, "name"); json.write_string(w, p.name)
+	json.write_key(w, "state"); json.write_object_begin(w)
+	json.write_key(w, "status"); json.write_string(w, p.status)
+	json.write_key(w, "input"); json.write_raw(w, p.input != "" ? p.input : "{}")
 	if p.status == "error" {
-		tk_json.key(w, "error"); tk_json.begin_object(w)
-		tk_json.key(w, "message"); tk_json.write_text(w, p.output)
-		tk_json.end_object(w)
+		json.write_key(w, "error"); json.write_object_begin(w)
+		json.write_key(w, "message"); json.write_string(w, p.output)
+		json.write_object_end(w)
 	} else {
-		tk_json.key(w, "content"); tk_json.begin_array(w)
-		tk_json.begin_object(w)
-		tk_json.key(w, "type"); tk_json.write_text(w, "text")
-		tk_json.key(w, "text"); tk_json.write_text(w, p.output)
-		tk_json.end_object(w)
-		tk_json.end_array(w)
+		json.write_key(w, "content"); json.write_array_begin(w)
+		json.write_object_begin(w)
+		json.write_key(w, "type"); json.write_string(w, "text")
+		json.write_key(w, "text"); json.write_string(w, p.output)
+		json.write_object_end(w)
+		json.write_array_end(w)
 	}
-	tk_json.end_object(w)
+	json.write_object_end(w)
 }

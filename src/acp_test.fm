@@ -17,7 +17,6 @@ fmt :: #import "std:format"
 #import "std:sync"
 #import "std:testing"
 time :: #import "std:temporal"
-tk_json :: #import "trame:json"
 process :: #import "trame:process"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
@@ -51,7 +50,7 @@ fake_send :: proc(text: string) { _, _ = os.write_string(os.stdout, (strings.con
 
 @(private = "file")
 fake_update :: proc(sid, update: string) {
-	fake_send(fmt.temp(`{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":{},"update":{}}}}}`, tk_json.quote(sid), update))
+	fake_send(fmt.temp(`{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":{},"update":{}}}}}`, (json.quote(sid, context.temp_allocator) or_else `""`), update))
 }
 
 @(private = "file")
@@ -77,13 +76,13 @@ fake_agent_serve :: proc(script: string) -> int {
 		line := (strings.clone(string(to_slice(buf)[:nl]), context.temp_allocator) or_else "")
 		collections.remove_range(&buf, 0, nl + 1)
 		v, _ := json.parse(transmute([]u8)(line), allocator = context.temp_allocator)
-		id := tk_json.to_text(tk_json.get(v, "id"))
-		switch tk_json.text(v, "method") {
+		id := (json.marshal_string((json.path(v, "id") or_else nil), {sort_keys = true}, context.temp_allocator) or_else "")
+		switch json.text(v, "method") {
 		case "initialize":
-			caps := tk_json.get(v, "params", "clientCapabilities")
-			subagents = tk_json.has(caps, "subagents")
-			questions = tk_json.has(caps, "elicitation", "form")
-			terminals = tk_json.boolean(caps, "_meta", "terminal_output")
+			caps := (json.path(v, "params", "clientCapabilities") or_else nil)
+			subagents = json.has(caps, "subagents")
+			questions = json.has(caps, "elicitation", "form")
+			terminals = json.boolean(caps, "_meta", "terminal_output")
 			if script == "claude" {
 				fake_reply(id, CLAUDE_INITIALIZE)
 			} else if script == "pro" {
@@ -91,7 +90,7 @@ fake_agent_serve :: proc(script: string) -> int {
 			} else if script == "rest" {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"}}`)
 			} else if script == "v2" {
-				asked := int(tk_json.number(v, "params", "protocolVersion"))
+				asked := int(json.number(v, "params", "protocolVersion"))
 				fake_reply(id, fmt.temp(`{{"protocolVersion":{},"agentCapabilities":{{"loadSession":false}},"agentInfo":{{"name":"fake-v2","version":"2.0"}}}}`, asked >= 2 ? 2 : 1))
 			} else if script == "crash" {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"fake","version":"1.0"}}`)
@@ -112,28 +111,28 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_reply(id, `{"sessionId":"ses_fake"}`)
 			}
 		case "session/load":
-			sid := tk_json.text(v, "params", "sessionId")
+			sid := json.text(v, "params", "sessionId")
 			fake_update(sid, `{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"replayed prompt"}}`)
 			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replayed answer"}}`)
 			fake_reply(id, "{}")
 		case "session/set_mode":
-			mode = (strings.clone(tk_json.text(v, "params", "modeId"), context.allocator) or_else "")
+			mode = (strings.clone(json.text(v, "params", "modeId"), context.allocator) or_else "")
 			fake_reply(id, "{}")
 		case "session/set_model":
-			model = (strings.clone(tk_json.text(v, "params", "modelId"), context.allocator) or_else "")
+			model = (strings.clone(json.text(v, "params", "modelId"), context.allocator) or_else "")
 			fake_reply(id, "{}")
 		case "session/set_config_option":
-			cid := tk_json.text(v, "params", "configId")
+			cid := json.text(v, "params", "configId")
 			if script == "rest" {
 				switch cid {
-				case "model":        model = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
-				case "speed":        speed = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
-				case "model_config": model_cfg = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
-				case "web_search":   web_search = tk_json.boolean(v, "params", "value")
+				case "model":        model = (strings.clone(json.text(v, "params", "value"), context.allocator) or_else "")
+				case "speed":        speed = (strings.clone(json.text(v, "params", "value"), context.allocator) or_else "")
+				case "model_config": model_cfg = (strings.clone(json.text(v, "params", "value"), context.allocator) or_else "")
+				case "web_search":   web_search = json.boolean(v, "params", "value")
 				}
 				fake_reply(id, fmt.temp(`{{"configOptions":{}}}`, fake_rest_options(model, speed, model_cfg, web_search)))
 			} else {
-				effort = (strings.clone(tk_json.text(v, "params", "value"), context.allocator) or_else "")
+				effort = (strings.clone(json.text(v, "params", "value"), context.allocator) or_else "")
 				if script == "claude" {
 					fake_reply(id, fmt.temp(`{{"configOptions":[{}]}}`, fake_claude_effort(effort)))
 				} else {
@@ -142,7 +141,7 @@ fake_agent_serve :: proc(script: string) -> int {
 			}
 		case "session/prompt":
 			if script == "claude" {
-				sid := tk_json.text(v, "params", "sessionId")
+				sid := json.text(v, "params", "sessionId")
 				if terminals {
 					// (as 0.113.0 sent them: name capitalised, rawInput in pieces, the output as a delta, then the exit)
 					fake_update(sid, `{"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_info":{"terminal_id":"toolu_1"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[{"type":"terminal","terminalId":"toolu_1"}]}`)
@@ -168,7 +167,7 @@ fake_agent_serve :: proc(script: string) -> int {
 					fake_update(sid, `{"sessionUpdate":"session_message","messageId":"toolu_3:reply","senderSessionId":"ses_child","recipientSessionId":"ses_fake","content":[{"type":"text","text":"<tools-used-before-summary>Bash</tools-used-before-summary>\n"},{"type":"text","text":"Found 3 tests"}]}`)
 				}
 				if questions {
-					fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{{"mode":"form","sessionId":{},"toolCallId":"toolu_4","message":"Which framework?","requestedSchema":{{"type":"object","properties":{{"question_0_custom":{{"type":"string","title":"Other","description":"Type your own answer"}},"question_0":{{"type":"string","title":"Framework","oneOf":[{{"const":"odin","title":"odin"}},{{"const":"rust","title":"rust","description":"The other one"}}]}}}}}}}}}}`, tk_json.quote(sid)))
+					fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":901,"method":"elicitation/create","params":{{"mode":"form","sessionId":{},"toolCallId":"toolu_4","message":"Which framework?","requestedSchema":{{"type":"object","properties":{{"question_0_custom":{{"type":"string","title":"Other","description":"Type your own answer"}},"question_0":{{"type":"string","title":"Framework","oneOf":[{{"const":"odin","title":"odin"}},{{"const":"rust","title":"rust","description":"The other one"}}]}}}}}}}}}}`, (json.quote(sid, context.temp_allocator) or_else `""`)))
 					prompt_id = (strings.clone(id, context.allocator) or_else "")
 				} else {
 					fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer: none"}}`)
@@ -179,24 +178,24 @@ fake_agent_serve :: proc(script: string) -> int {
 			if script == "pro" {
 				b := strings.builder_make(allocator = context.temp_allocator)
 				strings.builder_write_string(&b, "got:")
-				for block in to_slice(tk_json.array(v, "params", "prompt")) {
-					kind := tk_json.text(block, "type")
+				for block in to_slice(json.array(v, "params", "prompt")) {
+					kind := json.text(block, "type")
 					what := ""
 					switch kind {
-					case "text":          what = tk_json.text(block, "text")
-					case "image":         what = fmt.temp("{} {}", tk_json.text(block, "mimeType"), tk_json.text(block, "data"))
-					case "resource_link": what = tk_json.text(block, "uri")
-					case "resource":      what = fmt.temp("{} {}", tk_json.text(block, "resource", "mimeType"), tk_json.text(block, "resource", "blob"))
+					case "text":          what = json.text(block, "text")
+					case "image":         what = fmt.temp("{} {}", json.text(block, "mimeType"), json.text(block, "data"))
+					case "resource_link": what = json.text(block, "uri")
+					case "resource":      what = fmt.temp("{} {}", json.text(block, "resource", "mimeType"), json.text(block, "resource", "blob"))
 					}
 					fmt.write(&b, " [{} {}]", kind, what)
 				}
 				fmt.write(&b, " mode={} model={} effort={}", mode, model, effort)
-				fake_update(tk_json.text(v, "params", "sessionId"), fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}`, tk_json.quote(strings.to_string(&b))))
+				fake_update(json.text(v, "params", "sessionId"), fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}`, (json.quote(strings.to_string(&b), context.temp_allocator) or_else `""`)))
 				fake_reply(id, `{"stopReason":"end_turn"}`)
 				continue
 			}
 			if script == "rest" {
-				sid := tk_json.text(v, "params", "sessionId")
+				sid := json.text(v, "params", "sessionId")
 				fake_update(sid, `{"sessionUpdate":"notice","level":"warning","title":"Rate limit","message":"Slowing down"}`)
 				fake_update(sid, `{"sessionUpdate":"notice","level":"error","message":"Tool quota hit"}`)
 				fake_update(sid, `{"sessionUpdate":"plan_update","entries":[{"content":"Step 1","status":"in_progress","priority":"high"}]}`)
@@ -209,7 +208,7 @@ fake_agent_serve :: proc(script: string) -> int {
 				continue
 			}
 			if script == "v2" {
-				sid := tk_json.text(v, "params", "sessionId")
+				sid := json.text(v, "params", "sessionId")
 				fake_reply(id, `{"messageId":"m_v2"}`)
 				fake_update(sid, `{"sessionUpdate":"state_update","state":"running","background":[{"id":"bg_v2","title":"watch build","status":"running"}]}`)
 				fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from v2"}}`)
@@ -217,10 +216,10 @@ fake_agent_serve :: proc(script: string) -> int {
 				continue
 			}
 			if script == "bg_turn" {
-				sid := tk_json.text(v, "params", "sessionId")
+				sid := json.text(v, "params", "sessionId")
 				text := ""
-				for block in to_slice(tk_json.array(v, "params", "prompt")) {
-					if tk_json.text(block, "type") == "text" { text = tk_json.text(block, "text"); break }
+				for block in to_slice(json.array(v, "params", "prompt")) {
+					if json.text(block, "type") == "text" { text = json.text(block, "text"); break }
 				}
 				if prompt_id == "" {
 					// Prompt 1: stream a response and hold session/prompt open (as agy acp does while timers/subagents run).
@@ -241,29 +240,29 @@ fake_agent_serve :: proc(script: string) -> int {
 				_, _ = os.write_string(os.stderr, "panic: the model went away\n")
 				return 3
 			}
-			sid := tk_json.text(v, "params", "sessionId")
+			sid := json.text(v, "params", "sessionId")
 			fake_update(sid, `{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Looking at the folder."}}`)
 			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello "}}`)
 			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"world"}}`)
 			fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List the files","kind":"execute","status":"pending","rawInput":{"command":"ls"}}`)
 			fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a.txt"}}]}`)
 			fake_update(sid, `{"sessionUpdate":"plan","entries":[{"content":"Read a.txt","priority":"high","status":"completed"},{"content":"Write b.txt","priority":"medium","status":"pending"}]}`)
-			fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{{"sessionId":{},"toolCall":{{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{{"path":"/tmp/b.txt"}}]}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}`, tk_json.quote(sid)))
+			fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{{"sessionId":{},"toolCall":{{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{{"path":"/tmp/b.txt"}}]}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}`, (json.quote(sid, context.temp_allocator) or_else `""`)))
 			prompt_id = (strings.clone(id, context.allocator) or_else "")
 		case "":
 			// an answer: the question's (claude), the permission's (chat)
-			if tk_json.integer(v, "id") == 901 && prompt_id != "" {
-				text := fmt.temp("answer: {} {}", tk_json.text(v, "result", "action"), tk_json.to_text(tk_json.get(v, "result", "content")))
-				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}`, tk_json.quote(text)))
+			if json.integer(v, "id") == 901 && prompt_id != "" {
+				text := fmt.temp("answer: {} {}", json.text(v, "result", "action"), (json.marshal_string((json.path(v, "result", "content") or_else nil), {sort_keys = true}, context.temp_allocator) or_else ""))
+				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}`, (json.quote(text, context.temp_allocator) or_else `""`)))
 				fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
 				prompt_id = ""
 				continue
 			}
-			if tk_json.integer(v, "id") != 900 || prompt_id == "" { continue }
-			if tk_json.text(v, "result", "outcome", "outcome") == "cancelled" {
+			if json.integer(v, "id") != 900 || prompt_id == "" { continue }
+			if json.text(v, "result", "outcome", "outcome") == "cancelled" {
 				fake_reply(prompt_id, `{"stopReason":"cancelled"}`)
 			} else {
-				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"done: {}"}}}}`, tk_json.text(v, "result", "outcome", "optionId")))
+				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"done: {}"}}}}`, json.text(v, "result", "outcome", "optionId")))
 				fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
 			}
 			prompt_id = ""
@@ -283,13 +282,13 @@ CLAUDE_INITIALIZE :: `{"protocolVersion":1,"agentCapabilities":{"_meta":{"claude
 // Claude's level of thought: its first value is "default".
 @(private = "file")
 fake_claude_effort :: proc(current: string) -> string {
-	return fmt.temp(`{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":{},"options":[{{"value":"default","name":"Default"}},{{"value":"low","name":"Low"}},{{"value":"high","name":"High"}}]}}`, tk_json.quote(current))
+	return fmt.temp(`{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":{},"options":[{{"value":"default","name":"Default"}},{{"value":"low","name":"Low"}},{{"value":"high","name":"High"}}]}}`, (json.quote(current, context.temp_allocator) or_else `""`))
 }
 
 // The level of thought as a config option of category thought_level, set to `current`.
 @(private = "file")
 fake_effort :: proc(current: string) -> string {
-	return fmt.temp(`[{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":{},"options":[{{"value":"low","name":"Low"}},{{"value":"medium","name":"Medium"}},{{"value":"high","name":"High"}}]}}]`, tk_json.quote(current))
+	return fmt.temp(`[{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":{},"options":[{{"value":"low","name":"Low"}},{{"value":"medium","name":"Medium"}},{{"value":"high","name":"High"}}]}}]`, (json.quote(current, context.temp_allocator) or_else `""`))
 }
 
 @(private = "file")
@@ -297,7 +296,7 @@ fake_rest_options :: proc(model, speed, model_cfg: string, web_search: bool) -> 
 	return fmt.temp(`[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":{},"options":[{{"value":"gemini-pro","name":"Gemini Pro"}}]}},` +
 		`{{"id":"speed","name":"Speed","category":"speed","type":"select","currentValue":{},"options":[{{"value":"flex","name":"Flex"}},{{"value":"normal","name":"Normal"}},{{"value":"fast","name":"Fast"}}]}},` +
 		`{{"id":"model_config","name":"Context window","category":"model_config","type":"select","currentValue":{},"options":[{{"value":"standard","name":"200K"}},{{"value":"1m","name":"1M"}}]}},` +
-		`{{"id":"web_search","name":"Web search","category":"tools","type":"boolean","currentValue":{}}}]`, tk_json.quote(model), tk_json.quote(speed), tk_json.quote(model_cfg), web_search)
+		`{{"id":"web_search","name":"Web search","category":"tools","type":"boolean","currentValue":{}}}]`, (json.quote(model, context.temp_allocator) or_else `""`), (json.quote(speed, context.temp_allocator) or_else `""`), (json.quote(model_cfg, context.temp_allocator) or_else `""`), web_search)
 }
 
 // An App of the bench (no window) connected to the fake agent running a script.

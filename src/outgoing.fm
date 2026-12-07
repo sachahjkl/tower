@@ -13,7 +13,6 @@
 #import "std:collections"
 #import "std:memory"
 crypto :: #import "std:crypto"
-tk_json :: #import "trame:json"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:strings"
@@ -128,7 +127,7 @@ prompt_body :: proc(p: Prompt_Parts, allocator := context.allocator) -> string {
 	for a in p.files { size += len(a.uri) + len(a.name) + PROMPT_FILE_SPARE_BYTES }
 	b := strings.builder_make(size, allocator)
 	strings.builder_write_string(&b, `{"text":`)
-	tk_json.quote_into(&b, p.text)
+	json.quote_into(&b, p.text)
 	prompt_fields_into(&b, p.files, p.mentions, p.text)
 	strings.builder_write_string(&b, p.fields)
 	strings.builder_write_byte(&b, '}')
@@ -189,7 +188,7 @@ outgoing_launch :: proc(app: ^App, pane: ^Chat_Pane, text, directory, body: stri
 // text is the composer's it came from: what fails comes back there as it was typed.
 outgoing_aside :: proc(app: ^App, pane: ^Chat_Pane, before, text: string) {
 	o := outgoing_new(app, pane, .Forking, pane.chat.id, (strings.concatenate({"/btw ", text}, context.temp_allocator) or_else ""))
-	body := before != "" ? fmt.temp(`{{"before":{}}}`, tk_json.quote(before)) : "{}"
+	body := before != "" ? fmt.temp(`{{"before":{}}}`, (json.quote(before, context.temp_allocator) or_else `""`)) : "{}"
 	// (life .Server: the pane it was asked from may move on, or be the panel that waits for it; its answer is the Outgoing's)
 	request(app, .Btw_Fork, "POST", fmt.temp("/api/session/{}/fork", o.session), body, o.session, out = o.id, pane = pane)
 	btw_wait_fork(app, pane, o.id)
@@ -214,7 +213,7 @@ btw_pending :: proc(app: ^App, pane: ^Chat_Pane) -> (text, word: string) {
 // the fork's session in place (what was typed in it stays). The panel closed or given to another /btw meanwhile: it goes on from the
 // pane it was asked from, a session of the sidebar.
 btw_forked_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
-	id := tk_json.text(v, "data", "id")
+	id := json.text(v, "data", "id")
 	if id == "" { answer_failed(app, r, .Unreadable, i18n.tr("Unreadable answer")); return }
 	refresh_sessions(app)
 	o := outgoing_find(app, r.out)
@@ -289,7 +288,7 @@ outgoing_replaced :: proc(app: ^App, out: u64, go: bool) {
 
 // What the answers to the prompt's requests do (net module REQ_FACTS).
 created_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
-	if id := tk_json.text(v, "data", "id"); id != "" {
+	if id := json.text(v, "data", "id"); id != "" {
 		outgoing_created(app, r, id)
 	} else {
 		answer_failed(app, r, .Unreadable, i18n.tr("Unreadable answer"))
@@ -358,7 +357,7 @@ outgoing_command :: proc(app: ^App, pane: ^Chat_Pane, text, name, rest: string, 
 command_set :: proc(o: ^Outgoing, name, rest, fields: string) {
 	delete(o.path); delete(o.body)
 	o.path = fmt.to_string("/api/session/{}/command", o.session, allocator = context.allocator)
-	o.body = fmt.to_string(`{{"name":{},"text":{}{}}}`, tk_json.quote(name), tk_json.quote(rest), fields, allocator = context.allocator)
+	o.body = fmt.to_string(`{{"name":{},"text":{}{}}}`, (json.quote(name, context.temp_allocator) or_else `""`), (json.quote(rest, context.temp_allocator) or_else `""`), fields, allocator = context.allocator)
 }
 
 // "/name what follows" before the server's commands are read (they are read again when the stream comes back, dropped when a
@@ -394,7 +393,7 @@ outgoing_catalog :: proc(app: ^App) {
 // A prompt out of the inbox (queue module inbox_take_on_ok): `body` goes as it is, what it says is what would come back.
 outgoing_inbox :: proc(app: ^App, pane: ^Chat_Pane, session, body: string) {
 	v := json_of_own(app, "inbox prompt", body)
-	o := outgoing_new(app, pane, .Sending, session, tk_json.text(v, "text"))
+	o := outgoing_new(app, pane, .Sending, session, json.text(v, "text"))
 	o.body = (strings.clone(body, context.allocator) or_else "")
 	prompt_parts(v, &o.files, &o.mentions)
 	outgoing_send(app, o)
@@ -402,15 +401,15 @@ outgoing_inbox :: proc(app: ^App, pane: ^Chat_Pane, session, body: string) {
 
 // What goes with a prompt's JSON, as the composer holds it.
 prompt_parts :: proc(v: json.Value, files: ^collections.Array(Attachment), mentions: ^collections.Array(Mention)) {
-	for f in to_slice(tk_json.array(v, "files")) {
-		uri, name := tk_json.text(f, "uri"), tk_json.text(f, "name")
-		if mention := tk_json.get(f, "mention"); mention != nil {
-			collections.append(mentions, Mention{.File, (strings.clone(tk_json.text(mention, "text"), context.allocator) or_else ""), (strings.clone(uri, context.allocator) or_else ""), (strings.clone(name, context.allocator) or_else "")})
+	for f in to_slice(json.array(v, "files")) {
+		uri, name := json.text(f, "uri"), json.text(f, "name")
+		if mention := (json.path(f, "mention") or_else nil); mention != nil {
+			collections.append(mentions, Mention{.File, (strings.clone(json.text(mention, "text"), context.allocator) or_else ""), (strings.clone(uri, context.allocator) or_else ""), (strings.clone(name, context.allocator) or_else "")})
 		} else {
 			collections.append(files, attachment_of(uri, name))
 		}
 	}
-	for g in to_slice(tk_json.array(v, "agents")) { collections.append(mentions, Mention{.Agent, (strings.clone(tk_json.text(g, "mention", "text"), context.allocator) or_else ""), (strings.clone(tk_json.text(g, "name"), context.allocator) or_else ""), (strings.clone("", context.allocator) or_else "")}) }
+	for g in to_slice(json.array(v, "agents")) { collections.append(mentions, Mention{.Agent, (strings.clone(json.text(g, "mention", "text"), context.allocator) or_else ""), (strings.clone(json.text(g, "name"), context.allocator) or_else ""), (strings.clone("", context.allocator) or_else "")}) }
 }
 
 // The session is made. Whoever went elsewhere meanwhile stays there: the prompt goes on without them.
@@ -441,7 +440,7 @@ outgoing_setup :: proc(app: ^App, out: u64, next: Out_Stage) {
 	if next == .Agent && caps_has(app, .Agents) {
 		if agent := o.launch.agent != "" ? o.launch.agent : config.string_of(p, "session.agent"); agent != "" && agent_offered(app, agent) {
 			o.stage = .Agent
-			request(app, .Session_Agent, "POST", fmt.temp("/api/session/{}/agent", o.session), fmt.temp(`{{"agent":{}}}`, tk_json.quote(agent)), o.session, out = o.id)
+			request(app, .Session_Agent, "POST", fmt.temp("/api/session/{}/agent", o.session), fmt.temp(`{{"agent":{}}}`, (json.quote(agent, context.temp_allocator) or_else `""`)), o.session, out = o.id)
 			for &pane, i in app.panes {
 				c := &pane.chat
 				if pane_is_shown(app, i) && o.session == c.id { c.chose_agent = (strings.clone(agent, c.alloc) or_else "") }

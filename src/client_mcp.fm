@@ -17,7 +17,6 @@ fmt :: #import "std:format"
 thread :: #import "std:threads"   // (only used under `when !ODIN_TEST`: -vet in tests requires @require)
 time :: #import "std:temporal"
 tk_http :: #import "trame:http"
-tk_json :: #import "trame:json"
 #import "trame:ui"
 
 MCP_CALL_TIMEOUT_S :: 15   // bounded deadline for async server-delegated MCP tool calls
@@ -357,14 +356,14 @@ mcp_reply :: proc(to: Mcp_To, id, result: string) -> bool {
 }
 
 mcp_reply_text :: proc(to: Mcp_To, id, s: string, is_error := false) -> bool {
-	return mcp_reply(to, id, fmt.temp(`{{"content":[{{"type":"text","text":{}}}],"isError":{}}}`, tk_json.quote(s), is_error))
+	return mcp_reply(to, id, fmt.temp(`{{"content":[{{"type":"text","text":{}}}],"isError":{}}}`, (json.quote(s, context.temp_allocator) or_else `""`), is_error))
 }
 
 mcp_reply_structured :: proc(to: Mcp_To, id, json_obj: string) -> bool {
 	return mcp_reply(
 		to,
 		id,
-		fmt.temp(`{{"content":[{{"type":"text","text":{}}}],"structuredContent":{},"isError":false}}`, tk_json.quote(json_obj), json_obj),
+		fmt.temp(`{{"content":[{{"type":"text","text":{}}}],"structuredContent":{},"isError":false}}`, (json.quote(json_obj, context.temp_allocator) or_else `""`), json_obj),
 	)
 }
 
@@ -379,26 +378,26 @@ mcp_message :: proc(app: ^App, to: Mcp_To, text: string) {
 	}
 	v, err := json.parse(transmute([]u8)(text), allocator = context.temp_allocator)
 	if err.kind != .None { return }
-	method := tk_json.text(v, "method")
-	idv := tk_json.get(v, "id")
+	method := json.text(v, "method")
+	idv := (json.path(v, "id") or_else nil)
 	if idv == nil { return }   // notification
-	id := tk_json.to_text(idv, "")
+	id := (json.marshal_string(idv, {sort_keys = true}, context.temp_allocator) or_else "")
 	def := mcp_link_def(to.link)
 	switch method {
 	case "initialize":
-		version := tk_json.text(v, "params", "protocolVersion")
+		version := json.text(v, "params", "protocolVersion")
 		if version == "" { version = BROWSER_PROTOCOL }
 		if def.instructions != "" {
 			mcp_reply(
 				to,
 				id,
-				fmt.temp(`{{"protocolVersion":{},"capabilities":{{"tools":{{"listChanged":true}}}},"serverInfo":{{"name":"tower","version":{}}},"instructions":{}}}`, tk_json.quote(version), tk_json.quote(APP_VERSION), tk_json.quote(def.instructions)),
+				fmt.temp(`{{"protocolVersion":{},"capabilities":{{"tools":{{"listChanged":true}}}},"serverInfo":{{"name":"tower","version":{}}},"instructions":{}}}`, (json.quote(version, context.temp_allocator) or_else `""`), (json.quote(APP_VERSION, context.temp_allocator) or_else `""`), (json.quote(def.instructions, context.temp_allocator) or_else `""`)),
 			)
 		} else {
 			mcp_reply(
 				to,
 				id,
-				fmt.temp(`{{"protocolVersion":{},"capabilities":{{"tools":{{"listChanged":true}}}},"serverInfo":{{"name":"tower","version":{}}}}}`, tk_json.quote(version), tk_json.quote(APP_VERSION)),
+				fmt.temp(`{{"protocolVersion":{},"capabilities":{{"tools":{{"listChanged":true}}}},"serverInfo":{{"name":"tower","version":{}}}}}`, (json.quote(version, context.temp_allocator) or_else `""`), (json.quote(APP_VERSION, context.temp_allocator) or_else `""`)),
 			)
 		}
 	case "ping":
@@ -409,7 +408,7 @@ mcp_message :: proc(app: ^App, to: Mcp_To, text: string) {
 		mcp_reply(to, id, fmt.temp(`{{"tools":{}}}`, def.list_tools(app)))
 		log.info(fmt.temp("{}: tools listed for {}", def.name, to.link.dir))
 	case "tools/call":
-		def.call_tool(app, to, id, tk_json.text(v, "params", "name"), tk_json.get(v, "params", "arguments"), tk_json.text(v, "params", "_meta", BROWSER_SESSION_META))
+		def.call_tool(app, to, id, json.text(v, "params", "name"), (json.path(v, "params", "arguments") or_else nil), json.text(v, "params", "_meta", BROWSER_SESSION_META))
 	case:
 		mcp_send(to, fmt.temp(`{{"jsonrpc":"2.0","id":{},"error":{{"code":-32601,"message":"method not found"}}}}`, id))
 	}
