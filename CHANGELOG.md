@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.96.4] - 2026-12-08 12:38
+
+### Fixed
+- **Command palette and modal dialog vertical positioning.** Updated Trame to `0f08893c` and typed `AUTOMATIONS_TOP` and `SERVER_DIALOG_TOP` as `f32` so the command palette and top-anchored dialogs open at their intended vertical offset instead of clamping to the top edge over the title bar. Also picks up Trame's Windows instant-startup fix (`probe_v1.cache`) and 180 Hz rendering optimizations.
+
 ## [0.96.3] - 2026-12-07 11:35
 
 ### Fixed
@@ -2229,6 +2234,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.96.4]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.3]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.2]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.1]: https://github.com/sachahjkl/tower/releases/tag/v0.96.1
