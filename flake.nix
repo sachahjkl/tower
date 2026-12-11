@@ -12,11 +12,11 @@
     # (trame docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
     # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
     trame = {
-      url = "github:sachahjkl/trame/0f08893c";
+      url = "github:sachahjkl/trame/a20449f98a9cfc2e1bf1041b31f7476b15f5c964";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
-    nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2605";
+    nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.2611";
     git-hooks = {
       url = "https://flakehub.com/f/cachix/git-hooks.nix/0.1";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -52,8 +52,8 @@
       fontconfig
       freetype
       dbus
-      # (its library is in `out`: getLib of curl gives its first output, `bin`, which has no lib folder)
-      curl.out
+      # (system TLS for HTTPS/WSS in trame:http; getLib openssl gives openssl.out)
+      openssl.out
     ];
 
     # APP_VERSION of src/setup.fm
