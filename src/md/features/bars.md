@@ -8,6 +8,9 @@ Each command has one target, whether it came from the bar, More tools, the palet
 `session.refresh_list` needs an online connection with Sessions. It leaves the visible conversations alone.
 `app.refresh` (F5) reloads them too. Queue both by identity and check availability again after the frame.
 
+At 14 em, the full French search label exceeds the field width. The visible hint can omit the target
+because the session list is beside it. Keep the target in the accessible name, even after typing.
+
 ## Composer and header
 
 Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is
