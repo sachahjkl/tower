@@ -4,6 +4,8 @@ The design of Tower's parts, beside the code (https://srcmd.org). The code says 
 purpose, the decisions, what was refused.
 
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
+- Give each Trame builder its own positive block. The menu closes even if the selected server disappears.
+  The card stack must close before Tower reads its action.
 - The Trame revision selects the Formula compiler for Nix and CI. Tower supplies one program identity to Trame.
   Trame embeds it in the Windows executable, so the build needs no separate resource compiler.
 - The interface is trame's. What the toolkit decides is in its own `src/md`; these files record only what this
