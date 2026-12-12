@@ -7,7 +7,6 @@
 #import "std:collections"
 #import "std:memory"
 fmt :: #import "std:format"
-#import "std:hash"
 #import "std:math"
 #import "std:strings"
 #import "trame:config"
@@ -153,12 +152,16 @@ TOOL_GROUP_SUBJECTS_MAX :: 3
 TOOL_GROUP_SUBJECT_CHARS :: 28
 
 Tool_Group :: struct {
-	start, end: int,              // part indices in Message.parts: [start, end), end - start >= 2
+	start, end: int,              // local part range in this lazy row
+	owner: string,
+	index, first_row, last_row, count: int,
+	active_row, active_idx: int,   // valid only while running
+	preview: [TOOL_GROUP_SUBJECTS_MAX]string,
+	targets: int,
 	status:     Tool_Status,      // aggregate: Running > Pending > Error > Done > Unknown
 	running:    bool,             // any tool is Running or Pending
 	has_error:  bool,             // any tool is Error
 	errors:     int,              // count of Error tools
-	active_idx: int,              // index in Message.parts of the latest Running/Pending tool (-1: none)
 	started_ms: f64,              // earliest non-zero started_ms
 	ended_ms:   f64,              // latest non-zero ended_ms
 	kinds:      [Tool_Kind]int,
@@ -168,10 +171,8 @@ Tool_Group :: struct {
 }
 
 Tool_Groups :: struct {
-	made:       bool,
 	at_changes: u64,
 	at_detail:  Detail_Level,
-	parts_sig:  u64,
 	items:      collections.Array(Tool_Group),   // allocated in Chat.alloc; reused via clear()
 }
 
@@ -179,7 +180,8 @@ Tool_Groups :: struct {
 // dropped automatically when chat_reset advances Chat.gen).
 Tool_Groups_Cache :: struct {
 	chat_gen: u64,
-	by_msg:   collections.Map(u64, Tool_Groups),
+	deltas:   u64,   // Chat.changes also counts bytes appended to existing parts. Those leave the groups intact.
+	by_msg:   collections.Map(int, Tool_Groups),
 	computed: int,   // times any message's groups were rebuilt (tests)
 }
 
@@ -202,117 +204,129 @@ groupable_tool :: proc(p: ^Part, detail: Detail_Level) -> (bucket: u8, ok: bool)
 	return 0, false
 }
 
-// Cheap signature of what shapes a message's tool groups: ignores streaming text/reasoning deltas.
 @(private = "file")
-message_tools_sig :: proc(m: ^Message) -> u64 {
-	h: u64 = 14695981039346656037
-	mix :: proc(h: ^u64, v: u64) { h^ = (h^ ~ v) * 1099511628211 }
-	mix(&h, u64(m.parts.count))
-	for &p in to_slice(m.parts) {
-		mix(&h, u64(p.kind))
-		if p.kind != .Tool { continue }
-		mix(&h, hash.fnv64a(transmute([]u8)p.tool_name))
-		mix(&h, u64(p.status))
-		mix(&h, u64(p.images.count))
-		mix(&h, p.sub_agent != "" ? 1 : 0)
-		mix(&h, transmute(u64)p.started_ms)
-		mix(&h, transmute(u64)p.ended_ms)
-		mix(&h, hash.fnv64a(transmute([]u8)p.subject))
-	}
-	return h
+group_steps :: proc(prev, next: ^Message) -> bool {
+	return continues(prev, next) && prev.provider == next.provider && (prev.finish == "" || prev.finish == "tool-calls")
 }
 
-// Cached tool groups for message `m` in `pane` under `detail`. Returns nil when no groups can exist (Full mode or
-// fewer than 2 parts). Never loops over other messages, and does zero work on steady frames.
-message_tool_groups :: proc(pane: ^Chat_Pane, m: ^Message, detail: Detail_Level) -> ^Tool_Groups {
-	if detail == .Full || m.parts.count < 2 { return nil }
+// A lazy item can be built before its neighbours. Populate both sides of the run at once.
+// Never retain a pointer into messages or parts: streaming can move both arrays.
+message_tool_groups :: proc(pane: ^Chat_Pane, row: int, detail: Detail_Level) -> ^Tool_Groups {
+	if detail == .Full { return nil }
 	c := &pane.chat
 	cache := &pane.conversation.tool_groups
-	alloc := c.alloc.procedure != nil ? c.alloc : context.allocator
 	if cache.chat_gen != c.gen || cache.by_msg.allocator.procedure == nil {
-		cache.chat_gen = c.gen
-		cache.by_msg = collections.map_make(u64, Tool_Groups, allocator = alloc)
+		cache.chat_gen, cache.deltas = c.gen, 0
+		cache.by_msg = collections.map_make(int, Tool_Groups, allocator = c.alloc)
 	}
-	key := m.id != "" ? hash.fnv64a(transmute([]u8)m.id) : u64(uintptr(m))
-	entry := collections.get_ptr(&cache.by_msg, key)
-	if entry != nil && entry.made && entry.at_changes == c.changes && entry.at_detail == detail { return entry }
+	version := c.changes - cache.deltas
+	entry := collections.get_ptr(&cache.by_msg, row)
+	if entry != nil && entry.at_changes == version && entry.at_detail == detail { return entry }
 
-	sig := message_tools_sig(m)
-	if entry != nil && entry.made && entry.at_detail == detail && entry.parts_sig == sig {
-		entry.at_changes = c.changes
-		return entry
+	msgs := to_slice(c.messages)
+	first, last := row, row
+	for first > 0 && group_steps(&msgs[first - 1], &msgs[first]) { first -= 1 }
+	for last + 1 < len(msgs) && group_steps(&msgs[last], &msgs[last + 1]) { last += 1 }
+	for r in first ..= last {
+		entry := collections.get_ptr(&cache.by_msg, r)
+		if entry == nil {
+			collections.set(&cache.by_msg, r, Tool_Groups{items = collections.array_make(Tool_Group, allocator = c.alloc)})
+			entry = collections.get_ptr(&cache.by_msg, r)
+		}
+		clear(&entry.items)
+		entry.at_changes, entry.at_detail = version, detail
+		cache.computed += 1
 	}
-	if entry == nil {
-		collections.set(&cache.by_msg, key, {})
-		entry = collections.get_ptr(&cache.by_msg, key)
+	grp := Tool_Group{status = .Unknown}
+	bucket: u8
+	for r in first ..= last {
+		for &p, k in to_slice(msgs[r].parts) {
+			if p.kind == .Reasoning || (p.kind == .Text && p.text.count == 0) {
+				if detail == .Compact && grp.count == 0 && grp.owner == "" && p.kind == .Reasoning {
+					grp.owner, grp.first_row, grp.start = msgs[r].id, r, k
+				}
+				continue
+			}
+			b, ok := groupable_tool(&p, detail)
+			if !ok || (grp.count > 0 && b != bucket) {
+				store_tool_group(cache, msgs, grp)
+				grp = {status = .Unknown}
+				if !ok { continue }
+			}
+			if grp.owner == "" { grp.owner, grp.first_row, grp.start = msgs[r].id, r, k }
+			bucket = b
+			grp.last_row, grp.end = r, k + 1
+			group_add_tool(&grp, &p, r, k)
+		}
 	}
-	if entry.items.allocator.procedure == nil { entry.items = collections.array_make(Tool_Group, allocator = alloc) }
-	clear(&entry.items)
-	build_tool_groups(m, detail, &entry.items)
-	entry.made = true
-	entry.at_changes = c.changes
-	entry.at_detail = detail
-	entry.parts_sig = sig
-	cache.computed += 1
-	return entry
+	store_tool_group(cache, msgs, grp)
+	return collections.get_ptr(&cache.by_msg, row)
 }
 
-// Builds consecutive runs of 2+ groupable tool calls in `m.parts` into `out`.
 @(private = "file")
-build_tool_groups :: proc(m: ^Message, detail: Detail_Level, out: ^collections.Array(Tool_Group)) {
-	n := m.parts.count
-	i := 0
-	for i < n {
-		bucket, ok := groupable_tool(&to_slice(m.parts)[i], detail)
-		if !ok {
-			i += 1
-			continue
-		}
-		j := i + 1
-		for j < n {
-			b2, ok2 := groupable_tool(&to_slice(m.parts)[j], detail)
-			if !ok2 || b2 != bucket { break }
-			j += 1
-		}
-		if j - i >= 2 {
-			grp := Tool_Group{start = i, end = j, active_idx = -1, status = .Unknown}
-			has_running, has_pending, has_done := false, false, false
-			for k in i ..< j {
-				p := &to_slice(m.parts)[k]
-				grp.kinds[tool_kind(p.tool_name)] += 1
-				switch p.status {
-				case .Running: has_running = true; grp.active_idx = k
-				case .Pending: has_pending = true; if !has_running { grp.active_idx = k }
-				case .Error:   grp.has_error = true; grp.errors += 1
-				case .Done:    has_done = true
-				case .Unknown:
-				}
-				if p.started_ms > 0 && (grp.started_ms == 0 || p.started_ms < grp.started_ms) { grp.started_ms = p.started_ms }
-				if p.ended_ms > grp.ended_ms { grp.ended_ms = p.ended_ms }
-				name := p.tool_name != "" ? p.tool_name : "tool"
-				seen := false
-				for ni in 0 ..< grp.name_count { if grp.names[ni] == name { seen = true; break } }
-				if !seen {
-					if grp.name_count < TOOL_GROUP_NAMES_MAX {
-						grp.names[grp.name_count] = name
-						grp.name_count += 1
-					} else {
-						grp.more_names += 1
-					}
-				}
-			}
-			grp.running = has_running || has_pending
-			switch {
-			case has_running:   grp.status = .Running
-			case has_pending:   grp.status = .Pending
-			case grp.has_error: grp.status = .Error
-			case has_done:      grp.status = .Done
-			case:               grp.status = .Unknown
-			}
-			collections.append(out, grp)
-		}
-		i = j
+store_tool_group :: proc(cache: ^Tool_Groups_Cache, msgs: []Message, group: Tool_Group) {
+	if group.count < 2 { return }
+	grp := group
+	grp.index = collections.get_ptr(&cache.by_msg, grp.first_row).items.count
+	for r in grp.first_row ..= grp.last_row {
+		grp.start = r == grp.first_row ? group.start : 0
+		grp.end = r == grp.last_row ? group.end : msgs[r].parts.count
+		collections.append(&collections.get_ptr(&cache.by_msg, r).items, grp)
 	}
+}
+
+// Both selection and drawing consume parts in source order. Standard leaves reasoning
+// outside the fold, even between two calls that share a header.
+group_for_part :: proc(groups: ^Tool_Groups, cursor: ^int, k: int, p: ^Part) -> ^Tool_Group {
+	if groups == nil { return nil }
+	for cursor^ < groups.items.count {
+		grp := &to_slice(groups.items)[cursor^]
+		if k >= grp.end { cursor^ += 1; continue }
+		if k < grp.start || (p.kind == .Reasoning && groups.at_detail == .Standard) { return nil }
+		return grp
+	}
+	return nil
+}
+
+@(private = "file")
+group_add_tool :: proc(grp: ^Tool_Group, p: ^Part, row, k: int) {
+	grp.count += 1
+	grp.kinds[tool_kind(p.tool_name)] += 1
+	switch p.status {
+	case .Running, .Pending:
+		if p.status == .Running || grp.status != .Running {
+			grp.status, grp.active_row, grp.active_idx = p.status, row, k
+		}
+		grp.running = true
+	case .Error:
+		grp.has_error = true
+		grp.errors += 1
+		if !grp.running { grp.status = .Error }
+	case .Done:
+		if !grp.running && !grp.has_error { grp.status = .Done }
+	case .Unknown:
+	}
+	if p.started_ms > 0 && (grp.started_ms == 0 || p.started_ms < grp.started_ms) { grp.started_ms = p.started_ms }
+	if p.ended_ms > grp.ended_ms { grp.ended_ms = p.ended_ms }
+	name := p.tool_name != "" ? p.tool_name : "tool"
+	seen := false
+	for i in 0 ..< grp.name_count { if grp.names[i] == name { seen = true; break } }
+	if !seen {
+		if grp.name_count < TOOL_GROUP_NAMES_MAX {
+			grp.names[grp.name_count] = name
+			grp.name_count += 1
+		} else { grp.more_names += 1 }
+	}
+	if grp.targets > TOOL_GROUP_SUBJECTS_MAX { return }
+	target := p.subject
+	if target == "" && name == "execute" {
+		for field in p.fields { if field.key == "code" { target = first_line(field.value); break } }
+	}
+	if tool_kind(name) == .Read { target = base_name(target) }
+	if target == "" { return }
+	for i in 0 ..< grp.targets { if grp.preview[i] == target { return } }
+	if grp.targets < TOOL_GROUP_SUBJECTS_MAX { grp.preview[grp.targets] = target }
+	grp.targets += 1
 }
 
 ////////////////////////////////
@@ -349,16 +363,11 @@ tool_group_subject_short :: proc(p: ^Part) -> string {
 }
 
 @(private = "file")
-tool_group_summary :: proc(grp: ^Tool_Group, m: ^Message, detail: Detail_Level) -> (label, sub: string) {
-	count := grp.end - grp.start
+tool_group_summary :: proc(grp: ^Tool_Group, msgs: []Message, detail: Detail_Level) -> (label, sub: string) {
+	count := grp.count
 	if detail == .Compact {
 		label = fmt.temp(i18n.tr(count, "{} tool call", "{} tool calls"), count)
-		if grp.running && grp.active_idx >= 0 {
-			ap := &to_slice(m.parts)[grp.active_idx]
-			short := tool_group_subject_short(ap)
-			sub = short != "" ? fmt.temp("{}  {}", ap.tool_name, short) : ap.tool_name
-			return
-		}
+		if grp.running { sub = active_tool_summary(grp, msgs); return }
 		b := strings.builder_make(allocator = context.temp_allocator)
 		for i in 0 ..< grp.name_count {
 			if i > 0 { strings.builder_write_string(&b, ", ") }
@@ -384,32 +393,14 @@ tool_group_summary :: proc(grp: ^Tool_Group, m: ^Message, detail: Detail_Level) 
 	}
 	label = parts.count > 0 ? (strings.join(to_slice(parts), " · ", context.temp_allocator) or_else "") : fmt.temp(i18n.tr(count, "{} tool", "{} tools"), count)
 
-	if grp.running && grp.active_idx >= 0 {
-		ap := &to_slice(m.parts)[grp.active_idx]
-		short := tool_group_subject_short(ap)
-		sub = short != "" ? fmt.temp("{}  {}", ap.tool_name, short) : ap.tool_name
-		return
-	}
+	if grp.running { sub = active_tool_summary(grp, msgs); return }
 
-	// Short preview of up to TOOL_GROUP_SUBJECTS_MAX distinct targets.
-	preview := collections.array_make(string, allocator = context.temp_allocator)
-	more := false
-	for k in grp.start ..< grp.end {
-		s := tool_group_subject_short(&to_slice(m.parts)[k])
-		if s == "" { continue }
-		seen := false
-		for existing in to_slice(preview) { if existing == s { seen = true; break } }
-		if seen { continue }
-		if preview.count < TOOL_GROUP_SUBJECTS_MAX {
-			collections.append(&preview, s)
-		} else {
-			more = true
-			break
-		}
-	}
-	if preview.count > 0 {
-		joined := (strings.join(to_slice(preview), ", ", context.temp_allocator) or_else "")
-		sub = more ? fmt.temp("{}, …", joined) : joined
+	if grp.targets > 0 {
+		preview: [TOOL_GROUP_SUBJECTS_MAX]string
+		n := min(grp.targets, TOOL_GROUP_SUBJECTS_MAX)
+		for k in 0 ..< n { preview[k] = ellipsize(first_line(grp.preview[k]), TOOL_GROUP_SUBJECT_CHARS) }
+		joined := strings.join(preview[:n], ", ", context.temp_allocator) or_else ""
+		sub = grp.targets > n ? fmt.temp("{}, …", joined) : joined
 	}
 	return
 }
@@ -431,16 +422,21 @@ tool_group_when :: proc(grp: ^Tool_Group, now: f64, clock24: bool) -> string {
 	return fmt.temp(i18n.tr("Started {}, ended {}"), start, timefmt.moment(grp.ended_ms, now, off, o))
 }
 
-// A collapsible group of consecutive routine tool calls on the timeline: its header sits on the shared rail with the
-// group's aggregate status mark, summary, error count and elapsed time; expanded, its individual tool rows render below
-// it under the rail.
-tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, grp: ^Tool_Group, group_idx: int, em: f32, above := false, below := false) {
-	gkey := tool_group_key(m.id, group_idx)
+@(private = "file")
+active_tool_summary :: proc(grp: ^Tool_Group, msgs: []Message) -> string {
+	p := &to_slice(msgs[grp.active_row].parts)[grp.active_idx]
+	short := tool_group_subject_short(p)
+	return short != "" ? fmt.temp("{}  {}", p.tool_name, short) : p.tool_name
+}
+
+// Children stay in their own lazy items so find and selection can address them by message.
+tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, grp: ^Tool_Group, em: f32, above, below: bool) {
+	gkey := tool_group_key(grp.owner, grp.index)
 	def_open := tool_group_default_open(app, grp)
 	open := part_open(app, gkey, def_open)
 	head_h := math.round(em * 2.0)
 	if grp.running { animate(app) }
-	label, sub := tool_group_summary(grp, m, app.prefs.detail)
+	label, sub := tool_group_summary(grp, to_slice(pane.chat.messages), app.prefs.detail)
 
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 	if ui.row(id = fmt.temp("###{}", gkey)) {
@@ -455,7 +451,7 @@ tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, grp: ^Tool_Gro
 		if ui.column(id = "###col") {
 			ui.next({width = ui.fill(), height = ui.px(head_h), axis = .X, cross = .Center, cursor = .Hand})
 			ui.a11y({role = .Button, name = sub != "" ? fmt.temp("{} · {}", label, sub) : label})
-			hb := ui.build_box({.Clickable, .Focusable}, fmt.temp("###tgh_{}_{}", m.id, group_idx))
+			hb := ui.build_box({.Clickable, .Focusable}, fmt.temp("###tgh_{}_{}", grp.owner, grp.index))
 			hb.custom = part_head_draw
 			hs := ui.signal(hb)
 			if hs.clicked { part_toggle(app, pane, gkey, hb, def_open) }
@@ -487,14 +483,6 @@ tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, grp: ^Tool_Gro
 				}
 				glyph(open ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
 				ui.space(ui.ICON_GAP)
-			}
-			if open {
-				for j in grp.start ..< grp.end {
-					p := &to_slice(m.parts)[j]
-					pid := fmt.temp("{}_{}", m.id, j)
-					tool_part(app, pane, p, pid, em, j > grp.start, j + 1 < grp.end)
-					ctx_check(app, ui.prev_box(fmt.temp("###tp_{}", pid)), .Tool, m.id, j, pane = pane)
-				}
 			}
 		}
 	}

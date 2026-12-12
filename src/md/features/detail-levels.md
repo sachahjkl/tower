@@ -42,6 +42,10 @@ expandable row on the timeline.
 
 ## Tool group behaviour
 
+- **Steps**: the server often sends one assistant message per call. Continue a run across steps of the same agent and
+  model. Stop at visible text, another speaker, a completed answer, a sub-agent, an edit or an image.
+  Reasoning does not break a run. Compact folds it with the following calls. Standard keeps each reasoning control
+  in place so expanded reasoning stays visible. Full keeps each part independent.
 - **Never grouped**: sub-agent cards, file-editing tools (`Tool_Kind.Edit`), and any tool call that returned images.
   A single routine tool call is not wrapped in a group: a one-item group would take the same row height while hiding
   its target.
@@ -52,10 +56,9 @@ expandable row on the timeline.
   (pulsing yellow lamp and live elapsed time), `Error` (red pip and red error count on the header), `Done` (green pip),
   then `Unknown`. A group that contains an errored tool opens by default so the error stays visible even in Compact;
   clicking its header still collapses it.
-- **Caching**: groups are cached per pane in `Conversation.tool_groups` (allocated in `Chat.alloc`, dropped
-  automatically on `chat_reset`), keyed by message id and validated against `Chat.changes`, `Detail_Level` and a
-  tool-parts signature. Steady frames do one O(1) lookup with zero allocations; text and reasoning streaming deltas do
-  not rebuild groups; switching detail levels recomputes only the messages that the lazy column builds.
+- **Caching**: build the adjacent steps together when the lazy column first needs one. Cache the local ranges
+  by row in the pane. Invalidate them on structural changes and pagination. Streaming more bytes into an existing
+  part does not change the ranges.
 - **Find and copy**: `message_write` wraps each group in `copy_fold(t, group_key, group_open)`. A collapsed group
   contributes no selectable text to a copy of visible content (`whole = false`), matching the built boxes. Find
   (`whole = true`) still traverses every tool inside collapsed groups and records both the group key and the tool key
@@ -66,8 +69,9 @@ expandable row on the timeline.
 - **A separate `conversation.group_tools` boolean beside `conversation.detail`**: two settings would govern the same
   grouping behaviour and produce conflicting combinations (such as `Compact` with grouping off). Folding grouping into
   the three detail levels gives one clear control with zero duplicate settings.
-- **Grouping across assistant messages**: combining tool calls from separate `Message` entries would break the lazy
-  column's one-message-per-row invariant and `ui.Text_Rows` indexing for selection and find.
+- **Merging messages**: each step keeps its lazy item and text row. Only the first row draws the group header.
+  Each row uses that header's expansion key but renders and searches its own parts under their original ids.
+  This keeps selection, context actions and find offsets tied to the source message.
 - **Grouping single routine calls in Compact**: wrapping one tool in a summary row saves zero vertical space while
   hiding the file path or command that fits on the same single line.
 

@@ -376,7 +376,7 @@ message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, i: int, em: f32) {
 	case .Assistant:
 		prev := i > 0 ? &to_slice(c.messages)[i - 1] : nil
 		next := i + 1 < c.messages.count ? &to_slice(c.messages)[i + 1] : nil
-		assistant_message(app, pane, m, em, continues(prev, m), next != nil && continues(m, next) ? next : nil, prev)
+		assistant_message(app, pane, m, i, em, continues(prev, m), next != nil && continues(m, next) ? next : nil, prev)
 	case .Synthetic:
 		if m.sub_child != "" { subagent_result(app, pane, m, em) } else if m.mcp_event != "" { mcp_wake_note(app, pane, m, em) } else if len(m.jobs) > 0 { job_reports(app, pane, m, em) } else { note_line(app, m, em, lucide.ZAP, m.text != "" ? first_line(m.text) : i18n.tr("synthetic message")) }
 	case .Shell:       note_line(app, m, em, lucide.SQUARE_TERMINAL, fmt.temp("$ {}", m.text))
@@ -469,24 +469,16 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 	#partial switch m.kind {
 	case .User: copy_box(t, m.text)
 	case .Assistant:
-		groups := message_tool_groups(pane, m, app.prefs.detail)
+		groups := message_tool_groups(pane, i, app.prefs.detail)
 		gi := 0
-		for k := 0; k < m.parts.count; {
-			if groups != nil && gi < groups.items.count && to_slice(groups.items)[gi].start == k {
-				grp := &to_slice(groups.items)[gi]
-				gkey := tool_group_key(m.id, gi)
-				gopen := part_open(app, gkey, tool_group_default_open(app, grp))
-				if copy_fold(t, gkey, gopen) {
-					defer copy_unfold(t, gopen)
-					for j in grp.start ..< grp.end {
-						tool_part_text(t, app, pane, &to_slice(m.parts)[j], fmt.temp("{}_{}", m.id, j))
-					}
-				}
-				k = grp.end
-				gi += 1
-				continue
+		for &p, k in to_slice(m.parts) {
+			gopen := true
+			if grp := group_for_part(groups, &gi, k, &p); grp != nil {
+				gkey := tool_group_key(grp.owner, grp.index)
+				gopen = part_open(app, gkey, tool_group_default_open(app, grp))
+				if !copy_fold(t, gkey, gopen) { continue }
 			}
-			p := &to_slice(m.parts)[k]
+			defer copy_unfold(t, gopen)
 			pid := fmt.temp("{}_{}", m.id, k)
 			switch p.kind {
 			case .Text: if p.text.count > 0 { md_text(t, app, pid, string(to_slice(p.text))) }
@@ -496,9 +488,8 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 					defer copy_unfold(t, open)
 					copy_box(t, string(to_slice(p.text)))
 				}
-			case .Tool: if plain_tool(p) { tool_part_text(t, app, pane, p, pid) } else { subagent_card_text(t, app, pane, p, pid) }
+			case .Tool: if plain_tool(&p) { tool_part_text(t, app, pane, &p, pid) } else { subagent_card_text(t, app, pane, &p, pid) }
 			}
-			k += 1
 		}
 	case .Synthetic:
 		if m.sub_child != "" {
@@ -645,7 +636,7 @@ plain_tool :: proc(p: ^Part) -> bool { return p.kind == .Tool && p.tool_name != 
 Who_Draw :: struct { col: Color, live, glow: bool }   // (glow: the preference, read at the build)
 
 // `cont`: it goes on from the step before (no header); `next`: the step after when it goes on from this one.
-assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, cont := false, next: ^Message = nil, prev: ^Message = nil) {
+assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em: f32, cont := false, next: ^Message = nil, prev: ^Message = nil) {
 	if m.parts.count == 0 && !m.streaming { return }
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.column(id = fmt.temp("###a_{}", m.id)) {
@@ -683,19 +674,18 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, con
 		}
 		ui.space(ui.SPACE_2)
 		}
-		groups := message_tool_groups(pane, m, app.prefs.detail)
+		groups := message_tool_groups(pane, row, app.prefs.detail)
 		gi := 0
-		for i := 0; i < m.parts.count; {
-			if groups != nil && gi < groups.items.count && to_slice(groups.items)[gi].start == i {
-				grp := &to_slice(groups.items)[gi]
-				above := i > 0 ? plain_tool(&to_slice(m.parts)[i - 1]) : cont && prev != nil && prev.parts.count > 0 && plain_tool(&to_slice(prev.parts)[prev.parts.count - 1])
-				below := grp.end < m.parts.count ? plain_tool(&to_slice(m.parts)[grp.end]) : next != nil && next.parts.count > 0 && plain_tool(&to_slice(next.parts)[0])
-				tool_group_part(app, pane, m, grp, gi, em, above, below)
-				i = grp.end
-				gi += 1
-				continue
-			}
+		for i in 0 ..< m.parts.count {
 			p := &to_slice(m.parts)[i]
+			if grp := group_for_part(groups, &gi, i, p); grp != nil {
+				if row == grp.first_row && i == grp.start {
+					above := i > 0 && plain_tool(&to_slice(m.parts)[i - 1])
+					below := grp.last_row == row && grp.end < m.parts.count && plain_tool(&to_slice(m.parts)[grp.end])
+					tool_group_part(app, pane, grp, em, above, below)
+				}
+				if !part_open(app, tool_group_key(grp.owner, grp.index), tool_group_default_open(app, grp)) { continue }
+			}
 			pid := fmt.temp("{}_{}", m.id, i)
 			switch p.kind {
 			case .Text:
@@ -712,7 +702,6 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, con
 				tool_part(app, pane, p, pid, em, above, below)
 				ctx_check(app, ui.prev_box(fmt.temp("###tp_{}", pid)), .Tool, m.id, i, pane = pane)
 			}
-			i += 1
 		}
 		if app.prefs.usage && !m.streaming && m.tokens_out > 0 && m.finish == "stop" {
 			ui.next({width = ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center})

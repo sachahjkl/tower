@@ -31,6 +31,79 @@ detail_load_page :: proc(t: ^testing.T, app: ^App, s: ^session.Session, body: st
 @(private = "file")
 DETAIL_PNG_B64 :: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
+@(test)
+detail_header_groups_assistant_steps :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		pane := main_pane(app)
+		session.resize(s, {1280, 820})
+		detail_load_page(t, app, s, `{"data":[
+			{"id":"d4","type":"assistant","agent":"build","model":{"id":"astra"},"finish":"stop","content":[{"type":"text","text":"The checks passed."}]},
+			{"id":"d3","type":"assistant","agent":"build","model":{"id":"astra"},"finish":"tool-calls","content":[{"type":"text","text":"I will check the result."},{"type":"tool","id":"after","name":"execute","state":{"status":"completed","input":{"code":"verify()"}}}]},
+			{"id":"d2","type":"assistant","agent":"build","model":{"id":"astra"},"finish":"tool-calls","content":[{"type":"tool","id":"last","name":"execute","state":{"status":"completed","input":{"code":"test()"}}}]},
+			{"id":"d1","type":"assistant","agent":"build","model":{"id":"astra"},"finish":"tool-calls","content":[{"type":"reasoning","text":"Check the build."},{"type":"tool","id":"middle","name":"execute","state":{"status":"completed","input":{"code":"build()"},"content":[{"type":"text","text":"step_match_token"}]}}]},
+			{"id":"d0","type":"assistant","agent":"build","model":{"id":"astra"},"finish":"tool-calls","content":[{"type":"reasoning","text":"Inspect the project."},{"type":"tool","id":"first","name":"execute","state":{"status":"completed","input":{"code":"inspect()"}}}]},
+			{"id":"prompt","type":"user","text":"Build and test the project."}
+		]}`)
+		for level in ([]Detail_Level{.Compact, .Standard, .Full}) {
+			session.click(s, "detail")
+			session.frames(s, 3)
+			session.click_text(s, DETAIL_WORDS[level])
+			session.move(s, {8, 8})
+			session.frames(s, 5)
+			testing.expect_value(t, app.prefs.detail, level)
+			session.save_png(s, fmt.temp("steps-{}.png", DETAIL_NAMES[level]))
+			testing.expect(t, session.find(s, "tp_d3_1") != nil, "visible text ends the run")
+			testing.expect(t, (session.find(s, "tp_d1_1") != nil) == (level == .Full), "only Full shows the middle call")
+			testing.expect(t, (session.find(s, "rh_d1_0") != nil) == (level != .Compact), "Compact folds reasoning into the group")
+			if level == .Compact { testing.expect(t, session.find_text(s, "3 tool calls") != nil, "Compact counts calls across steps") }
+			if level == .Standard {
+				testing.expect(t, session.find_text(s, "3 execute") != nil, "Standard shows the category")
+				testing.expect(t, session.find_text(s, "inspect(), build(), test()") != nil, "preview uses targets from all steps")
+			}
+		}
+		pref_set(app, "conversation.reasoning", "expanded")
+		pref_set(app, "conversation.detail", "standard")
+		session.frames(s, 4)
+		testing.expect(t, session.find(s, "rb_d1_0") != nil && session.find(s, "tp_d1_1") == nil, "Standard preserves expanded reasoning")
+		pref_set(app, "conversation.detail", "compact")
+		session.frames(s, 4)
+		_, visible := message_text(pane, 2, context.temp_allocator, false)
+		testing.expect(t, !visible, "the folded step contributes no selection text")
+		session.click(s, "tgh_d0_0")
+		session.frames(s, 3)
+		testing.expect(t, session.find(s, "rh_d1_0") != nil && session.find(s, "tp_d2_0") != nil, "expansion restores each source row")
+		session.click(s, "tgh_d0_0")
+		session.frames(s, 3)
+		session.key(s, .F, {.Ctrl})
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return ui.find_is_open(s.state, session.get(s, "chat").key) }, "find open")
+		session.type_text(s, "step_match_token")
+		session.wait_until(s, find_current_in_view, "match inside the middle step")
+		testing.expect_value(t, ui.find_count(), 1)
+		testing.expect(t, part_open(app, "tg_d0_0") && part_open(app, "middle") && !part_open(app, "first"), "find opens the original tool and its shared header")
+		session.key(s, .Escape)
+		session.frames(s, 3)
+		id := message_row_id(pane, 2)
+		page := `{"data":[{"id":"earlier","type":"user","text":"Earlier prompt"}]}`
+		v, _ := json.parse(transmute([]u8)page, allocator = context.temp_allocator)
+		chat_load(app, pane, v, true)
+		session.frames(s, 4)
+		testing.expect_value(t, message_row_id(pane, 3), id)
+		body, _ := message_text(pane, 3, context.temp_allocator, false)
+		testing.expect(t, strings.contains(body, "step_match_token"), "pagination preserves the expanded tool in its own row")
+		before := pane.conversation.tool_groups.computed
+		bench_event(app, `{"type":"session.reasoning.delta","data":{"sessionID":"ses_detail","assistantMessageID":"d1","ordinal":0,"delta":" More."}}`)
+		session.frames(s, 3)
+		testing.expect_value(t, pane.conversation.tool_groups.computed, before)
+		whole, _ := message_text(pane, 3, context.temp_allocator, true)
+		testing.expect(t, strings.contains(whole, "More."), "the reasoning delta reached the middle step")
+		bench_event(app, `{"type":"session.tool.failed","data":{"sessionID":"ses_detail","assistantMessageID":"d2","id":"last","error":"failed"}}`)
+		session.frames(s, 3)
+		testing.expect(t, session.find_text(s, "1 error") != nil, "the shared header follows live status changes")
+	})
+}
+
 // Consecutive routine tool calls group cleanly in Compact and Standard, keep edits/images individual, and stay
 // individual in Full; Compact also folds reasoning even when conversation.reasoning is expanded.
 @(test)
@@ -62,7 +135,7 @@ detail_levels_group_tools_by_level :: proc(t: ^testing.T) {
 
 		// Standard (default): exploration [1..5) and shells [5..7) form two groups; edit [7], standalone read [8], image [9] stay individual.
 		testing.expect_value(t, app.prefs.detail, Detail_Level.Standard)
-		gs := message_tool_groups(pane, m, .Standard)
+		gs := message_tool_groups(pane, 1, .Standard)
 		testing.expect(t, gs != nil && gs.items.count == 2, "Standard: 2 tool groups")
 		if gs != nil && gs.items.count == 2 {
 			testing.expect(t, to_slice(gs.items)[0].start == 1 && to_slice(gs.items)[0].end == 5, "group 0: reads + searches")
@@ -80,10 +153,10 @@ detail_levels_group_tools_by_level :: proc(t: ^testing.T) {
 		pref_set(app, "conversation.reasoning", "expanded")
 		pref_set(app, "conversation.detail", "compact")
 		session.frames(s, 4)
-		gc := message_tool_groups(pane, m, .Compact)
+		gc := message_tool_groups(pane, 1, .Compact)
 		testing.expect(t, gc != nil && gc.items.count == 1, "Compact: 1 merged routine group")
 		if gc != nil && gc.items.count == 1 {
-			testing.expect(t, to_slice(gc.items)[0].start == 1 && to_slice(gc.items)[0].end == 7, "Compact: parts 1..7 merged")
+			testing.expect(t, to_slice(gc.items)[0].start == 0 && to_slice(gc.items)[0].end == 7, "Compact: reasoning and six calls")
 		}
 		testing.expect(t, session.find(s, "tgh_m1_a_0") != nil && session.find(s, "tgh_m1_a_1") == nil, "Compact: one group header")
 		testing.expect(t, session.find_text(s, "6 tool calls") != nil, "Compact: total count shown")
@@ -94,7 +167,7 @@ detail_levels_group_tools_by_level :: proc(t: ^testing.T) {
 		// Full: zero grouping, every tool call and expanded reasoning rendered individually.
 		pref_set(app, "conversation.detail", "full")
 		session.frames(s, 4)
-		testing.expect(t, message_tool_groups(pane, m, .Full) == nil, "Full: no grouping")
+		testing.expect(t, message_tool_groups(pane, 1, .Full) == nil, "Full: no grouping")
 		testing.expect(t, session.find(s, "tgh_m1_a_0") == nil, "Full: no group headers")
 		testing.expect(t, session.find(s, "rb_m1_a_0") != nil, "Full: reasoning respects expanded preference")
 		for k in 1 ..= 9 {
@@ -190,7 +263,7 @@ running_and_errored_tools_show_state_on_group_header :: proc(t: ^testing.T) {
 		m := find_message(&pane.chat, "m3_a")
 		if !testing.expect(t, m != nil, "message loaded") { return }
 
-		gs := message_tool_groups(pane, m, .Standard)
+		gs := message_tool_groups(pane, pane.chat.messages.count - 1, .Standard)
 		if !testing.expect(t, gs != nil && gs.items.count == 2, "2 groups: running + errored") { return }
 
 		// Group 0: contains a Running tool -> status .Running, active hint shown, collapsed by default.
