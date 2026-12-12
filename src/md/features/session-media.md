@@ -5,6 +5,10 @@ One place to browse every image, video, audio file, file and web link of the ses
 
 ## The list
 
+The header, menu, keys and palette use the same command IDs. Keep the widget keys `media` and `figures`
+independent of labels and counters. Queue a normal action until the frame ends. Check its availability
+again before running it: an earlier action can remove the session. A palette form submits its values directly.
+
 - **What counts.** A prompt's files (its attachments and the files it mentions: `files` of a user message), the files
   a tool hands back (`content` of type `file`: screenshots, images read, a PDF), and the web addresses
   (`ui.web_address_len`, the toolkit's rule for a link) in a prompt's text, an answer's text, and a tool's input and

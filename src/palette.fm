@@ -27,10 +27,7 @@ Palette :: struct {
 	jump:     ui.Palette_Source,            // the plain search: a session's id pasted, on any server (session-jump.md)
 	agents:   ui.Palette_Source,            // `#`
 
-	// the commands source's table: COMMANDS one for one (a choice's index is a COMMANDS index), in table_arena, made
-	// again when the language changes; `disabled` made again when what can act changes, while the palette is open
-	table:       []ui.Command,
-	disabled:    collections.Array(bool),
+	actions:     ui.Command_Set(App),
 	gated:       collections.Array(int),   // the commands that have an `enabled` (read at a build while open: a few dozen)
 	enabled:     collections.Array(bool),  // ... what each said at the last look
 	// each command's detail: "Session · <title>" for a session's commands (they act on the session shown), "" else;
@@ -41,7 +38,6 @@ Palette :: struct {
 	details_arena: mem.Growing_Arena,
 	language:    u32,
 	made:        bool,
-	version:     u64,
 	table_arena: mem.Growing_Arena,
 	// Set the model's pane, + 1 (0: the main view's): the one whose composer's button opened its form. Kept while the
 	// palette is open, the main view's again when it closes (palette_choose)
@@ -50,10 +46,7 @@ Palette :: struct {
 	// The commands the connection feeds (command_offered): what the palette and the sheet list, by their COMMANDS index.
 	// Made again with the table, or when the connection's caps change: the toolkit's palette greys a disabled command,
 	// a command that a backend cannot feed is absent (agents.md, "As built").
-	offered:          collections.Array(int),
 	offered_table:    collections.Array(ui.Command),
-	offered_disabled: collections.Array(bool),
-	offered_details:  collections.Array(string),
 	offered_caps:     Backend_Caps,
 	offered_made:     bool,
 	// F1: the toolkit's sheet of the keys over `offered_table`, and its lines that are no command (help_open)
@@ -130,8 +123,8 @@ palette_destroy :: proc(app: ^App) {
 	mem.growing_arena_destroy(&p.details_arena)
 	delete(p.detail_id)
 	delete(p.detail_title)
-	delete(p.disabled)
-	delete(p.offered); delete(p.offered_table); delete(p.offered_disabled); delete(p.offered_details)
+	ui.command_set_destroy(&p.actions)
+	delete(p.offered_table)
 	delete(p.gated)
 	delete(p.enabled)
 	delete(p.due_typed)
@@ -288,16 +281,30 @@ palette_table_keep :: proc(app: ^App) {
 			// (its arguments: the palette's form asks for them, palette_run gives them to `take`)
 			table[i] = {id = c.id, label = c.title, group = c.group, icon = c.icon, tags = (strings.fields(c.tags, a) or_else nil), keys = c.keys, scope = c.scope, toggle = c.checked != nil, arguments = c.arguments}
 		}
-		p.table = table
+		p.actions.app = app
+		p.actions.state = action_state
+		p.actions.run = proc(app: ^App, i: int) { command_run(app, &COMMANDS[i]) }
+		p.actions.submit = proc(app: ^App, i: int, values: []string) {
+			if take := COMMANDS[i].take; take != nil { take(app, values) }
+		}
+		p.actions.choices = proc(app: ^App, i: int, arg: string) -> (labels, values: []string) {
+			if choices := COMMANDS[i].choices; choices != nil { return choices(app, arg) }
+			return nil, nil
+		}
+		p.actions.initial = proc(app: ^App, i: int, arg: string, allocator: Allocator) -> (string, bool) {
+			if COMMANDS[i].initial == nil { return "", false }
+			value, ok := COMMANDS[i].initial(app, arg)
+			return (strings.clone(value, allocator) or_else ""), ok
+		}
+		errors := ui.command_set_table(&p.actions, table)
+		assert(len(errors) == 0)
 		// (before the first commands_keys: a person's key on an id not known yet takes no chord)
 		ui.keymap_known(&app.keymap, table)
-		collections.resize(&p.disabled, len(COMMANDS))
 	}
 	for ci, k in to_slice(p.gated) {
 		on := COMMANDS[ci].enabled(app)
 		if to_slice(p.enabled)[k] != on || changed {
 			to_slice(p.enabled)[k] = on
-			to_slice(p.disabled)[ci] = !on
 			changed = true
 		}
 	}
@@ -320,26 +327,19 @@ palette_table_keep :: proc(app: ^App) {
 	caps := app.conn != nil ? app.conn.caps : BACKEND_ALL
 	if remade || !p.offered_made || caps != p.offered_caps {
 		p.offered_made, p.offered_caps = true, caps
-		clear(&p.offered)
 		clear(&p.offered_table)
 		for &c, i in COMMANDS {
 			if !command_offered(app, &c) { continue }
-			collections.append(&p.offered, i)
-			collections.append(&p.offered_table, p.table[i])
+			collections.append(&p.offered_table, p.actions.table[i])
 		}
 		changed, remade = true, true
 	}
-	if changed {
-		collections.resize(&p.offered_disabled, p.offered.count)
-		collections.resize(&p.offered_details, p.offered.count)
-		for ci, k in to_slice(p.offered) { to_slice(p.offered_disabled)[k], to_slice(p.offered_details)[k] = to_slice(p.disabled)[ci], p.details[ci] }
-		p.version += 1
-	}
+	if changed { p.actions.version += 1 }
 	// (the sheet holds the table it was given, and that one is freed or moved: it takes the new one, and the lines'
 	// words in the new language, open or not)
 	if remade {
 		help_lines(p)
-		ui.shortcuts_sheet_set(&p.sheet, to_slice(p.offered_table), p.version, p.sheet_lines[:])
+		ui.shortcuts_sheet_set(&p.sheet, to_slice(p.offered_table), p.actions.version, p.sheet_lines[:])
 	}
 }
 
@@ -369,36 +369,18 @@ model_choose :: proc(app: ^App, pane: ^Chat_Pane, key: string) {
 // The commands source given its table (compared by the version), the switches' marks and the details.
 @(private = "file")
 palette_commands_give :: proc(app: ^App) {
-	p := &app.palette
-	// (a row's index is an offered one: offered_command gives its command)
-	ui.palette_commands(&p.pal, to_slice(p.offered_table), to_slice(p.offered_disabled), {
-		details = to_slice(p.offered_details), version = p.version, user = app,
-		choices = proc(user: rawptr, index: int, argument: string) -> (labels, values: []string) {
-			c := offered_command((^App)(user), index)
-			if c == nil || c.choices == nil { return nil, nil }
-			return c.choices((^App)(user), argument)
-		},
-		// (read once per argument when its form opens; the form copies the value)
-		initial = proc(user: rawptr, index: int, argument: string, allocator: Allocator) -> (string, bool) {
-			c := offered_command((^App)(user), index)
-			if c == nil || c.initial == nil { return "", false }
-			value, ok := c.initial((^App)(user), argument)
-			return (strings.clone(value, allocator) or_else ""), ok
-		},
-		// (read for the rows in view, at each build: a switch's state is not versioned)
-		checked = proc(user: rawptr, index: int) -> bool {
-			c := offered_command((^App)(user), index)
-			return c != nil && c.checked != nil && c.checked((^App)(user))
-		},
-	})
+	ui.command_palette(&app.palette.actions, &app.palette.pal)
 }
 
-// The command of an offered row (nil: none).
 @(private = "file")
-offered_command :: proc(app: ^App, index: int) -> ^Command {
-	p := &app.palette
-	if index < 0 || index >= p.offered.count { return nil }
-	return &COMMANDS[to_slice(p.offered)[index]]
+action_state :: proc(app: ^App, i: int) -> ui.Command_State {
+	c := &COMMANDS[i]
+	if !command_offered(app, c) { return {hidden = true} }
+	return {
+		disabled = c.enabled != nil && !c.enabled(app),
+		checked = c.checked != nil && c.checked(app),
+		detail = app.palette.details[i],
+	}
 }
 
 // A choice of one of Tower's sources (the toolkit's acted already).
@@ -407,11 +389,7 @@ palette_run :: proc(app: ^App, c: ui.Palette_Choice) {
 	pane := main_pane(app)
 	p := &app.palette
 	if _, is := ui.palette_chosen_command(&p.pal, c); is {
-		// (by its id: the table may have been made again since it was ranked)
-		cmd := command_find(c.id)
-		if cmd == nil { return }
-		// (a command with arguments chosen through its form: their values, not `run`'s own way of asking)
-		if cmd.take != nil && c.arguments != nil { cmd.take(app, c.arguments) } else { command_run(app, cmd) }
+		_ = ui.command_choice(&p.actions, &p.pal, c)
 		return
 	}
 	if c.source == &p.server {
