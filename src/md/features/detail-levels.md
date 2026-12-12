@@ -22,6 +22,9 @@ Use the same rules for rendering, selection and find. Hidden blocks contribute n
 visible so hiding routine work cannot hide a failure. Never group a tool with an explicit rule.
 Cache the effective policy per chat and include it in the grouping and search caches.
 
+A reasoning start signals activity, not the availability of a summary. Show the header only after
+the first text arrives. An empty end event must not discard a streamed summary or leave it active.
+
 ## The three detail levels
 
 `conversation.detail` takes three values (saved in `prefs.txt`, default `standard`):
