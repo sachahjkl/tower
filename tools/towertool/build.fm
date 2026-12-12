@@ -9,7 +9,7 @@
 fmt :: #import "std:format"
 #import "std:os"
 #import "std:slice"
-strconv :: #import "std:text/strconv"
+
 #import "std:strings"
 base :: #import "trame:base"
 cli :: #import "trame:cli"
@@ -86,37 +86,17 @@ run_build :: proc(args: []string) -> cli.Exit {
 }
 
 run_test :: proc(args: []string) -> cli.Exit {
-	opts: Shard_Options
-	build_only := false
-	names := ""
-	for a in args {
-		if strings.has_prefix(a, "--shard=") {
-			idx, total, ok := parse_shard_spec(a[len("--shard="):])
-			if !ok { _ = os.write_standard_error(fmt.temp("test: invalid shard {:q} (expected K/N)\n", a)); return .Usage }
-			opts.shard_index, opts.shard_total = idx, total
-		} else if strings.has_prefix(a, "--exe=") {
-			opts.exe = a[len("--exe="):]
-		} else if strings.has_prefix(a, "--jobs=") {
-			j, ok := strconv.parse_int(a[len("--jobs="):])
-			if !ok || j < 1 { _ = os.write_standard_error(fmt.temp("test: invalid jobs {:q}\n", a)); return .Usage }
-			opts.jobs = j
-		} else if a == "--build-only" {
-			build_only = true
-		} else if !strings.has_prefix(a, "-") && names == "" {
-			names = a
-		} else {
-			_ = os.write_standard_error(fmt.temp("test: what is {}?\n", a))
-			return .Usage
-		}
-	}
-	_ = opts
-	_ = names
-	o := build_options()
-	if build_only {
+	if len(args) == 0 { return toolbox.ended(tower_test(build_options())) }
+	if len(args) == 1 && args[0] == "--build-only" {
+		o := build_options()
 		if _, ok := build_src_test_exe(o); !ok { return .Failed }
 		return toolbox.ended(tower_run_fast_tests(o))
 	}
-	return toolbox.ended(tower_test(o))
+	if len(args) != 1 || args[0] == "" || strings.has_prefix(args[0], "-") {
+		_ = os.write_standard_error("test [filter | --build-only]\n")
+		return .Usage
+	}
+	return toolbox.ended(tower_test(build_options(), args[0]))
 }
 
 run_check :: proc(args: []string) -> cli.Exit {
@@ -242,14 +222,16 @@ tower_build :: proc(o: toolbox.Build_Options, release: bool = false, debug: bool
 	return true
 }
 
-@(private = "file")
-tower_test_env :: proc() -> []string {
-	#if target.OS != .Linux { return nil }
-	given, _ := os.lookup_env("VK_DRIVER_FILES", context.temp_allocator)
-	if strings.contains(given, "lvp_icd") { return nil }
-	lvp, found := base.software_vulkan_driver()
-	if !found { return nil }
-	return toolbox.env_with({"VK_ICD_FILENAMES"}, strings.concatenate([]string{"VK_DRIVER_FILES=", lvp}, context.temp_allocator) or_else "")
+tower_test_env :: proc(filter := "") -> []string {
+	driver := ""
+	#if target.OS == .Linux {
+		given, _ := os.lookup_env("VK_DRIVER_FILES", context.temp_allocator)
+		if !strings.contains(given, "lvp_icd") {
+			if lvp, found := base.software_vulkan_driver(); found { driver = fmt.temp("VK_DRIVER_FILES={}", lvp) }
+		}
+	}
+	selection := filter == "" ? "" : fmt.temp("FORMULA_TEST_FILTER={}", filter)
+	return toolbox.env_with({"FORMULA_TEST_FILTER", "VK_ICD_FILENAMES"}, driver, selection)
 }
 
 // Runs a test executable and reports its exit code (including Windows NTSTATUS crash codes) when it fails.
@@ -296,13 +278,11 @@ tower_run_fast_tests :: proc(o: toolbox.Build_Options) -> bool {
 	return true
 }
 
-tower_test :: proc(o: toolbox.Build_Options) -> bool {
-	if !tower_run_fast_tests(o) { return false }
+tower_test :: proc(o: toolbox.Build_Options, filter := "") -> bool {
+	if filter == "" && !tower_run_fast_tests(o) { return false }
 	exe, ok := build_src_test_exe(o)
 	if !ok { return false }
-	env := tower_test_env()
-	if !run_test_exe(exe, env) { return false }
-	return true
+	return run_test_exe(exe, tower_test_env(filter))
 }
 
 @(private = "file")

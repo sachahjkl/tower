@@ -19,7 +19,7 @@ Every step is a command of `tools/towertool` (`help` lists them), on Windows and
 
 - `build [dev|release|debug] [--force]` builds the program into `build/tower` (`build.bat` and `./build.sh` are its
   shortcuts): dev with no word. `TRAME=<folder>` builds against another toolkit checkout.
-- `test` runs the tests of the program, of `src/update` and of the tool.
+- `test` runs the tests of the program, of `src/update` and of the tool. Use `test <filter>` for program tests whose names contain the filter.
 - `check` runs the changelog, the scopes, the catalogues, the notices, the flake pin, `formula check` of each system and
   of the tool, the tests, then a release build that takes the program's place.
 - `ship <version>` publishes a release from the branch `release/<version>`: CI, tag, release, master, the site.
