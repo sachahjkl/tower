@@ -1,11 +1,190 @@
 #module tower
 
+#import "base:intrinsics"
+mem :: #import "std:memory"
 #import "std:os"
 #import "std:collections"
+#import "std:strings"
 #import "std:testing"
+thread :: #import "std:threads"
+time :: #import "std:temporal"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
+
+home_filter_wait :: proc(t: ^testing.T, app: ^App, queued := false) -> bool {
+	start := time.monotonic_now()
+	for app.home_search.filtering {
+		if queued && ui.posts_pending(&app.state) { return true }
+		if !queued { bench_drain(app) }
+		if time.monotonic_since(start) > 5 * time.Second { return testing.expect(t, false, "local title filter timed out") }
+		thread.yield()
+	}
+	return testing.expect(t, !queued, "the reply must still be queued")
+}
+
+home_search_fixture :: proc(app: ^App, title: string) {
+	p := sessions_new()
+	p.sessions = collections.array_make(Session_Info, allocator = arena_alloc(&p.arena))
+	collections.append(&p.sessions, Session_Info{id = "a", title = title})
+	sessions_index(p)
+	sessions_publish(app, p)
+}
+
+@(test)
+home_search_rename_and_refresh_replace_the_published_title :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	home_search_fixture(app, "Alpha")
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app, queued = true) { return }
+	s := find_session(app, "a")
+	session_renamed(app, s, "Beta")
+	session_renamed(app, s, "Gamma")
+	testing.expect_value(t, app.prepared.titles[0].title, "Alpha")
+	bench_drain(app)
+	testing.expect(t, app.home_search.result == nil)
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app) { return }
+	testing.expect_value(t, len(app.home_search.local), 0)
+	home_search_update(app, "gamma")
+	if !home_filter_wait(t, app) { return }
+	testing.expect_value(t, len(app.home_search.local), 1)
+	home_search_fixture(app, "Delta")
+	testing.expect(t, app.title_changes == nil && app.home_search.result == nil)
+	home_search_update(app, "gamma")
+	if !home_filter_wait(t, app) { return }
+	testing.expect_value(t, len(app.home_search.local), 0)
+}
+
+@(test)
+home_search_closed_queue_releases_the_prepared_list :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := mem.new(App, context.allocator) or_else nil
+	defer mem.free(app, context.allocator)
+	ui.post_configure(&app.state, on_drop = on_drop)
+	r := mem.new(Request, context.allocator) or_else nil
+	r^ = {app = app, kind = .Sessions, life = .Server, ok = true, status = 200}
+	refresh_body := `{"data":[{"id":"a","title":"Alpha"}]}`
+	r.resp = strings.clone(refresh_body, context.allocator) or_else ""
+	request_finish(r)
+	p := r.prepared
+	intrinsics.atomic_add(&p.refs, 1)
+	defer sessions_release(p)
+	ui.post_close(&app.state)
+	ui.destroy(&app.state)
+	testing.expect_value(t, p.refs, 1)
+	testing.expect_value(t, p.titles[0].title, "Alpha")
+}
+
+@(test)
+home_search_queued_read_does_not_hold_the_connection :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	home_search_fixture(app, "Alpha")
+	holders, number := app.conn.holders, app.conn.number
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app, queued = true) { return }
+	testing.expect_value(t, app.conn.holders, holders)
+	conn_disconnect(app, app.conn)
+	testing.expect(t, app.conn == nil && app.prepared == nil)
+	app.conn = bench_conn(app)
+	testing.expect(t, app.conn.number != number)
+	home_search_fixture(app, "Beta")
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app) { return }
+	testing.expect_value(t, len(app.home_search.local), 0)
+}
+
+@(test)
+home_search_shared_read_survives_the_first_subscriber :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	home_search_fixture(app, "Alpha")
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app, queued = true) { return }
+	first := app.home_search
+	app.home_search = {}
+	home_search_update(app, "alpha")
+	// Only the list and the first job hold the snapshot after Trame drops the duplicate.
+	testing.expect_value(t, app.prepared.refs, 2)
+	home_search_destroy(&first)
+	bench_drain(app)
+	if !testing.expect_value(t, len(app.home_search.local), 1) { return }
+	testing.expect_value(t, app.home_search.result.refs, 1)
+	testing.expect(t, raw_data(app.home_search.local) == raw_data(to_slice(app.home_search.result.indices)))
+	home_search_destroy(&app.home_search)
+	testing.expect_value(t, app.prepared.refs, 1)
+}
+
+@(test)
+home_search_rejects_queued_indices_after_refresh_and_close :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.opened_first = true
+	refresh_sessions(app)
+	bench_answer(app, bench_take(t, .Sessions), 200, `{"data":[{"id":"a","title":"Alpha"}]}`)
+	h := &app.home_search
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app, queued = true) { return }
+	session_archived_seen(app, "a", 1)
+	bench_drain(app)
+	testing.expect_value(t, len(h.local), 0)
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app) { return }
+	testing.expect_value(t, len(h.local), 0)
+	refresh_sessions(app)
+	bench_answer(app, bench_take(t, .Sessions), 200, `{"data":[{"id":"child","parentID":"p","title":"Alpha"},{"id":"b","title":"Alpha"}]}`)
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app, queued = true) { return }
+	home_search_destroy(h)
+	bench_drain(app)
+	testing.expect_value(t, len(h.local), 0)
+	home_search_update(app, "alpha")
+	if !home_filter_wait(t, app) { return }
+	if testing.expect_value(t, len(h.local), 1) { testing.expect_value(t, to_slice(app.sessions)[h.local[0]].id, "b") }
+}
+
+@(test)
+home_search_does_not_share_titles_between_accounts :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	home_search_fixture(app, "Private")
+	home_search_update(app, "private")
+	if !home_filter_wait(t, app, queued = true) { return }
+	// Keep the first subscription alive in the same registry, with identical revisions and server address.
+	first, conn := app.home_search, app.conn
+	app.home_search, app.conn = {}, bench_conn(app)
+	defer {
+		home_search_destroy(&first)
+		home_search_destroy(&app.home_search)
+		app.conn = conn
+	}
+	revision := app.cx.sessions_ver
+	home_search_fixture(app, "Other")
+	app.cx.sessions_ver = revision
+	home_search_update(app, "private")
+	if !home_filter_wait(t, app) { return }
+	testing.expect_value(t, len(app.home_search.local), 0)
+}
+
+@(test)
+home_search_reopen_rejects_the_same_query_from_before_close :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	home_search_update(app, "same")
+	bench_clock += 150
+	home_search_update(app, "same")
+	old := bench_take(t, .Home_Search)
+	home_search_destroy(&app.home_search)
+	home_search_update(app, "same")
+	bench_clock += 150
+	home_search_update(app, "same")
+	bench_answer(app, old, 200, `{"data":[{"id":"stale","title":"Same"}]}`)
+	testing.expect(t, app.home_search.pending && app.home_search.page.count == 0)
+	bench_answer(app, bench_take(t, .Home_Search), 200, `{"data":[]}`)
+	testing.expect(t, !app.home_search.pending)
+}
 
 @(test)
 home_search_keeps_the_page_and_rejects_late_answers :: proc(t: ^testing.T) {
@@ -21,7 +200,8 @@ home_search_keeps_the_page_and_rejects_late_answers :: proc(t: ^testing.T) {
 	bench_clock += 2
 	home_search_update(app, "A &")
 	testing.expect_value(t, bench_count(.Home_Search), 0)
-	testing.expect_value(t, h.local.count, 1)
+	if !home_filter_wait(t, app) { return }
+	testing.expect_value(t, len(h.local), 1)
 	bench_clock += 150
 	for _ in 0 ..< 10 { home_search_update(app, "A &") }
 	testing.expect_value(t, bench_count(.Home_Search), 1)

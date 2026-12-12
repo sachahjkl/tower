@@ -1,6 +1,8 @@
 #module tower
 
+#import "base:intrinsics"
 #import "std:collections"
+#import "std:os"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 mem :: #import "std:memory"
@@ -12,13 +14,138 @@ i18n :: #import "trame:i18n"
 Home_Search :: struct {
 	field: ui.Line_Edit,
 	query: string,
-	edit: u64,
+	request_id: u64,
 	due: ui.Deferred,
 	pending, failed: bool,
-	sessions_ver, marks_ver: u64,
-	local: collections.Array(int),
+	slot: ui.Task_Slot,
+	revision: Home_Revision,
+	filtering: bool,
+	result: ^Home_Filter,
+	local: []int,
 	page: collections.Array(Session_Info),
 	arena: ^mem.Growing_Arena,
+}
+
+Home_Title :: struct {
+	title: string,
+	child, archived: bool,
+}
+
+Home_Title_Change :: struct {
+	index: int,
+	row: Home_Title,
+	previous: ^Home_Title_Change,
+}
+
+home_title :: proc(s: ^Session_Info) -> Home_Title {
+	return {s.title, s.parent != "", s.archived > 0}
+}
+
+// A worker can still be reading the previous version of this row.
+home_title_changed :: proc(app: ^App, s: ^Session_Info) {
+	i, ok := collections.get(&app.session_at, s.id)
+	if !ok { return }
+	change := mem.new(Home_Title_Change, arena_alloc(&app.prepared.arena)) or_else nil
+	change^ = {i, home_title(s), app.title_changes}
+	app.title_changes = change
+}
+
+Home_Revision :: struct {
+	conn, sessions, marks: u64,
+}
+
+home_revision :: proc(app: ^App) -> Home_Revision {
+	return {app.conn != nil ? app.conn.number : 0, app.cx.sessions_ver, app.cx.marks_ver}
+}
+
+Home_Filter :: struct {
+	refs: int,
+	revision: Home_Revision,
+	prepared: ^Prepared_Sessions,
+	changes: ^Home_Title_Change,
+	query: string,
+	indices: collections.Array(int),
+}
+
+home_filter_free :: proc(data: rawptr) {
+	job := (^Home_Filter)(data)
+	if job == nil || intrinsics.atomic_sub(&job.refs, 1) != 1 { return }
+	sessions_release(job.prepared)
+	mem.free(job.query, os.heap_allocator())
+	delete(job.indices)
+	mem.free(job, os.heap_allocator())
+}
+
+home_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
+	job := (^Home_Filter)(data)
+	needle := strings.to_lower(job.query, context.temp_allocator) or_else ""
+	changes: collections.Map(int, Home_Title)
+	if job.changes != nil {
+		// Newest first: each row's first change supersedes all earlier ones.
+		changes = collections.map_make(int, Home_Title, allocator = context.temp_allocator)
+		for c := job.changes; c != nil; c = c.previous {
+			if ui.read_cancelled(read) { return }
+			if _, found := collections.get(&changes, c.index); !found { collections.set(&changes, c.index, c.row) }
+		}
+	}
+	for original, i in job.prepared.titles {
+		if ui.read_cancelled(read) { return }
+		row := original
+		if changes.count > 0 { row = collections.get(&changes, i) or_else original }
+		if row.child || row.archived { continue }
+		if strings.contains(strings.to_lower(row.title, context.temp_allocator) or_else "", needle) {
+			collections.append(&job.indices, i)
+		}
+	}
+}
+
+home_filter_done :: proc(user, result: rawptr) {
+	app, job := (^App)(user), (^Home_Filter)(result)
+	h := &app.home_search
+	if job.revision != home_revision(app) || h.query != job.query { return }
+	intrinsics.atomic_add(&job.refs, 1)
+	home_filter_free(h.result)
+	h.result, h.local = job, to_slice(job.indices)
+	h.filtering = false
+}
+
+home_filter_start :: proc(app: ^App) {
+	h := &app.home_search
+	home_filter_free(h.result)
+	h.result, h.local = nil, nil
+	h.revision = home_revision(app)
+	if app.prepared == nil || len(app.prepared.titles) == 0 {
+		ui.task_cancel(&h.slot)
+		h.filtering = false
+		return
+	}
+	a := os.heap_allocator()
+	h.filtering = true
+	job := mem.new(Home_Filter, a) or_else nil
+	job^ = {refs = 1, revision = h.revision, prepared = app.prepared, changes = app.title_changes,
+		query = strings.clone(h.query, a) or_else "", indices = collections.array_make(int, allocator = a)}
+	intrinsics.atomic_add(&job.prepared.refs, 1)
+	// Each account has its own live Conn, even when both use the same URL.
+	key := fmt.temp("tower.home:{}:{}:{}:{}", h.revision.conn, h.revision.sessions, h.revision.marks, h.query)
+	ui.task_shared(&app.state, &h.slot, key, home_filter_work, job, home_filter_free, home_filter_done, app, urgent = true)
+}
+
+home_search_retry :: proc(h: ^Home_Search) {
+	if h.request_id == 0 { return }
+	h.request_id = 0
+	ui.deferred_ask(&h.due, 150)
+}
+
+home_filter_cancel :: proc(h: ^Home_Search) {
+	ui.task_cancel(&h.slot)
+	home_filter_free(h.result)
+	h.result, h.local = nil, nil
+	h.revision, h.filtering = {}, false
+}
+
+home_search_cancel :: proc(h: ^Home_Search) {
+	home_filter_cancel(h)
+	home_search_retry(h)
 }
 
 home_search_clear_page :: proc(h: ^Home_Search) {
@@ -30,10 +157,11 @@ home_search_clear_page :: proc(h: ^Home_Search) {
 }
 
 home_search_destroy :: proc(h: ^Home_Search) {
+	h.request_id = 0
+	home_search_cancel(h)
 	home_search_clear_page(h)
 	ui.line_edit_destroy(&h.field)
 	delete(h.query)
-	delete(h.local)
 	h^ = {}
 }
 
@@ -42,33 +170,25 @@ home_search_update :: proc(app: ^App, query: string) {
 	h := &app.home_search
 	changed := query != h.query
 	if changed {
-		h.edit += 1
+		h.request_id = 0
 		delete(h.query)
 		h.query = strings.clone(query, context.allocator) or_else ""
 		h.pending, h.failed = query != "", false
 		h.due = {}
 		if query == "" {
-			clear(&h.local)
+			home_search_cancel(h)
 			home_search_clear_page(h)
 			return
 		}
 		ui.deferred_ask(&h.due, 150)
 	}
 	if query == "" { return }
-	if changed || h.sessions_ver != app.cx.sessions_ver || h.marks_ver != app.cx.marks_ver {
-		h.sessions_ver, h.marks_ver = app.cx.sessions_ver, app.cx.marks_ver
-		clear(&h.local)
-		needle := strings.to_lower(query, context.temp_allocator) or_else ""
-		for &s, i in to_slice(app.sessions) {
-			if s.parent != "" || s.archived > 0 { continue }
-			if strings.contains(strings.to_lower(s.title, context.temp_allocator) or_else "", needle) {
-				collections.append(&h.local, i)
-			}
-		}
-	}
+	if changed || h.revision != home_revision(app) { home_filter_start(app) }
 	if ui.deferred_take(&h.due) {
 		path := fmt.temp("/api/session?limit=50&order=desc&parentID=null&archived=false&search={}", tk_http.component_encode(query, context.temp_allocator))
-		request(app, .Home_Search, "GET", path, out = h.edit)
+		app.cx.home_search_seq += 1
+		h.request_id = app.cx.home_search_seq
+		request(app, .Home_Search, "GET", path, out = h.request_id)
 	} else if ms := ui.deferred_in_ms(&h.due); ms > 0 {
 		ui.wake_within(built_state(app), ms)
 	}
@@ -81,10 +201,7 @@ home_search_remove :: proc(app: ^App, id: string) {
 	for &s, i in to_slice(h.page) {
 		if s.id == id { collections.ordered_remove(&h.page, i); break }
 	}
-	if h.pending && h.due.due_ms == 0 {
-		h.edit += 1
-		ui.deferred_ask(&h.due, 150)
-	}
+	home_search_retry(h)
 }
 
 // The worker owns the page until the interface accepts the answer.
@@ -101,7 +218,8 @@ home_search_read :: proc(v: json.Value, a: Allocator) -> collections.Array(Sessi
 
 home_search_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	h := &app.home_search
-	if r.conn != app.conn || r.out != h.edit { return }
+	if r.conn != app.conn || h.request_id == 0 || r.out != h.request_id { return }
+	h.request_id = 0
 	home_search_clear_page(h)
 	h.page, h.arena, h.pending = r.matches, r.read_in, false
 	r.read_in = nil
@@ -109,7 +227,8 @@ home_search_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 
 home_search_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> bool {
 	h := &app.home_search
-	if r.conn == app.conn && r.out == h.edit {
+	if r.conn == app.conn && h.request_id != 0 && r.out == h.request_id {
+		h.request_id = 0
 		h.pending, h.failed = false, true
 		home_search_clear_page(h)
 	}
@@ -127,13 +246,13 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 	if h.pending { info_line(app, "###home_pending", i18n.tr("Loading…"), em, ui.theme_color("weak text")) }
 	if h.failed { info_line(app, "###home_failed", i18n.tr("Server search failed"), em, ui.hue(.Red)) }
 	lz := ui.lazy_begin()
-	for i in to_slice(h.local) {
+	for i in h.local {
 		s := &to_slice(app.sessions)[i]
 		if ui.lazy_item(lz, s.lazy_id) {
 			home_session(app, s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
 		}
 	}
-	count := h.local.count
+	count := len(h.local)
 	for &s in to_slice(h.page) {
 		if find_session(app, s.id) != nil { continue }
 		if ui.lazy_item(lz, s.lazy_id) {
@@ -141,7 +260,7 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 		}
 		count += 1
 	}
-	if count == 0 && !h.pending && !h.failed {
+	if count == 0 && !h.pending && !h.filtering && !h.failed {
 		info_line(app, "###home_empty", i18n.tr("No matching sessions"), em, ui.theme_color("weak text"))
 	}
 	ui.space(ui.PAGE_MARGIN)

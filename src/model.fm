@@ -3,7 +3,9 @@
 #module tower
 
 
+#import "base:intrinsics"
 #import "std:collections"
+#import "std:os"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 mem :: #import "std:memory"
@@ -25,7 +27,7 @@ Session_Info :: struct {
 	cost:            f64,
 	tokens_in, tokens_out, reasoning, cache_read, cache_write: f64,
 	approval:        Approval,   // its own permission rules, as a preset
-	lazy_id:         string,     // its id in the sidebar's lazy column, made once with the list (sessions_changed)
+	lazy_id:         string,     // its id in the sidebar's lazy column, made once with the list (sessions_index)
 }
 
 // What a sub-agent does while it runs, from the event stream (its session is not the one shown).
@@ -381,28 +383,84 @@ pane_follow :: proc(app: ^App, pane: ^Chat_Pane) {
 	outgoing_return(app, pane)
 }
 
-// (by the index sessions_changed keeps: some thirty places ask it, some at every build)
+// (by the index sessions_index keeps: some thirty places ask it, some at every build)
 find_session :: proc(app: ^App, id: string) -> ^Session_Info {
 	if i, ok := collections.get(&app.session_at, id); ok { return &to_slice(app.sessions)[i] }
 	return nil
 }
 
-// The list of sessions changed (read, or made by a test): its index by id made again, and the id of each row in the sidebar's lazy column,
-// once. What the sidebar keeps of it is made again (Side_Kept). Every change of app.sessions comes through here.
-sessions_changed :: proc(app: ^App) {
-	app.roster_dirty = true
-	a := arena_alloc(&app.sess_arena)
-	app.session_at = collections.map_make(string, int, app.sessions.count, a)
-	for &s, i in to_slice(app.sessions) {
-		collections.set(&app.session_at, s.id, i)
+// Only the interface edits the sessions. The filter reads a separate set of immutable rows in the same arena.
+Prepared_Sessions :: struct {
+	refs: int,
+	arena: mem.Growing_Arena,
+	sessions: collections.Array(Session_Info),
+	index: collections.Map(string, int),
+	titles: []Home_Title,
+	first_root: string,
+}
+
+sessions_new :: proc() -> ^Prepared_Sessions {
+	a := os.heap_allocator()
+	p := mem.new(Prepared_Sessions, a) or_else nil
+	p^ = {refs = 1, arena = mem.growing_arena_make(a)}
+	return p
+}
+
+sessions_release :: proc(p: ^Prepared_Sessions) {
+	if p == nil || intrinsics.atomic_sub(&p.refs, 1) != 1 { return }
+	mem.destroy(&p.arena)
+	mem.free(p, os.heap_allocator())
+}
+
+sessions_index :: proc(p: ^Prepared_Sessions) {
+	a := arena_alloc(&p.arena)
+	p.index = collections.map_make(string, int, p.sessions.count, a)
+	p.titles = mem.make_slice(Home_Title, p.sessions.count, a) or_else nil
+	p.first_root = ""
+	for &s, i in to_slice(p.sessions) {
+		if p.first_root == "" && s.parent == "" { p.first_root = s.id }
+		collections.set(&p.index, s.id, i)
 		if s.lazy_id == "" { s.lazy_id = fmt.to_string("###ls_{}", s.id, allocator = a) }
+		p.titles[i] = home_title(&s)
 	}
+}
+
+sessions_publish :: proc(app: ^App, p: ^Prepared_Sessions) {
+	home_filter_cancel(&app.home_search)
+	sessions_release(app.prepared)
+	app.prepared, app.sessions, app.session_at = p, p.sessions, p.index
+	app.title_changes = nil
+	sessions_revised(app)
+}
+
+sessions_revised :: proc(app: ^App) {
+	app.roster_dirty = true
 	app.cx.sessions_ver += 1
 	app.cx.world_ver += 1
 }
 
+session_renamed :: proc(app: ^App, s: ^Session_Info, title: string) {
+	s.title = strings.clone(title, arena_alloc(&app.prepared.arena)) or_else ""
+	home_title_changed(app, s)
+	sessions_revised(app)
+}
+
+sessions_end :: proc(known: ^Server_Known) {
+	home_search_destroy(&known.home_search)
+	sessions_release(known.prepared)
+	known.prepared, known.title_changes = nil, nil
+	known.sessions, known.session_at = {}, {}
+}
+
+sessions_end_all :: proc(app: ^App) {
+	sessions_end(&app.known)
+	for c in to_slice(app.cx.conns) {
+		if c.world != nil { sessions_end(&c.world.known) }
+	}
+}
+
 // What deals a session into a section of the sidebar, or lights its row, changed: a run started or ended, a wait came or went, an end
-// was seen, it was archived. (What the list says comes through sessions_changed.)
+// was seen, it was archived. (What the list says comes through sessions_revised.)
 marks_changed :: proc(app: ^App) { app.cx.marks_ver += 1; app.cx.world_ver += 1 }
 
 ////////////////////////////////
@@ -537,13 +595,19 @@ load_children :: proc(app: ^App, pane: ^Chat_Pane) {
 	request(app, .Children, "GET", (strings.concatenate({"/api/session?limit=" + SESSIONS_LIMIT + "&parentID=", pane.chat.id}, context.temp_allocator) or_else ""), tag = pane.chat.id, pane = pane)
 }
 
-sessions_load :: proc(app: ^App, v: json.Value) {
+sessions_prepare :: proc(v: json.Value) -> ^Prepared_Sessions {
+	p := sessions_new()
+	a := arena_alloc(&p.arena)
+	p.sessions = collections.array_make(Session_Info, allocator = a)
+	for it in to_slice(json.array(v, "data")) { collections.append(&p.sessions, session_from_json(it, a)) }
+	slice.sort_by(to_slice(p.sessions), proc(x, y: Session_Info) -> bool { return x.updated > y.updated })
+	sessions_index(p)
+	return p
+}
+
+sessions_accept :: proc(app: ^App, p: ^Prepared_Sessions) {
 	pane := main_pane(app)
-	a := arena_renew(&app.sess_arena)
-	app.sessions = collections.array_make(Session_Info, allocator = a)
-	for it in to_slice(json.array(v, "data")) { collections.append(&app.sessions, session_from_json(it, a)) }
-	slice.sort_by(to_slice(app.sessions), proc(x, y: Session_Info) -> bool { return x.updated > y.updated })
-	sessions_changed(app)
+	sessions_publish(app, p)
 	app.sessions_loaded = true
 	sessions_seen_shown(app)
 	if app.cx.reopen.id != "" {
@@ -566,7 +630,7 @@ sessions_load :: proc(app: ^App, v: json.Value) {
 		case last != "" && find_session(app, last) != nil:   // the one shown when the window closed (still there)
 			open_root(app, last)
 		case:
-			for s in to_slice(app.sessions) { if s.parent == "" { open_chat(app, s.id); break } }
+			if p.first_root != "" { open_chat(app, p.first_root) }
 		}
 	}
 }
@@ -1198,7 +1262,11 @@ tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator) {
 ////////////////////////////////
 // What the answers to the model's requests do (net module REQ_FACTS)
 
-sessions_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { sessions_load(app, v) }
+sessions_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	prepared := r.prepared
+	r.prepared = nil
+	sessions_accept(app, prepared)
+}
 
 messages_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	pane := req_pane(app, r)

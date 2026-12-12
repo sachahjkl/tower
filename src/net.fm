@@ -128,7 +128,7 @@ url_is_here :: proc(url: string) -> bool {
 
 Req_Kind :: enum u8 {
 	Sessions,       // GET /api/session
-	Home_Search,    // GET /api/session?search= (out: edit number)
+	Home_Search,    // GET /api/session?search= (out: request number)
 	Messages,       // GET /api/session/:id/message (newest page)
 	Older,          // GET /api/session/:id/message?cursor= (an older page)
 	Todo_Scan,      // GET /api/session/:id/message?cursor= (an older page, read for its last todo list alone: activity module)
@@ -252,6 +252,7 @@ Request :: struct {
 	delay:  int,       // ms it waited in its connection's timed queue before it went
 	// ... read on its thread: nothing here waits for it on the interface's (nil: read there, by answer)
 	read_in:    ^mem.Growing_Arena,
+	prepared:   ^Prepared_Sessions,
 	matches:    collections.Array(Session_Info),
 	artifact_url: string,
 	value:      json.Value,
@@ -311,7 +312,7 @@ request_run :: proc(data: rawptr) {
 	r := (^Request)(data)
 	if req_unwanted(r) {
 		r.dropped = true
-		if !ui.post(&r.app.state, on_answer, r) { request_free(r) }
+		if !ui.post(&r.app.state, on_answer, r, ANSWER_WORD) { request_free(r) }
 		return
 	}
 	request_body(r)
@@ -321,7 +322,7 @@ request_run :: proc(data: rawptr) {
 // Its answer came (on a worker, or where the transport ended it): read unless no longer wanted, then handed to the interface.
 request_finish :: proc(r: ^Request) {
 	if req_unwanted(r) { r.dropped = true } else { req_read(r) }
-	if !ui.post(&r.app.state, on_answer, r) { request_free(r) }
+	if !ui.post(&r.app.state, on_answer, r, ANSWER_WORD) { request_free(r) }
 }
 
 // Seen from a worker: the conversation it was asked for was left (what req_outlived says on the interface, from what a worker can read:
@@ -360,6 +361,7 @@ req_read :: proc(r: ^Request) {
 	_ctx := context; _ctx.allocator = arena_alloc(r.read_in); context = _ctx
 	v, err := json.parse(transmute([]u8)(r.resp), allocator = context.allocator)
 	r.value, r.unreadable = v, err != nil
+	if r.kind == .Sessions && !r.unreadable { r.prepared = sessions_prepare(v) }
 	if r.kind == .Home_Search && !r.unreadable { r.matches = home_search_read(v, context.allocator) }
 	if r.kind == .Artifact_Open && !r.unreadable { r.artifact_url = artifact_materialize(r, v) }
 }
@@ -374,6 +376,7 @@ answers_spent_free :: proc(app: ^App) {
 }
 
 request_free :: proc(r: ^Request) {
+	sessions_release(r.prepared)
 	if r.read_in != nil {
 		mem.growing_arena_destroy(r.read_in)
 		mem.free(r.read_in, context.allocator)
@@ -775,6 +778,7 @@ Event_Msg :: struct {
 }
 
 EVENT_WORD :: u64(0x4556454e54)   // a post's word for an Event_Msg (on_drop frees it)
+ANSWER_WORD :: u64(0x414e53574552)
 
 // Small blocks: most events are a delta of a few hundred bytes, and a large text (a tool's output) goes in a block of its own.
 EVENT_BLOCK_BYTES    :: 8 * 1024
@@ -906,11 +910,10 @@ event_take :: proc(app: ^App, e: ^Event_Msg) {
 	if apply_event(app, e.value) && app.visiting == nil { app.cx.shared_moved = true }
 }
 
-// What the queue will never run. It blocks when full and is closed only at the end, with no worker joined and no ui.destroy: a Request or a
-// shell's output left there then goes with the process, and a post refused after the close is freed by whoever posted it. An event is the
-// one message this has to know, for a queue that does get destroyed (a test's).
+// A refused post stays with its sender. A queued answer still owns its prepared list until delivery or queue destruction.
 on_drop :: proc(data: rawptr, word: u64) {
 	if word == EVENT_WORD { event_free((^Event_Msg)(data)) }
+	if word == ANSWER_WORD { request_free((^Request)(data)) }
 }
 
 // "http://host:port[/]" -> host, port (ok false: not that form).
