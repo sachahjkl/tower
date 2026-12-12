@@ -1,5 +1,5 @@
 // The Statistics panel: a view (STATS_VIEW), at first a tab of the stack the Preview is in, opened by the header's token pill. It follows the
-// session shown, live, on what the stream says, and never takes the keyboard. Its figures; what fills its context against the
+// session shown, live, on what the stream says. Its figures; what fills its context against the
 // model's window (GET /api/session/:id/context, read again when a step ends: the server gives the messages, not their sizes, so sizes are
 // estimated from their text and scaled to what the last step really sent); its pace; what the loaded messages did (tools, models); its
 // sub-agents; and the project's totals from the server (GET /api/experimental/session/stats?project=..&tools=detail).
@@ -138,6 +138,7 @@ Stats_View :: struct {
 	session_context: Stats_Context,   // what fills the context of the session shown
 	context_read:    remote.Remote,          // ... its reading
 	local:           Local_Kept,      // the figures of the loaded messages
+	input:           Input_History,
 }
 
 stats_open :: proc(app: ^App) {
@@ -196,6 +197,8 @@ stats_follow :: proc(app: ^App) {
 stats_hide :: proc(app: ^App) { if app.stats.open { stats_close(app) } }
 
 stats_forget :: proc(app: ^App) {
+	app.stats.input = {}
+	app.stats.local.made = false
 	if app.stats.open { stats_close(app) }
 	ps := &app.stats.project
 	mem.growing_arena_destroy(&ps.arena)
@@ -347,8 +350,52 @@ stats_load :: proc(app: ^App, v: json.Value) {
 	}
 }
 
+INPUT_STEPS :: 128
+
+// Keep the worker independent of the chat and its renewable arena.
+Input_History :: struct {
+	samples: [INPUT_STEPS]ui.Chart_Sample,
+	columns: [INPUT_STEPS]ui.Chart_Column,
+	low, high: f64,
+	offset, count, cursor: int,
+}
+
+Input_Job :: struct {
+	owner: ^Stats_View,
+	version: int,
+	steps: int,
+	ring: [INPUT_STEPS]ui.Chart_Sample,
+	result: Input_History,
+}
+
+@(private = "file")
+input_release :: proc(data: rawptr) { mem.free((^Input_Job)(data), context.allocator) }
+
+@(private = "file")
+input_prepare :: proc(data: rawptr) {
+	job := (^Input_Job)(data)
+	h := &job.result
+	h.count = min(job.steps, INPUT_STEPS)
+	h.offset = job.steps - h.count
+	for &sample, i in h.samples[:h.count] { sample = job.ring[(h.offset + i) % INPUT_STEPS] }
+	chart := ui.chart_prepare(h.samples[:h.count], h.columns[:])
+	h.low, h.high = chart.low, chart.high
+	if h.high <= 0 { h.count = 0 }
+}
+
+@(private = "file")
+input_publish :: proc(data: rawptr, _: u64) {
+	job := (^Input_Job)(data)
+	defer input_release(data)
+	if job.owner.local.input_version != job.version || !job.owner.local.made { return }
+	h := &job.owner.input
+	job.result.cursor = h.count == 0 || h.cursor == h.count - 1 ? max(job.result.count - 1, 0) : max(0, h.offset + h.cursor - job.result.offset)
+	h^ = job.result
+}
+
 // What the loaded messages of the session did.
 Local_Stats :: struct {
+	input_ring:           [INPUT_STEPS]ui.Chart_Sample,
 	prompts, steps, msgs: int,
 	calls, failed:        int,
 	tools:                collections.Array(Tool_Count),
@@ -369,6 +416,8 @@ Local_Kept :: struct {
 	changes:  u64,
 	stats:    Local_Stats,     // (its names are the conversation's: read only while gen is the chat's)
 	computed: int,             // times it was made (tests)
+	input_version: int,
+	input_needed: bool,
 }
 
 local_stats :: proc(app: ^App) -> ^Local_Stats {
@@ -376,7 +425,14 @@ local_stats :: proc(app: ^App) -> ^Local_Stats {
 	k := &app.stats.local
 	c := &pane.chat
 	if k.made && k.gen == c.gen && k.changes == c.changes { return &k.stats }
-	k.stats = local_stats_of(c, arena_renew(&k.arena))
+	next := local_stats_of(c, arena_renew(&k.arena))
+	new_chat := !k.made || k.gen != c.gen
+	if new_chat || next.steps != k.stats.steps || next.input_ring != k.stats.input_ring {
+		k.input_version += 1
+		if new_chat || next.steps < 2 { app.stats.input = {} }
+		k.input_needed = next.steps >= 2
+	}
+	k.stats = next
 	k.made, k.gen, k.changes = true, c.gen, c.changes
 	k.computed += 1
 	return &k.stats
@@ -393,6 +449,8 @@ local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
 		#partial switch m.kind {
 		case .User: l.prompts += 1
 		case .Assistant:
+			input := m.tokens_in + m.cache_read
+			l.input_ring[l.steps % INPUT_STEPS] = {value = input, missing = input <= 0}
 			l.steps += 1
 			if m.completed > m.created && m.created > 0 { l.active_ms += m.completed - m.created }
 			l.out_tokens += m.tokens_out
@@ -550,7 +608,7 @@ heading :: proc(s: string, em: f32, hue: ui.Hue = .Blue, note := "") {
 	ui.space(ui.SPACE_1)
 }
 
-// Its place in the dock. Nothing here is focusable: it does not take the keyboard from the composer.
+// Opening the panel leaves focus in the composer.
 stats_panel :: proc(app: ^App, em: f32) {
 	pane := main_pane(app)
 	stats_follow(app)
@@ -595,6 +653,7 @@ stats_body :: proc(app: ^App, s: ^Session_Info, em: f32) {
 	used, window := context_used(app, c, l)
 	stats_figures(totals, used, window, em)
 	stats_context(app, used, window, em)
+	input_chart(app, em)
 	stats_tokens(totals, em)
 	stats_time(c, s, l, now, app.prefs.clock24, em)
 	stats_rankings(app, l, em)
@@ -802,6 +861,28 @@ stats_context :: proc(app: ^App, used, window: f64, em: f32) {
 		ui.space(ui.SPACE_1)
 		info_line(app, "###ctxh", i18n.tr("The last step's total is the server's. It gives the messages, not their sizes: the parts are estimated from their text, the rest is what no message says. Near the top, opencode compacts the conversation."), em)
 	}
+}
+
+@(private = "file")
+input_chart :: proc(app: ^App, em: f32) {
+	k := &app.stats.local
+	if k.input_needed {
+		if job := mem.new(Input_Job, context.allocator) or_else nil; job != nil {
+			job.owner, job.version, job.steps, job.ring = &app.stats, k.input_version, k.stats.steps, k.stats.input_ring
+			k.input_needed = false
+			ui.task(&app.state, input_prepare, input_publish, job, input_release)
+		}
+	}
+	h := &app.stats.input
+	if h.count < 2 { return }
+	describe :: proc(r: ui.Chart_Reading) -> string {
+		value := r.sample.missing ? "—" : fmt.temp("{:.0f}", r.sample.value)
+		return fmt.temp(i18n.tr("Step {} · {} tokens in"), the_app.stats.input.offset + r.index + 1, value)
+	}
+	data := ui.Chart{samples = h.samples[:h.count], columns = h.columns[:h.count], low = h.low, high = h.high}
+	ui.next({width = ui.fill(), height = ui.px(em * 5)})
+	r := ui.chart(fmt.temp("{}###step_input", i18n.tr("tokens in")), data, &h.cursor, describe)
+	wrapped("###step_reading", describe(r), ui.theme_color("text"), em)
 }
 
 @(private = "file")

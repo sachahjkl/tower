@@ -30,6 +30,16 @@ how fast it writes.
 - **A step without a first token** (older than 2.3.0, or failed before any output) counts in no speed.
 - **A writing time under `STEP_WRITE_MIN_MS`** gives no speed: a few tokens in one chunk give an absurd rate.
 
+## Input history in Statistics
+
+The context bar shows what fills the current window. The chart shows how the input changed over the last 128 loaded
+assistant steps. Adjacent steps have equal spacing regardless of duration. Input includes cache reads. A missing
+count leaves a gap: a streaming step has no report yet. The caption and the accessible value give the same reading.
+
+Collect a bounded history during the existing statistics pass. Only a change to that history needs a worker.
+The worker owns a copy because a new message can invalidate the statistics arena before the worker finishes.
+Opening Statistics leaves focus in the composer. The chart takes arrow keys only when focused.
+
 ## A provider that sends its output at once
 
 Some providers do not stream the answer's text. `claude-agent` (the Claude Agent SDK) streams reasoning in deltas, but
