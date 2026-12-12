@@ -58,6 +58,29 @@ about twice as long, its caches cold and the clock down: that is the machine, no
 The sampler is not free: under it `find` read 91 ms and `search` 7 ms where they take 41 and 2.6. Read its shares, not its times, and
 take times with it off.
 
+## Home search: 100,000 local results
+
+Run `nix develop -c ./build/towertool test home_search_range_100000`.
+The headless test filters 100,000 matching titles. It counts the clickable rows built in an 800 × 340 pixel view.
+Each row is 34 pixels high. The test places 68 pixels of content above the results.
+
+| First visible row (zero-based) | Scroll target | Rows built |
+| ---: | ---: | ---: |
+| 0 | 0 | 20 |
+| 50,000 | 50,000 | 30 |
+| 50,000 | 50,005 | 35 |
+| 99,990 | 99,990 | 20 |
+| 99,990 | 0 | 40 |
+| 0 | 99,990 | 40 |
+
+Home divides the current and target pixel bounds by the row height at the current zoom.
+The calculation uses constant space and needs no height index.
+Each range includes one screen above and below the view. Home builds overlapping rows once.
+Without a scroll box, Home builds all local results.
+The test checks the first and last visible rows at both positions, including a jump across the list.
+It also checks that zoom changes the total height from 3,400,000 to 4,200,000 pixels without another search.
+The separate server page contains at most 50 results.
+
 ## Where a frame goes (trame 0.80.0, the same since)
 
 CPU per frame (build, draw, submission) in milliseconds, medians of 3 runs before and 4 after, sampler off, 1600 x 1000, RTX 4070

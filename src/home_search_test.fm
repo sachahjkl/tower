@@ -1,6 +1,7 @@
 #module tower
 
 #import "base:intrinsics"
+fmt :: #import "std:format"
 mem :: #import "std:memory"
 #import "std:os"
 #import "std:collections"
@@ -239,6 +240,83 @@ home_search_belongs_to_one_server :: proc(t: ^testing.T) {
 	home_search_update(app, "same")
 	bench_answer(app, first, 200, `{"data":[{"id":"other","title":"Same"}]}`)
 	testing.expect_value(t, app.home_search.page.count, 0)
+}
+
+@(test)
+home_search_row_bands :: proc(t: ^testing.T) {
+	lz := ui.Lazy{on = true, y = 100, lo = 135, hi = 230, tlo = 80, thi = 145}
+	bands := home_row_bands(&lz, 10, 10)
+	testing.expect_value(t, bands[0], Home_Row_Band{0, 5})
+	testing.expect_value(t, bands[1], Home_Row_Band{5, 10})
+	lz.lo, lz.hi, lz.tlo, lz.thi = 110, 150, 121, 139
+	bands = home_row_bands(&lz, 10, 10)
+	testing.expect_value(t, bands[0], Home_Row_Band{1, 5})
+	testing.expect_value(t, bands[1], Home_Row_Band{})
+	lz.lo, lz.hi, lz.tlo, lz.thi = 0, 100, 200, 300
+	bands = home_row_bands(&lz, 10, 10)
+	testing.expect(t, bands[0].first == bands[0].after && bands[1].first == bands[1].after)
+	lz.on = false
+	bands = home_row_bands(&lz, 10, 10)
+	testing.expect_value(t, bands[0], Home_Row_Band{0, 10})
+	testing.expect_value(t, bands[1], Home_Row_Band{})
+}
+
+@(test)
+home_search_range_100000 :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app := bench_new()
+		previous := the_app
+		the_app = app
+		defer { the_app = previous }
+		defer sessions_end(&app.known)
+		p := sessions_new()
+		a := arena_alloc(&p.arena)
+		p.sessions = collections.array_make(Session_Info, allocator = a)
+		for i in 0 ..< 100_000 {
+			collections.append(&p.sessions, Session_Info{id = fmt.to_string("{}", i, allocator = a), title = "Alpha"})
+		}
+		sessions_index(p)
+		sessions_publish(app, p)
+		home_search_update(app, "alpha")
+		if !home_filter_wait(t, app) { return }
+		if !testing.expect_value(t, len(app.home_search.local), 100_000) { return }
+
+		Scene :: struct { app: ^App, offset, target, em: f32 }
+		scene := Scene{app = app, em = 16}
+		s := session.start(t, {size = {800, 340}, user = &scene, no_renderer = true, build = proc(s: ^session.Session) {
+			scene := (^Scene)(s.user)
+			scene.app.icons, scene.app.mono = s.state.icon_font, s.state.mono_font
+			ui.next({width = ui.fill(), height = ui.fill()})
+			if ui.scroll_y("###results") {
+				sb := ui.parent_box()
+				sb.view_off.y, sb.view_target.y = scene.offset, scene.target
+				ui.spacer(ui.px(68))
+				home_search_local(scene.app, scene.em, 0)
+			}
+		}})
+		session.wait_idle(s)
+		jumps := [6][2]int{{0, 0}, {50_000, 50_000}, {50_000, 50_005}, {99_990, 99_990}, {99_990, 0}, {0, 99_990}}
+		for positions in jumps {
+			scene.offset, scene.target = 68 + f32(positions[0]) * 34, 68 + f32(positions[1]) * 34
+			session.frame(s)
+			col := session.get(s, "home_local")
+			visited := 0
+			for b := col.first; b != nil; b = b.next { if .Clickable in b.flags { visited += 1 } }
+			fmt.println("Home rows: {} to {}, built {} of {}", positions[0], positions[1], visited, len(app.home_search.local))
+			testing.expect_value(t, col.size.y, f32(3_400_000))
+			testing.expect(t, visited >= 10 && visited <= (positions[0] == positions[1] ? 30 : 60))
+			if positions[1] == 50_005 { testing.expect_value(t, visited, 35) }
+			for pos in positions {
+				testing.expect(t, session.find(s, fmt.temp("hs_{}", pos)) != nil)
+				testing.expect(t, session.find(s, fmt.temp("hs_{}", pos + 9)) != nil)
+			}
+		}
+		scene.em, scene.offset, scene.target = 20, 68 + 50_000 * 42, 68 + 50_000 * 42
+		session.frame(s)
+		testing.expect_value(t, session.get(s, "home_local").size.y, f32(4_200_000))
+		testing.expect(t, session.find(s, "hs_50000") != nil && session.find(s, "hs_50008") != nil)
+	})
 }
 
 @(test)

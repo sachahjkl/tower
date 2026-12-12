@@ -18,6 +18,12 @@ Only the interface edits session rows. Workers read immutable title bytes and th
 An archive or rename publishes a single replacement row until the next refresh. Each job captures the current replacements.
 The list and its readers hold references to the session arena. A refresh releases only the list's reference.
 Home retains the shared result before Trame releases it. Dispatch and delivery never walk the session list or the matches.
+All local rows have the same height. Convert pixel bounds directly to row numbers at the current zoom.
+An index of equal heights wastes memory and worker time. The filter keeps only the matching indices.
+Home keeps one scrollbar. A separate column gives the local results an origin below the field and the status line.
+Clip the current and target bands to the list. Build their overlap once and skip any gap between them.
+Include partially visible rows. Without a scroll box, build the full list.
+Spacers preserve the skipped height. The server page follows the local column and has at most 50 rows.
 Leaving Home cancels the subscription and invalidates outstanding server answers.
 Keep server requests on the connection pool: its transport can complete after the worker returns.
 

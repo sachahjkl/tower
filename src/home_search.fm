@@ -235,6 +235,53 @@ home_search_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string)
 	return true
 }
 
+Home_Row_Band :: struct { first, after: int }
+
+// Half-open bands keep a row that crosses an edge, but exclude one that starts at the bottom.
+home_row_bands :: proc(lz: ^ui.Lazy, count: int, height: f32) -> [2]Home_Row_Band {
+	if !lz.on { return {{0, count}, {}} }
+	bounds := [2][2]f32{{lz.lo, lz.hi}, {lz.tlo, lz.thi}}
+	if lz.tlo < lz.lo { bounds[0], bounds[1] = bounds[1], bounds[0] }
+	bands: [2]Home_Row_Band
+	cursor: int
+	for b, i in bounds {
+		if b[1] <= b[0] { continue }
+		first := int(clamp((b[0] - lz.y) / height, 0, f32(count)))
+		bottom := clamp((b[1] - lz.y) / height, 0, f32(count))
+		after := int(bottom)
+		if f32(after) < bottom { after += 1 }
+		if after <= cursor { continue }
+		bands[i] = {max(first, cursor), after}
+		cursor = after
+	}
+	return bands
+}
+
+home_search_local :: proc(app: ^App, em: f32, now: f64) {
+	job := app.home_search.result
+	if job == nil || job.indices.count == 0 { return }
+	// Opening a session cancels the subscription inside home_session.
+	intrinsics.atomic_add(&job.refs, 1)
+	defer home_filter_free(job)
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.column(id = "###home_local") {
+		lz := ui.lazy_begin()
+		height := home_row_height(em)
+		rows := to_slice(job.indices)
+		cursor: int
+		for band in home_row_bands(lz, len(rows), height) {
+			if band.first >= band.after { continue }
+			if band.first > cursor { ui.spacer(ui.px(f32(band.first - cursor) * height)) }
+			for i in rows[band.first:band.after] {
+				s := &to_slice(app.sessions)[i]
+				home_session(app, s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
+			}
+			cursor = band.after
+		}
+		if cursor < len(rows) { ui.spacer(ui.px(f32(len(rows) - cursor) * height)) }
+	}
+}
+
 home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 	h := &app.home_search
 	ui.next({width = ui.fill(), height = ui.px(em * FIELD_H_EM)})
@@ -245,20 +292,20 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 	if h.query == "" { return false }
 	if h.pending { info_line(app, "###home_pending", i18n.tr("Loading…"), em, ui.theme_color("weak text")) }
 	if h.failed { info_line(app, "###home_failed", i18n.tr("Server search failed"), em, ui.hue(.Red)) }
-	lz := ui.lazy_begin()
-	for i in h.local {
-		s := &to_slice(app.sessions)[i]
-		if ui.lazy_item(lz, s.lazy_id) {
-			home_session(app, s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
-		}
-	}
 	count := len(h.local)
-	for &s in to_slice(h.page) {
-		if find_session(app, s.id) != nil { continue }
-		if ui.lazy_item(lz, s.lazy_id) {
-			home_session(app, &s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
+	home_search_local(app, em, now)
+	if h.page.count > 0 {
+		ui.next({width = ui.fill(), height = ui.children_sum()})
+		if ui.column(id = "###home_remote") {
+			lz := ui.lazy_begin()
+			for &s in to_slice(h.page) {
+				if find_session(app, s.id) != nil { continue }
+				if ui.lazy_item(lz, s.lazy_id) {
+					home_session(app, &s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
+				}
+				count += 1
+			}
 		}
-		count += 1
 	}
 	if count == 0 && !h.pending && !h.filtering && !h.failed {
 		info_line(app, "###home_empty", i18n.tr("No matching sessions"), em, ui.theme_color("weak text"))
