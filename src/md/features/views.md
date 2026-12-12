@@ -23,6 +23,8 @@ the main zone) and the Aside (`session_view`).
 - **Why.** A panel of the session at the frame's right cut the session's header in two: the title, the folder and the
   actions stopped where the panel began, and the panel stood beside the header as if it were the window's. The header
   names what these panels show; it goes over them.
+- **Toggle the active tab.** The header handles clicks before the session dock builds its panels.
+  Read Trame's active tab directly. A click closes a visible panel or brings a covered tab to the front.
 - **The main zone is the session space's.** A view "in place of the conversation" (the Swarm, a view the MCP tools put
   in `main`) takes the messages and the composer, not the header: the header's buttons toggle it, and it names the
   session whose tree it shows. `show_main` puts it there; `views_main` reads that space.
