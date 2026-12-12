@@ -12,7 +12,7 @@
     # (trame docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
     # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
     trame = {
-      url = "github:sachahjkl/trame/a20449f98a9cfc2e1bf1041b31f7476b15f5c964";
+      url = "github:sachahjkl/trame/5c5b1c1438747e921e10f68d337b49975fb5122d";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
@@ -36,8 +36,7 @@
     inherit (trame.packages.${system}) formula vt;
     trameNative = trame.packages.${system}.native;
 
-    # What the client opens at run time (dlopen): nothing is in a standard path on NixOS. (curl: libcurl.so.4, trame:http's
-    # client for every call to the server.)
+    # Libraries opened with dlopen need explicit paths on NixOS.
     runtime = with pkgs; [
       vulkan-loader
       libxkbcommon
@@ -52,8 +51,6 @@
       fontconfig
       freetype
       dbus
-      # (system TLS for HTTPS/WSS in trame:http; getLib openssl gives openssl.out)
-      openssl.out
     ];
 
     # APP_VERSION of src/setup.fm
@@ -91,8 +88,7 @@
       # the libraries it opens with dlopen go in its RUNPATH: no LD_LIBRARY_PATH, which the shells of its terminals would
       # inherit. The Vulkan driver is the system's (/run/opengl-driver).
       runtimeDependencies = runtime;
-      # each folder of that RUNPATH holds libraries: a dependency whose library is in another output (curl's) gave a
-      # folder that does not exist, and the client found no libcurl, so no request left (0.63.0 to 0.64.0)
+      # A package can put its libraries in a separate output.
       doInstallCheck = true;
       installCheckPhase = ''
         for d in ${lib.concatMapStringsSep " " (p: "${lib.getLib p}/lib") runtime}; do
@@ -111,7 +107,7 @@
       buildPhase = ''
         runHook preBuild
         mkdir -p build
-        formula build --emit-obj \
+        formula build --emit obj \
           --collection trame=ext/trame/src \
           --collection vendor=ext/trame/vendor \
           tools/towertool -o build/towertool.o

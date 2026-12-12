@@ -3,6 +3,8 @@
 The design of Tower's parts, beside the code (https://srcmd.org). The code says how; these files say why: the
 purpose, the decisions, what was refused.
 
+- The Trame revision selects the Formula compiler for Nix and CI. Tower supplies one program identity to Trame.
+  Trame embeds it in the Windows executable, so the build needs no separate resource compiler.
 - The interface is trame's. What the toolkit decides is in its own `src/md`; these files record only what this
   program decides on top of it.
 

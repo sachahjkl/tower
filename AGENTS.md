@@ -13,7 +13,7 @@ Read first: [README.md](README.md) (what it does, the command line, the files), 
 
 Every step is a command of `tools/towertool` (`help` lists them), on Windows and Linux. Build `tools/towertool` once:
 
-    formula build --emit-obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/towertool -o build/towertool.o
+    formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/towertool -o build/towertool.o
     cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool && rm -f build/towertool.o
     ./build/towertool <command>
 

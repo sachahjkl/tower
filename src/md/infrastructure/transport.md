@@ -1,8 +1,8 @@
 # The server's transport
 
 Every call to the server goes through the toolkit's `trame:http` (`src/http.fm`): the requests, the event stream
-(`/api/event`) and the two WebSockets (a shell's `/api/pty/.../connect`, the browser tools' `client-mcp`). The system
-does HTTP, TLS and the proxy: WinHTTP on Windows, libcurl on Linux. The toolkit's design is in its
+(`/api/event`) and the two WebSockets (a shell's `/api/pty/.../connect`, the browser tools' `client-mcp`).
+Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux. The toolkit's design is in its
 `src/md/features/streams.md`.
 
 ## Decisions

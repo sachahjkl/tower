@@ -9,11 +9,15 @@ input, its clock), with no server: 400 sessions in 12 project folders (a fifth o
 turns (a prompt; an answer with its reasoning, four tool calls and Markdown: headings, lists, code, a table, a quote). As a
 test it checks what each case must do (the view at the bottom builds the last answer and not the first, the sidebar builds
 the sessions it shows and the last one once scrolled to it, typing and streaming land, find reads every message and then builds what is near). With
-`-define:TOWER_BENCH=true` it runs 300 frames of each case on the GPU and prints the medians of the frame's steps
-(`App.times`: the builds, the drawing into the draw lists, the submission):
+`--define TOWER_BENCH=true` it runs 300 frames of each case on the GPU and prints the medians of the frame's steps
+(`App.times`: the builds, the drawing into the draw lists, the submission).
 
-    formula build --emit-obj --test --release --collection trame=ext/trame/src --collection vendor=ext/trame/vendor --define TOWER_BENCH=true src -o build/bench.o
-    build\bench.exe
+On Windows, compile the benchmark object with Formula 0.16.0:
+
+    formula build --emit obj --target windows --test --release --collection trame=ext/trame/src --collection vendor=ext/trame/vendor --define TOWER_BENCH=true src -o build/bench.obj
+
+Use the linker command from `towertool test --build-only`. Replace `test_src.obj` and `test_src.exe` with
+`bench.obj` and `bench.exe`. Run `build\bench.exe`.
 
 | case | what each frame does |
 |---|---|
@@ -42,7 +46,7 @@ With `--define TOWER_PROFILE=true` the bench also samples its own thread at 1 kH
 case the functions samples fell in, those on the stack, and the five last frames of the commonest stacks. The GPU's time of
 each step comes from `render.set_gpu_profile`.
 
-    formula build --emit-obj --test --release --collection trame=ext/trame/src --collection vendor=ext/trame/vendor --define TOWER_BENCH=true --define TOWER_PROFILE=true src -o build/bench.o
+    formula build --emit obj --target windows --test --release --collection trame=ext/trame/src --collection vendor=ext/trame/vendor --define TOWER_BENCH=true --define TOWER_PROFILE=true src -o build/bench.obj
 
 Its movements go by the session's clock (16.7 ms a frame, the host's dt), not by the time a frame takes: a scroll travels as
 far in 300 frames on a fast machine as on a slow one. With 300 frames a case, the wheel's case leaves the view near the middle

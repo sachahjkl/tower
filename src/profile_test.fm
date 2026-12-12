@@ -46,10 +46,10 @@ _uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
 	_ = strings.contains
 }
 
-#if TOWER_PROFILE {
-	dbghelp :: #foreign "system:Dbghelp.lib"
-	ntdll_lib :: #foreign "system:ntdll.lib"
+dbghelp :: #foreign "system:Dbghelp.lib"
+ntdll_lib :: #foreign "system:ntdll.lib"
 
+#if TOWER_PROFILE {
 	@(private = "file")
 	Symbol_Info :: struct {
 		size_of_struct, type_index: u32,
@@ -98,13 +98,18 @@ _uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
 		if n == 0 { return }
 		chain: [PROFILE_CHAIN]uintptr
 		for k in 0 ..< min(n, PROFILE_CHAIN) { chain[k] = stack[k] }
-		p.chains[chain] += 1
+		count, _ := collections.get(&p.chains, chain)
+		collections.set(&p.chains, chain, count + 1)
 		p.samples += 1
-		p.self[stack[0]] += 1
+		count, _ = collections.get(&p.self, stack[0])
+		collections.set(&p.self, stack[0], count + 1)
 		for a, i in stack[:n] {
 			seen := false
 			for b in stack[:i] { if b == a { seen = true; break } }
-			if !seen { p.total[a] += 1 }
+			if !seen {
+				count, _ = collections.get(&p.total, a)
+				collections.set(&p.total, a, count + 1)
+			}
 		}
 	}
 
@@ -121,19 +126,27 @@ _uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
 	@(private = "file")
 	print_top :: proc(title: string, m: collections.Map(uintptr, int), samples: int) {
 		by_name := collections.map_make(string, int, allocator = context.temp_allocator)
-		for a, n in m { by_name[name_of(a)] += n }
+		for entry in m.entries {
+			if entry.state != .Occupied { continue }
+			name := name_of(entry.key)
+			count, _ := collections.get(&by_name, name)
+			collections.set(&by_name, name, count + entry.value)
+		}
 		Row :: struct { name: string, n: int }
 		rows := collections.array_make(Row, allocator = context.temp_allocator)
-		for k, n in by_name {
+		for entry in by_name.entries {
+			if entry.state != .Occupied { continue }
+			k, n := entry.key, entry.value
 			skip := false
 			for noise in ([]string{"thread::", "testing::", "Rtl", "BaseThread", "tk_session", "bench_frame", "a_long_conversation", "WaitForSingle", "NtWait", "tower::frame"}) {
 				if strings.contains(k, noise) { skip = true }
 			}
 			if !skip { collections.append(&rows, Row{k, n}) }
 		}
-		slice.sort_by(rows[:], proc(a, b: Row) -> bool { return a.n > b.n })
+		ranked := collections.to_slice(&rows)
+		slice.sort_by(ranked, proc(a, b: Row) -> bool { return a.n > b.n })
 		_ = os.write_standard_output(fmt.temp("  {}\n", title))
-		for r in rows[:min(rows.count, PROFILE_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(samples, 1)), r.name)) }
+		for r in ranked[:min(rows.count, PROFILE_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(samples, 1)), r.name)) }
 	}
 }
 
@@ -141,21 +154,29 @@ _uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
 	@(private = "file")
 	print_chains :: proc(p: ^Profile) {
 		by := collections.map_make(string, int, allocator = context.temp_allocator)
-		for c, n in p.chains {
+		for entry in p.chains.entries {
+			if entry.state != .Occupied { continue }
 			b := strings.builder_make(allocator = context.temp_allocator)
-			for a, i in c {
+			for a, i in entry.key {
 				if a == 0 { break }
 				if i > 0 { strings.builder_write_string(&b, " < ") }
 				strings.builder_write_string(&b, name_of(a))
 			}
-			by[strings.to_string(&b)] += n
+			name := strings.to_string(&b)
+			count, _ := collections.get(&by, name)
+			collections.set(&by, name, count + entry.value)
 		}
 		Row :: struct { name: string, n: int }
 		rows := collections.array_make(Row, allocator = context.temp_allocator)
-		for k, n in by { if !strings.has_prefix(k, "NtWait") { collections.append(&rows, Row{k, n}) } }
-		slice.sort_by(rows[:], proc(a, b: Row) -> bool { return a.n > b.n })
+		for entry in by.entries {
+			if entry.state == .Occupied && !strings.has_prefix(entry.key, "NtWait") {
+				collections.append(&rows, Row{entry.key, entry.value})
+			}
+		}
+		ranked := collections.to_slice(&rows)
+		slice.sort_by(ranked, proc(a, b: Row) -> bool { return a.n > b.n })
 		_ = os.write_standard_output("  chains\n")
-		for r in rows[:min(rows.count, PROFILE_CHAINS_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(p.samples, 1)), r.name)) }
+		for r in ranked[:min(rows.count, PROFILE_CHAINS_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(p.samples, 1)), r.name)) }
 	}
 }
 
@@ -167,9 +188,9 @@ profile_begin :: proc() {
 		p := &profile
 		win.DuplicateHandle(win.GetCurrentProcess(), win.GetCurrentThread(), win.GetCurrentProcess(), &p.target, 0, false, win.DUPLICATE_SAME_ACCESS)
 		p.stop, p.samples = false, 0
-		clear(&p.self)
-		clear(&p.total)
-		clear(&p.chains)
+		collections.clear(&p.self)
+		collections.clear(&p.total)
+		collections.clear(&p.chains)
 		collections.reserve(&p.self, 1 << 16)
 		collections.reserve(&p.total, 1 << 16)
 		p.sampler = thread.create_and_start_with_poly_data(p, proc(p: ^Profile) {

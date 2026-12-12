@@ -155,7 +155,7 @@ asks for; with its password (Basic authentication as `opencode`). Until it answe
 
     tower --url=https://host[:port] --password=...
 
-HTTP, its TLS and its proxy are the system's: WinHTTP on Windows, libcurl on Linux (the toolkit's `trame:http`).
+Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux.
 
 ## Command line
 
@@ -191,12 +191,12 @@ since a program on this computer can then type into a session.
     git clone --recursive https://github.com/sachahjkl/tower
     cd tower
 
-**Windows**: the Formula compiler (`0.6.2`), LLVM (`lld-link`), MSVC (Visual Studio or its Build Tools:
-`rc.exe` and Windows SDK libraries) and Rust (stable, `x86_64-pc-windows-msvc`), then `build.bat`.
+**Windows**: Install Formula 0.16.0, LLVM (`lld-link`), MSVC with the Windows SDK libraries and Rust (stable, `x86_64-pc-windows-msvc`).
+Run `build.bat`. Formula embeds the icon, version and manifest directly.
 
 **Linux with Nix**: `nix develop -c ./build.sh` (`flake.nix`: Formula, prebuilt `trame_native` and `libghostty-vt`, and the libraries the CI uses).
 
-**Linux**: Formula (`0.6.2`), clang, lld and fontconfig's headers, then `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig, libcurl, and
+**Linux**: Install Formula 0.16.0, clang, lld and fontconfig's headers. Run `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig and
 Wayland or X11; libxcb-cursor for the theme's cursors on X11, an emoji font for color emoji.
 
 Both are shortcuts of `towertool build`: every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). On Linux the build reuses Trame's prebuilt native libraries; on Windows it builds `native/tower_native` (crates pinned by
@@ -227,7 +227,7 @@ Both are shortcuts of `towertool build`: every step is a command of `tools/tower
 | `src/style.fm` | the palette, the icons, the machined surfaces |
 | `src/setup.fm`, `src/desktop*.fm`, `src/os_*.fm` | version, Setup (trame's `setup`: its Config, the user's answer); what each system is asked |
 | `src/http.fm`, `src/ws_pump.fm` | the server's requests, event stream and sockets, over the toolkit's `trame:http` |
-| `native/tower_native` | the Rust library: the toolkit's Mermaid and WebP crates and the Preview's WebView2 on Windows (`src/native.fm` links it) |
+| `native/tower_native` | the Rust library: the toolkit's Mermaid and WebP crates and the Preview's WebView2 on Windows (`src/native_windows.fm` declares the bindings) |
 | `src/bench_test.fm` | the heavy cases in the test's process (a long conversation, hundreds of sessions); timed with `--define TOWER_BENCH=true` ([docs/performance.md](docs/performance.md)) |
 | `site/` | the GitHub Pages site |
 | `tools/` | `towertool`, the project's machinery (`towertool help`): the build, the packages, the signed manifests, the pictures of the README and the site (`towertool shots`, over the DevTools protocol, from a build whose server is the demo's fixtures: `src/md/infrastructure/demo-data.md`), and what makes the site's pages (`towertool site build site _site`: its changelog, its classic pages, what a page says when it is shared, on the toolkit's `site` package; `towertool site check` in a real browser), the logo and the icon of `assets/` (`towertool logo`, the toolkit's paint package); the DevTools client is the toolkit's `cdp` package, and `doc_check` the toolkit's `trame doc_check --root . --extra ext/trame` |
