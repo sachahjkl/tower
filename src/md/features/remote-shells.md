@@ -8,7 +8,8 @@ toolkit's. A local terminal is the toolkit's `trame:terminal` (its src/md/featur
 
 - **The emulation is `trame:vt`** (libghostty-vt), declared by `toolbox.Feature.Vt`. The toolkit pins Ghostty and Zig,
   publishes the library prebuilt (`gt-vt-<os>-x64`, the Nix package `.#vt`), and its `build_native` puts it in the
-  toolkit's `build/native`. Tower builds no Zig and keeps no binding: its own copy (`vt.fm`, `vt_gen.fm`, the
+  application's `build/native`. Windows tests also load WARP from the application's build folder.
+  Keep the toolkit source read-only. Tower builds no Zig and keeps no binding: its own copy (`vt.fm`, `vt_gen.fm`, the
   `towertool vt` command, the Zig build) went when the toolkit took it (trame 0.378.0).
 - **The grid's source is `vt.source`, with one procedure of Tower's: `resize`.** The emulation's own calls the program
   only when the size changed. Tower tells the server the size at every rest, a size the emulation already has

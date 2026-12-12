@@ -12,7 +12,7 @@
     # (trame docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
     # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
     trame = {
-      url = "github:sachahjkl/trame/d3ac2381e8efbb08b24731211cf8769c75957fac";
+      url = "github:sachahjkl/trame/eabf98cdcf2fe934207477c1fc266f657babe780";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
@@ -68,13 +68,7 @@
         # (the site stays out, but the vendor's mark the setup screen #loads from it comes along)
         fileset = lib.fileset.union ./site/img/froment-software-64.png (lib.fileset.difference ./. (lib.fileset.unions (map lib.fileset.maybeMissing [./site ./docs ./build ./ext/trame ./src/md])));
       };
-      # (the toolkit from its input, where the submodule goes)
-      postUnpack = ''
-        mkdir -p $sourceRoot/ext
-        cp -r ${trame} $sourceRoot/ext/trame
-        chmod -R u+w $sourceRoot/ext/trame
-      '';
-
+      TRAME = trame;
       TRAME_NATIVE_PREBUILT = trameNative;
 
       nativeBuildInputs = [
@@ -108,8 +102,8 @@
         runHook preBuild
         mkdir -p build
         formula build --emit obj \
-          --collection trame=ext/trame/src \
-          --collection vendor=ext/trame/vendor \
+          --collection trame=$TRAME/src \
+          --collection vendor=$TRAME/vendor \
           tools/towertool -o build/towertool.o
         cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool
         rm -f build/towertool.o

@@ -6,6 +6,10 @@ The toolkit's file browser shows cards with a thumbnail of each file when its so
 
 ## Decisions
 
+- **A connection loss is not a permission decision.** A transport failure during a refresh leaves the last
+  folder listing visible with its age. Reconnect repeats the listing. Denied access, a missing folder or
+  an unreadable response must not expose the previous entries as an offline snapshot.
+
 - **Only what `trame:image` decodes, only in the session's folder.** `ui.file_thumbnail_decodes` says it by the name's
   extension (PNG, JPEG, BMP, WebP, GIF): any other file is answered failed at once, without a request, and its card
   shows its kind's icon. The source has the call only with a location, as the preview and the search: the server reads a
