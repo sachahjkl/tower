@@ -298,6 +298,7 @@ bench_app_free_data :: proc(app: ^App) {
 		delete(pane.composer.fork_prompt)
 		delete(pane.conversation.find_waits)
 	}
+	home_search_destroy(&app.home_search)
 	memory.growing_arena_destroy(&app.sess_arena)
 	memory.growing_arena_destroy(&app.proj_arena)
 	delete(app.busy)
@@ -914,6 +915,31 @@ an_artifact_of_the_session_is_a_card :: proc(t: ^testing.T) {
 		item := session.find(s, last.lazy_id[3:])
 		testing.expect(t, item != nil && card.rect.min.y >= item.rect.min.y && card.rect.max.y <= item.rect.max.y, "in the last message's item")
 		session.save_png(s, "artifact_card.png")
+		if !testing.expect(t, session.find(s, "art_open") != nil, "open a page directly from its card") { return }
+		title := session.find_text(s, "Essai d'outils")
+		entry := session.find_text(s, "index.html")
+		if !testing.expect(t, entry != nil && title != nil && title.rect.min.y >= card.rect.min.y && entry.rect.max.y <= card.rect.max.y, "both lines fit inside the card") { return }
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+		chat_artifacts_ask(app, pane)
+		listing := bench_take(t, .Chat_Artifacts)
+		testing.expect(t, strings.contains(listing.path, fmt.temp("sessionID={}", pane.chat.id)), "the server filters the conversation")
+		bench_answer(app, listing, 200, page)
+		session.click(s, "art_open")
+		session.frames(s, 2)
+		if !testing.expect(t, bench_count(.Artifact_Open) == 1 && !ui.view_is_open(&app.program_views, ARTIFACTS_VIEW), "open without the inspector") { return }
+		bundle := bench_take(t, .Artifact_Open)
+		testing.expect(t, strings.has_prefix(bundle.path, "/api/experimental/artifacts/art_1?"))
+		app.conn.transport.fetch = proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (int, string, bool) {
+			if method == "GET" && strings.has_prefix(path, "/api/experimental/artifacts/art_1/view/index.html?") { return 200, "<p>Preview", true }
+			return 404, "", true
+		}
+		bench_answer(app, bundle, 200, `{"data":{"info":{"entry":"index.html","provider":"local"},"files":{"css/base.css":"p { color: green }"},"omitted":{"index.html":760479}}}`)
+		session.frames(s, 2)
+		if !testing.expect(t, bench_opened.count == 1 && strings.has_suffix(to_slice(bench_opened)[0], "/art_1/index.html")) { return }
+		artifact_open(app, pane, &Artifact{url = "https://example.org/report"}, "")
+		testing.expect(t, bench_opened.count == 2 && to_slice(bench_opened)[1] == "https://example.org/report" && bench_count(.Artifact_Open) == 0)
+		testing.expect_value(t, artifact_asset_path("/art/viewer?location=x", "css/site a.css"), "/art/viewer/view/css/site%20a.css?location=x")
 		session.click(s, "art_art_1")
 		session.frames(s, 2)
 		testing.expect(t, ui.view_is_open(&app.program_views, ARTIFACTS_VIEW) && app.cx.artifacts.shown == "art_1", "a click shows it")
@@ -2471,12 +2497,18 @@ a_recent_folder_tells_and_copies_its_path :: proc(t: ^testing.T) {
 		path := (strings.clone(home_folders(app)[0], context.temp_allocator) or_else "")
 		testing.expect(t, session.find_text(s, path) == nil, "the path is not shown at rest")
 		session.hover(s, "hf0")
+		testing.expect(t, session.find_text(s, path) != nil, "the default shows the path immediately")
+		session.move(s, {0, 0})
+		pref_set(app, "appearance.no_delay", "false")
+		session.hover(s, "hf0")
+		testing.expect(t, session.find_text(s, path) == nil, "the configured delay applies again")
 		session.advance(s, f64(ui.FEEL_DEFAULT.tooltip_delay_ms) + 100)
 		session.save_png(s, "folder_tooltip.png")
 		testing.expect(t, session.find_text(s, path) != nil, "the tooltip says the whole path")
 		session.click(s, "hf0", .Right)
 		session.frames(s, 2)
 		testing.expect(t, ui.menu_any_open(), "its menu")
+		testing.expect(t, session.find_text(s, path) == nil, "the tooltip does not cover the menu")
 		session.click_text(s, "Copy the path")
 		session.frames(s, 2)
 		testing.expect_value(t, session.clipboard(s), path)

@@ -1558,6 +1558,62 @@ a_slash_command_waits_for_the_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, bench_take(t, .Prompt).body, `{"name":"goal","text":"clear"}`)
 }
 
+@(test)
+failed_choice_keeps_the_next_pick :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	show(app, "s")
+	choose_agent(app, pane, "build")
+	choose_agent(app, pane, "plan")
+	bench_lost(app, bench_take(t, .Session_Choice))
+	testing.expect_value(t, shown_agent(app, pane), "plan")
+	bench_event(app, `{"type":"session.agent.selected","data":{"sessionID":"s","agent":"build"}}`)
+	testing.expect_value(t, shown_agent(app, pane), "build")
+}
+
+@(test)
+session_choices_outlive_history :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_event(app, `{"type":"session.agent.selected","data":{"sessionID":"s","agent":"plan"}}`)
+	bench_answer(app, bench_take(t, .Self), 200, `{"data":{"id":"s","agent":"build","model":{"id":"current","providerID":"p","variant":"high"}}}`)
+	bench_answer(app, bench_take(t, .Messages), 200, page(`{"id":"a","type":"assistant","agent":"build","model":{"id":"old","providerID":"p"},"content":[]}`))
+	model, _ := shown_model(app, pane)
+	testing.expect_value(t, model, "current")
+	testing.expect_value(t, shown_variant(app, pane), "high")
+	testing.expect_value(t, shown_agent(app, pane), "plan")
+}
+
+@(test)
+remote_selection_replaces_local_picks :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	pane := main_pane(app)
+	show(app, "s")
+	load_messages(app, pane, "s")
+	choose_agent(app, pane, "build")
+	choose_model(app, pane, Model_Info{id = "one", provider = "p"})
+	choose_model(app, pane, Model_Info{id = "two", provider = "p"})
+	bench_event(app, `{"type":"session.model.selected","data":{"sessionID":"s","model":{"id":"one","providerID":"p"}}}`)
+	model, _ := shown_model(app, pane)
+	testing.expect_value(t, model, "two")
+	bench_event(app, `{"type":"session.model.selected","data":{"sessionID":"s","model":{"id":"three","providerID":"q","variant":"high"}}}`)
+	testing.expect_value(t, shown_variant(app, pane), "high")
+	testing.expect_value(t, shown_agent(app, pane), "build")
+	bench_event(app, `{"type":"session.agent.selected","data":{"sessionID":"s","agent":"plan"}}`)
+	bench_answer(app, bench_take(t, .Messages), 200, page(`{"id":"a","type":"assistant","agent":"build","model":{"id":"old","providerID":"p"},"content":[]}`))
+	model, provider := shown_model(app, pane)
+	testing.expect_value(t, model, "three")
+	testing.expect_value(t, provider, "q")
+	testing.expect_value(t, shown_agent(app, pane), "plan")
+	bench_event(app, `{"type":"session.model.selected","data":{"sessionID":"s","model":{"id":"three","providerID":"q","variant":"default"}}}`)
+	testing.expect_value(t, shown_variant(app, pane), "")
+	testing.expect_value(t, config.string_of(&app.cfg_prefs, "session.model"), "two")
+}
+
 // The model or the agent chosen, here or elsewhere (session.model.selected, session.agent.selected): the composer says it at
 // once, and the page is read again for its line in the conversation. Another session's says nothing here.
 @(test)

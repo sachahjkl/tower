@@ -1,0 +1,149 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:strings"
+tk_http :: #import "trame:http"
+i18n :: #import "trame:i18n"
+#import "trame:ui"
+
+Home_Search :: struct {
+	field: ui.Line_Edit,
+	query: string,
+	edit: u64,
+	due: ui.Deferred,
+	pending, failed: bool,
+	sessions_ver, marks_ver: u64,
+	local: collections.Array(int),
+	page: collections.Array(Session_Info),
+	arena: ^mem.Growing_Arena,
+}
+
+home_search_clear_page :: proc(h: ^Home_Search) {
+	if h.arena != nil {
+		mem.growing_arena_destroy(h.arena)
+		mem.free(h.arena, context.allocator)
+	}
+	h.arena, h.page = nil, {}
+}
+
+home_search_destroy :: proc(h: ^Home_Search) {
+	home_search_clear_page(h)
+	ui.line_edit_destroy(&h.field)
+	delete(h.query)
+	delete(h.local)
+	h^ = {}
+}
+
+// Invalidate the previous request on the edit, before the next request leaves.
+home_search_update :: proc(app: ^App, query: string) {
+	h := &app.home_search
+	changed := query != h.query
+	if changed {
+		h.edit += 1
+		delete(h.query)
+		h.query = strings.clone(query, context.allocator) or_else ""
+		h.pending, h.failed = query != "", false
+		h.due = {}
+		if query == "" {
+			clear(&h.local)
+			home_search_clear_page(h)
+			return
+		}
+		ui.deferred_ask(&h.due, 150)
+	}
+	if query == "" { return }
+	if changed || h.sessions_ver != app.cx.sessions_ver || h.marks_ver != app.cx.marks_ver {
+		h.sessions_ver, h.marks_ver = app.cx.sessions_ver, app.cx.marks_ver
+		clear(&h.local)
+		needle := strings.to_lower(query, context.temp_allocator) or_else ""
+		for &s, i in to_slice(app.sessions) {
+			if s.parent != "" || s.archived > 0 { continue }
+			if strings.contains(strings.to_lower(s.title, context.temp_allocator) or_else "", needle) {
+				collections.append(&h.local, i)
+			}
+		}
+	}
+	if ui.deferred_take(&h.due) {
+		path := fmt.temp("/api/session?limit=50&order=desc&parentID=null&archived=false&search={}", tk_http.component_encode(query, context.temp_allocator))
+		request(app, .Home_Search, "GET", path, out = h.edit)
+	} else if ms := ui.deferred_in_ms(&h.due); ms > 0 {
+		ui.wake_within(built_state(app), ms)
+	}
+}
+
+// Refreshing the latest 200 cannot remove an older match from the search page.
+home_search_remove :: proc(app: ^App, id: string) {
+	h := &app.home_search
+	if h.query == "" { return }
+	for &s, i in to_slice(h.page) {
+		if s.id == id { collections.ordered_remove(&h.page, i); break }
+	}
+	if h.pending && h.due.due_ms == 0 {
+		h.edit += 1
+		ui.deferred_ask(&h.due, 150)
+	}
+}
+
+// The worker owns the page until the interface accepts the answer.
+home_search_read :: proc(v: json.Value, a: Allocator) -> collections.Array(Session_Info) {
+	page := collections.array_make(Session_Info, allocator = a)
+	for it in to_slice(json.array(v, "data")) {
+		s := session_from_json(it, a)
+		if s.id == "" || s.parent != "" || s.archived > 0 { continue }
+		s.lazy_id = fmt.to_string("###ls_{}", s.id, allocator = a)
+		collections.append(&page, s)
+	}
+	return page
+}
+
+home_search_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	h := &app.home_search
+	if r.conn != app.conn || r.out != h.edit { return }
+	home_search_clear_page(h)
+	h.page, h.arena, h.pending = r.matches, r.read_in, false
+	r.read_in = nil
+}
+
+home_search_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> bool {
+	h := &app.home_search
+	if r.conn == app.conn && r.out == h.edit {
+		h.pending, h.failed = false, true
+		home_search_clear_page(h)
+	}
+	return true
+}
+
+home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
+	h := &app.home_search
+	ui.next({width = ui.fill(), height = ui.px(em * FIELD_H_EM)})
+	ui.a11y({name = i18n.tr("Search sessions by title")})
+	ui.line_edit("###home_search", &h.field, {placeholder = i18n.tr("Search sessions by title"), clearable = true})
+	ui.space(ui.SPACE_3)
+	home_search_update(app, strings.trim_space(ui.line_edit_string(&h.field)))
+	if h.query == "" { return false }
+	if h.pending { info_line(app, "###home_pending", i18n.tr("Loading…"), em, ui.theme_color("weak text")) }
+	if h.failed { info_line(app, "###home_failed", i18n.tr("Server search failed"), em, ui.hue(.Red)) }
+	lz := ui.lazy_begin()
+	for i in to_slice(h.local) {
+		s := &to_slice(app.sessions)[i]
+		if ui.lazy_item(lz, s.lazy_id) {
+			home_session(app, s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
+		}
+	}
+	count := h.local.count
+	for &s in to_slice(h.page) {
+		if find_session(app, s.id) != nil { continue }
+		if ui.lazy_item(lz, s.lazy_id) {
+			home_session(app, &s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
+		}
+		count += 1
+	}
+	if count == 0 && !h.pending && !h.failed {
+		info_line(app, "###home_empty", i18n.tr("No matching sessions"), em, ui.theme_color("weak text"))
+	}
+	ui.space(ui.PAGE_MARGIN)
+	return true
+}

@@ -10,8 +10,9 @@ This preserves the order of the server's list without a second sort.
   the change by event or reply. The connection and session identify one pending change. Failure leaves the row
   available for another attempt.
 
-- **One selector beside the search field.** A dropdown shows the current mode and leaves another row for
-  sessions. The field keeps its place when the mode changes. The same preference drives the menu and palette.
+- **Two full-width controls.** Search comes first. The selector below it shows the current mode and icon
+  on one line, even in narrow panels. The same preference drives the menu and palette.
+- **Prepare the query once.** Cache lowercase fields with their roster. Matching a row needs no allocation.
 
 - **Fold each level independently.** A server name and a full path identify a project. Two machines can have
   the same checkout path. Closing a server preserves its project folds. Search uses separate folds so that a
@@ -20,7 +21,7 @@ This preserves the order of the server's list without a second sort.
   on its server only (ACP: per agent entry). The name is the key because the servers' dialog keeps names unique and
   every server has one (an agent and this computer's server too); an index moves when a server is removed.
 - **A roster per server** (`Roster`, `src/rosters.fm`): the light rows of its sessions (id, title, folder, last
-  activity, lamp, outcome), not sub-agents, not archived. It lives in the App, not in a world, so it survives a
+  activity, outcome), not sub-agents, not archived. It lives in the App, not in a world, so it survives a
   Disconnect and a world freed by the bound. It is in memory only: a restart starts with none, and a server's roster
   comes with its first list.
 - **A roster follows one world.** A new list or an archive change replaces its rows and project index.

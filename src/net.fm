@@ -128,6 +128,7 @@ url_is_here :: proc(url: string) -> bool {
 
 Req_Kind :: enum u8 {
 	Sessions,       // GET /api/session
+	Home_Search,    // GET /api/session?search= (out: edit number)
 	Messages,       // GET /api/session/:id/message (newest page)
 	Older,          // GET /api/session/:id/message?cursor= (an older page)
 	Todo_Scan,      // GET /api/session/:id/message?cursor= (an older page, read for its last todo list alone: activity module)
@@ -180,6 +181,7 @@ Req_Kind :: enum u8 {
 	Automation_Done, // DELETE, POST .../pause, /resume
 	Artifacts,      // GET /api/experimental/artifacts
 	Artifact_Read,  // GET .../:id
+	Artifact_Open,  // GET .../:id for the page, independent of the file inspector
 	Chat_Artifacts, // GET /api/experimental/artifacts: those of the session shown (tag: its id)
 	Artifact_Done,  // DELETE
 	Plugins,        // GET /api/plugin
@@ -237,7 +239,7 @@ Request :: struct {
 	app:    ^App,      // (for its thread: the_app is the interface's)
 	reading: ^remote.Remote,   // the reading it is (nil: none), and which one: answer settles it
 	ticket: u64,
-	out:    u64,       // the prompt on its way it carries (0: none)
+	out:    u64,       // the outgoing prompt or Home search edit number (0: none)
 	prompt: Maybe(Prompt_Parts),   // what its body is made of, built on its thread (outgoing_send: megabytes to quote; nil: `body`)
 	asked_at: Seq,     // App_Context.stream_seq when it left: what the stream said after that is newer than its answer
 	life:   Req_Life,  // (REQ_FACTS: read here, for its worker)
@@ -250,6 +252,8 @@ Request :: struct {
 	delay:  int,       // ms it waited in its connection's timed queue before it went
 	// ... read on its thread: nothing here waits for it on the interface's (nil: read there, by answer)
 	read_in:    ^mem.Growing_Arena,
+	matches:    collections.Array(Session_Info),
+	artifact_url: string,
 	value:      json.Value,
 	unreadable: bool,
 }
@@ -356,6 +360,8 @@ req_read :: proc(r: ^Request) {
 	_ctx := context; _ctx.allocator = arena_alloc(r.read_in); context = _ctx
 	v, err := json.parse(transmute([]u8)(r.resp), allocator = context.allocator)
 	r.value, r.unreadable = v, err != nil
+	if r.kind == .Home_Search && !r.unreadable { r.matches = home_search_read(v, context.allocator) }
+	if r.kind == .Artifact_Open && !r.unreadable { r.artifact_url = artifact_materialize(r, v) }
 }
 
 // After a frame: what the answers of that frame held.
@@ -415,6 +421,7 @@ quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 
 @(rodata) REQ_FACTS := [Req_Kind]Req_Facts{
 	.Sessions         = {json = true, on_ok = sessions_on_ok},
+	.Home_Search      = {json = true, on_ok = home_search_on_ok, on_fail = home_search_on_fail},
 	.Messages         = {json = true, life = .Chat, on_ok = messages_on_ok, on_fail = messages_on_fail},
 	.Older            = {json = true, life = .Chat, on_ok = older_on_ok, on_fail = older_on_fail},
 	.Todo_Scan        = {json = true, life = .Chat, on_ok = todos_scan_load, on_fail = todo_scan_on_fail},
@@ -472,6 +479,7 @@ quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 	.Automation_Done  = {on_ok = automation_done_on_ok},
 	.Artifacts        = {json = true, on_ok = artifacts_on_ok, on_fail = quiet_on_fail},
 	.Artifact_Read    = {json = true, on_ok = artifact_read_on_ok, on_fail = quiet_on_fail},
+	.Artifact_Open    = {json = true, life = .Chat_Gen, on_ok = artifact_open_on_ok},
 	.Chat_Artifacts   = {json = true, on_ok = chat_artifacts_on_ok, on_fail = quiet_on_fail},   // (no cards: nothing worth a toast)
 	.Artifact_Done    = {on_ok = artifact_done_on_ok},
 	.Plugins          = {json = true, on_ok = plugins_on_ok, on_fail = quiet_on_fail},
@@ -638,7 +646,7 @@ chat_read :: proc(app: ^App, pane: ^Chat_Pane) {
 	if c.id == "" { return }
 	id := (strings.clone(c.id, context.temp_allocator) or_else "")
 	load_messages(app, pane, id)
-	if !c.have_self { request(app, .Self, "GET", (strings.concatenate({"/api/session/", id}, context.temp_allocator) or_else ""), tag = id, pane = pane) }
+	request(app, .Self, "GET", (strings.concatenate({"/api/session/", id}, context.temp_allocator) or_else ""), tag = id, pane = pane)
 	load_children(app, pane)
 	session_waits_load(app, id)
 	if caps_has(app, .Queue) { queue_read(app, pane) }
@@ -672,12 +680,20 @@ reply_permission :: proc(app: ^App, p: ^Permission, decision: string) {
 	request(app, .Permission_Reply, "POST", fmt.temp("/api/session/{}/permission/{}/reply", p.session, p.id), fmt.temp(`{{"decision":{}}}`, (json.quote(decision, context.temp_allocator) or_else `""`)), p.id)
 }
 
-switch_model :: proc(app: ^App, session, model, provider, variant: string) {
-	request(app, .Session_Choice, "POST", fmt.temp("/api/session/{}/model", session), model_body(model, provider, variant), session)
+switch_model :: proc(app: ^App, pane: ^Chat_Pane, model, provider, variant: string) {
+	c := &pane.chat
+	c.previous_model, c.previous_provider, c.previous_variant = c.chose_model, c.chose_provider, c.chose_variant
+	request(app, .Session_Choice, "POST", fmt.temp("/api/session/{}/model", c.id), model_body(model, provider, variant), c.id, pane = pane)
 }
 
-switch_agent :: proc(app: ^App, session, agent: string) {
-	request(app, .Session_Choice, "POST", fmt.temp("/api/session/{}/agent", session), fmt.temp(`{{"agent":{}}}`, (json.quote(agent, context.temp_allocator) or_else `""`)), session)
+agent_body :: proc(agent: string) -> string {
+	return fmt.temp(`{{"agent":{}}}`, (json.quote(agent, context.temp_allocator) or_else `""`))
+}
+
+switch_agent :: proc(app: ^App, pane: ^Chat_Pane, agent: string) {
+	c := &pane.chat
+	c.previous_agent = c.chose_agent
+	request(app, .Session_Choice, "POST", fmt.temp("/api/session/{}/agent", c.id), agent_body(agent), c.id, pane = pane)
 }
 
 rename_session :: proc(app: ^App, session, title: string) {

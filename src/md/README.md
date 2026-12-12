@@ -3,12 +3,16 @@
 The design of Tower's parts, beside the code (https://srcmd.org). The code says how; these files say why: the
 purpose, the decisions, what was refused.
 
+- Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
 - The Trame revision selects the Formula compiler for Nix and CI. Tower supplies one program identity to Trame.
   Trame embeds it in the Windows executable, so the build needs no separate resource compiler.
 - The interface is trame's. What the toolkit decides is in its own `src/md`; these files record only what this
   program decides on top of it.
 
 ## File Index
+
+- [features/home-search.md](features/home-search.md): title search beyond the recent sessions on one server.
+- [features/session-sync.md](features/session-sync.md): selections across clients and the transcript after a committed revert.
 
 - [features/selection-scroll.md](features/selection-scroll.md): a selection dragged to the conversation's edge scrolls
   it: a selecting drag lets go of the bottom; the messages are the selection's rows, a copy reads those not built.
@@ -53,6 +57,7 @@ purpose, the decisions, what was refused.
 - [features/queue-first.md](features/queue-first.md): Alt+Enter queues a prompt first while a run works; the inbox
   re-admitted in order, admit before cancel, the reorder's state machine.
 - [features/escape-stop.md](features/escape-stop.md): Escape stops a run in two presses; the banner in the composer.
+- [features/artifacts.md](features/artifacts.md): open a published page from its message or inspect the files.
 - [features/automations.md](features/automations.md): a session's automations (opencode 2.4, in place of the schedules):
   a prompt or a command at a time, every interval, on a cron; the last run's exit code and output in its row.
 - [features/model-speeds.md](features/model-speeds.md): a model's service tiers as speeds beside the variant (opencode

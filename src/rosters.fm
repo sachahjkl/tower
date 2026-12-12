@@ -17,13 +17,14 @@ i18n :: #import "trame:i18n"
 Session_Ref :: struct { server, id: string }
 
 Roster_Project :: struct {
-	dir, label: string,
+	dir, label, lower_dir: string,
 	items: collections.Array(int),
 	matches: int,
 }
 
 Roster_Row :: struct {
-	id, title, directory: string,
+	id, title: string,
+	lower_title, lower_id: string,
 	key:     u64,
 	outcome: Sub_State,
 	updated: f64,
@@ -115,14 +116,15 @@ roster_take :: proc(app: ^App) {
 				prev.label, label = prev.dir, dir
 			} else { collections.set(&by_name, label, at) }
 			collections.set(&by_dir, dir, at)
-			collections.append(&projects, Roster_Project{dir = dir, label = label, items = collections.array_make(int, allocator = a)})
+			collections.append(&projects, Roster_Project{dir = dir, label = label, lower_dir = strings.to_lower(dir, a) or_else "", items = collections.array_make(int, allocator = a)})
 		}
 		p := &to_slice(projects)[at]
 		collections.append(&p.items, rows.count)
 		key := hash.fnv64a(transmute([]u8)fmt.temp("session:{}:{}:{}", len(name), name, s.id))
 		outcome, _ := state_of_word(s.outcome)
 		collections.append(&rows, Roster_Row{
-			id = (strings.clone(s.id, a) or_else ""), title = (strings.clone(s.title, a) or_else ""), directory = p.dir,
+			id = (strings.clone(s.id, a) or_else ""), title = (strings.clone(s.title, a) or_else ""),
+			lower_title = strings.to_lower(s.title, a) or_else "", lower_id = strings.to_lower(s.id, a) or_else "",
 			outcome = outcome, key = key, updated = s.updated,
 		})
 	}
@@ -183,6 +185,8 @@ all_view :: proc(app: ^App, search: string) -> ^All_Kept {
 	if !changed && k.opened == k.tree.open_version { return k }
 	searching := query != ""
 	reveal := searching && query != k.query
+	words: []string
+	if searching && changed { words = config.search_words(query) }
 	a := arena_renew(&k.arena)
 	k.language, k.ver = i18n.version(), app.rosters_ver
 	k.query = strings.clone(query, a) or_else ""
@@ -194,13 +198,13 @@ all_view :: proc(app: ^App, search: string) -> ^All_Kept {
 		if r == nil || len(r.rows) == 0 { continue }
 		// Folding changes the outline, not the matching sessions or either count.
 		if searching && changed {
-			label := i18n.tr(s.name)
+			label := strings.to_lower(i18n.tr(s.name), context.temp_allocator) or_else ""
 			r.matches = 0
 			for &p in r.projects {
 				p.matches = 0
 				for i in to_slice(p.items) {
 					row := &r.rows[i]
-					row.matches = config.words_match(query, row.title, row.id, p.dir, label)
+					row.matches = config.words_match_lower(words, row.lower_title, row.lower_id, p.lower_dir, label)
 					if row.matches { p.matches += 1 }
 				}
 				r.matches += p.matches

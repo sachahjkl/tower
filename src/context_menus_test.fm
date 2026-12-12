@@ -14,6 +14,7 @@ fmt :: #import "std:format"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 #import "trame:ui"
+i18n :: #import "trame:i18n"
 
 @(private = "file")
 open_session_copy_submenu :: proc(t: ^testing.T, s: ^session.Session, row_id: string, loc := #caller_location) -> bool {
@@ -27,6 +28,98 @@ open_session_copy_submenu :: proc(t: ^testing.T, s: ^session.Session, row_id: st
 	session.click_at(s, session.center(copy_row))
 	session.frames(s, 3)
 	return testing.expect_value(t, ui.menu_depth(), 2, loc = loc)
+}
+
+@(test)
+session_context_menu_shortcuts :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		collections.append(&app.live, app.conn)
+		session.frames(s, 3)
+		row := session.find(s, "r_ses_1")
+		if !testing.expect(t, row != nil, "another session is visible") { return }
+		session.click_at(s, session.center(row), .Right)
+		session.frames(s, 3)
+		testing.expect_value(t, app.sidebar.menu_session, "ses_1")
+		testing.expect(t, session.find_text(s, ui.chord_text({.S, {.Ctrl, .Shift}})) != nil, "Archive shows its shortcut")
+		session.key(s, .S, {.Ctrl, .Shift})
+		session.frames(s, 2)
+		testing.expect(t, flying(app, .Archive, "ses_1") && !flying(app, .Archive, BENCH_CHAT_ID))
+		testing.expect(t, !session_is_archived(app, "ses_1"), "the row stays until the server confirms")
+		bench_answer(app, bench_take(t, .Archive), 200, "{}")
+		testing.expect(t, session_is_archived(app, "ses_1"), "the menu archives its own session")
+		testing.expect(t, !session_is_archived(app, BENCH_CHAT_ID))
+		testing.expect_value(t, ui.menu_depth(), 0)
+	})
+}
+
+@(test)
+session_context_menu_shortcuts_custom :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		collections.append(&app.live, app.conn)
+		session.frames(s, 3)
+		// Copy takes Pin's menu key. The first row must not steal it from the submenu.
+		ui.keymap_bind(&app.keymap, "session.copy_id", {chords = {{.P, {.Alt}}, {}}})
+		if !open_session_copy_submenu(t, s, "r_ses_1") { return }
+		testing.expect(t, session.find_text(s, "Alt+P") != nil && session.find_text(s, "Alt+P", 1) == nil)
+		session.key(s, .I, {.Alt})
+		session.frames(s, 2)
+		testing.expect_value(t, ui.menu_depth(), 2)
+		session.key(s, .P, {.Alt})
+		session.frames(s, 2)
+		testing.expect(t, !session_pinned(app, "ses_1"))
+		testing.expect_value(t, session.clipboard(s), "ses_1")
+		testing.expect_value(t, ui.menu_depth(), 0)
+
+		ui.keymap_bind(&app.keymap, "session.archive", {chords = {{.M, {.Ctrl}}, {.S, {}}}})
+		session.click_at(s, session.center(session.get(s, "r_ses_1")), .Right)
+		session.frames(s, 3)
+		session.key(s, .S, {.Ctrl, .Shift})
+		session.frames(s, 2)
+		testing.expect_value(t, ui.menu_depth(), 1)
+		session.key(s, .M, {.Ctrl})
+		session.frames(s, 2)
+		session.key(s, .S)
+		session.frames(s, 2)
+		testing.expect(t, flying(app, .Archive, "ses_1") && !flying(app, .Archive, BENCH_CHAT_ID))
+		bench_answer(app, bench_take(t, .Archive), 200, "{}")
+		testing.expect(t, session_is_archived(app, "ses_1") && !session_is_archived(app, BENCH_CHAT_ID))
+		testing.expect_value(t, ui.menu_depth(), 0)
+	})
+}
+
+@(test)
+session_context_menu_shortcuts_french :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		fr, _ := i18n.load("fr", PROGRAM_CATALOGUES)
+		defer i18n.destroy(fr)
+		previous := i18n.current()
+		defer i18n.use(previous)
+		i18n.use(fr)
+		find_session(app, "ses_1").project = "test"
+		session.frames(s, 3)
+		session.click_at(s, session.center(session.get(s, "r_ses_1")), .Right)
+		session.frames(s, 4)
+		session.save_png(s, "session-keys-fr.png")
+		session.click_text(s, i18n.tr("Export"))
+		session.frames(s, 4)
+		testing.expect_value(t, ui.menu_depth(), 2)
+		session.save_png(s, "session-export-fr.png")
+		session.click_text(s, i18n.tr("Copy"))
+		session.frames(s, 4)
+		testing.expect(t, session.find_text(s, "Alt+I") != nil)
+		session.save_png(s, "session-copy-fr.png")
+		session.key(s, .I, {.Alt})
+		session.frames(s, 2)
+		testing.expect_value(t, session.clipboard(s), "ses_1")
+	})
 }
 
 // Right-clicking a session opens a Copy submenu with Title, Session ID, Project name, and Folder path; clicking each

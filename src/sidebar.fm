@@ -104,25 +104,26 @@ sessions_seen_shown :: proc(app: ^App) {
 sidebar_rows :: proc(app: ^App, query: string, allocator := context.temp_allocator) -> []int {
 	rows := collections.array_make(int, app.sessions.count, allocator)
 	nested := app.prefs.subagents != "flat"
-	searching := strings.trim_space(query) != ""
+	words := config.search_words(query)
+	searching := len(words) > 0
 	shown := collections.map_make(string, bool, allocator = context.temp_allocator)
 	for s, i in to_slice(app.sessions) {
 		if s.parent != "" && nested { continue }
-		if searching && !session_matches(s, query) { continue }
+		if searching && !session_matches(s, words) { continue }
 		collections.append(&rows, i)
 		collections.set(&shown, s.id, true)
 	}
 	if !searching || !nested { return to_slice(rows) }
 	for s, i in to_slice(app.sessions) {
-		if s.parent == "" || (collections.get(&shown, s.parent) or_else {}) || !session_matches(s, query) { continue }
+		if s.parent == "" || (collections.get(&shown, s.parent) or_else {}) || !session_matches(s, words) { continue }
 		collections.append(&rows, i)
 	}
 	return to_slice(rows)
 }
 
 // What a search of the sessions looks in: each word of `query` in one of these, in any case.
-session_matches :: proc(s: Session_Info, query: string) -> bool {
-	return config.words_match(query, s.title, s.id, s.directory, s.agent, s.model, s.provider, s.parent)
+session_matches :: proc(s: Session_Info, words: []string) -> bool {
+	return config.words_match_fields(words, s.title, s.id, s.directory, s.agent, s.model, s.provider, s.parent)
 }
 
 // The one place that knows the modes. What was pinned is in none of their sections: it is in the first one, Pinned, whatever
@@ -161,6 +162,7 @@ side_section_lazy_id :: proc(key: u64, a: Allocator) -> string { return fmt.to_s
 
 // The server says a session was archived, or brought back (`at`: when; 0: brought back).
 session_archived_seen :: proc(app: ^App, id: string, at: f64) {
+	if at > 0 { home_search_remove(app, id) }
 	s := find_session(app, id)
 	if s == nil || (s.archived > 0) == (at > 0) { return }
 	s.archived = at
@@ -309,7 +311,7 @@ side_rows_refresh :: proc(app: ^App, query: string) {
 	k.rows_made, k.rows_sessions, k.mode = true, app.cx.sessions_ver, mode
 	k.query, k.subagents = (strings.clone(query, a) or_else ""), (strings.clone(app.prefs.subagents, a) or_else "")
 	lower := (strings.to_lower(query, context.temp_allocator) or_else "")
-	k.rows = sidebar_rows(app, lower, a)
+	k.rows = sidebar_rows(app, query, a)
 	k.kids = collections.map_make(string, collections.Array(int), allocator = a)
 	for s, i in to_slice(app.sessions) {
 		if s.parent == "" { continue }
@@ -381,30 +383,15 @@ section_seen :: proc(app: ^App, sec: ^Side_Section) {
 	for i in to_slice(sec.items) { session_seen(app, &to_slice(app.sessions)[i]) }
 }
 
-// The menu keeps its full labels even when only the mode icon fits beside the search.
-sidebar_mode_menu :: proc(app: ^App, em: f32) {
+sidebar_mode_menu :: proc(app: ^App, height: f32) {
 	labels: [len(Sidebar_Mode)]string
 	for m in Sidebar_Mode { labels[m] = i18n.tr(SIDEBAR_MODES[m].label) }
-	mode := app.prefs.sidebar_mode
-	height := math.round(em * FIELD_H_EM)
-	if ui.style({font_size = math.round(em * FS_SMALL)}) {
-		width := ui.dropdown_width(labels[:])
-		ui.a11y({name = i18n.tr("What the sidebar shows")})
-		if ui.parent_box().size.x >= width + em * 10 {
-			sel := int(mode)
-			ui.next({width = ui.px(width), height = ui.px(height)})
-			if ui.dropdown("###side_mode", labels[:], &sel) { sidebar_mode_set(app, Sidebar_Mode(sel)) }
-			return
-		}
-		icons := [Sidebar_Mode]string{.Inbox = lucide.INBOX, .Projects = lucide.FOLDER, .Servers = lucide.SERVER}
-		key :: "sidebar_modes"
-		sig := ui.button("side_mode", icon = icons[mode], o = {height = height, width = ui.px(height), tip = labels[int(mode)], face = .Raised})
-		if sig.clicked { ui.menu_open(key, sig.box.rect, sig.box.key) }
-		if ui.menu(key) {
-			for m in Sidebar_Mode {
-				if ui.menu_item(labels[int(m)], "", m == mode, icon = icons[m]).clicked { sidebar_mode_set(app, m) }
-			}
-		}
+	icons := [Sidebar_Mode]string{.Inbox = lucide.INBOX, .Projects = lucide.FOLDER, .Servers = lucide.SERVER}
+	sel := int(app.prefs.sidebar_mode)
+	ui.next({height = ui.px(height), width = ui.fill()})
+	ui.a11y({name = i18n.tr("What the sidebar shows")})
+	if ui.dropdown("###side_mode", labels[:], &sel, {icons = icons[:], icon_font = ui.lucide_icons()}) {
+		sidebar_mode_set(app, Sidebar_Mode(sel))
 	}
 }
 

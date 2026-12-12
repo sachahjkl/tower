@@ -1,0 +1,101 @@
+#module tower
+
+#import "std:os"
+#import "std:collections"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+home_search_keeps_the_page_and_rejects_late_answers :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.opened_first = true
+	refresh_sessions(app)
+	bench_answer(app, bench_take(t, .Sessions), 200, `{"data":[{"id":"local","title":"A & B"}]}`)
+	h := &app.home_search
+	home_search_update(app, "A")
+	bench_clock += 149
+	home_search_update(app, "A &")
+	bench_clock += 2
+	home_search_update(app, "A &")
+	testing.expect_value(t, bench_count(.Home_Search), 0)
+	testing.expect_value(t, h.local.count, 1)
+	bench_clock += 150
+	for _ in 0 ..< 10 { home_search_update(app, "A &") }
+	testing.expect_value(t, bench_count(.Home_Search), 1)
+	first := bench_take(t, .Home_Search)
+	testing.expect_value(t, first.path, "/api/session?limit=50&order=desc&parentID=null&archived=false&search=A%20%26")
+	bench_answer(app, first, 200, `{"data":[{"id":"old","title":"A & C"}]}`)
+	home_search_update(app, "other")
+	bench_clock += 150
+	home_search_update(app, "other")
+	late := bench_take(t, .Home_Search)
+	testing.expect_value(t, h.page.count, 1)
+	home_search_update(app, "new")
+	bench_clock += 150
+	home_search_update(app, "new")
+	bench_answer(app, bench_take(t, .Home_Search), 200, `{"data":[{"id":"new","title":"New"}]}`)
+	bench_answer(app, late, 200, `{"data":[]}`)
+	testing.expect_value(t, h.page.count, 1)
+	if h.page.count == 1 { testing.expect_value(t, to_slice(h.page)[0].id, "new") }
+	testing.expect(t, app.sessions.count == 1 && find_session(app, "local") != nil)
+	home_search_update(app, "")
+	testing.expect_value(t, h.page.count, 0)
+}
+
+@(test)
+home_search_belongs_to_one_server :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	collections.append(&app.live, app.conn)
+	home_search_update(app, "same")
+	bench_clock += 150
+	home_search_update(app, "same")
+	first := bench_take(t, .Home_Search)
+	world_new(app, bench_conn(app))
+	app.link = .Online
+	home_search_update(app, "same")
+	bench_answer(app, first, 200, `{"data":[{"id":"other","title":"Same"}]}`)
+	testing.expect_value(t, app.home_search.page.count, 0)
+}
+
+@(test)
+home_search_and_archive_progress :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+		chat_home(app)
+		session.wait_idle(s)
+		testing.expect(t, session.find(s, "home_search") != nil, "Home offers title search")
+		session.click(s, "home_search")
+		session.type_text(s, "Voyage")
+		if !testing.expect_value(t, ui.line_edit_string(&app.home_search.field), "Voyage") { return }
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return bench_count(.Home_Search) == 1 }, "one title search")
+		bench_answer(app, bench_take(t, .Home_Search), 200, `{"data":[{"id":"old","title":"Voyage to the Moon","location":{"directory":"/work/atlas"}}]}`)
+		session.wait_text(s, "Voyage to the Moon")
+		session.save_png(s, "home-search.png")
+		session.click_at(s, session.center(session.get(s, "hs_old")), .Right)
+		session.frames(s, 2)
+		session.key(s, .C, {.Alt})
+		session.frames(s, 2)
+		if !testing.expect_value(t, session.clipboard(s), "Voyage to the Moon") { return }
+		session.click(s, "home_search")
+		session_archive(app, "old", true)
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "archive_progress") != nil, "an older result shows archive progress")
+		session.save_png(s, "home-archive.png")
+		session.type_text(s, " again")
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "hs_old") != nil, "keep the previous page while loading")
+		bench_answer(app, bench_take(t, .Archive), 200, "{}")
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "hs_old") == nil, "archive removes a result outside the latest 200")
+		app.conn.caps = AGENT_CAPS
+		session.frames(s, 2)
+		testing.expect(t, session.find(s, "home_search") == nil, "ACP has no title search")
+	})
+}

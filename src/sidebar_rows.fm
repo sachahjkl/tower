@@ -73,22 +73,27 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 			ui.space(ui.SPACE_3)
 		}
 		ui.space(ui.SPACE_3)
-		// search well
+		height := math.round(em * FIELD_H_EM)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 		if ui.row(id = "###side_search") {
 			ui.space(ui.SPACE_3)
-			ui.next({width = ui.fill(), height = ui.px(math.round(em * FIELD_H_EM)), axis = .X, cross = .Center})
+			ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
 			if ui.well("###search_well", .X) {
 				ui.space(ui.SPACE_2)
 				glyph(lucide.SEARCH, ui.theme_color("faint text"), math.round(em * ICON_SMALL))
 				if ui.tags("bare") {
 					ui.next({width = ui.fill(), height = ui.pct(1), text_pad = em * 0.3})
 					ui.a11y({name = i18n.tr("Search sessions")})
-					ui.line_edit("###search", &app.sidebar.search, {placeholder = i18n.tr("Search"), clearable = true})
+					ui.line_edit("###search", &app.sidebar.search, {placeholder = i18n.tr("Search sessions"), clearable = true})
 				}
 			}
-			ui.space(ui.SPACE_2)
-			sidebar_mode_menu(app, em)
+			ui.space(ui.SPACE_3)
+		}
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+		if ui.row(id = "###side_modes") {
+			ui.space(ui.SPACE_3)
+			sidebar_mode_menu(app, height)
 			ui.space(ui.SPACE_3)
 		}
 		ui.space(ui.SPACE_2)
@@ -202,16 +207,19 @@ group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 	}
 }
 
+archive_progress :: proc(app: ^App, s: ^Session_Info, size: f32) -> bool {
+	if !flying(app, .Archive, s.id) { return false }
+	ui.a11y({name = s.archived > 0 ? i18n.tr("Restoring…") : i18n.tr("Archiving…")})
+	ui.spinner("###archive_progress", size)
+	return true
+}
+
 // A session of the sidebar; `depth` 1: a sub-agent listed under its parent. `kids`: its sub-agents (indices into
 // app.sessions), listed under it when its toggle is open. `project`: its folder under its title, when the list does not say it.
 // A session's mark: its project's logo; else the first letter of its title on a colour of the palette its id picks (the same session, the same colour,
 // whatever its title becomes), the colour faint behind, full on the letter.
 session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32) {
-	if flying(app, .Archive, s.id) {
-		ui.a11y({name = s.archived > 0 ? i18n.tr("Restoring…") : i18n.tr("Archiving…")})
-		ui.spinner("###archive_progress", size)
-		return
-	}
+	if archive_progress(app, s, size) { return }
 	if logo_of(app, "###badge_logo", project_logo(app, s.project), size) { return }   // (its project's logo, when it has one)
 	letter_badge(app, s.id, s.title, size)
 }
@@ -368,61 +376,88 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 	}
 }
 
+sidebar_action :: proc(keys: bool, label, icon, id: string, local_key: ui.Chord = {}, disabled := false) -> bool {
+	local := [1]ui.Chord{local_key}
+	command := ui.Command{id = id, keys = local[:]}
+	if c := command_find(id); c != nil && len(c.keys) > 0 { command.keys = c.keys }
+	if keys { return ui.command_pressed(command, disabled) }
+	return ui.menu_item(label, ui.command_shortcut(command), icon = icon, disabled = disabled).clicked
+}
+
 session_menu :: proc(app: ^App, em: f32) {
 	key := "session_menu"
-	if ui.menu(key, em * 17) {
-		id := app.sidebar.menu_session
-		s := find_session(app, id)
-		if ui.menu_item(i18n.tr("Open"), icon = lucide.EXTERNAL_LINK).clicked { open_root(app, id) }
-		if session_pinnable(app, id) {
-			pinned := session_pinned(app, id)
-			if ui.menu_item(pinned ? i18n.tr("Unpin") : i18n.tr("Pin"), icon = pinned ? lucide.PIN_OFF : lucide.PIN).clicked { session_pin(app, id, !pinned) }
+	if ui.menu_commands(key) { session_menu_items(app, true) }
+	if ui.menu(key, em * 17) { session_menu_items(app, false) }
+}
+
+session_menu_target :: proc(app: ^App, id: string) -> ^Session_Info {
+	if s := find_session(app, id); s != nil { return s }
+	for &s in to_slice(app.home_search.page) { if s.id == id { return &s } }
+	return nil
+}
+
+session_menu_items :: proc(app: ^App, keys: bool) {
+	id := app.sidebar.menu_session
+	s := session_menu_target(app, id)
+	if sidebar_action(keys, i18n.tr("Open"), lucide.EXTERNAL_LINK, "session.open", {.O, {.Alt}}) { open_root(app, id) }
+	if session_pinnable(app, id) {
+		pinned := session_pinned(app, id)
+		if sidebar_action(keys, pinned ? i18n.tr("Unpin") : i18n.tr("Pin"), pinned ? lucide.PIN_OFF : lucide.PIN, "session.pin", {.P, {.Alt}}) { session_pin(app, id, !pinned) }
+	}
+	if caps_has(app, .Rename) {
+		if sidebar_action(keys, i18n.tr("Rename…"), lucide.PENCIL, "session.rename") { rename_open(app, id) }
+		if sidebar_action(keys, i18n.tr("Regenerate the title"), lucide.SPARKLES, "session.title_generate", {.R, {.Alt}}) { title_generate(app, id) }
+	}
+	if caps_has(app, .Fork) && sidebar_action(keys, i18n.tr("Fork"), lucide.GIT_FORK, "session.fork", {.F, {.Alt}}) { fork_session(app, id, "") }
+	archived := session_is_archived(app, id)
+	if caps_has(app, .Archive) && sidebar_action(keys, archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE, "session.archive") { session_archive(app, id, !archived) }
+	has_secondary := caps_has(app, .Revert) || caps_has(app, .Automations) || caps_has(app, .Move) || (s != nil && caps_has(app, .Projects) && s.project != "") || caps_has(app, .Export)
+	if has_secondary {
+		if !keys { ui.menu_separator() }
+		if caps_has(app, .Revert) && sidebar_action(keys, i18n.tr("What it changed"), lucide.FILE_DIFF, "session.changes", {.D, {.Alt}}) { changes_open(app, id) }
+		if caps_has(app, .Automations) && sidebar_action(keys, i18n.tr("Automations"), lucide.CALENDAR_CLOCK, "session.automations", {.A, {.Alt}}) { automations_open(app, id) }
+		if caps_has(app, .Move) && sidebar_action(keys, i18n.tr("Move to a folder…"), lucide.FOLDER_INPUT, "session.move", {.M, {.Alt}}) { session_move_pick(app, id) }
+		if s != nil && caps_has(app, .Projects) { project_icon_items(app, s.project, keys) }
+		if caps_has(app, .Export) {
+			if keys { session_export_items(app, id, true) }
+			else if ui.menu_submenu(i18n.tr("Export"), icon = lucide.DOWNLOAD, icon_font = ui.lucide_icons()) { session_export_items(app, id, false) }
 		}
-		if caps_has(app, .Rename) && ui.menu_item(i18n.tr("Rename…"), command_shortcut(app, "session.rename"), icon = lucide.PENCIL).clicked { rename_open(app, id) }
-		if caps_has(app, .Rename) && ui.menu_item(i18n.tr("Regenerate the title"), icon = lucide.SPARKLES).clicked { title_generate(app, id) }
-		if caps_has(app, .Fork) && ui.menu_item(i18n.tr("Fork"), icon = lucide.GIT_FORK).clicked { fork_session(app, id, "") }
-		archived := session_is_archived(app, id)
-		if caps_has(app, .Archive) && ui.menu_item(archived ? i18n.tr("Unarchive") : i18n.tr("Archive"), icon = archived ? lucide.ARCHIVE_RESTORE : lucide.ARCHIVE).clicked { session_archive(app, id, !archived) }
-		has_secondary := caps_has(app, .Revert) || caps_has(app, .Automations) || caps_has(app, .Move) || (s != nil && caps_has(app, .Projects) && s.project != "") || caps_has(app, .Export)
-		if has_secondary {
-			ui.menu_separator()
-			if caps_has(app, .Revert) && ui.menu_item(i18n.tr("What it changed"), icon = lucide.FILE_DIFF).clicked { changes_open(app, id) }
-			if caps_has(app, .Automations) && ui.menu_item(i18n.tr("Automations"), icon = lucide.CALENDAR_CLOCK).clicked { automations_open(app, id) }
-			if caps_has(app, .Move) && ui.menu_item(i18n.tr("Move to a folder…"), icon = lucide.FOLDER_INPUT).clicked { session_move_pick(app, id) }
-			if s != nil && caps_has(app, .Projects) { project_icon_items(app, s.project) }
-			if caps_has(app, .Export) {
-				if ui.menu_submenu(i18n.tr("Export"), icon = lucide.DOWNLOAD, icon_font = ui.lucide_icons()) {
-					if ui.menu_item(i18n.tr("Export…"), icon = lucide.DOWNLOAD).clicked { session_export(app, id) }
-					if ui.menu_item(i18n.tr("Export without the text…"), icon = lucide.FILE_DOWN).clicked { session_export(app, id, redacted = true) }
-				}
-			}
-		}
+	}
+	if keys { session_copy_items(app, id, s, true) }
+	else {
 		ui.menu_separator()
-		if ui.menu_submenu(i18n.tr("Copy"), icon = lucide.COPY, icon_font = ui.lucide_icons()) {
-			title := s != nil ? s.title : ""
-			if ui.menu_item(i18n.tr("Title"), icon = lucide.TYPE, disabled = title == "").clicked {
-				clip_set(title)
-				ui.announce(&app.announcer, .Good, i18n.tr("Title copied"))
-			}
-			if ui.menu_item(i18n.tr("Session ID"), icon = lucide.HASH, disabled = id == "").clicked { session_id_copy(app, id) }
-			if s != nil && s.directory != "" {
-				if ui.menu_item(i18n.tr("Project name"), icon = lucide.FOLDER).clicked {
-					clip_set(base_name(s.directory))
-					ui.announce(&app.announcer, .Good, i18n.tr("Project name copied"))
-				}
-				if ui.menu_item(i18n.tr("Folder path"), icon = lucide.CLIPBOARD_COPY).clicked {
-					clip_set(s.directory)
-					ui.announce(&app.announcer, .Good, i18n.tr("Folder path copied"))
-				}
-			}
+		if ui.menu_submenu(i18n.tr("Copy"), icon = lucide.COPY, icon_font = ui.lucide_icons()) { session_copy_items(app, id, s, false) }
+	}
+	if s != nil && s.directory != "" {
+		if sidebar_action(keys, i18n.tr("Show the folder"), lucide.FOLDER_OPEN, "session.reveal", {.L, {.Alt}}) { reveal_path(s.directory) }
+		if sidebar_action(keys, i18n.tr("Open a terminal here"), lucide.TERMINAL, "session.terminal", {.T, {.Alt}}) { terminal_open(s.directory) }
+	}
+	if caps_has(app, .Delete) {
+		if !keys { ui.menu_separator() }
+		if sidebar_action(keys, i18n.tr("Delete…"), lucide.TRASH_2, "session.delete", {.Delete, {.Alt}}) { delete_ask(app, id) }
+	}
+}
+
+session_export_items :: proc(app: ^App, id: string, keys: bool) {
+	if sidebar_action(keys, i18n.tr("Export…"), lucide.DOWNLOAD, "session.export", {.E, {.Alt}}) { session_export(app, id) }
+	if sidebar_action(keys, i18n.tr("Export without the text…"), lucide.FILE_DOWN, "session.export_redacted", {.X, {.Alt}}) { session_export(app, id, redacted = true) }
+}
+
+session_copy_items :: proc(app: ^App, id: string, s: ^Session_Info, keys: bool) {
+	title := s != nil ? s.title : ""
+	if sidebar_action(keys, i18n.tr("Title"), lucide.TYPE, "session.copy_title", {.C, {.Alt}}, disabled = title == "") {
+		clip_set(title)
+		ui.announce(&app.announcer, .Good, i18n.tr("Title copied"))
+	}
+	if sidebar_action(keys, i18n.tr("Session ID"), lucide.HASH, "session.copy_id", {.I, {.Alt}}, disabled = id == "") { session_id_copy(app, id) }
+	if s != nil && s.directory != "" {
+		if sidebar_action(keys, i18n.tr("Project name"), lucide.FOLDER, "session.copy_project", {.N, {.Alt}}) {
+			clip_set(base_name(s.directory))
+			ui.announce(&app.announcer, .Good, i18n.tr("Project name copied"))
 		}
-		if s != nil && s.directory != "" {
-			if ui.menu_item(i18n.tr("Show the folder"), icon = lucide.FOLDER_OPEN).clicked { reveal_path(s.directory) }
-			if ui.menu_item(i18n.tr("Open a terminal here"), icon = lucide.TERMINAL).clicked { terminal_open(s.directory) }
-		}
-		if caps_has(app, .Delete) {
-			ui.menu_separator()
-			if ui.menu_item(i18n.tr("Delete…"), icon = lucide.TRASH_2).clicked { delete_ask(app, id) }
+		if sidebar_action(keys, i18n.tr("Folder path"), lucide.CLIPBOARD_COPY, "session.copy_path", {.H, {.Alt}}) {
+			clip_set(s.directory)
+			ui.announce(&app.announcer, .Good, i18n.tr("Folder path copied"))
 		}
 	}
 }
@@ -432,7 +467,7 @@ delete_ask :: proc(app: ^App, id: string) {
 	delete(app.sidebar.delete_id)
 	app.sidebar.delete_id = (strings.clone(id, context.allocator) or_else "")
 	title := i18n.tr("this session")
-	if s := find_session(app, id); s != nil { title = s.title }
+	if s := session_menu_target(app, id); s != nil { title = s.title }
 	ui.confirm_open(DELETE_VIEW, {title = i18n.tr("Delete the session?"), note = fmt.temp(i18n.tr("“{}” and its messages will be removed from the server."), title), act = i18n.tr("Delete"), width_em = 26})
 }
 
@@ -448,6 +483,7 @@ delete_answer :: proc(app: ^App) {
 
 // A project's menu (a right click on its header in the sidebar).
 project_menu :: proc(app: ^App, em: f32) {
-	if ui.menu("project_menu", em * 17) { project_icon_items(app, app.sidebar.menu_project) }
+	if ui.menu_commands("project_menu") { project_icon_items(app, app.sidebar.menu_project, true) }
+	if ui.menu("project_menu", em * 17) { project_icon_items(app, app.sidebar.menu_project, false) }
 }
 

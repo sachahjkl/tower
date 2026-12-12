@@ -427,6 +427,7 @@ Artifacts :: struct {
 	arena:    mem.Growing_Arena,
 	files:    collections.Array(Artifact_File),
 	files_arena: mem.Growing_Arena,
+	omitted: bool,
 	file:     int,      // the one on screen
 	version:  u64,
 }
@@ -441,11 +442,12 @@ artifacts_clear :: proc(a: ^Artifacts) {
 	remote.reset(&a.file_read)
 }
 
-artifacts_open :: proc(app: ^App) {
-	pane := main_pane(app)
+artifacts_open :: proc(app: ^App) { artifacts_open_in(app, main_pane(app)) }
+
+artifacts_open_in :: proc(app: ^App, pane: ^Chat_Pane) {
 	a := &app.cx.artifacts
 	artifacts_clear(a)
-	d := chat_dir(app)
+	d := pane_dir(app, pane)
 	set_text(&a.dir, d != "" ? d : pane.chat.new_dir)
 	ui.view_open(&app.program_views, ARTIFACTS_VIEW, app)
 	artifacts_ask(app)
@@ -467,12 +469,18 @@ artifacts_forget :: proc(app: ^App) {
 	app.cx.no_artifacts = false   // (what the next server offers is for it to say: experimental_check)
 }
 
+artifact_info :: proc(it: json.Value, al: Allocator) -> Artifact {
+	return {strings.clone(json.text(it, "id"), al) or_else "", strings.clone(json.text(it, "title"), al) or_else "",
+		strings.clone(json.text(it, "entry"), al) or_else "", strings.clone(json.text(it, "url"), al) or_else "",
+		strings.clone(json.text(it, "provider"), al) or_else ""}
+}
+
 artifacts_load :: proc(app: ^App, v: json.Value) {
 	a := &app.cx.artifacts
 	al := arena_renew(&a.arena)
 	clear(&a.list)
 	for it in to_slice(json.array(v, "data")) {
-		collections.append(&a.list, Artifact{(strings.clone(json.text(it, "id"), al) or_else ""), (strings.clone(json.text(it, "title"), al) or_else ""), (strings.clone(json.text(it, "entry"), al) or_else ""), (strings.clone(json.text(it, "url"), al) or_else ""), (strings.clone(json.text(it, "provider"), al) or_else "")})
+		collections.append(&a.list, artifact_info(it, al))
 	}
 }
 
@@ -489,9 +497,13 @@ artifact_show :: proc(app: ^App, id: string) {
 @(private = "file")
 artifact_read :: proc(app: ^App) {
 	a := &app.cx.artifacts
-	q := location_query(a.dir)
 	remote.begin(&a.file_read)
-	request(app, .Artifact_Read, "GET", fmt.temp("/api/experimental/artifacts/{}{}{}", tk_http.component_encode(a.shown, context.temp_allocator), q != "" ? "?" : "", q), reading = &a.file_read)
+	request(app, .Artifact_Read, "GET", artifact_path(a.shown, a.dir), reading = &a.file_read)
+}
+
+artifact_path :: proc(id, dir: string) -> string {
+	q := location_query(dir)
+	return fmt.temp("/api/experimental/artifacts/{}{}{}", tk_http.component_encode(id, context.temp_allocator), q != "" ? "?" : "", q)
 }
 
 artifacts_changed :: proc(app: ^App) {
@@ -501,7 +513,7 @@ artifacts_changed :: proc(app: ^App) {
 
 // The artifacts of the session shown, as cards in its conversation after the message they were made in (an agent makes
 // one through a tool, or inside the code of `execute`: the conversation said nothing of it).
-Chat_Artifact :: struct { id, title: string, created: f64 }
+Chat_Artifact :: struct { info: Artifact, created: f64 }
 
 Chat_Artifacts :: struct {
 	of:    string,   // the session they are of (owned)
@@ -512,7 +524,8 @@ Chat_Artifacts :: struct {
 chat_artifacts_ask :: proc(app: ^App, pane: ^Chat_Pane) {
 	if pane.chat.id == "" || app.cx.no_artifacts { return }
 	q := location_query(pane_dir(app, pane))
-	request(app, .Chat_Artifacts, "GET", fmt.temp("/api/experimental/artifacts{}{}", q != "" ? "?" : "", q), tag = pane.chat.id, pane = pane)
+	id := tk_http.component_encode(pane.chat.id, context.temp_allocator)
+	request(app, .Chat_Artifacts, "GET", fmt.temp("/api/experimental/artifacts?sessionID={}{}{}", id, q != "" ? "&" : "", q), tag = pane.chat.id, pane = pane)
 }
 
 // (`of`: the session asked about; another one shown since, the answer is not its)
@@ -524,21 +537,20 @@ chat_artifacts_load :: proc(app: ^App, pane: ^Chat_Pane, of: string, v: json.Val
 	c.of = (strings.clone(of, al) or_else "")
 	for it in to_slice(json.array(v, "data")) {
 		if json.text(it, "sessionID") != of { continue }
-		collections.append(&c.list, Chat_Artifact{(strings.clone(json.text(it, "id"), al) or_else ""), (strings.clone(json.text(it, "title"), al) or_else ""), json.number(it, "time", "created")})
+		collections.append(&c.list, Chat_Artifact{artifact_info(it, al), json.number(it, "time", "created")})
 	}
 }
 
-// The artifacts made from `from` (ms) up to `to` (excluded) of the session shown.
-chat_artifacts_between :: proc(app: ^App, pane: ^Chat_Pane, from, to: f64) -> []Chat_Artifact {
+// Include the start but exclude the next message's timestamp.
+chat_artifact_cards :: proc(app: ^App, pane: ^Chat_Pane, from, to: f64, em: f32) {
 	c := &pane.artifacts
-	if c.of != pane.chat.id { return nil }
-	out := collections.array_make(Chat_Artifact, allocator = context.temp_allocator)
-	for a in to_slice(c.list) { if a.created >= from && a.created < to { collections.append(&out, a) } }
-	return to_slice(out)
+	if c.of != pane.chat.id { return }
+	for a in to_slice(c.list) { if a.created >= from && a.created < to { artifact_card(app, pane, a, em) } }
 }
 
 // An artifact's card: what it is, its name; a click shows it (the artifacts of the folder, it chosen).
-artifact_card :: proc(app: ^App, a: Chat_Artifact, em: f32) {
+artifact_card :: proc(app: ^App, pane: ^Chat_Pane, item: Chat_Artifact, em: f32) {
+	a := item.info
 	ui.space(ui.SPACE_2)
 	ui.next({width = ui.fill(), height = ui.children_sum(), cursor = .Hand})
 	if ui.well(fmt.temp("###art_{}", a.id), flags = {.Clickable}) {
@@ -550,26 +562,38 @@ artifact_card :: proc(app: ^App, a: Chat_Artifact, em: f32) {
 			ui.space(ui.SPACE_3)
 			glyph(lucide.APP_WINDOW, ui.hue(.Accent), math.round(em * ICON_REGULAR), em * 1.4)
 			ui.space(ui.ICON_GAP)
-			text("k", i18n.tr("Artifact"), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL)})
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+			if ui.column(id = "###summary") {
+				text("n", ellipsize(a.title != "" ? a.title : a.id, ARTIFACT_TITLE_CHARS), ui.theme_color("bright text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL), height = ui.px(em * 1.4)}, ui.fill())
+				text("entry", a.entry != "" ? a.entry : i18n.tr("Artifact"), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.2)}, ui.fill())
+			}
 			ui.space(ui.SPACE_2)
-			text("n", ellipsize(a.title != "" ? a.title : a.id, ARTIFACT_TITLE_CHARS), ui.theme_color("bright text"), ui.Style_Mod{font_size = math.round(em * FS_LABEL)}, ui.fill())
-			if ui.button("show", i18n.tr("Show"), lucide.EYE, {height = math.round(em * BUTTON_SMALL_H_EM)}).clicked { show = true }
+			small := math.round(em * BUTTON_SMALL_H_EM)
+			ui.a11y({name = i18n.tr("Show")})
+			if ui.button("show", "", lucide.FOLDER, {height = small, face = .Ghost}).clicked { show = true }
+			ui.space(ui.SPACE_1)
+			ui.a11y({name = i18n.tr("Open in the browser")})
+			if ui.button("art_open", ui.text_shown(card.size.x > em * 24 ? i18n.tr("Open") : ""), lucide.GLOBE, {intent = .Primary, height = small, disabled = flying(app, .Artifact_Open, a.id)}).clicked {
+				artifact_open(app, pane, &a, pane_dir(app, pane))
+				return
+			}
 			ui.space(ui.CONTROL_GAP)
 		}
 		if show {
-			artifacts_open(app)
+			artifacts_open_in(app, pane)
 			artifact_show(app, a.id)
 		}
 	}
 }
 
-ARTIFACT_CARD_H_EM :: 2.6
+ARTIFACT_CARD_H_EM :: 3.6
 ARTIFACT_TITLE_CHARS :: 90
 
 @(private = "file")
 artifact_files_clear :: proc(a: ^Artifacts) {
 	mem.growing_arena_destroy(&a.files_arena)
 	clear(&a.files)
+	a.omitted = false
 	a.file = 0
 }
 
@@ -589,6 +613,8 @@ artifact_loaded :: proc(app: ^App, v: json.Value) {
 	al := arena_alloc(&a.files_arena)
 	files, _ := (json.path(v, "data", "files") or_else nil).(json.Object)
 	entry := json.text(v, "data", "info", "entry")
+	omitted, _ := (json.path(v, "data", "omitted") or_else nil).(json.Object)
+	for e in json.object_entries(&omitted) { if e.state == .Occupied { a.omitted = true; break } }
 	for _me in json.object_entries(&files) { if _me.state != .Occupied { continue }; path, value := _me.key, _me.value;
 		content, is_text := value.(string)
 		if !is_text { continue }
@@ -607,62 +633,65 @@ artifact_online :: proc(it: ^Artifact) -> bool { return strings.has_prefix(it.ur
 
 // Whether Open in the browser has something to open: an address, or this artifact's own files.
 artifact_can_open :: proc(a: ^Artifacts, it: ^Artifact) -> bool {
-	return artifact_online(it) || (it.id == a.shown && a.file_read.state == .Ready && a.files.count > 0)
+	return artifact_online(it) || (it.id == a.shown && a.file_read.state == .Ready && (a.files.count > 0 || a.omitted))
 }
 
-// What the server serves itself asks its password, which has no place in an address: the files go in a folder of ours, and that opens.
-@(private = "file")
-artifact_view :: proc(a: ^Artifacts, it: ^Artifact) {
-	if artifact_online(it) { system_open(it.url, .Url); return }
-	if !artifact_can_open(a, it) { return }
-	// (the files are written, then opened, by a task: the disk is not the interface's)
-	h := os.heap_allocator()
-	job := (mem.new(Artifact_Write, h) or_else nil)
-	job.id, job.entry = (strings.clone(it.id, h) or_else ""), (strings.clone(it.entry, h) or_else "")
-	job.files = (mem.make_slice(Artifact_File, int(a.files.count), h) or_else nil)
-	job.left_out = collections.array_make(string, allocator = h)   // (filled on the task's thread, freed on this one)
-	for f, i in to_slice(a.files) { job.files[i] = {(strings.clone(f.path, h) or_else ""), (strings.clone(f.content, h) or_else "")} }
-	ui.task(&the_app.state, artifact_write_work, artifact_write_done, job, artifact_write_free)
+artifact_open :: proc(app: ^App, pane: ^Chat_Pane, it: ^Artifact, dir: string) {
+	if artifact_online(it) { preview_open(app, it.url); return }
+	if flying(app, .Artifact_Open, it.id) { return }
+	request(app, .Artifact_Open, "GET", artifact_path(it.id, dir), tag = it.id, pane = pane)
 }
 
-@(private = "file")
-Artifact_Write :: struct { id, entry: string, files: []Artifact_File, left_out: collections.Array(string), failed, no_temp: bool }
-
-@(private = "file")
-artifact_write_work :: proc(data: rawptr) {
-	job := (^Artifact_Write)(data)
-	temp, no_temp := os.temp_directory(context.temp_allocator)
-	if no_temp != nil { job.no_temp = true; return }
-	root := pjoin({temp, "opencode-artifacts", fsx.safe_file_name(job.id, "artifact")})
-	entry := ""
-	for f in job.files {
-		if !artifact_path_safe(f.path) { collections.append(&job.left_out, f.path); continue }
-		path := pjoin({root, f.path})
-		_ = os.make_directory_all(filepath.parent(path))
-		if os.write_entire_file(path, transmute([]u8)f.content) != .None { job.failed = true; return }
-		if f.path == job.entry || entry == "" { entry = path }
+// The snapshot omits large and binary files. The view serves them through the same authenticated connection.
+artifact_materialize :: proc(r: ^Request, v: json.Value) -> string {
+	temp, err := os.temp_directory(context.temp_allocator)
+	if err != nil { return "" }
+	root := pjoin({temp, "opencode-artifacts", fsx.safe_file_name(r.tag, "artifact")})
+	entry := json.text(v, "data", "info", "entry")
+	if !artifact_path_safe(entry) { return "" }
+	found := false
+	for field in ([]string{"files", "omitted"}) {
+		files, _ := (json.path(v, "data", field) or_else nil).(json.Object)
+		for e in json.object_entries(&files) {
+			if e.state != .Occupied { continue }
+			if !artifact_path_safe(e.key) || req_unwanted(r) { return "" }
+			content, ok := e.value.(string)
+			if field == "omitted" {
+				if json.text(v, "data", "info", "provider") != "local" { return "" }
+				path := artifact_asset_path(r.path, e.key)
+				status, body, reached := r.conn.transport.fetch(r.conn, "GET", path, "", context.allocator)
+				if !reached || status != 200 { return "" }
+				content = body
+			} else if !ok { return "" }
+			path := pjoin({root, e.key})
+			_ = os.make_directory_all(filepath.parent(path))
+			if os.write_entire_file(path, transmute([]u8)content) != .None { return "" }
+			if e.key == entry { found = true }
+		}
 	}
-	if entry != "" { system_open(entry, .Path) }   // (off the interface's thread: the door)
+	if !found { return "" }
+	return strings.clone(file_uri(root, entry), context.allocator) or_else ""
 }
 
-@(private = "file")
-artifact_write_done :: proc(data: rawptr, _: u64) {
-	job := (^Artifact_Write)(data)
-	for p in to_slice(job.left_out) { ui.announce(&the_app.announcer, .Warn, fmt.temp(i18n.tr("{} was left out: it points outside its folder"), p)) }
-	if job.no_temp { ui.announce(&the_app.announcer, .Bad, i18n.tr("No temporary folder")) }
-	if job.failed { ui.announce(&the_app.announcer, .Bad, i18n.tr("The file could not be written")) }
-	artifact_write_free(job)
+artifact_asset_path :: proc(path, name: string) -> string {
+	at := strings.index_byte(path, '?')
+	if at < 0 { at = len(path) }
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&b, path[:at])
+	strings.builder_write_string(&b, "/view")
+	rest := name
+	for part in strings.split_iterator(&rest, "/") {
+		strings.builder_write_byte(&b, '/')
+		strings.builder_write_string(&b, tk_http.component_encode(part, context.temp_allocator))
+	}
+	strings.builder_write_string(&b, path[at:])
+	return strings.to_string(&b)
 }
 
-@(private = "file")
-artifact_write_free :: proc(data: rawptr) {
-	job := (^Artifact_Write)(data)
-	h := os.heap_allocator()
-	for f in job.files { delete(f.path, h); delete(f.content, h) }
-	delete(job.files, h)
-	delete(job.left_out)
-	delete(job.id, h); delete(job.entry, h)
-	mem.free(job, h)
+artifact_open_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	if app.visiting != nil { return }
+	if r.artifact_url == "" { ui.announce(&app.announcer, .Bad, i18n.tr("Could not open the artifact")); return }
+	preview_open(app, r.artifact_url)
 }
 
 artifacts_view :: proc(v: ^ui.View, app: ^App) {
@@ -724,7 +753,7 @@ artifact_right :: proc(app: ^App, em: f32) {
 			if ui.button("ar_no", i18n.tr("Keep"), o = {height = small}).clicked { set_text(&a.removing, "") }
 		} else {
 			ui.a11y({role = .Button, name = i18n.tr("Open in the browser")})
-			if ui.button("ar_open", ui.text_shown(words ? i18n.tr("Open in the browser") : ""), lucide.GLOBE, {intent = .Primary, height = small, disabled = !artifact_can_open(a, it)}).clicked { artifact_view(a, it) }
+			if ui.button("ar_open", ui.text_shown(words ? i18n.tr("Open in the browser") : ""), lucide.GLOBE, {intent = .Primary, height = small, disabled = !artifact_can_open(a, it) || flying(app, .Artifact_Open, it.id)}).clicked { artifact_open(app, main_pane(app), it, a.dir) }
 			ui.space(ui.SPACE_1)
 			ui.a11y({role = .Button, name = i18n.tr("Delete")})
 			if ui.button("ar_del", ui.text_shown(words ? i18n.tr("Delete") : ""), lucide.TRASH_2, {intent = .Danger, face = .Ghost, height = small}).clicked { set_text(&a.removing, it.id) }

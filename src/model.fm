@@ -165,6 +165,8 @@ Chat :: struct {
 	tokens_in, tokens_out, cache_read: f64,
 	model, provider, agent, variant: string,   // what it used last, as read and as streamed
 	chose_agent, chose_model, chose_provider, chose_variant: string,   // what the reader picked for it: goes before that (shown_agent, shown_model)
+	previous_agent, previous_model, previous_provider, previous_variant: string, // superseded picks whose echoes can still arrive
+	agent_seq, model_seq, revert_seq: Seq,
 	seq:       Seq,                        // the stream's clock at the event being applied (Message.touched)
 	// the session itself (GET /api/session/:id), its parent, its sub-agents
 	self:         Session_Info,
@@ -461,6 +463,10 @@ chat_project :: proc(app: ^App) -> string {
 self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
 	c := &pane.chat
 	c.self = session_from_json((json.path(v, "data") or_else nil), c.alloc)
+	if c.self.agent != "" && !newer(c.agent_seq, asked_at) { c.agent = c.self.agent }
+	if c.self.model != "" && !newer(c.model_seq, asked_at) {
+		c.model, c.provider, c.variant = c.self.model, c.self.provider, c.self.variant
+	}
 	c.have_self = true
 	if opts := json.array(v, "data", "options"); opts != nil { session_options_load(c, opts) }
 	if revert := (json.path(v, "data", "revert") or_else nil); revert != nil { revert_found(app, c.id, revert, asked_at) }
@@ -774,13 +780,19 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 		if kept > 0 { array_inject_slice(&page, 0, to_slice(c.messages)[:kept]) } else { c.older = cursor }
 		c.messages = page
 	}
-	// (what it uses: the last answer's, or what was chosen since)
-	for m in to_slice(c.messages) {
-		if m.kind == .Assistant && m.model != "" {
-			c.model, c.provider, c.agent, c.variant = m.model, m.provider, m.agent, m.variant
+	// A step describes its own choices, not a later selection by another client.
+	need_model := c.model_seq == 0 && c.self.model == ""
+	need_agent := c.agent_seq == 0 && c.self.agent == ""
+	#reverse for m in to_slice(c.messages) {
+		if !need_model && !need_agent { break }
+		if need_model && m.model != "" && (m.kind == .Assistant || (m.kind == .Switch && m.switched == .Model)) {
+			c.model, c.provider, c.variant = m.model, m.provider, m.variant
+			need_model = false
 		}
-		if m.kind == .Switch && m.switched == .Model && m.model != "" { c.model, c.provider, c.variant = m.model, m.provider, m.variant }
-		if m.kind == .Switch && m.switched == .Agent && m.agent != "" { c.agent = m.agent }
+		if need_agent && m.agent != "" && (m.kind == .Assistant || (m.kind == .Switch && m.switched == .Agent)) {
+			c.agent = m.agent
+			need_agent = false
+		}
 	}
 	// (a run read in its middle: its step that streams says the speed of those that ended, as a step.started would)
 	if n := c.messages.count; n > 0 && to_slice(c.messages)[n - 1].kind == .Assistant && to_slice(c.messages)[n - 1].streaming { run_speed_set(c, &to_slice(c.messages)[n - 1]) }
@@ -1204,6 +1216,7 @@ messages_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) ->
 
 older_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	pane := req_pane(app, r)
+	if newer(pane.chat.revert_seq, r.asked_at) { return }
 	chat_load(app, pane, v, true)   // (Scroll_Older_Page: a way back under way gets a whole wait again)
 	chat_scroll_restore_check(app, pane)
 }
@@ -1211,7 +1224,7 @@ older_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 // The page before the first message was not read: said where it would have been.
 older_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
 	pane := req_pane(app, r)
-	if r.gen != pane.chat.gen || r.tag != pane.chat.id { return false }
+	if r.gen != pane.chat.gen || r.tag != pane.chat.id || newer(pane.chat.revert_seq, r.asked_at) { return false }
 	pane.chat.loading_older = false
 	pane.chat.older_failed = ui.now_ms()
 	chat_scroll_event(pane, Scroll_Signal.Restore_End)   // (the place it would go back to is on that page: the view is the reader's again)
@@ -1246,9 +1259,19 @@ projects_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { projects_load(ap
 
 // The session did not take the agent or the model picked: what is shown goes back to what it uses.
 session_choice_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
-	pane := req_pane(app, r)
-	if r.gen == pane.chat.gen && r.tag == pane.chat.id {
-		if strings.has_suffix(r.path, "/agent") { pane.chat.chose_agent = "" } else { pane.chat.chose_model, pane.chat.chose_provider, pane.chat.chose_variant = "", "", "" }
+	c := &req_pane(app, r).chat
+	if r.gen != c.gen || r.tag != c.id { return false }
+	// Requests can finish out of order. A failed pick cannot produce a later echo.
+	if strings.has_suffix(r.path, "/agent") {
+		if r.body == agent_body(c.previous_agent) { c.previous_agent = "" }
+		if r.body == agent_body(c.chose_agent) { c.chose_agent = "" }
+	} else {
+		if r.body == model_body(c.previous_model, c.previous_provider, c.previous_variant) {
+			c.previous_model, c.previous_provider, c.previous_variant = "", "", ""
+		}
+		if r.body == model_body(c.chose_model, c.chose_provider, c.chose_variant) {
+			c.chose_model, c.chose_provider, c.chose_variant = "", "", ""
+		}
 	}
 	return false
 }
@@ -1374,6 +1397,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 		// only an act of a person brings it back, and its event says so)
 		if kind == "session.archived" || kind == "session.unarchived" { session_archived_seen(app, sid, kind == "session.archived" ? max(json.number(ev, "created"), 1) : 0) }
 		if kind == "session.deleted" && sid != "" {
+			home_search_remove(app, sid)
 			nav_forget(app, sid)
 			missed_session_gone(app, sid)
 			pins_session_gone(app, sid)
@@ -1397,9 +1421,18 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			c := &pane.chat
 			if kind == "session.agent.selected" {
 				c.agent = (strings.clone(json.text(d, "agent"), c.alloc) or_else "")
+				c.agent_seq = c.seq
+				if c.agent != c.previous_agent || c.agent == c.chose_agent { c.chose_agent = "" }
+				c.previous_agent = ""
 			} else {
 				c.model, c.provider = (strings.clone(json.text(d, "model", "id"), c.alloc) or_else ""), (strings.clone(json.text(d, "model", "providerID"), c.alloc) or_else "")
 				c.variant = (strings.clone(variant_of(d), c.alloc) or_else "")
+				c.model_seq = c.seq
+				echo := c.model == c.previous_model && c.provider == c.previous_provider && c.variant == c.previous_variant
+				if !echo || (c.model == c.chose_model && c.provider == c.chose_provider && c.variant == c.chose_variant) {
+					c.chose_model, c.chose_provider, c.chose_variant = "", "", ""
+				}
+				c.previous_model, c.previous_provider, c.previous_variant = "", "", ""
 			}
 		}
 		refresh_soon(app)
@@ -1440,7 +1473,22 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	case "session.revert.committed", "session.revert.cleared":
 		revert_gone(app, sid)
 		if kind == "session.revert.committed" {
-			for &pane, i in app.panes { if pane_is_shown(app, i) && pane.chat.id == sid { load_messages(app, &pane, sid) } }
+			for &pane, i in app.panes {
+				if !pane_is_shown(app, i) || pane.chat.id != sid { continue }
+				c := &pane.chat
+				// IDs come from admission, but the transcript follows delivery order.
+				boundary := json.text(d, "to")
+				cut := -1
+				for m, j in to_slice(c.messages) { if m.id == boundary { cut = j; break } }
+				if cut < 0 {
+					c.older, c.loading_older = "", false
+					c.revert_seq = c.seq
+				}
+				collections.resize(&c.messages, max(0, cut))
+				subs_changed(c)
+				load_messages(app, &pane, sid)
+				if caps_has(app, .Queue) { queue_read(app, &pane) }
+			}
 		}
 		refresh_soon(app)
 	case "permission.asked":
@@ -1540,7 +1588,8 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		m.first_token, m.streamed, m.completed = 0, 0, 0
 		step_speed_set(m)
 		run_speed_set(c, m)
-		c.model, c.provider, c.agent, c.variant = m.model, m.provider, m.agent, m.variant
+		if c.model_seq == 0 && c.self.model == "" { c.model, c.provider, c.variant = m.model, m.provider, m.variant }
+		if c.agent_seq == 0 && c.self.agent == "" { c.agent = m.agent }
 	case "session.step.first-token":
 		m := assistant(c, mid)
 		m.first_token = json.number(ev, "created")

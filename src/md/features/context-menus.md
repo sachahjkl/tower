@@ -13,6 +13,10 @@ Right-click menus use trame's `ui.menu` and `ui.menu_submenu`. Primary actions s
 ## Menus
 
 - **Session menu (`session_menu`, `src/sidebar_rows.fm`)**:
+  - A shortcut acts on the session that opened the menu, even when another session is on screen.
+    Use the command's effective key. Give actions without a default a menu-only key so typing still filters the menu.
+    Pass all available actions to Trame's `ui.menu_commands` before drawing the rows.
+    Copy and Export shortcuts work from the root as well as inside the submenu. A personal binding takes precedence.
   - `Copy` submenu: `Title` (session title, disabled when empty), `Session ID` (`ses_…`), `Project name` (folder base name, when the session has a folder), and `Folder path` (full folder path, when present). Each copies the string to the clipboard and announces it.
   - `Export` submenu: `Export…` and `Export without the text…`.
   - Folder actions (`Show the folder`, `Open a terminal here`) appear when the session has a folder.
