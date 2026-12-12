@@ -1,0 +1,226 @@
+#module tower
+
+#import "std:strings"
+fmt :: #import "std:format"
+i18n :: #import "trame:i18n"
+#import "trame:store"
+#import "trame:ui"
+tk_http :: #import "trame:http"
+
+Block_Kind :: enum u8 { Thinking, Execute, Read, Search, Shell, Edit, Todo, Agent, Other }
+Block_Mode :: enum u8 { Auto, Hidden, Collapsed, Expanded }
+Block_Modes :: [Block_Kind]Block_Mode
+Block_Rules :: struct {
+	level: Detail_Level,
+	has_level: bool,
+	modes: Block_Modes,
+}
+
+BLOCK_KEYS := [Block_Kind]string{
+	.Thinking = "thinking", .Execute = "execute", .Read = "read", .Search = "search",
+	.Shell = "shell", .Edit = "edit", .Todo = "todo", .Agent = "agent", .Other = "other",
+}
+BLOCK_MODES := [Block_Mode]string{.Auto = "auto", .Hidden = "hidden", .Collapsed = "collapsed", .Expanded = "expanded"}
+
+block_kind :: proc(p: ^Part) -> Block_Kind {
+	if p.kind == .Reasoning { return .Thinking }
+	if !plain_tool(p) { return .Agent }
+	if p.tool_name == "execute" { return .Execute }
+	switch tool_kind(p.tool_name) {
+	case .Read: return .Read
+	case .Search: return .Search
+	case .Shell: return .Shell
+	case .Edit: return .Edit
+	case .Todo: return .Todo
+	case .Other: return .Other
+	}
+	return .Other
+}
+
+block_decode :: proc(value: string) -> Block_Rules {
+	rules: Block_Rules
+	rest := value
+	for pair in strings.split_iterator(&rest, " ") {
+		at := strings.index_byte(pair, ':')
+		if at <= 0 { continue }
+		name, word := pair[:at], pair[at+1:]
+		if name == "level" {
+			rules.level, rules.has_level = detail_level_of(word), true
+			continue
+		}
+		for k in Block_Kind {
+			if name != BLOCK_KEYS[k] { continue }
+			for m in Block_Mode { if word == BLOCK_MODES[m] { rules.modes[k] = m } }
+		}
+	}
+	return rules
+}
+
+block_encode :: proc(rules: Block_Rules) -> string {
+	b := strings.builder_make(allocator = context.temp_allocator)
+	if rules.has_level { fmt.write(&b, "level:{} ", DETAIL_NAMES[rules.level]) }
+	for k in Block_Kind {
+		if m := rules.modes[k]; m != .Auto { fmt.write(&b, "{}:{} ", BLOCK_KEYS[k], BLOCK_MODES[m]) }
+	}
+	return strings.trim_space(strings.to_string(&b))
+}
+
+block_key :: proc(app: ^App, id: string) -> string {
+	return fmt.temp("blocks.{}.{}", tk_http.component_encode(pins_server(app), context.temp_allocator), tk_http.component_encode(id, context.temp_allocator))
+}
+
+// Only settings edits and session changes read the store. A streaming delta leaves this cache intact.
+Block_Cache :: struct {
+	server: int,
+	id: string,
+	version: u64,
+	local, effective: Block_Rules,
+}
+
+block_policy :: proc(app: ^App, pane: ^Chat_Pane) -> ^Block_Cache {
+	c := &pane.chat
+	b := &c.blocks
+	if b.version == app.block_version && b.server == app.server && b.id == c.id && b.effective.has_level { return b }
+	b.server, b.id, b.version = app.server, c.id, app.block_version
+	b.local = {}
+	if c.id != "" { b.local = block_decode(settings_get(app, block_key(app, c.id))) }
+	b.effective = Block_Rules{level = app.prefs.detail, has_level = true, modes = app.prefs.blocks}
+	if b.local.has_level { b.effective.level = b.local.level }
+	for k in Block_Kind {
+		if b.local.modes[k] != .Auto { b.effective.modes[k] = b.local.modes[k] }
+	}
+	return b
+}
+
+block_save :: proc(app: ^App, pane: ^Chat_Pane, rules: Block_Rules) {
+	value := block_encode(rules)
+	if pane == nil { pref_set(app, "conversation.blocks", value); return }
+	if pane.chat.id == "" { return }
+	key := block_key(app, pane.chat.id)
+	if value == "" { store.remove(&app.stores.settings, key) } else { settings_set(app, key, value) }
+	app.block_version += 1
+}
+
+block_level_set :: proc(app: ^App, pane: ^Chat_Pane, level: Detail_Level) {
+	if pane == nil { pref_set(app, "conversation.detail", DETAIL_NAMES[level]); return }
+	rules := block_policy(app, pane).local
+	rules.level, rules.has_level = level, true
+	block_save(app, pane, rules)
+}
+
+block_scope :: proc(app: ^App) -> ^Chat_Pane {
+	pane := main_pane(app)
+	if block_policy(app, pane).local != (Block_Rules{}) { return pane }
+	return nil
+}
+
+block_hidden :: proc(rules: ^Block_Rules, p: ^Part) -> bool {
+	return p.kind == .Tool && p.status != .Error && rules.modes[block_kind(p)] == .Hidden
+}
+
+block_expanded :: proc(rules: ^Block_Rules, k: Block_Kind, fallback: bool) -> bool {
+	mode := rules.modes[k]
+	return mode == .Auto ? fallback : mode == .Expanded
+}
+
+BLOCK_LABELS := [Block_Kind]string{
+	.Thinking = i18n.later("Thinking"), .Execute = "execute", .Read = i18n.later("File reads"),
+	.Search = i18n.later("Searches"), .Shell = i18n.later("Shell commands"), .Edit = i18n.later("File edits"),
+	.Todo = i18n.later("Tasks"), .Agent = i18n.later("Sub-agents"), .Other = i18n.later("Other tools"),
+}
+
+block_grid :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
+	rules := Block_Rules{modes = app.prefs.blocks}
+	level := app.prefs.detail
+	if pane != nil {
+		cache := block_policy(app, pane)
+		rules, level = cache.local, cache.effective.level
+	}
+	ui.next({width = ui.fill(), height = ui.px(em * 2.4), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###density") {
+		text("level", i18n.tr(DETAIL_WORDS[level]), ui.theme_color("bright text"), ui.Style_Mod{font_size = em}, ui.px(em * 7))
+		value := f32(level)
+		ui.next({width = ui.fill(), height = ui.px(em * 2)})
+		ui.a11y({name = i18n.tr("Conversation detail")})
+		if ui.slider("###block_level", &value, 0, 2, step = 1, format = "") {
+			block_level_set(app, pane, Detail_Level(int(value)))
+		}
+		if pane != nil {
+			ui.space(ui.CONTROL_GAP)
+			if ui.button("inherit_level", i18n.tr("Global level"), o = {disabled = !rules.has_level, face = .Ghost}).clicked {
+				rules.has_level = false
+				block_save(app, pane, rules)
+			}
+		}
+	}
+	info_line(app, "###level_hint", i18n.tr(DETAIL_DETAIL[level]), em)
+	ui.space(ui.SPACE_3)
+	labels := [Block_Mode]string{.Auto = pane == nil ? i18n.tr("Auto") : i18n.tr("Global"), .Hidden = i18n.tr("Hidden"), .Collapsed = i18n.tr("Collapsed"), .Expanded = i18n.tr("Expanded")}
+	values: [Block_Kind]int
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+	if ui.well("###block_table", pad = ui.INNER_PAD) {
+		ui.next({width = ui.fill(), height = ui.px(em * 2), axis = .X, cross = .Center})
+		if ui.row(.Center, id = "###head") {
+			text("type", i18n.tr("Block"), ui.theme_color("weak text"), ui.Style_Mod{font_size = em * FS_SMALL}, ui.px(em * 10))
+			for m in Block_Mode {
+				ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
+				if ui.row(.Center, id = fmt.temp("###label_{}", BLOCK_MODES[m])) {
+					ui.spacer(ui.fill())
+					text("name", labels[m], ui.theme_color("weak text"), ui.Style_Mod{font_size = em * FS_SMALL})
+					ui.spacer(ui.fill())
+				}
+			}
+		}
+		for k in Block_Kind {
+			values[k] = int(rules.modes[k])
+			label := i18n.tr(BLOCK_LABELS[k])
+			ui.next({width = ui.fill(), height = ui.px(em * 2.15), axis = .X, cross = .Center})
+			if ui.row(.Center, id = fmt.temp("###row_{}", BLOCK_KEYS[k])) {
+				text("kind", label, rules.modes[k] == .Auto ? ui.theme_color("text") : ui.hue(.Accent), ui.Style_Mod{font_size = em * FS_LABEL}, ui.px(em * 10))
+				for m in Block_Mode {
+					ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
+					if ui.row(.Center, id = fmt.temp("###cell_{}", BLOCK_MODES[m])) {
+						ui.spacer(ui.fill())
+						ui.next({width = ui.px(em * 2.2), height = ui.px(em * 2)})
+						ui.a11y({name = fmt.temp("{}: {}", label, labels[m])})
+						if ui.radio(fmt.temp("###{}_{}", BLOCK_KEYS[k], BLOCK_MODES[m]), "", &values[k], int(m)) {
+							rules.modes[k] = Block_Mode(values[k])
+							block_save(app, pane, rules)
+						}
+						ui.spacer(ui.fill())
+					}
+				}
+			}
+		}
+	}
+	ui.space(ui.SPACE_3)
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###block_actions") {
+		if ui.button("blocks_expand", i18n.tr("Expand all")).clicked {
+			for k in Block_Kind { rules.modes[k] = .Expanded }
+			block_save(app, pane, rules)
+		}
+		ui.spacer(ui.fill())
+		reset := pane == nil ? i18n.tr("Reset block rules") : i18n.tr("Use global settings")
+		if ui.button("blocks_reset", reset, o = {face = .Ghost, disabled = rules == (Block_Rules{})}).clicked { block_save(app, pane, {}) }
+	}
+	ui.space(ui.SPACE_2)
+	info_line(app, "###block_hint", pane == nil ? i18n.tr("Auto follows the detail level and conversation settings. Failed calls stay visible.") : i18n.tr("Global follows the default for each block. Changes here apply only to this session."), em)
+}
+
+block_view :: proc(v: ^ui.View, app: ^App) {
+	pane := main_pane(app)
+	if pane.chat.id == "" { ui.view_close(&app.program_views, BLOCK_VIEW); return }
+	ui.next({width = ui.fill(), height = ui.fill()})
+	if ui.scroll_y("###block_scroll") {
+		ui.space(ui.SPACE_3)
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+		if ui.row(id = "###block_lane") {
+			ui.space(ui.PAGE_MARGIN)
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+			if ui.column(id = "###block_grid") { block_grid(app, pane, ui.font_size()) }
+			ui.space(ui.PAGE_MARGIN)
+		}
+		ui.space(ui.SPACE_3)
+	}
+}

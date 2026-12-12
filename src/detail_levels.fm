@@ -1,6 +1,4 @@
-// Conversation detail levels and collapsible tool call groups (src/md/features/detail-levels.md): one setting
-// (conversation.detail: compact, standard, full), its header toolbar menu and palette command, per-message cached
-// grouping of consecutive routine tool calls, and the collapsible group timeline row.
+// Explicit block rules take precedence over the level's grouping policy (src/md/features/detail-levels.md).
 #module tower
 
 
@@ -64,16 +62,16 @@ detail_level_of :: proc(s: string) -> Detail_Level {
 
 detail_level_cycle :: proc(app: ^App) {
 	next: Detail_Level
-	switch app.prefs.detail {
+	switch block_policy(app, main_pane(app)).effective.level {
 	case .Compact:  next = .Standard
 	case .Standard: next = .Full
 	case .Full:     next = .Compact
 	}
-	pref_set(app, "conversation.detail", DETAIL_NAMES[next])
+	block_level_set(app, block_scope(app), next)
 }
 
 detail_initial :: proc(app: ^App, _: string) -> (string, bool) {
-	return DETAIL_NAMES[app.prefs.detail], true
+	return DETAIL_NAMES[block_policy(app, main_pane(app)).effective.level], true
 }
 
 detail_choices :: proc(_: ^App, _: string) -> (labels, values: []string) {
@@ -87,13 +85,13 @@ detail_choices :: proc(_: ^App, _: string) -> (labels, values: []string) {
 }
 
 detail_take :: proc(app: ^App, values: []string) {
-	if len(values) == 1 { pref_set(app, "conversation.detail", values[0]) }
+	if len(values) == 1 { block_level_set(app, block_scope(app), detail_level_of(values[0])) }
 }
 
 // The detail selector in the session header's toolbar (features/bars.md): at Standard (default) a glyph that folds
 // early; at Compact or Full its word stays longer so the reader sees the non-default mode.
 detail_tool :: proc(app: ^App) {
-	lvl := app.prefs.detail
+	lvl := block_policy(app, main_pane(app)).effective.level
 	set := lvl != .Standard
 	word := i18n.tr(DETAIL_WORDS[lvl])
 	ui.toolbar_tool("detail", {
@@ -111,32 +109,41 @@ detail_tool :: proc(app: ^App) {
 // The detail level menu, built after the header's bar: its tool opens it, in the bar or from the "…" menu.
 detail_menu :: proc(app: ^App) {
 	if ui.menu(DETAIL_MENU) {
-		ui.menu_heading(i18n.tr("Conversation detail"))
+		local := block_scope(app)
+		level := block_policy(app, main_pane(app)).effective.level
+		ui.menu_heading(local == nil ? i18n.tr("Global level") : i18n.tr("This session"))
 		for lvl in Detail_Level {
-			if ui.menu_item(i18n.tr(DETAIL_WORDS[lvl]), i18n.tr(DETAIL_DETAIL[lvl]), lvl == app.prefs.detail).clicked {
-				pref_set(app, "conversation.detail", DETAIL_NAMES[lvl])
+			if ui.menu_item(i18n.tr(DETAIL_WORDS[lvl]), i18n.tr(DETAIL_DETAIL[lvl]), lvl == level).clicked {
+				block_level_set(app, local, lvl)
 			}
 		}
+		ui.menu_separator()
+		ui.menu_heading(i18n.tr("Conversation blocks"))
+		if ui.menu_item(i18n.tr("This session…"), icon = lucide.SLIDERS_HORIZONTAL).clicked { ui.view_open(&app.program_views, BLOCK_VIEW, app) }
+		if ui.menu_item(i18n.tr("Global settings…"), icon = lucide.SETTINGS).clicked { settings_open_on(app, "blocks") }
 	}
 }
 
 ////////////////////////////////
 // Default open rules
 
-reasoning_default_open :: proc(app: ^App) -> bool {
-	if app.prefs.detail == .Compact { return false }
-	return app.prefs.reasoning == "expanded"
+reasoning_hidden :: proc(app: ^App, rules: ^Block_Rules) -> bool {
+	mode := rules.modes[.Thinking]
+	return mode == .Hidden || (mode == .Auto && app.prefs.reasoning == "hidden")
 }
 
-tool_default_open :: proc(app: ^App, p: ^Part) -> bool {
-	if app.prefs.detail == .Compact && tool_kind(p.tool_name) != .Edit { return false }
-	return app.prefs.expand_tools
+reasoning_default_open :: proc(app: ^App, rules: ^Block_Rules) -> bool {
+	return block_expanded(rules, .Thinking, rules.level != .Compact && app.prefs.reasoning == "expanded")
 }
 
-tool_group_default_open :: proc(app: ^App, grp: ^Tool_Group) -> bool {
-	if grp.has_error { return true }
-	if app.prefs.detail == .Compact { return false }
-	return app.prefs.expand_tools
+tool_default_open :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part) -> bool {
+	rules := &block_policy(app, pane).effective
+	k := block_kind(p)
+	return block_expanded(rules, k, app.prefs.expand_tools && (rules.level != .Compact || k == .Edit))
+}
+
+tool_group_default_open :: proc(app: ^App, pane: ^Chat_Pane, grp: ^Tool_Group) -> bool {
+	return grp.has_error || (block_policy(app, pane).effective.level != .Compact && app.prefs.expand_tools)
 }
 
 // Expansion key for group `group_idx` of message `msg_id` (remembered in App.expanded for the session).
@@ -173,6 +180,7 @@ Tool_Group :: struct {
 Tool_Groups :: struct {
 	at_changes: u64,
 	at_detail:  Detail_Level,
+	modes:      Block_Modes,
 	items:      collections.Array(Tool_Group),   // allocated in Chat.alloc; reused via clear()
 }
 
@@ -221,7 +229,8 @@ message_tool_groups :: proc(pane: ^Chat_Pane, row: int, detail: Detail_Level) ->
 	}
 	version := c.changes - cache.deltas
 	entry := collections.get_ptr(&cache.by_msg, row)
-	if entry != nil && entry.at_changes == version && entry.at_detail == detail { return entry }
+	modes := block_policy(the_app, pane).effective.modes
+	if entry != nil && entry.at_changes == version && entry.at_detail == detail && entry.modes == modes { return entry }
 
 	msgs := to_slice(c.messages)
 	first, last := row, row
@@ -234,7 +243,7 @@ message_tool_groups :: proc(pane: ^Chat_Pane, row: int, detail: Detail_Level) ->
 			entry = collections.get_ptr(&cache.by_msg, r)
 		}
 		clear(&entry.items)
-		entry.at_changes, entry.at_detail = version, detail
+		entry.at_changes, entry.at_detail, entry.modes = version, detail, modes
 		cache.computed += 1
 	}
 	grp := Tool_Group{status = .Unknown}
@@ -242,12 +251,13 @@ message_tool_groups :: proc(pane: ^Chat_Pane, row: int, detail: Detail_Level) ->
 	for r in first ..= last {
 		for &p, k in to_slice(msgs[r].parts) {
 			if p.kind == .Reasoning || (p.kind == .Text && p.text.count == 0) {
-				if detail == .Compact && grp.count == 0 && grp.owner == "" && p.kind == .Reasoning {
+				if detail == .Compact && modes[.Thinking] == .Auto && grp.count == 0 && grp.owner == "" && p.kind == .Reasoning {
 					grp.owner, grp.first_row, grp.start = msgs[r].id, r, k
 				}
 				continue
 			}
 			b, ok := groupable_tool(&p, detail)
+			if ok && modes[block_kind(&p)] != .Auto { ok = false }
 			if !ok || (grp.count > 0 && b != bucket) {
 				store_tool_group(cache, msgs, grp)
 				grp = {status = .Unknown}
@@ -282,7 +292,7 @@ group_for_part :: proc(groups: ^Tool_Groups, cursor: ^int, k: int, p: ^Part) -> 
 	for cursor^ < groups.items.count {
 		grp := &to_slice(groups.items)[cursor^]
 		if k >= grp.end { cursor^ += 1; continue }
-		if k < grp.start || (p.kind == .Reasoning && groups.at_detail == .Standard) { return nil }
+		if k < grp.start || (p.kind == .Reasoning && (groups.at_detail == .Standard || groups.modes[.Thinking] != .Auto)) { return nil }
 		return grp
 	}
 	return nil
@@ -432,11 +442,11 @@ active_tool_summary :: proc(grp: ^Tool_Group, msgs: []Message) -> string {
 // Children stay in their own lazy items so find and selection can address them by message.
 tool_group_part :: proc(app: ^App, pane: ^Chat_Pane, grp: ^Tool_Group, em: f32, above, below: bool) {
 	gkey := tool_group_key(grp.owner, grp.index)
-	def_open := tool_group_default_open(app, grp)
+	def_open := tool_group_default_open(app, pane, grp)
 	open := part_open(app, gkey, def_open)
 	head_h := math.round(em * 2.0)
 	if grp.running { animate(app) }
-	label, sub := tool_group_summary(grp, to_slice(pane.chat.messages), app.prefs.detail)
+	label, sub := tool_group_summary(grp, to_slice(pane.chat.messages), block_policy(app, pane).effective.level)
 
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 	if ui.row(id = fmt.temp("###{}", gkey)) {

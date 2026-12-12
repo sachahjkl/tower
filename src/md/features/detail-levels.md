@@ -10,8 +10,17 @@ An agent often makes many read, search or shell calls before it edits a file or 
 its own row fills the screen with noise while the person reads for edits, errors, images and the answer. At other times
 the person wants every tool call and reasoning block in full.
 
-One setting (`conversation.detail`) controls this density, and consecutive routine tool calls collapse into one
-expandable row on the timeline.
+The level sets the grouping policy. Explicit block rules take precedence over grouping, so an expanded
+execute call never disappears inside a folded group. A manual click still toggles one block.
+
+## Block rules
+
+The settings grid edits the global defaults. The session grid stores only exceptions, keyed by server and
+session. Its slider can override the level independently of individual rows. Resetting one row restores
+inheritance. A session with no exceptions follows future global changes.
+Use the same rules for rendering, selection and find. Hidden blocks contribute no text. Keep failed tools
+visible so hiding routine work cannot hide a failure. Never group a tool with an explicit rule.
+Cache the effective policy per chat and include it in the grouping and search caches.
 
 ## The three detail levels
 
@@ -34,7 +43,8 @@ expandable row on the timeline.
 
 - **Settings > Conversation**: the `conversation.detail` preference sits beside `conversation.reasoning` and
   `conversation.expand_tools`.
-- **Session header toolbar**: one tool (`detail`) opens a menu of the three levels with short descriptions. It follows
+- **Session header toolbar**: the menu opens either grid. Quick levels change the session if it has overrides,
+  otherwise they change the global default. The menu names the scope. It follows
   `features/bars.md`: at the default (`Standard`) it shows as a glyph with priority 0 and folds early on narrow
   windows; at `Compact` or `Full` it shows its word with priority 2 so the reader sees the non-default mode.
 - **Command palette**: `conversation.detail` (`Set the detail level…`) picks a level from its choices in the palette

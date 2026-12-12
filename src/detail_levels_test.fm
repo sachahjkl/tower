@@ -9,6 +9,7 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
 #import "trame:config"
+i18n :: #import "trame:i18n"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
@@ -25,6 +26,68 @@ detail_load_page :: proc(t: ^testing.T, app: ^App, s: ^session.Session, body: st
 	chat_load(app, pane, v, false)
 	chat_scroll_event(pane, Scroll_Signal.Snap)
 	session.frames(s, 6)
+}
+
+@(test)
+detail_block_rules_override_compact_groups :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		pane := main_pane(app)
+		pref_set(app, "conversation.detail", "compact")
+		detail_load_page(t, app, s, `{"data":[{"id":"steps","type":"assistant","content":[
+			{"type":"reasoning","text":"Thinking token"},
+			{"type":"tool","id":"first","name":"execute","state":{"status":"completed","input":{"code":"inspect()"},"content":[{"type":"text","text":"Visible result"}]}},
+			{"type":"tool","id":"second","name":"execute","state":{"status":"completed","input":{"code":"verify()"}}},
+			{"type":"tool","id":"third","name":"read","state":{"status":"completed","input":{"path":"a.txt"}}}
+		]}]}`)
+		session.click(s, "detail")
+		session.frames(s, 3)
+		if !testing.expect(t, session.find_text(s, "This session…") != nil, "the menu exposes session controls") { return }
+		session.click_text(s, "This session…")
+		session.frames(s, 4)
+		session.click(s, "execute_expanded")
+		session.click(s, "thinking_expanded")
+		session.click(s, "read_hidden")
+		session.frames(s, 4)
+		testing.expect(t, session.find(s, "shell_auto").rect.min.x == session.find(s, "todo_auto").rect.min.x, "align each column across block types")
+		session.save_png(s, "detail-session.png")
+		session.click(s, "block_level")
+		session.frames(s, 3)
+		testing.expect(t, block_policy(app, pane).effective.level == .Standard && app.prefs.detail == .Compact, "slider overrides only this session")
+		session.click(s, "inherit_level")
+		session.frames(s, 3)
+		testing.expect(t, block_policy(app, pane).effective.level == .Compact, "restore global level without losing rows")
+		session.key(s, .Escape)
+		session.frames(s, 4)
+		testing.expect(t, session.find(s, "rb_steps_0") != nil && session.find_text(s, "Visible result") != nil, "explicit expansion beats Compact")
+		testing.expect(t, session.find(s, "tp_steps_3") == nil, "hidden read")
+		text, _ := message_text(pane, 0, context.temp_allocator, false)
+		testing.expect(t, strings.contains(text, "Thinking token") && strings.contains(text, "Visible result"), "visible selection matches the grid")
+		session.save_png(s, "detail-blocks.png")
+		session.click(s, "detail")
+		session.frames(s, 3)
+		session.click_text(s, "Global settings…")
+		session.frames(s, 5)
+		if !testing.expect(t, session.find(s, "execute_hidden") != nil, "open global grid") { return }
+		session.click(s, "execute_hidden")
+		session.click(s, "shell_expanded")
+		session.frames(s, 4)
+		testing.expect(t, app.prefs.blocks[.Execute] == .Hidden && block_policy(app, pane).effective.modes[.Execute] == .Expanded, "session overrides global")
+		testing.expect(t, block_policy(app, pane).effective.modes[.Shell] == .Expanded, "inherit other rows")
+		previous := i18n.current()
+		fr, _ := i18n.load("fr", PROGRAM_CATALOGUES)
+		i18n.use(fr)
+		defer { i18n.use(previous); i18n.destroy(fr) }
+		session.frames(s, 6)
+		session.save_png(s, "detail-global-fr.png")
+		pane.chat.id = "another"
+		testing.expect(t, block_policy(app, pane).effective.modes[.Execute] == .Hidden, "other sessions follow global")
+		pane.chat.id = "ses_detail"
+		testing.expect(t, block_policy(app, pane).effective.modes[.Execute] == .Expanded, "reload saved session rules")
+		block_save(app, pane, {})
+		testing.expect(t, block_policy(app, pane).effective.modes[.Execute] == .Hidden, "reset restores inheritance")
+	})
 }
 
 // 1x1 valid PNG (base64) for testing image-bearing tool calls that must stay visible outside groups.
@@ -352,7 +415,7 @@ switching_detail_levels_persists_and_caches :: proc(t: ^testing.T) {
 		// Header detail toolbar button opens DETAIL_MENU and picking "Compact" updates the preference.
 		session.click(s, "detail")
 		session.frames(s, 3)
-		testing.expect(t, session.find_text(s, "Conversation detail") != nil, "detail menu open")
+		testing.expect(t, session.find_text(s, "Global level") != nil && session.find_text(s, "This session…") != nil, "detail menu names the scope and offers session rules")
 		session.click_text(s, "Compact")
 		session.frames(s, 3)
 		testing.expect_value(t, app.prefs.detail, Detail_Level.Compact)

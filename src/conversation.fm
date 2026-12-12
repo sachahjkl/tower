@@ -276,7 +276,7 @@ messages :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		// text, by its stamp, and builds and opens the one that holds its current match. A message is a block: a blank line
 		// before it)
 		lz := ui.lazy_begin(all = pane.chat.loading, rows = ui.Text_Rows{
-			count = c.messages.count, text = message_text, id = message_row_id, stamp = message_stamp, version = messages_version(c),
+			count = c.messages.count, text = message_text, id = message_row_id, stamp = message_stamp, version = messages_version(c) ~ app.block_version * HASH_MIX_B,
 			reveal = message_reveal, user = pane, gap = "\n\n",
 		})
 		// (a view going back to where it was: the column keeps it on its message, however the heights around it settle. A page read
@@ -469,13 +469,15 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 	#partial switch m.kind {
 	case .User: copy_box(t, m.text)
 	case .Assistant:
-		groups := message_tool_groups(pane, i, app.prefs.detail)
+		rules := &block_policy(app, pane).effective
+		groups := message_tool_groups(pane, i, rules.level)
 		gi := 0
 		for &p, k in to_slice(m.parts) {
+			if block_hidden(rules, &p) { continue }
 			gopen := true
 			if grp := group_for_part(groups, &gi, k, &p); grp != nil {
 				gkey := tool_group_key(grp.owner, grp.index)
-				gopen = part_open(app, gkey, tool_group_default_open(app, grp))
+				gopen = part_open(app, gkey, tool_group_default_open(app, pane, grp))
 				if !copy_fold(t, gkey, gopen) { continue }
 			}
 			defer copy_unfold(t, gopen)
@@ -483,8 +485,8 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 			switch p.kind {
 			case .Text: if p.text.count > 0 { md_text(t, app, pid, string(to_slice(p.text))) }
 			case .Reasoning:
-				open := part_open(app, pid, reasoning_default_open(app))
-				if app.prefs.reasoning != "hidden" && copy_fold(t, pid, open) {
+				open := part_open(app, pid, reasoning_default_open(app, rules))
+				if !reasoning_hidden(app, rules) && copy_fold(t, pid, open) {
 					defer copy_unfold(t, open)
 					copy_box(t, string(to_slice(p.text)))
 				}
@@ -674,17 +676,19 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em
 		}
 		ui.space(ui.SPACE_2)
 		}
-		groups := message_tool_groups(pane, row, app.prefs.detail)
+		rules := &block_policy(app, pane).effective
+		groups := message_tool_groups(pane, row, rules.level)
 		gi := 0
 		for i in 0 ..< m.parts.count {
 			p := &to_slice(m.parts)[i]
+			if block_hidden(rules, p) { continue }
 			if grp := group_for_part(groups, &gi, i, p); grp != nil {
 				if row == grp.first_row && i == grp.start {
 					above := i > 0 && plain_tool(&to_slice(m.parts)[i - 1])
 					below := grp.last_row == row && grp.end < m.parts.count && plain_tool(&to_slice(m.parts)[grp.end])
 					tool_group_part(app, pane, grp, em, above, below)
 				}
-				if !part_open(app, tool_group_key(grp.owner, grp.index), tool_group_default_open(app, grp)) { continue }
+				if !part_open(app, tool_group_key(grp.owner, grp.index), tool_group_default_open(app, pane, grp)) { continue }
 			}
 			pid := fmt.temp("{}_{}", m.id, i)
 			switch p.kind {
