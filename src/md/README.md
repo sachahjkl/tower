@@ -4,8 +4,8 @@ The design of Tower's parts, beside the code (https://srcmd.org). The code says 
 purpose, the decisions, what was refused.
 
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
-- Tower can rebuild a frame to restore the scroll anchor. Each call to `build_ui` runs inside a single
-  active build. Posts run before that call and terminal updates follow the completed layout.
+- Give each layout pass its own active build callback. A pass that restores a scroll anchor must not
+  deliver new replies. Finish terminal updates only after that pass has built its views.
 - Give each Trame builder its own positive block. The menu closes even if the selected server disappears.
   The card stack must close before Tower reads its action.
 - The Trame revision selects the Formula compiler for Nix and CI. Tower supplies one program identity to Trame.

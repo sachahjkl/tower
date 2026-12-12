@@ -133,6 +133,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Statistics of a session** (its token count in the header, Ctrl+I): tokens in, out, reasoning, cache reads and
   writes, cost, cache hits, the context the last step filled against the model's window, time and pace, tool calls by
   tool (failures counted), models, its sub-agents, and the whole project's totals from the server.
+  In a narrow window, the right panel moves below the conversation. Press Tab to focus the chart.
+  Use the arrow keys to inspect input tokens for the last 128 loaded steps. Widening the window keeps the selected step.
 - **Settings** (Ctrl+,): the common settings of the toolkit's programs, searched, with an Advanced part, export and import:
   the theme (27 of them, most dark and light, as the system or always one; themes of your own in `themes.txt`) and the
   finish, the system's title bar or the program's, the fonts of the interface, the answers, code and the shells (built in,

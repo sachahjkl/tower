@@ -493,11 +493,8 @@ a_narrow_window_keeps_the_panel_in_it :: proc(t: ^testing.T) {
 		bench_answer(app, bench_take(t, .Messages), 200, btw_page("ses_3", "the aside"))
 		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "msg_ses_3_u") != nil }, "the panel shown")
 		em := ui.font_size()
-		// (the toolkit's rule for both sides: the panel's zone narrows to its least, then folds to its rail, then the
-		// sidebar does the same. Open, the panel shows; folded, its rail stays in the window too)
-		Step :: struct { em: f32, panel_open: bool }
-		for st in ([]Step{{90, true}, {70, true}, {55, true}, {40, false}, {30, false}}) {
-			width_em := st.em
+		// Return to the original width to catch a temporary stack that overwrote the side split.
+		for width_em in ([]f32{90, 70, 55, 40, 30, 90}) {
 			width := int(width_em * em)
 			session.resize(s, {width, BENCH_SIZE.y})
 			session.frames(s, 4)
@@ -506,12 +503,20 @@ a_narrow_window_keeps_the_panel_in_it :: proc(t: ^testing.T) {
 				if !testing.expectf(t, b != nil, "{:.0f} em: {} built", width_em, name) { continue }
 				testing.expectf(t, b.rect.min.x >= -0.5 && b.rect.max.x <= f32(width) + 0.5, "{:.0f} em ({} px): {} past the window: {}", width_em, width, name, fmt_rect(b.rect))
 			}
+			// The main root includes the whole dock. Only the message viewport must exclude the aside.
+			main := main_pane(app).conversation.scroll_box
 			panel := collections.get(&app.state.boxes, btw_pane(app).conversation.root) or_else nil
-			testing.expectf(t, (panel != nil) == st.panel_open, "{:.0f} em: the panel shown {}", width_em, st.panel_open)
+			if testing.expect(t, main != nil && main.size.x > em && main.size.y > em, "main messages visible") && panel != nil {
+				below := main.rect.max.y <= panel.rect.min.y + 0.5
+				beside := main.rect.max.x <= panel.rect.min.x + 0.5
+				testing.expectf(t, below || beside, "{:.0f} em: the conversations overlap", width_em)
+				if width_em <= 40 { testing.expect(t, below, "the aside fits below the conversation") }
+				if width_em >= 70 { testing.expect(t, beside, "the aside uses the right side") }
+			}
 			for pane, i in ([]^Chat_Pane{main_pane(app), btw_pane(app)}) {
 				column := collections.get(&app.state.boxes, pane.conversation.root) or_else nil
-				if i == 1 && !st.panel_open { continue }
 				if !testing.expectf(t, column != nil && column.parent != nil, "{:.0f} em: pane {} built", width_em, i) { continue }
+				testing.expectf(t, column.size.x > em && column.size.y > em && column.rect.min.y >= -0.5 && column.rect.max.y <= f32(BENCH_SIZE.y) + 0.5, "{:.0f} em: pane {} visible: {}", width_em, i, fmt_rect(column.rect))
 				zone := column.parent.rect
 				testing.expectf(t, column.rect.max.x <= zone.max.x + 0.5, "{:.0f} em: pane {}'s column {} past its zone {}", width_em, i, fmt_rect(column.rect), fmt_rect(zone))
 				testing.expectf(t, zone.max.x <= f32(width) + 0.5, "{:.0f} em ({} px): pane {}'s zone {} past the window", width_em, width, i, int(zone))

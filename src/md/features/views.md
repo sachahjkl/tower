@@ -21,6 +21,16 @@ The movement lock belongs to the running window. Keep explicit recovery availabl
   instance `""` stands there while there is no shell), each command's output (home Dialog, an instance per command),
   every dialog (`window_views.fm` declares them all).
 
+## A conversation beside a session panel
+
+Trame reserves three em for generic dock content. A conversation needs room for words, the message margins and
+the composer. Reserve 22 em before giving a side panel more than its minimum. If the two minima do not fit,
+stack the open panel and the conversation in the same space. Measure the session space after the sidebar.
+
+Tower gives Trame the two minimum widths. The dock chooses the layout for this frame. Moving a tab with
+`view_present` saves a new layout and can change the active tab. Keeping the same views preserves the chart
+selection, keyboard focus, composer and saved split when the window grows again.
+
 ## Two dock spaces: the window's and the session's
 
 The window's frame (`views_frame`) holds what belongs to the window: the sessions' sidebar and the shells, which are the
