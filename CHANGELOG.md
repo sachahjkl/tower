@@ -4,6 +4,46 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.97.0] - 2026-12-12 23:05
+
+### Added
+- **Inspect input tokens by step.** In Statistics, click the chart or focus it with Tab. Use the arrow keys to inspect the last 128 loaded steps, including cache reads.
+- **Keep server folders visible offline.** If the connection drops during refresh, Tower shows the last listing and its age.
+Use Reconnect to read the same folder again.
+- **Save and restore named workspaces from the command palette.** Switch layouts without reopening terminals or changing sessions.
+Lock panel positions, recover detached panels or reset the layout.
+- **Conversation blocks.** Set a detail level and hide, collapse or expand each type of block. Choose defaults in Settings or override them for one session.
+- **Search all session titles from Home.** Find older sessions on the current server, beyond the 200 most recent ones. Home also shows when a session is being archived.
+- **Session menu shortcuts.** Use the shortcuts beside each action, including Copy and Export options. Ctrl+Shift+S archives or restores the session you right-clicked.
+
+### Changed
+- **Refresh list** updates only the session list from the sidebar or palette. In a narrow sidebar, it moves to More tools before New session.
+- **Full diff.** Tower loads patches in the background. Switching between Stacked and Split keeps the selected line and the first visible line.
+- **Home search builds only nearby rows.** Scrolling through local results skips the rows between the current view and a distant destination.
+- **Home search filters titles in the background.** Typing stays responsive while Tower checks recent sessions.
+- **Resize the conversation from either margin.** Drag inward even when a narrow split already limits the column width.
+- **Open artifacts from the conversation.** Select Open on a published page to view it in Preview or the system browser. Select the folder to inspect its files.
+- **Instant menus.** Submenus and tooltips appear immediately. Turn off Instant submenus and tooltips in Appearance to restore delays.
+- **Updated Tower to Formula 0.16.0 and Trame.** Linux now uses built-in TLS for HTTPS and secure WebSockets. Windows builds embed the icon and version without a separate resource compiler.
+- **Sidebar view menu.** Choose Inbox, Projects or All servers from a full-width menu below the search field. Each mode has its own icon.
+- **All servers** now groups sessions by server and project. Fold either level independently. Search reveals matching sessions in closed groups.
+
+### Fixed
+- **Sidebar search.** The French search hint fits the narrowest expanded sidebar. Screen readers still announce the full name.
+- **Read conversations in narrow windows.** Session panels now share the width with the conversation or stack vertically. Widening the window restores the split and keeps the selected step.
+- **Route shortcuts to the visible tab.** A covered panel now loses keyboard focus as soon as you select another tab.
+- **Thinking blocks.** Tower waits for summary text before showing a block. It keeps streamed summaries when the final event contains no text.
+- **Keep session actions consistent.** The header, menus, keyboard and palette use the same availability checks. A queued command stops if the session disappears.
+- **Session panel indicators.** The toolbar and command palette now highlight the visible tab when Statistics and Media share a panel.
+- **Session panel buttons.** Click Media or Statistics again to close the panel. If another tab covers it, the first click brings it forward.
+- **Test selection.** Use towertool test with a name filter to run matching program tests. A full check ignores inherited filters.
+- **Provider failures and Code Mode.** Failed runs show the provider’s reason and quota reset when available. Code Mode lists stopped calls separately from failed calls.
+- **Session choices follow other clients.** The composer shows the model, variant and agent selected in another client after a local choice.
+- **Go back keeps earlier replies.** Tower cuts the conversation at the selected prompt, even after queued, steered or automated prompts. It refreshes the waiting prompts.
+- **Archive progress.** The session stays visible while Tower waits for confirmation. A failed request leaves it in place for another attempt.
+- **Conversation detail.** Compact and Standard now group routine calls across assistant steps. Expand a group to inspect the calls. Full shows each call separately.
+- **Reconnecting servers** keep their saved sessions marked offline until the new session list arrives.
+
 ## [0.96.5] - 2026-12-11 11:02
 
 ### Fixed
@@ -2239,6 +2279,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.97.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.5]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.4]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.3]: https://github.com/sachahjkl/tower/releases/tag/v%s
