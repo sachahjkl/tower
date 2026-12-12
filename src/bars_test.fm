@@ -7,10 +7,73 @@
 fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
+#import "trame:i18n"
+#import "trame:platform"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
+
+@(test)
+sidebar_commands_fold_and_keep_their_targets :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		clear(&bench_sent)
+		clear(&bench_conns)
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+		session.wait_idle(s)
+		space, ok := collections.get(&app.program_views.spaces, "")
+		if !testing.expect(t, ok) { return }
+		space.mem.extent[.Left] = 26
+		ui.a11y_capture(&app.state, true)
+		session.wait_idle(s)
+		bar := session.get(s, "session_actions")
+		start := session.get(s, "session.new", within = bar)
+		refresh := session.get(s, "session.refresh_list", within = bar)
+		testing.expect(t, start.rect.max.x <= refresh.rect.min.x)
+		tree := ui.a11y_tree(&app.state)
+		testing.expect_value(t, platform.a11y_node_string(tree, ui.a11y_find(&app.state, start.key), .Label), "New session")
+		testing.expect_value(t, platform.a11y_node_string(tree, ui.a11y_find(&app.state, refresh.key), .Label), "Refresh list")
+		session.save_png(s, "sidebar-wide.png")
+		app.link = .Connecting
+		session.wait_idle(s)
+		testing.expect(t, .Disabled in session.get(s, "session.refresh_list").flags)
+		app.link = .Online
+
+		space.mem.extent[.Left] = SIDEBAR_MIN_EM
+		session.wait_idle(s)
+		bar = session.get(s, "session_actions")
+		start = session.get(s, "session.new", within = bar)
+		more := session.get(s, "toolbar_more", within = bar)
+		testing.expect(t, start.rect.max.x <= more.rect.min.x && more.rect.max.x <= bar.rect.max.x)
+		session.click_at(s, session.center(more))
+		session.wait_idle(s)
+		session.save_png(s, "sidebar-narrow.png")
+		session.click_text(s, "Refresh list")
+		session.wait_idle(s)
+		testing.expect_value(t, bench_count(.Sessions), 1)
+		testing.expect_value(t, bench_count(.Messages), 0)
+		session.key(s, .F5)
+		session.wait_idle(s)
+		testing.expect_value(t, bench_count(.Sessions), 2)
+		testing.expect_value(t, bench_count(.Messages), 1)
+		fr, _ := i18n.load("fr", PROGRAM_CATALOGUES)
+		defer i18n.destroy(fr)
+		previous := i18n.current()
+		defer i18n.use(previous)
+		i18n.use(fr)
+		session.wait_idle(s)
+		start = session.get(s, "session.new")
+		testing.expect(t, session.find_text(s, "Nouvelle session") != nil)
+		testing.expect(t, ui.natural_width(start) <= start.rect.max.x - start.rect.min.x + 1)
+		session.save_png(s, "sidebar-commands-fr.png")
+		session.click(s, "session.new")
+		session.wait_idle(s)
+		testing.expect_value(t, main_pane(app).chat.id, "")
+	})
+}
 
 // The composer's bar and the header's actions (src/md/features/bars.md) at a narrow and a wide width. Narrow: nothing
 // of a bar leaves it or covers another, the model's name is one line, what folded is in the "…" menu and acts from it.

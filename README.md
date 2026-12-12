@@ -95,6 +95,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   prompts alone.
 - **Three sidebar views**: Inbox puts sessions that need you first. Projects groups sessions on the current server.
   In All servers, expand a server, then a project. Search reveals matches even in closed groups.
+  If the sidebar is narrow, open **More tools** for **Refresh list**. **New session** (Ctrl+N) stays visible longer.
+  When connected, use **Refresh list** in the sidebar or palette to update only the list. F5 also reloads visible conversations.
   Minimised (or in a narrow window), the sidebar is a rail of the sessions' marks with their lamps; a card beside a mark says the rest.
 - **What you missed** (the bell of the title bar, Ctrl+Shift+N): runs that ended, questions and permissions that wait, commands in
   the background, scheduled runs and sub-agents that ended, by session, kept across restarts. Each one has its report: the request,

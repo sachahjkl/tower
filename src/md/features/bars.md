@@ -1,4 +1,14 @@
-# The composer's bar and the header's actions
+# Sidebar, composer and header actions
+
+## Sidebar
+
+The sidebar uses the palette's commands. Keep New session first and fold Refresh list first.
+The window owns shortcuts even when the sidebar is hidden. A second key reader can bypass a dialog.
+Each command has one target, whether it came from the bar, More tools, the palette or a shortcut.
+`session.refresh_list` needs an online connection with Sessions. It leaves the visible conversations alone.
+`app.refresh` (F5) reloads them too. Queue both by identity and check availability again after the frame.
+
+## Composer and header
 
 Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is
 `ext/trame/src/md/features/toolbar.md`). This file says what Tower puts in them, in which order they
