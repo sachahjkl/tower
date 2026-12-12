@@ -113,7 +113,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Every dialog and panel where you want it**: the sidebar, the Preview, the Statistics, each shell, each command's output and
   every dialog float inside the window, open in a window of their own, or dock at the left, the right or the bottom of the
   conversation (their header's icons and menu, a drag, the command palette). Each opens again where you left it, at its size
-  (`views.txt` beside the preferences).
+  (`views.txt` beside the preferences). In the palette, choose **Save workspace…** to name the current layout.
+  Choose **Restore workspace…** to rearrange open panels. If you disconnect a display, choose **Bring detached panels back**.
 - **Updates** (Windows, Linux): channels `stable` and `beta`, signed manifests, nothing installed without you ([docs/updates.md](docs/updates.md)).
 - **Back and Forward**, as in a browser: buttons in the title bar, Alt+Left and Alt+Right, the side buttons of the mouse. The view goes
   back to the very place it was read. The logo goes home.

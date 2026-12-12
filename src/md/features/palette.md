@@ -4,6 +4,9 @@ Tower uses the toolkit's palette (`ui.Command_Palette`), the same in every progr
 its prefixes, its keys and its look are the toolkit's: `ext/trame/src/md/features/palette.md` and
 `ext/trame/docs/palette.md`. This file says what Tower gives it (`src/palette.fm`) and why.
 
+Workspace commands use the same forms for palette choices and rebound keys. Queue a key's form by ID
+until the main window builds. Use the submitted name immediately, before the views build.
+
 ## The sources
 
 | Prefix | Source | Items | Choosing |

@@ -3,6 +3,15 @@
 The dialogs and the panels are trame's views (its `docs/views.md`, its intent `src/md/features/views.md`). This
 file records what Tower decided on top of them.
 
+## Named layouts
+
+The palette saves the frame and the session space together. Apply the layout to live views before the
+dock builds. A saved layout never opens a terminal, changes session or discards a composer draft.
+Keep the name as user data. Read the choices again when the form opens. A removed name cannot apply.
+
+Reset both spaces. Recovery returns detached panels to their homes without resetting other splits.
+The movement lock belongs to the running window. Keep explicit recovery available while dragging is locked.
+
 ## What is a view, what is content
 
 - The conversation is the window's content: `views_frame` goes around it, under the title bar and above the status bar.
