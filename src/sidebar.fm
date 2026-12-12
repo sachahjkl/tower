@@ -7,6 +7,7 @@
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:hash"
+#import "std:encoding/json"
 #import "std:math"
 mem :: #import "std:memory"
 
@@ -23,7 +24,7 @@ Sidebar_Mode :: enum u8 { Inbox, Projects, Servers }
 SIDEBAR_MODES := [Sidebar_Mode]struct { word, label: string }{
 	.Inbox    = {"inbox", i18n.later("Inbox")},
 	.Projects = {"projects", i18n.later("Projects")},
-	.Servers  = {"servers", i18n.later("All servers")},   // (every server's sessions in one inbox)
+	.Servers  = {"servers", i18n.later("All servers")},
 }
 
 sidebar_mode_of :: proc(word: string) -> Sidebar_Mode {
@@ -62,7 +63,7 @@ PINNED_TITLE:   string = i18n.later("Pinned")
 // at (time.viewed), POST /view says one was. Its own rule, on the sessions one opens: sub-agents are read through their parent, and
 // nobody ever views them. The one shown is seen; one at work has not finished.
 session_unseen :: proc(app: ^App, s: ^Session_Info) -> bool {
-	return session_end_unseen(app, s) && !(collections.get(&app.busy, s.id) or_else false)
+	return session_end_unseen(main_pane(app).chat.id, s) && !(collections.get(&app.busy, s.id) or_else false)
 }
 
 // Says that the end of its last run was seen, once it is known: `idle` must be the server's. (A failure says nothing: the next list
@@ -163,16 +164,20 @@ session_archived_seen :: proc(app: ^App, id: string, at: f64) {
 	s := find_session(app, id)
 	if s == nil || (s.archived > 0) == (at > 0) { return }
 	s.archived = at
+	app.roster_dirty = true
 	marks_changed(app)
 }
 
-// Archives a session, or brings it back: at once here, the server's list then says it as it stands.
+ARCHIVE_BODY :: `{"archived":true}`
+
 session_archive :: proc(app: ^App, id: string, archive: bool) {
-	if s := find_session(app, id); s != nil { s.archived = archive ? max(now_epoch_ms(), 1) : 0; marks_changed(app) }
-	// (the list held under the pointer is for what changes by itself: what the person just did shows at once, the hold
-	// taken again from the sections as they are now)
+	if id == "" || flying(app, .Archive, id) { return }
+	request(app, .Archive, "PATCH", fmt.temp("/api/session/{}", id), archive ? ARCHIVE_BODY : `{"archived":false}`, id)
+}
+
+archive_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	session_archived_seen(app, r.tag, r.body == ARCHIVE_BODY ? max(now_epoch_ms(), 1) : 0)
 	sidebar_hold_end(app)
-	request(app, .Action, "PATCH", fmt.temp("/api/session/{}", id), archive ? `{"archived":true}` : `{"archived":false}`, id)
 	refresh_sessions(app)
 }
 
@@ -268,7 +273,7 @@ Sidebar :: struct {
 	sub_open:     collections.Map(u64, bool),   // sessions whose sub-agents are listed under them
 	hold:         Side_Hold,      // the order, under the pointer
 	kept:         Side_Kept,      // the rows and sections
-	all:          All_Kept,       // ... of the All servers inbox
+	all:          All_Kept,       // ... of the All servers tree
 	rail:         Side_Rail,      // the keyboard among the marks, while minimised
 	menu_session: string,         // the session the context menu is about (owned)
 	menu_project: string,         // the project the project menu is about (owned)
@@ -376,15 +381,30 @@ section_seen :: proc(app: ^App, sec: ^Side_Section) {
 	for i in to_slice(sec.items) { session_seen(app, &to_slice(app.sessions)[i]) }
 }
 
-// The modes, under the search.
-sidebar_mode_switch :: proc(app: ^App, em: f32) {
+// The menu keeps its full labels even when only the mode icon fits beside the search.
+sidebar_mode_menu :: proc(app: ^App, em: f32) {
 	labels: [len(Sidebar_Mode)]string
 	for m in Sidebar_Mode { labels[m] = i18n.tr(SIDEBAR_MODES[m].label) }
-	sel := int(app.prefs.sidebar_mode)
+	mode := app.prefs.sidebar_mode
+	height := math.round(em * FIELD_H_EM)
 	if ui.style({font_size = math.round(em * FS_SMALL)}) {
-		ui.next({width = ui.fill(), height = ui.px(math.round(em * SIDE_MODES_H_EM))})
+		width := ui.dropdown_width(labels[:])
 		ui.a11y({name = i18n.tr("What the sidebar shows")})
-		if ui.segmented("###side_mode", labels[:], &sel) { sidebar_mode_set(app, Sidebar_Mode(sel)) }
+		if ui.parent_box().size.x >= width + em * 10 {
+			sel := int(mode)
+			ui.next({width = ui.px(width), height = ui.px(height)})
+			if ui.dropdown("###side_mode", labels[:], &sel) { sidebar_mode_set(app, Sidebar_Mode(sel)) }
+			return
+		}
+		icons := [Sidebar_Mode]string{.Inbox = lucide.INBOX, .Projects = lucide.FOLDER, .Servers = lucide.SERVER}
+		key :: "sidebar_modes"
+		sig := ui.button("side_mode", icon = icons[mode], o = {height = height, width = ui.px(height), tip = labels[int(mode)], face = .Raised})
+		if sig.clicked { ui.menu_open(key, sig.box.rect, sig.box.key) }
+		if ui.menu(key) {
+			for m in Sidebar_Mode {
+				if ui.menu_item(labels[int(m)], "", m == mode, icon = icons[m]).clicked { sidebar_mode_set(app, m) }
+			}
+		}
 	}
 }
 

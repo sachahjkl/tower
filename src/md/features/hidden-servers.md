@@ -1,7 +1,7 @@
 # Hide a server
 
 A person keeps a server in the list but does not want to see it: a test server, a machine that is off for weeks. "Hide"
-in the server tab's menu takes it out of the tabs, the All servers inbox and the notifications. opencode 2.4.4's
+in the server tab's menu takes it out of the tabs, the All servers tree and the notifications. opencode 2.4.4's
 desktop has the same ("hide any server across tabs, inbox, and notifications").
 
 ## Decisions
@@ -9,7 +9,7 @@ desktop has the same ("hide any server across tabs, inbox, and notifications").
 - **A mark on the server's line in `servers.txt`** (`Server.hidden`): its value starts with the word `hidden` and a tab,
   then the line as before. No address, agent or `local` line starts so. The order and the password stay.
 - **Hide disconnects.** A hidden server has no tab to show its waits and no inbox rows, so its stream has nobody to
-  serve; its notifications stop with it. Its roster goes (`roster_forget`): the All servers inbox has no row of it.
+  serve; its notifications stop with it. Removing its roster (`roster_forget`) also removes its branch.
 - **The tabs list the servers that are not hidden** (`servers_visible`). A tab's index is a position in that list; the
   tab strip's choice, move and menu are mapped to the index in `app.servers`. A move keeps the hidden servers where they
   are between the others.

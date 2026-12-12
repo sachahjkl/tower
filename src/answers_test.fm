@@ -1603,25 +1603,35 @@ a_goal_s_reset_time_is_said_for_a_person :: proc(t: ^testing.T) {
 	testing.expect_value(t, at, 0)
 }
 
-// Archiving asks the server (PATCH archived), and the list shows it at once; bringing it back, the same.
 @(test)
-archiving_asks_the_server_and_shows_at_once :: proc(t: ^testing.T) {
+archiving_waits_for_confirmation :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
 	collections.append(&app.sessions, Session_Info{id = "s1", title = "One"})
 	sessions_changed(app)
 	session_archive(app, "s1", true)
-	r := bench_take(t, .Action)
+	r := bench_take(t, .Archive)
 	testing.expect_value(t, r.method, "PATCH")
 	testing.expect_value(t, r.path, "/api/session/s1")
 	testing.expect_value(t, r.body, `{"archived":true}`)
-	testing.expect(t, session_is_archived(app, "s1"), "at once")
+	testing.expect(t, !session_is_archived(app, "s1"), "the pending row stays visible")
+	testing.expect_value(t, bench_count(.Sessions), 0)
+	session_archive(app, "s1", true)
+	testing.expect_value(t, bench_count(.Archive), 0)
+	bench_answer(app, r, 503, "{}")
+	testing.expect(t, !session_is_archived(app, "s1"), "a failure keeps the session available")
+	session_archive(app, "s1", true)
+	bench_answer(app, bench_take(t, .Archive), 200, "{}")
+	testing.expect(t, session_is_archived(app, "s1"), "confirmed")
 	// the list says it as the server keeps it
 	v, _ := json.parse(transmute([]u8)(`{"data":[{"id":"s1","title":"One","time":{"created":1,"updated":2,"archived":3}}]}`), allocator = context.temp_allocator)
 	sessions_load(app, v)
 	testing.expect(t, session_is_archived(app, "s1"), "time.archived")
 	session_archive(app, "s1", false)
-	testing.expect_value(t, bench_take(t, .Action).body, `{"archived":false}`)
+	r = bench_take(t, .Archive)
+	testing.expect_value(t, r.body, `{"archived":false}`)
+	testing.expect(t, session_is_archived(app, "s1"), "still archived until confirmed")
+	bench_answer(app, r, 200, "{}")
 	testing.expect(t, !session_is_archived(app, "s1"))
 }
 

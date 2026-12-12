@@ -83,16 +83,12 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 				glyph(lucide.SEARCH, ui.theme_color("faint text"), math.round(em * ICON_SMALL))
 				if ui.tags("bare") {
 					ui.next({width = ui.fill(), height = ui.pct(1), text_pad = em * 0.3})
-					ui.line_edit("###search", &app.sidebar.search, {placeholder = i18n.tr("Search sessions"), clearable = true})
+					ui.a11y({name = i18n.tr("Search sessions")})
+					ui.line_edit("###search", &app.sidebar.search, {placeholder = i18n.tr("Search"), clearable = true})
 				}
 			}
-			ui.space(ui.SPACE_3)
-		}
-		ui.space(ui.SPACE_2)
-		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-		if ui.row(id = "###side_modes") {
-			ui.space(ui.SPACE_3)
-			sidebar_mode_switch(app, em)
+			ui.space(ui.SPACE_2)
+			sidebar_mode_menu(app, em)
 			ui.space(ui.SPACE_3)
 		}
 		ui.space(ui.SPACE_2)
@@ -100,7 +96,10 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 		groove("###sg")
 
 		ui.next({width = ui.fill(), height = ui.fill()})
-		if ui.scroll_y("###sessions") {
+		if app.prefs.sidebar_mode == .Servers {
+			all_list(app)
+			sidebar_footer(app, em)
+		} else if ui.scroll_y("###sessions") {
 			sessions_list(app, em)
 		}
 	}
@@ -109,11 +108,7 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 
 sessions_list :: proc(app: ^App, em: f32) {
 	pane := main_pane(app)
-	if app.prefs.sidebar_mode == .Servers {   // (every server's rows, kept past their connections: rosters module)
-		all_list(app, em)
-		sidebar_footer(app, em)
-		return
-	}
+
 	if !app.sessions_loaded {
 		ui.space(ui.SPACE_4)
 		ui.next({width = ui.fill(), height = ui.px(em * 2), text_align = .Center})
@@ -212,19 +207,23 @@ group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 // A session's mark: its project's logo; else the first letter of its title on a colour of the palette its id picks (the same session, the same colour,
 // whatever its title becomes), the colour faint behind, full on the letter.
 session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32) {
+	if flying(app, .Archive, s.id) {
+		ui.a11y({name = s.archived > 0 ? i18n.tr("Restoring…") : i18n.tr("Archiving…")})
+		ui.spinner("###archive_progress", size)
+		return
+	}
 	if logo_of(app, "###badge_logo", project_logo(app, s.project), size) { return }   // (its project's logo, when it has one)
 	letter_badge(app, s.id, s.title, size)
 }
 
-// The first letter of a title on the colour its id picks. (A row of another server: the logos are the server shown's.)
-// `alpha`: below 1, the badge of an offline row, dimmed as its title.
-letter_badge :: proc(app: ^App, id, title: string, size: f32, alpha: f32 = 1) {
+// The first letter of a title on the colour its id picks.
+letter_badge :: proc(app: ^App, id, title: string, size: f32) {
 	letter := "·"
 	for r, i in title {
 		if unicode.is_letter(r) || unicode.is_digit(r) { letter = (strings.to_upper(title[i:i + utf8.rune_size(r)], context.temp_allocator) or_else ""); break }
 	}
 	c := ui.hue(ui.Hue(session_badge_index(id)))
-	ui.next({width = ui.px(size), height = ui.px(size), bg = ui.with_alpha(c, SESSION_BADGE_ALPHA * alpha), fg = ui.with_alpha(c, alpha), radius = math.round(size * 0.3 * corners()),
+	ui.next({width = ui.px(size), height = ui.px(size), bg = ui.with_alpha(c, SESSION_BADGE_ALPHA), fg = c, radius = math.round(size * 0.3 * corners()),
 		text_align = .Center, font = ui.styled_face(app.font, true, false), font_size = math.round(size * 0.55), text_pad = 0})
 	ui.build_box({.Draw_Background, .Draw_Text, .No_Text_Trunc}, fmt.temp("{}###badge", letter))
 }
@@ -241,11 +240,16 @@ session_badge_index :: proc(id: string) -> int {
 Session_Light :: enum u8 { Rest, Unseen, Background, Running, Waits }
 
 session_light :: proc(app: ^App, s: ^Session_Info) -> Session_Light {
+	waiting := sessions_waiting(app)
+	return session_light_from(s, main_pane(app).chat.id, &waiting, &app.busy, &app.cx.background)
+}
+
+session_light_from :: proc(s: ^Session_Info, shown: string, waiting, busy, background: ^collections.Map(string, bool)) -> Session_Light {
 	switch {
-	case session_waits(app, s.id):           return .Waits        // (a run that cannot go on without the person)
-	case collections.get(&app.busy, s.id) or_else false:       return .Running
-	case session_in_background(app, s.id):   return .Background   // (at rest, its commands still running: steady)
-	case session_unseen(app, s):             return .Unseen       // (over and not seen)
+	case collections.has(waiting, s.id): return .Waits
+	case collections.get(busy, s.id) or_else false: return .Running
+	case collections.get(background, s.id) or_else false: return .Background
+	case session_end_unseen(shown, s): return .Unseen
 	}
 	return .Rest
 }

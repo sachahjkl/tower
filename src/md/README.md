@@ -30,8 +30,7 @@ purpose, the decisions, what was refused.
   that server's machine: translated in `web_navigate`, said in the address bar.
 - [features/free-limit.md](features/free-limit.md): the free limit reached: a panel in the composer's place until it
   resets, unless a provider is paid.
-- [features/all-servers.md](features/all-servers.md): the sidebar's All servers mode: one inbox of every server's
-  sessions; a session named by (server, id); a light roster per server kept past a Disconnect, marked offline.
+- [features/all-servers.md](features/all-servers.md): sessions grouped by server and project, including offline rosters.
 - [features/server-switch.md](features/server-switch.md): a server switch without a blink: the status bar holds the
   old server's values until the new one says its own; the changes morph.
 - [features/session-links.md](features/session-links.md): a session's id in a message is a link that opens it, with
@@ -84,8 +83,8 @@ purpose, the decisions, what was refused.
   the viewer's four directions, remembered per diagram for the program's run; why not a preference.
 - [features/palette.md](features/palette.md): the toolkit's palette with Tower's sources; the shared prefixes; what was
   lost and why.
-- [features/hidden-servers.md](features/hidden-servers.md): Hide in a server tab's menu: out of the tabs, the All servers
-  inbox and the notifications (disconnected); kept in `servers.txt`; shown again from the chevron menu (opencode 2.4.4).
+- [features/hidden-servers.md](features/hidden-servers.md): Hide removes a server from tabs, All servers and
+  notifications. The chevron menu restores it.
 - [features/server-passwords.md](features/server-passwords.md): the servers' passwords sealed with `trame:secrets`; the
   field kept per server, the one forget after the seals, a password in clear where no store answers.
 - [features/spacing.md](features/spacing.md): the toolkit's spacing scale in the cards, lists and wells; what keeps
