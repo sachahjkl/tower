@@ -1180,6 +1180,67 @@ the_system_title_bar_by_choice :: proc(t: ^testing.T) {
 	})
 }
 
+@(test)
+full_diff_keeps_the_selection_and_the_top_line :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.prefs.diff_layout = .Stacked
+		d := &app.cx.diff_full
+		patch := strings.repeat("-cache.clear()\n+cache.refresh()\n return cache\n", 120, context.temp_allocator) or_else ""
+		path := session.out_path(s, "cache.patch")
+		testing.expect(t, os.write_entire_file(path, transmute([]u8)fmt.temp("@@ -1,240 +1,240 @@\n{}", patch)) == .None)
+		diff_full_open_file(app, path)
+		testing.expect(t, d.doc.version == 0, "the file loads outside the opening call")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "df_list") != nil }, "the file parsed")
+		session.wait_idle(s)
+		box := session.get(s, "df_list")
+		first := session.get(s, "l0", box)
+		height := first.rect.max.y - first.rect.min.y
+		session.click_at(s, session.center(session.get(s, "o", first)))
+		session.key(s, .Down)
+		testing.expect(t, d.review.selected == 1 && d.review.side == .New, "the added line selected")
+		box.view_off.y, box.view_target.y = 15 * height + 3, 15 * height + 3
+		session.frame(s)
+		top := box.view_off.y
+		session.click_at(s, session.center(session.get(s, "seg1", session.get(s, "df_mode"))))
+		session.wait_idle(s)
+		testing.expect(t, d.review.layout == .Split && d.review.selected == 1 && d.review.side == .New, "the same addition on the right")
+		testing.expect_value(t, box.view_off.y, 10 * height + 3)
+		session.save_png(s, "full-diff-split.png")
+		session.click_at(s, session.center(session.get(s, "seg0", session.get(s, "df_mode"))))
+		session.wait_idle(s)
+		testing.expect(t, d.review.layout == .Stacked && d.review.selected == 1, "the selection survives the round trip")
+		testing.expect_value(t, box.view_off.y, top)
+	})
+}
+
+@(test)
+full_diff_discards_replaced_closed_and_disconnected_loads :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		d := &app.cx.diff_full
+		diff_full_open_file(app, session.out_path(s, "missing.patch"))
+		testing.expect(t, tasks.wait_rest(ui.chores(), 5 * time.Second), "the read error is queued")
+		patch :: "@@ -1 +1 @@\n-old\n+new\n"
+		diff_full_open(app, "current", patch)
+		testing.expect(t, d.doc.version == 0, "the patch loads outside the opening call")
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "df_list") != nil }, "the replacement survived the stale error")
+		testing.expect_value(t, d.doc.patch, patch)
+		diff_full_open(app, "closing", patch)
+		ui.view_close(&app.program_views, DIFF_VIEW)
+		testing.expect(t, tasks.wait_rest(ui.chores(), 5 * time.Second))
+		session.frame(s)
+		testing.expect(t, d.title == "" && d.doc.version == 0, "a closed view rejects the result")
+		diff_full_open(app, "leaving", patch)
+		server_forget(app)
+		testing.expect(t, tasks.wait_rest(ui.chores(), 5 * time.Second))
+		session.frame(s)
+		testing.expect(t, !ui.view_is_open(&app.program_views, DIFF_VIEW) && d.doc.version == 0 && d.title == "", "the session patch left with its server")
+	})
+}
+
 // The full diff's close cross: in the dialog's corner, the same margin from its top and its right edge, centered with the
 // header's controls and clear of them (it once touched the "Stacked | Split" choice beside it).
 @(test)
@@ -1188,7 +1249,8 @@ the_full_diff_s_close_cross_is_clear_of_its_header :: proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 		app, s := bench_app(t)
 		diff_full_open(app, "a.txt", "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n")
-		session.frames(s, 3)
+		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "df_mode") != nil }, "the full diff loaded")
+		session.wait_idle(s)
 		x, mode := session.find(s, "dialog_close"), session.find(s, "df_mode")
 		if !testing.expect(t, x != nil && mode != nil, "the cross and the layout's choice") { return }
 		panel := x.parent.rect

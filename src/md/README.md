@@ -13,6 +13,8 @@ purpose, the decisions, what was refused.
 
 ## File Index
 
+- [features/full-diff.md](features/full-diff.md): who owns a patch during loading and review.
+
 - [features/home-search.md](features/home-search.md): title search beyond the recent sessions on one server.
 - [features/session-sync.md](features/session-sync.md): selections across clients and the transcript after a committed revert.
 

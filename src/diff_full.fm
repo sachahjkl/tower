@@ -2,6 +2,7 @@
 
 fmt :: #import "std:format"
 #import "std:math"
+#import "std:memory"
 #import "std:os"
 filepath :: #import "std:path"
 #import "std:strings"
@@ -9,34 +10,102 @@ filepath :: #import "std:path"
 diff :: #import "trame:diff"
 i18n :: #import "trame:i18n"
 
-// A diff in a window of its own, whole: stacked, or old and new side by side (trame:diff's view: read once, when it opens; only the
-// rows in view are built).
-
 diff_layout_name :: proc(l: diff.Layout) -> string { return l == .Split ? "split" : "stacked" }
 
 diff_layout_of :: proc(s: string) -> diff.Layout { return s == diff_layout_name(.Split) ? .Split : .Stacked }
 
 Diff_Full :: struct {
-	title: string,
-	doc:   diff.Doc,
+	title:   string,
+	doc:     diff.Doc,
+	review:  diff.Review,
+	load:    ui.Task_Slot,
+	session: bool,
+}
+
+@(private = "file")
+Diff_Load :: struct {
+	app: ^App,
+	path, patch: string,
+	doc: diff.Doc,
 }
 
 diff_full_open :: proc(app: ^App, title, patch: string) {
-	d := &app.cx.diff_full
-	diff_full_close(d)
-	d.title = (strings.clone(title, context.allocator) or_else "")
-	diff.doc_set(&d.doc, patch)
-	ui.view_open(&app.program_views, DIFF_VIEW, d)
+	diff_full_start(app, title, patch, "")
 }
 
 diff_full_open_file :: proc(app: ^App, path: string) {
-	data, err := read_file_bytes(context.temp_allocator, path)
-	if err != nil { ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Cannot read {}"), path)); return }
-	diff_full_open(app, filepath.base_name(path), string(data))
+	diff_full_start(app, filepath.base_name(path), "", path)
+}
+
+@(private = "file")
+diff_full_start :: proc(app: ^App, title, patch, path: string) {
+	d := &app.cx.diff_full
+	diff_full_close(d)
+	d.session = path == ""
+	d.title = (strings.clone(title, context.allocator) or_else "")
+	ui.view_open(&app.program_views, DIFF_VIEW, d)
+	h := os.heap_allocator()
+	job := memory.new(Diff_Load, h) or_else nil
+	job.app = app
+	// A tool result can leave the session arena before the worker starts.
+	job.patch = strings.clone(patch, h) or_else ""
+	job.path = strings.clone(path, h) or_else ""
+	ui.task_latest(&app.state, &d.load, diff_load_work, diff_load_done, job, diff_load_free)
+}
+
+@(private = "file")
+diff_load_work :: proc(data: rawptr) {
+	job := (^Diff_Load)(data)
+	patch := job.patch
+	if job.path != "" {
+		bytes, err := read_file_bytes(context.temp_allocator, job.path)
+		if err != nil { return }
+		patch = string(bytes)
+	}
+	diff.doc_set(&job.doc, patch)
+}
+
+@(private = "file")
+diff_load_free :: proc(data: rawptr) {
+	job := (^Diff_Load)(data)
+	ctx := context
+	ctx.allocator = os.heap_allocator()
+	context = ctx
+	diff.doc_destroy(&job.doc)
+	delete(job.patch)
+	delete(job.path)
+	memory.free(job, context.allocator)
+}
+
+@(private = "file")
+diff_load_done :: proc(data: rawptr, _: u64) {
+	job := (^Diff_Load)(data)
+	defer diff_load_free(data)
+	app := job.app
+	d := &app.cx.diff_full
+	if !ui.view_is_open(&app.program_views, DIFF_VIEW) { diff_full_close(d); return }
+	if job.doc.version == 0 {
+		ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Cannot read {}"), job.path))
+		ui.view_close(&app.program_views, DIFF_VIEW)
+		diff_full_close(d)
+		return
+	}
+	d.doc = job.doc
+	job.doc = {}
+}
+
+diff_full_hide :: proc(app: ^App) {
+	if !app.cx.diff_full.session { return }
+	ui.view_close(&app.program_views, DIFF_VIEW)
+	diff_full_close(&app.cx.diff_full)
 }
 
 diff_full_close :: proc(d: ^Diff_Full) {
+	ui.task_cancel(&d.load)
 	delete(d.title)
+	ctx := context
+	ctx.allocator = os.heap_allocator()
+	context = ctx
 	diff.doc_destroy(&d.doc)
 	d^ = {}
 }
@@ -46,6 +115,7 @@ diff_full_view :: proc(v: ^ui.View, d: ^Diff_Full) {
 	app := the_app
 	em := ui.font_size()
 	ui.view_title(v, d.title)
+	if d.doc.version == 0 { ui.label(i18n.tr("Loading…")); return }
 	{
 		if ui.view_header_tools(v) {
 			text("a", fmt.temp("+{}", d.doc.added), ui.hue(.Green), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(em * 2)})
@@ -63,7 +133,7 @@ diff_full_view :: proc(v: ^ui.View, d: ^Diff_Full) {
 			if ui.segmented("###df_mode", labels, &sel) { pref_set(app, "conversation.diff_layout", diff_layout_name(diff.Layout(sel))) }
 		}
 		ui.space(ui.SPACE_2)
-		diff.view("###df_list", &d.doc, app.prefs.diff_layout, diff_options(app, em, d.title))
+		_ = diff.review_view("###df_list", &d.review, {}, &d.doc, app.prefs.diff_layout, diff_options(app, em, d.title))
 		ui.space(ui.SPACE_2)
 	}
 }

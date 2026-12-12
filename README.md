@@ -106,6 +106,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   in one field, narrowed by `>` commands, `@` sessions, `#` models and agents, `:` settings. F1 lists the keys.
 - **Tool calls by what they do**: a diff for what edits a file, the lines of a file, matches under their file, a command and its
   output, a checklist.
+- **Full diff**: Tower reads and prepares the patch in the background. Click a line number. Use the arrow keys to move the selection.
+  Switching between Stacked and Split keeps the selection and the first visible line.
 - **What runs in the background**: a tray under the composer (Down, Ctrl+J) with the sub-agents, the shell commands and the whole
   todo list; Enter opens, Delete stops.
 - **The Preview panel** (Ctrl+Shift+B, Windows): a browser for each session, with tabs, beside the conversation; agents drive it through the MCP server
