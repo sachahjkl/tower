@@ -957,6 +957,19 @@ message_files :: proc(m: ^Message, files: json.Array, a: Allocator) {
 	}
 }
 
+@(private = "file")
+run_failure_text :: proc(ev: json.Value, clock24: bool) -> string {
+	err := json.path(ev, "data", "error") or_else nil
+	msg := error_text(err)
+	if msg == "" { return i18n.tr("The run failed") }
+	// Claude already gives the reset with its time zone. Other providers can give just a delay.
+	if json.text(err, "type") != "provider.quota" || strings.contains(msg, "Resets at ") { return msg }
+	at, delay := json.number(ev, "created"), json.number(err, "retryAfterMs")
+	if at <= 0 || delay <= 0 || delay > FREE_LIMIT_MAX_RETRY_MS { return msg }
+	reset := at + delay
+	return fmt.temp("{} · {} {}", msg, date_text(reset), clock_text(reset, clock24))
+}
+
 error_text :: proc(v: json.Value) -> string {
 	#partial switch x in v {
 	case string: return string(x)
@@ -1057,6 +1070,16 @@ subagent_body :: proc(s: string) -> string {
 
 // What the server says of a tool call as it runs (a sub-agent's session).
 tool_set_meta :: proc(p: ^Part, meta: json.Value, a: Allocator) {
+	if p.tool_name == "execute" && (json.path(meta, "toolCalls") or_else nil) != nil {
+		b := strings.builder_make(allocator = context.temp_allocator)
+		for call in to_slice(json.array(meta, "toolCalls")) {
+			status, name := json.text(call, "status"), json.text(call, "tool")
+			if name == "" || (status != "interrupted" && status != "error") { continue }
+			if strings.builder_len(&b) > 0 { strings.builder_write_string(&b, " · ") }
+			fmt.write(&b, "{}: {}", status == "interrupted" ? i18n.tr("Stopped") : i18n.tr("Failed"), name)
+		}
+		if s := strings.to_string(&b); s != p.subject { p.subject = (strings.clone(s, a) or_else "") }
+	}
 	if sid := json.text(meta, "sessionID"); sid != "" && p.sub_session == "" { p.sub_session = (strings.clone(sid, a) or_else "") }
 	// (a sub-agent's call returns at once with this status: the child it launched works on)
 	if (p.tool_name == "subagent" || p.sub_agent != "") && json.text(meta, "status") == "running" { p.sub_launched = true }
@@ -1335,7 +1358,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			// the stored page: the stream only gave the pieces
 			for &pane, i in app.panes { if pane_is_shown(app, i) && pane.chat.id == sid { load_messages(app, &pane, sid) } }
 			stats_context_soon(app)
-			if kind == "session.execution.failed" { effect_toast(app, .Bad, i18n.tr("The run failed")) }
+			if kind == "session.execution.failed" { effect_toast(app, .Bad, run_failure_text(ev, app.prefs.clock24)) }
 		}
 		refresh_soon(app)
 	case "session.viewed":
@@ -1592,13 +1615,18 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		p := tool_part(c, assistant(c, mid), json.text(d, "id"))
 		p.status = .Error
 		p.done = true
+		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a)
 		tool_set_output(p, error_text((json.path(d, "error") or_else nil)), a)
 		if p.sub_session != "" { subs_changed(c) }   // (it launched nothing: its child is not awaited)
 		output_view_part_changed(app, p)
-	case "session.step.ended":
+	case "session.step.ended", "session.step.failed":
+		if mid == "" { return false }
 		m := assistant(c, mid)
+		if m.completed > 0 { return false }
 		m.streaming = false
-		m.finish = (strings.clone(json.text(d, "finish"), a) or_else "")
+		finish := json.text(d, "finish")
+		if kind == "session.step.failed" && finish == "" { finish = "error" }
+		m.finish = (strings.clone(finish, a) or_else "")
 		m.cost = json.number(d, "cost")
 		m.tokens_in = json.number(d, "tokens", "input")
 		m.tokens_out = json.number(d, "tokens", "output")

@@ -1,0 +1,40 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+
+@(test)
+provider_failure_shows_the_reason_and_one_reset :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	c := &main_pane(app).chat
+	c.id = (strings.clone("s", c.alloc) or_else "")
+	bench_event(app, `{"type":"session.step.failed","created":1700000000000,"data":{"sessionID":"s","assistantMessageID":"a","finish":"content-filter","error":{"type":"provider.content-filter","message":"Provider blocked the response"}}}`)
+	if m := find_message(c, "a"); testing.expect(t, m != nil, "failed step") {
+		testing.expect_value(t, m.finish, "content-filter")
+		testing.expect(t, !m.streaming, "the step is over")
+	}
+	bench_event(app, `{"type":"session.execution.failed","data":{"sessionID":"s","error":{"type":"provider.content-filter","message":"Provider blocked the response"}}}`)
+	bench_event(app, `{"type":"session.execution.failed","created":1700000000000,"data":{"sessionID":"s","error":{"type":"provider.quota","message":"Plan limit. Resets at 12:00.","retryAfterMs":60000}}}`)
+	bench_event(app, `{"type":"session.execution.failed","created":1700000000000,"data":{"sessionID":"s","error":{"type":"provider.quota","message":"Plan limit","retryAfterMs":60000}}}`)
+	if testing.expect_value(t, app.cx.effects.count, 3) {
+		list := to_slice(app.cx.effects)
+		testing.expect_value(t, list[0].(Effect_Toast).text, "Provider blocked the response")
+		testing.expect_value(t, list[1].(Effect_Toast).text, "Plan limit. Resets at 12:00.")
+		testing.expect(t, strings.contains(list[2].(Effect_Toast).text, clock_text(1700000060000, app.prefs.clock24)), "reset from the event time")
+	}
+	testing.expect_value(t, app.free_limit.reset_ms, f64(0))
+}
+
+@(test)
+execute_distinguishes_stopped_calls_from_errors :: proc(t: ^testing.T) {
+	v, _ := json.parse(transmute([]u8)(`{"type":"assistant","content":[{"type":"tool","id":"c","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[{"tool":"shell","status":"interrupted"},{"tool":"read","status":"error"}]}}}]}`), allocator = context.temp_allocator)
+	m := message_from_json(v, context.temp_allocator)
+	p := &to_slice(m.parts)[0]
+	testing.expect(t, strings.contains(p.subject, "Stopped: shell"), "interrupted sibling")
+	testing.expect(t, strings.contains(p.subject, "Failed: read"), "failed call")
+	testing.expect(t, p.status == .Done, "the parent succeeded")
+}

@@ -28,6 +28,7 @@ purpose, the decisions, what was refused.
   turn, pushed to the background; how a script's call maps to its `codemode` job.
 - [features/remote-localhost.md](features/remote-localhost.md): a remote server's localhost in the browser panel is
   that server's machine: translated in `web_navigate`, said in the address bar.
+- [features/provider-failures.md](features/provider-failures.md): why a run stopped and which Code Mode calls stopped with it.
 - [features/free-limit.md](features/free-limit.md): the free limit reached: a panel in the composer's place until it
   resets, unless a provider is paid.
 - [features/all-servers.md](features/all-servers.md): sessions grouped by server and project, including offline rosters.
