@@ -24,7 +24,6 @@ Conversation :: struct {
 	scroll_box:       ^ui.Box,        // the conversation's scroll box, when built this frame
 	scroll_key:       ui.Key,         // ... its key, at its last build (what the find is open over)
 	find_waits:       string,         // --find's text while the pane shows no conversation: its first one opens it (find module find_show) (owned)
-	column_drag_from: f32,            // the conversation's width when a handle of it was pressed (column_handles)
 	height:           f32,            // of the conversation, at the last frame
 	width:            f32,            // the conversation's room, frame pixels (this frame)
 	beside_px:        f32,            // what the views beside it took of the window's width at the last layout (session_room)
@@ -39,7 +38,6 @@ Conversation :: struct {
 // Conversation
 
 AVAIL_FALLBACK_PX :: 1000   // before the window has a width
-COLUMN_MIN_W_PX   :: 240
 BOTTOM_SLACK_PX   :: 4      // this near its end the conversation is at its bottom
 AUTOSCROLL_SLACK_PX :: 0.01 // ... while the wheel's click scrolls it: its steps are smaller than the slack (each would be put back at the bottom)
 OPENED_FOLLOW_MS  :: 2000   // a conversation just opened follows its bottom that long, whatever the preference
@@ -94,8 +92,8 @@ conversation_body :: proc(app: ^App, pane: ^Chat_Pane, em, avail, zoom: f32) {
 	pane.conversation.width = avail
 	pane.conversation.column_w = 0
 	cem := math.round(em * zoom)   // the conversation's own size: its zoom is not the interface's
-	col := max(COLUMN_MIN_W_PX * sc, min(app.prefs.column_w * sc * zoom, avail - em * 3))
-	side := max(em * 1.5, (avail - col) * 0.5)
+	column := ui.reading_column(avail, app.prefs.column_w, zoom)
+	col, side := column.width, column.margin
 	pane.conversation.column_w = col
 	main := ui.parent_box()
 	sb: ^ui.Box
@@ -126,51 +124,14 @@ conversation_body :: proc(app: ^App, pane: ^Chat_Pane, em, avail, zoom: f32) {
 		if b := pane.conversation.scroll_box; b != nil { pane.conversation.scroll_key = b.key }
 	}
 	chat_scroll_settle(app, pane, sb)
-	if sb != nil && pane.chat.id != "" && is_main { column_handles(app, pane, sb, main, side, col, avail, em, zoom) }
-	dock(app, pane, em, side, col)
-	go_bottom_pill(app, pane, sb, main, avail, em)
-}
-
-// The conversation's width by hand: a handle each side of its column where there is room, both moving it the same (the column stays
-// in the middle). What it is let go at is the widest wanted (conversation.width): a narrower window narrows it, a wider one gives it
-// back. Each shows as two short strokes, faint until the pointer comes.
-@(private = "file")
-column_handles :: proc(app: ^App, pane: ^Chat_Pane, sb, main: ^ui.Box, side, col, avail, em, zoom: f32) {
-	hw := math.round(em * COLUMN_HANDLE_EM)
-	unit := ui.scale() * zoom   // (the preference is in logical pixels of the conversation)
-	// (no room beside it, or the window narrows it already: nothing to give it by hand)
-	if side < hw * 1.5 || col < app.prefs.column_w * unit - 1 { return }
-	top := sb.rect.min.y - main.rect.min.y
-	h := sb.rect.max.y - sb.rect.min.y
-	for right in ([]bool{false, true}) {
-		x := right ? side + col : side - hw
-		ui.next({fixed_x = math.round(x), fixed_y = math.round(top), width = ui.px(hw), height = ui.px(h), cursor = .Col_Resize})
-		ui.a11y({role = .Slider, name = i18n.tr("Conversation width")})
-		b := ui.build_box({.Clickable}, right ? "###col_r" : "###col_l")
-		sig := ui.signal(b)
-		if sig.pressed { pane.conversation.column_drag_from = col / unit }
-		if sig.dragging {
-			d := (right ? sig.drag_delta.x : -sig.drag_delta.x) * 2 / unit
-			most := min(f32(COLUMN_W_MAX), (avail - em * 3) / unit)
-			app.prefs.column_w = clamp(math.round(pane.conversation.column_drag_from + d), f32(COLUMN_W_MIN), max(f32(COLUMN_W_MIN), pane.conversation.column_drag_from, most))   // (never under where it began for want of room)
-		}
-		if sig.released { pref_set(app, "conversation.width", fmt.temp("{}", int(app.prefs.column_w))) }
-		g := ui.frame_new(f32)
-		g^ = sig.dragging ? 1 : b.hot_t
-		b.custom_user = g
-		b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-			lit := (^f32)(user)^
-			p := px1()
-			s := ui.scale()
-			c := draw.rect_center(b.rect)
-			len_ := math.round(COLUMN_GRIP_PX * s)
-			col := ui.srgb_step(ui.theme_color("border"), ui.theme_color("weak text"), lit)
-			for i in ([]f32{-1, 1}) {   // two short strokes, side by side
-				x := math.round(c.x + i * 1.5 * p)
-				draw.rect(dc, {{x - p * 0.5, c.y - len_ * 0.5}, {x + p * 0.5, c.y + len_ * 0.5}}, col, p * 0.5)
-			}
+	if sb != nil && pane.chat.id != "" && is_main {
+		if ui.reading_column_handles("conversation", i18n.tr("Conversation width"), column, &app.prefs.column_w,
+			COLUMN_W_MIN, COLUMN_W_MAX, sb.rect.min.y - main.rect.min.y, sb.rect.max.y - sb.rect.min.y) {
+			pref_set(app, "conversation.width", fmt.temp("{}", int(app.prefs.column_w)))
 		}
 	}
+	dock(app, pane, em, side, col)
+	go_bottom_pill(app, pane, sb, main, avail, em)
 }
 
 // Far from the end of the conversation: the way back to it, over its bottom. It comes after a screen and a bit: a small scroll

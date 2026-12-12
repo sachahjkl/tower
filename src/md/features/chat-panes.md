@@ -5,6 +5,12 @@ there, and shows the fork in a panel on the right, while the session stays shown
 conversation like any other: it is continued in the panel, with the same composer, and closing the panel leaves it a
 session of the sidebar.
 
+## Column width
+
+Both panes use Trame's reading column. Only the main pane changes the shared preference.
+If the split constrains the column, start a drag from the visible edge. Save the logical width on release.
+The composer and messages use the same margins at each zoom level.
+
 ## The abstraction: a pane
 
 The program showed one conversation: `App.chat`, its view state, `App.composer`, and the request lifetimes, the
