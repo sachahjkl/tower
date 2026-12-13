@@ -35,6 +35,7 @@ need separate placement. A jump to the end must not allocate a layout record per
   shown behind it (`item_draw`, the row's). A groove stands between two sections where the list has a header.
 - **The lamp belongs to the avatar.** Cut a crisp circular notch in the avatar, wider than the lens.
   Draw the halo over the notch so light reaches the lens edge.
+  On light surfaces, small lamps need extra colour to survive rounding to eight bits per channel.
   Keep the notch radius at 1.75 times the lens radius. Offset the reflection to the upper left.
   The title keeps its full line. Group the folder, agent count and age below it so the title never competes
   with a button. Keep the disclosure target at full height even when its background is hidden.
