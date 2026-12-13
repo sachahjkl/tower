@@ -1,0 +1,142 @@
+#module tower
+
+#import "trame:platform"
+#import "trame:ui"
+host :: #import "trame:host"
+
+Preview_Window :: struct {
+	open, shown: bool,
+	win: ^platform.Window,
+	at: Maybe([2]int),
+	body: Rect,
+	addr_key: ui.Key,
+}
+
+Preview_Strip :: struct {
+	browser: ^Preview,
+	tabs: []^Preview_Tab,
+	bar: u64,
+	window: ^platform.Window,
+	edges: []f32,
+}
+
+preview_attached :: proc(p: ^Preview) -> int { return p.tabs.count - p.detached }
+
+preview_page_view :: proc(v: ^ui.View, t: ^Preview_Tab) {
+	if v.presentation != .External { return }
+	if t.title != "" { ui.view_title(v, ellipsize(t.title, 28)) }
+	// The host can skip an idle external window while the pointer moves over the owner.
+	t.window.shown = v.shown
+	preview_body(v, t.app, t)
+}
+
+preview_page_moved :: proc(data: rawptr, win: ^platform.Window) {
+	t := (^Preview_Tab)(data)
+	if t.window.win != nil { ui.tab_out_window_gone(&t.app.preview.drag, t.window.win) }
+	t.window.win = win
+	web_parent(t, win)
+	t.placed = {}
+	if at, ok := t.window.at.?; ok && win != t.app.win {
+		platform.move_window(win, at.x, at.y)
+		t.window.at = nil
+	}
+}
+
+// A page window is a source only. The panel remains a target even with no tabs.
+preview_drag_bar :: proc(s: ^Preview_Strip, rect: Rect) {
+	m := &s.browser.drag
+	was := m.place
+	ui.tab_out_bar(m, s.window, s.bar, rect, s.edges)
+	if s.bar != 0 && was != m.place { host.host_settle(&s.tabs[0].app.window) }
+	if s.bar != 0 || m.phase != .Lifted || m.place.window != s.window || m.place.bar != 0 { return }
+	// The strip keeps its layout during the drag. Mark the gap at its original edge.
+	x := s.edges[clamp(m.place.gap, 0, len(s.edges) - 1)]
+	ui.next({width = ui.px(3), height = ui.pct(1), bg = ui.hue(.Accent)})
+	marker := ui.build_box({.Floating_X, .Floating_Y, .Draw_Background}, "###pv_gap")
+	marker.fixed_pos = {clamp(x - rect.min.x, 0, max(0, rect.max.x - rect.min.x - 3)), 0}
+}
+
+preview_window_close :: proc(app: ^App, t: ^Preview_Tab) {
+	if t.window.win != nil { ui.tab_out_window_gone(&app.preview.drag, t.window.win) }
+	web_hide(t)
+	web_parent(t, app.win)
+	t.window = {}
+	app.preview.detached -= 1
+	ui.view_close(&app.program_views, PREVIEW_PAGE_VIEW, t.id)
+}
+
+// A parked session must not leave a window or a pending drop in the next session.
+preview_return_pages :: proc(app: ^App) {
+	p := &app.preview
+	for p.detached > 0 { preview_window_close(app, to_slice(p.tabs)[preview_attached(p)]) }
+	ui.tab_out_destroy(&p.drag)
+}
+
+preview_attach :: proc(app: ^App, at, gap: int) {
+	p := &app.preview
+	tabs := to_slice(p.tabs)
+	t := tabs[at]
+	preview_window_close(app, t)
+	p.front = ui.list_move(tabs, at, gap, p.front)
+	if preview_front(p) == t { tab_bring(app, t) } else { preview_tab_front(app, p, t) }
+	host.host_settle(&app.window)
+}
+
+preview_drag_end :: proc(user: rawptr, e: ui.Tab_Out_End) {
+	app := (^App)(user)
+	p := &app.preview
+	if !p.open { return }
+	n := preview_attached(p)
+	for t, i in to_slice(p.tabs) {
+		if t.serial != e.tab { continue }
+		switch e.kind {
+		case .Taken, .Cancelled: return
+		case .Moved:
+			if e.to.bar != 0 || e.to.window != preview_panel_window(app) { return }
+			gap := clamp(e.to.gap, 0, n)
+			if t.window.open {
+				preview_attach(app, i, gap)
+			} else {
+				p.front = ui.list_move(to_slice(p.tabs), i, gap > i ? gap - 1 : gap, p.front)
+			}
+		case .New_Window:
+			if t.window.open {
+				if at, ok := e.at.?; ok && t.window.win != nil { platform.move_window(t.window.win, at.x, at.y) }
+				return
+			}
+			front := i == p.front
+			if front { tab_leave(app, t) }
+			p.front = ui.list_move(to_slice(p.tabs), i, n - 1, p.front)
+			p.detached += 1
+			t.window = {open = true, at = e.at}
+			if front && n > 1 {
+				p.front = min(i, n - 2)
+				tab_bring(app, preview_front(p))
+			}
+			tab_bring(app, t)
+			vs := &app.program_views
+			ui.view_open(vs, PREVIEW_PAGE_VIEW, t, t.id, &app.state)
+			ui.view_present(vs, PREVIEW_PAGE_VIEW, .External, instance = t.id)
+		}
+		host.host_settle(&app.window)
+		return
+	}
+}
+
+preview_drag_finish :: proc(app: ^App) {
+	p := &app.preview
+	if !p.shown && app.previews.win == nil && p.drag.bars.count > 0 { ui.tab_out_window_gone(&p.drag, app.win) }
+	p.drag.renderer = &app.r
+	p.drag.program = {user = app, ended = preview_drag_end}
+	ui.tab_out_run(&p.drag)
+	vs := &app.program_views
+	// A refused window or the window header's return action also rejoins the strip.
+	for i := preview_attached(p); i < p.tabs.count; i += 1 {
+		t := to_slice(p.tabs)[i]
+		if !ui.view_is_open(vs, PREVIEW_PAGE_VIEW, t.id) || ui.view_presentation(vs, PREVIEW_PAGE_VIEW, t.id) != .External {
+			preview_attach(app, i, preview_attached(p))
+			continue
+		}
+		preview_place_page(app, t, t.window.body, t.window.shown && t.window.win != nil)
+	}
+}

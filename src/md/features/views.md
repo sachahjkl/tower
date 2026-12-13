@@ -141,6 +141,17 @@ with `.Underline` over the panel's background, each tab's title and close button
 middle-click close through `Tabs_Result.closed`, and the "+" button (`pv_new`) right after the last tab in
 `Tabs_Options.after`. The address bar does not repeat the "+" button.
 
+### Moving a browser page
+
+The session owns one list. The panel shows its prefix. Each remaining page has its own external view,
+keyed by the page ID. This keeps the same WebView, address edit and pending agent calls across a move.
+An empty strip still accepts a drop. The native window's return action appends its page to the strip.
+Closing a tab still destroys it. Before parking a session or closing Preview, return its pages to the panel.
+
+Use one Tab_Out for the browser. Commit a drop between frames and resolve the page by its serial then:
+an agent can close or move a page during the drag. The gap includes the source only for a local reorder.
+Each page window reports its own layout and focus. Reparent the child before closing its window.
+
 ## A dialog opens with its answer
 
 A dialog whose content comes from the server or a worker calls `ui.view_not_ready` while that answer is on its way. Its

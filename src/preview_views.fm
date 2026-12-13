@@ -1,6 +1,6 @@
 // A browser per session, of one tab or several. A tab is the live thing: a page, its web view, its address, its history. A session's
 // Preview is its list of tabs and the one in front; `app.preview` is the Preview of the session shown, and the others wait in
-// `app.previews.by_session`, parked. Only the front tab of the session shown is visible; every other page is alive and hidden. A web view is
+// `app.previews.by_session`, parked. The front tab and detached pages of the current session are visible. A web view is
 // made when a tab first needs one, so a session that never opens the browser costs nothing. Whatever a view says reaches its own tab: a
 // parked page goes on loading, and an agent can go on driving it.
 #module tower
@@ -64,7 +64,8 @@ web_start :: proc(app: ^App, t: ^Preview_Tab) {
 	if host.open == nil { return }   // (no window: nothing to put it in)
 	v := (memory.new(Web_View, context.allocator) or_else nil)
 	v.app, v.tab = app, t
-	v.parent = preview_window(app, t)
+	// The asynchronous controller creation must outlive a page window closed before Ready.
+	v.parent = app.win
 	v.native = host.open(app, v, v.parent)
 	if v.native == nil {
 		memory.free(v, context.allocator)
@@ -167,7 +168,6 @@ web_place :: proc(t: ^Preview_Tab, x, y, w, h: int, visible: bool) {
 }
 
 // Out of sight, at a size a page can be read at: what is laid out at nothing has no element an agent could see.
-@(private = "file")
 web_hide :: proc(t: ^Preview_Tab) {
 	v := t.view
 	if v == nil { return }
@@ -193,6 +193,7 @@ preview_front :: proc(p: ^Preview) -> ^Preview_Tab {
 preview_tab_make :: proc(app: ^App) -> ^Preview_Tab {
 	app.previews.tabs_made += 1
 	t := (memory.new(Preview_Tab, context.allocator) or_else nil)
+	t.app, t.serial = app, app.previews.tabs_made
 	t.id = fmt.to_string("tab_00000000-0000-4000-8000-{:012x}", app.previews.tabs_made, allocator = context.allocator)
 	return t
 }
@@ -211,13 +212,17 @@ preview_tab_of :: proc(p: ^Preview, id: string) -> ^Preview_Tab {
 	return nil
 }
 
-// Whether this is the page on the screen: the front tab of the session shown.
-preview_tab_shown :: proc(app: ^App, t: ^Preview_Tab) -> bool { return preview_front(&app.preview) == t }
+// Detached pages stay live alongside the panel's front page.
+preview_tab_shown :: proc(app: ^App, t: ^Preview_Tab) -> bool { return t.window.open || preview_front(&app.preview) == t }
 
 // A new tab, with nothing in it and so no view until it is given an address.
 preview_tab_add :: proc(app: ^App, p: ^Preview, front := true) -> ^Preview_Tab {
 	t := preview_tab_make(app)
 	collections.append(&p.tabs, t)
+	if p.detached > 0 {
+		p.front = ui.list_move(to_slice(p.tabs), p.tabs.count - 1, preview_attached(p) - 1, p.front)
+		if preview_attached(p) == 1 { p.front = 0 }
+	}
 	if front { preview_tab_front(app, p, t) }
 	return t
 }
@@ -225,7 +230,6 @@ preview_tab_add :: proc(app: ^App, p: ^Preview, front := true) -> ^Preview_Tab {
 // Whether nothing was ever asked of it: what opens next may as well go here.
 preview_tab_blank :: proc(t: ^Preview_Tab) -> bool { return t.url == "" && !t.asked && t.navs.count == 0 }
 
-@(private = "file")
 tab_leave :: proc(app: ^App, t: ^Preview_Tab) {
 	preview_touch(app, t)
 	web_hide(t)
@@ -233,7 +237,6 @@ tab_leave :: proc(app: ^App, t: ^Preview_Tab) {
 }
 
 // (Its place is asked for at the next frame, at once: it is not a move to follow at a pace.)
-@(private = "file")
 tab_bring :: proc(app: ^App, t: ^Preview_Tab) {
 	t.placed, t.placed_shown, t.placed_ms = {}, false, 0
 	web_parent(t, preview_window(app, t))
@@ -243,10 +246,14 @@ tab_bring :: proc(app: ^App, t: ^Preview_Tab) {
 
 // This tab comes in front. In a session not shown nothing moves on the screen: it is what shows when the session does.
 preview_tab_front :: proc(app: ^App, p: ^Preview, t: ^Preview_Tab) {
+	if t.window.open {
+		ui.view_open(&app.program_views, PREVIEW_PAGE_VIEW, t, t.id, &app.state)
+		return
+	}
 	old := preview_front(p)
 	if old == t { return }
 	shown := p == &app.preview
-	if shown && old != nil { tab_leave(app, old) }
+	if shown && old != nil && !old.window.open { tab_leave(app, old) }
 	for it, i in to_slice(p.tabs) { if it == t { p.front = i } }
 	if shown { tab_bring(app, t) }
 	host.host_settle(&app.window)
@@ -266,7 +273,11 @@ preview_tab_close :: proc(app: ^App, p: ^Preview, t: ^Preview_Tab) {
 	at := -1
 	for it, i in to_slice(p.tabs) { if it == t { at = i } }
 	if at < 0 { return }
+	if t.window.open { preview_window_close(app, t) }
 	in_front := at == p.front
+	if p.due_front == t { p.due_front = nil }
+	if p.due_close == t { p.due_close = nil }
+	if p.drag.tab == t.serial { ui.tab_out_cancel(&p.drag) }
 	tab_free(app, t)
 	collections.ordered_remove(&p.tabs, at)
 	if p.tabs.count == 0 {
@@ -276,8 +287,8 @@ preview_tab_close :: proc(app: ^App, p: ^Preview, t: ^Preview_Tab) {
 	}
 	if at < p.front { p.front -= 1 }
 	if in_front {
-		p.front = min(at, p.tabs.count - 1)
-		if p == &app.preview { tab_bring(app, preview_front(p)) }
+		p.front = clamp(at, 0, max(0, preview_attached(p) - 1))
+		if p == &app.preview && preview_attached(p) > 0 { tab_bring(app, preview_front(p)) }
 	}
 	host.host_settle(&app.window)
 }
@@ -368,13 +379,14 @@ preview_entry :: proc(app: ^App, key: string) -> ^Preview {
 
 // The window a tab's page belongs in: what is not on the screen waits in the main one, whatever becomes of the panel's.
 preview_window :: proc(app: ^App, t: ^Preview_Tab) -> ^platform.Window {
+	if t.window.open { return t.window.win != nil ? t.window.win : app.win }
 	if preview_tab_shown(app, t) { return preview_panel_window(app) }
 	return app.win
 }
 
 // The panel changes windows, and the page on the screen with it.
 preview_move :: proc(app: ^App, w: ^platform.Window) {
-	if t := preview_front(&app.preview); t != nil {
+	if t := preview_front(&app.preview); t != nil && !t.window.open {
 		web_parent(t, w)
 		t.placed = {}   // (its place was in the other window)
 	}
@@ -398,6 +410,7 @@ preview_follow :: proc(app: ^App) {
 // Hidden and parked, the next one brought: its pages as they were left, never loaded again unless the limit took their view.
 @(private = "file")
 preview_switch :: proc(app: ^App, key: string) {
+	preview_return_pages(app)
 	old := &app.preview
 	vs := &app.program_views
 	// (a panel in a window of its own keeps its window: it shows the next session's page, or an empty panel)
@@ -480,6 +493,7 @@ preview_trim :: proc(app: ^App, keep: ^Preview_Tab) {
 
 // As if it had never been opened.
 preview_tabs_clear :: proc(app: ^App, p: ^Preview) {
+	if p == &app.preview { preview_return_pages(app) }
 	for t in to_slice(p.tabs) { tab_free(app, t) }
 	clear(&p.tabs)
 	p.front = 0

@@ -48,6 +48,9 @@ VK_F1 :: 0x70
 
 // A page of a session's browser.
 Preview_Tab :: struct {
+	app:      ^App,
+	serial:   u64,
+	window:   Preview_Window,
 	id:       string,             // what the agents call it: the same for its whole life (owned)
 	field:    ui.Line_Edit,      // the address
 	url:      string,             // what the page shows (owned)
@@ -67,6 +70,8 @@ Preview_Tab :: struct {
 
 // A session's browser.
 Preview :: struct {
+	drag:     ui.Tab_Out,
+	detached: int,                // the suffix of tabs shown in their own windows
 	open:     bool,               // its panel is: the session shown's, for what lights a button or a menu
 	tabs:     collections.Array(^Preview_Tab),
 	front:    int,                // the one that shows
@@ -87,6 +92,7 @@ preview_title :: proc(app: ^App) -> string {
 
 // Closed, whichever way: its view, the session's browser (its tabs stay, for when it opens again).
 preview_close :: proc(app: ^App) {
+	preview_return_pages(app)
 	app.preview.open = false
 	preview_home(app)
 	ui.view_close(&app.program_views, PREVIEW_VIEW)
@@ -269,7 +275,9 @@ preview_state :: proc(app: ^App) -> ^ui.State { return view_state(app, PREVIEW_V
 preview_set_url :: proc(app: ^App, t: ^Preview_Tab, url: string) {
 	delete(t.url)
 	t.url = (strings.clone(url, context.allocator) or_else "")
-	if !preview_tab_shown(app, t) || ui.focus_key_of(preview_state(app)) != app.preview.addr_key { ui.line_edit_set(&t.field, url) }
+	state, key := preview_state(app), app.preview.addr_key
+	if t.window.open { state, key = view_state(app, PREVIEW_PAGE_VIEW, t.id), t.window.addr_key }
+	if !preview_tab_shown(app, t) || ui.focus_key_of(state) != key { ui.line_edit_set(&t.field, url) }
 }
 
 preview_set_title :: proc(t: ^Preview_Tab, title: string) {
@@ -281,23 +289,34 @@ preview_set_title :: proc(t: ^Preview_Tab, title: string) {
 // always shown for one or more tabs, with each tab's title and close button, middle-click close, and a "+" button after
 // the last tab.
 @(private = "file")
-preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
-	if p.tabs.count == 0 { return }
-	labels := (memory.make_slice(string, int(p.tabs.count), context.temp_allocator) or_else nil)
-	for t, i in to_slice(p.tabs) {
+preview_strip :: proc(app: ^App, page: ^Preview_Tab, em: f32, shown: bool) {
+	p := &app.preview
+	tabs := to_slice(p.tabs)[:preview_attached(p)]
+	bar := u64(0)
+	chosen := p.front
+	if page != nil { tabs, bar, chosen = []^Preview_Tab{page}, page.serial, 0 }
+	labels := (memory.make_slice(string, len(tabs), context.temp_allocator) or_else nil)
+	for t, i in tabs {
 		title := t.title != "" ? t.title : t.url != "" ? t.url : i18n.tr("New tab")
 		labels[i] = label_safe(ellipsize(title, PREVIEW_TAB_TITLE_MOST))
 	}
-	chosen := p.front
+	strip := Preview_Strip{browser = p, tabs = tabs, bar = bar, window = built_state(app).window,
+		edges = (memory.make_slice(f32, len(tabs) + 1, context.temp_allocator) or_else nil)}
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * PREVIEW_TAB_H_EM)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###pv_tabs") {
+		rect := ui.parent_box().rect
+		strip.edges[0] = rect.min.x
 		if ui.tabs_over(.Underline, {ground = ui.theme_color("background")}) {
 			if ui.style({font_size = math.round(em * FS_NOTE)}) {
 				res := ui.tabs_ex("###pv_tab", labels, nil, &chosen, {
 					style = .Underline,
-					user = p,
+					user = &strip,
 					content = proc(user: rawptr, tc: ui.Tab_Content) {
-						p := (^Preview)(user)
+						s := (^Preview_Strip)(user)
+						s.edges[tc.index], s.edges[tc.index + 1] = tc.box.rect.min.x, tc.box.rect.max.x
+						if ui.mouse_pressed() && ui.active_key() == tc.box.key && !s.tabs[tc.index].app.program_views.drag_locked {
+							ui.tab_out_press(&s.browser.drag, s.window, s.bar, tc.index, s.tabs[tc.index].serial, tc.box.rect, ui.mouse_pos())
+						}
 						em := ui.font_size()
 						ui.space(ui.SPACE_2)
 						ui.next({width = ui.tab_title_width(tc.label), height = ui.pct(1)})
@@ -307,12 +326,14 @@ preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
 						sz := math.round(em * GLYPH_BUTTON_EM * 0.85)
 						ui.next({width = ui.px(sz), height = ui.px(sz)})
 						if ui.button(fmt.temp("pv_tab_x_{}", tc.index), icon = lucide.X, o = {face = .Ghost, tip = i18n.tr("Close this tab")}).clicked {
-							p.due_close = to_slice(p.tabs)[tc.index]
+							s.browser.due_close = s.tabs[tc.index]
 						}
 						ui.space(ui.SPACE_1)
 					},
 					after = proc(user: rawptr) {
-						p := (^Preview)(user)
+						s := (^Preview_Strip)(user)
+						if s.bar != 0 { return }
+						p := s.browser
 						em := ui.font_size()
 						ui.space(ui.SPACE_1)
 						sz := math.round(em * GLYPH_BUTTON_EM)
@@ -324,10 +345,11 @@ preview_strip :: proc(app: ^App, p: ^Preview, em: f32) {
 						ui.space(ui.SPACE_1)
 					},
 				})
-				if res.changed && chosen >= 0 && chosen < p.tabs.count { p.due_front = to_slice(p.tabs)[chosen] }
-				if res.closed >= 0 && res.closed < p.tabs.count { p.due_close = to_slice(p.tabs)[res.closed] }
+				if res.changed && chosen >= 0 && chosen < len(tabs) { p.due_front = tabs[chosen] }
+				if res.closed >= 0 && res.closed < len(tabs) { p.due_close = tabs[res.closed] }
 			}
 		}
+		if shown { preview_drag_bar(&strip, rect) }
 	}
 }
 
@@ -355,7 +377,9 @@ preview_page_focus :: proc(app: ^App, t: ^Preview_Tab) {
 preview_bar :: proc(app: ^App, t: ^Preview_Tab, em: f32) {
 	p := &app.preview
 	// (The panel has the keyboard: elsewhere these are not this panel's to take. In the page they come by web_event_apply.)
-	if p.addr_key != 0 && ui.focus_key() == p.addr_key {
+	key := &p.addr_key
+	if t.window.open { key = &t.window.addr_key }
+	if key^ != 0 && ui.focus_key() == key^ {
 		if ui.key_press(.T, {.Ctrl}) { p.due_new = true }
 		if ui.key_press(.W, {.Ctrl}) { p.due_close = t }
 	}
@@ -377,7 +401,7 @@ preview_bar :: proc(app: ^App, t: ^Preview_Tab, em: f32) {
 			if ui.tags("bare") {
 				ui.next({width = ui.fill(), height = ui.pct(1), text_pad = em * 0.3, font = app.mono, font_size = math.round(em * FS_SMALL)})
 				res := ui.line_edit("###pv_url", &t.field, {placeholder = i18n.tr("localhost:3000 or an address")})
-				p.addr_key = res.box.key
+				key^ = res.box.key
 				if t.focus_address { ui.set_focus(res.box.key); t.focus_address = false }
 				if res.committed { preview_commit(app, t, ui.line_edit_string(&t.field)) }
 			}
@@ -402,21 +426,28 @@ preview_bar :: proc(app: ^App, t: ^Preview_Tab, em: f32) {
 
 // The panel's view: wherever it is, its page goes where its body is laid out (preview_after_frames).
 preview_view :: proc(v: ^ui.View, app: ^App) {
-	em := ui.font_size()
 	p := &app.preview
-	ui.view_title(v, preview_title(app))
+	t := preview_front_made(app, p)
+	if t.window.open { t = nil }
+	ui.view_title(v, t == nil ? i18n.tr("Preview") : preview_title(app))
 	// (unseen, it is measured: its page waits for where it shows)
 	if v.shown { p.shown = true }
-	t := preview_front_made(app, p)
+	preview_body(v, app, t)
+}
+
+preview_body :: proc(v: ^ui.View, app: ^App, t: ^Preview_Tab) {
+	em := ui.font_size()
+	page := v.id == PREVIEW_PAGE_VIEW ? t : nil
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y, bg = ui.theme_color("background"), radius = 0})
 	if ui.column(flags = {.Draw_Background}, id = "###pv") {
-		preview_strip(app, p, em)
+		preview_strip(app, page, em, v.shown)
+		if t == nil { return }
 		preview_bar(app, t, em)
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .X, cross = .Center})
 		b := ui.build_box({}, "###pv_page")
 		if v.shown {
-			p.body = b.rect
-			if p.open && t.view != nil { ui.native_child(b) }
+			if page != nil { page.window.body = b.rect } else { app.preview.body = b.rect }
+			if app.preview.open && t.view != nil { ui.native_child(b) }
 		}
 		if ui.parent(b) {
 			msg := ""
@@ -448,6 +479,7 @@ preview_view :: proc(v: ^ui.View, app: ^App) {
 // before the frame ends. (The web view is told its parent; what it says comes back on its own queue: web_events_drain.)
 preview_moved :: proc(data: rawptr, win: ^platform.Window) {
 	app := (^App)(data)
+	ui.tab_out_window_gone(&app.preview.drag, preview_panel_window(app))
 	app.previews.win = win == app.win ? nil : win
 	preview_move(app, win)
 }
@@ -459,8 +491,9 @@ preview_home :: proc(app: ^App) {
 
 // After the frames of every window (the main one, then the views'): the page where its panel was laid out.
 preview_after_frames :: proc(app: ^App) {
+	preview_drag_finish(app)
 	preview_place(app)
-	app.preview.shown = false
+	if app.previews.win == nil { app.preview.shown = false }
 }
 
 // The window the panel is in (the main one until it moved).
@@ -472,9 +505,12 @@ preview_panel_window :: proc(app: ^App) -> ^platform.Window {
 preview_place :: proc(app: ^App) {
 	p := &app.preview
 	t := preview_front(p)
-	if t == nil { return }
-	show := p.open && p.shown
-	r := p.body
+	if t == nil || t.window.open { return }
+	preview_place_page(app, t, p.body, p.open && p.shown)
+}
+
+preview_place_page :: proc(app: ^App, t: ^Preview_Tab, r: Rect, show: bool) {
+	if t.view != nil && t.view.parent != preview_window(app, t) { return }
 	x, y := int(math.round(r.min.x)), int(math.round(r.min.y))
 	w, h := int(math.round(r.max.x - r.min.x)), int(math.round(r.max.y - r.min.y))
 	// A page laid out again is the browser's work, not this frame's: while the window or a splitter moves it follows at its

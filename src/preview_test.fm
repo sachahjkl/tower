@@ -1287,6 +1287,110 @@ preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
 	})
 }
 
+@(test)
+preview_drag_along_the_strip_keeps_the_front_page :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://one.local/", "One")
+		one := fr(app)
+		two := second_tab(app, "http://two.local/", "Two")
+		three := second_tab(app, "http://three.local/", "Three")
+		session.frames(s, 3)
+		a, b := session.get(s, "pv_tab_0"), session.get(s, "pv_tab_2")
+		session.drag(s, session.center(a), {b.rect.max.x - 2, session.center(b).y})
+		tabs := to_slice(app.preview.tabs)
+		testing.expect(t, tabs[0] == two && tabs[1] == three && tabs[2] == one)
+		testing.expect(t, fr(app) == three && fake(three).visible)
+	})
+}
+
+@(test)
+preview_drag_between_windows_keeps_the_native_page :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.win = (memory.new(platform.Window, context.allocator) or_else nil)
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	two := second_tab(app, "http://two.local/", "Two")
+	three := second_tab(app, "http://three.local/", "Three")
+	page := fake(three)
+	panel := in_a_window(app)
+	ui.line_edit_set(&three.field, "draft")
+	preview_drag_end(app, {kind = .New_Window, tab = three.serial})
+	testing.expect(t, ui.view_presentation(&app.program_views, PREVIEW_PAGE_VIEW, three.id) == .External)
+	w := (memory.new(platform.Window, context.allocator) or_else nil)
+	preview_page_moved(three, w)
+	testing.expect(t, page.window == w && fr(app) == two && fake(two).window == panel)
+	testing.expect(t, preview_tab_of(&app.preview, three.id) == three)
+	preview_drag_end(app, {kind = .Cancelled, tab = three.serial})
+	testing.expect(t, page.window == w)
+	preview_drag_end(app, {kind = .Moved, tab = three.serial, to = {window = panel, gap = 1}})
+	tabs := to_slice(app.preview.tabs)
+	testing.expect(t, tabs[0] == one && tabs[1] == three && tabs[2] == two)
+	testing.expect(t, fr(app) == three && fake(three) == page && page.window == panel)
+	testing.expect(t, !page.closed && page.urls.count == 1)
+	testing.expect_value(t, ui.line_edit_string(&three.field), "draft")
+	testing.expect(t, !ui.view_is_open(&app.program_views, PREVIEW_PAGE_VIEW, three.id))
+}
+
+@(test)
+preview_drag_last_page_and_switch_sessions :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	with_page(app, "a", "http://one.local/", "One")
+	one := fr(app)
+	page := fake(one)
+	preview_drag_end(app, {kind = .New_Window, tab = one.serial})
+	testing.expect(t, pv_open(app) && preview_attached(&app.preview) == 0)
+	preview_drag_end(app, {kind = .Moved, tab = one.serial, to = {window = app.win}})
+	testing.expect(t, fr(app) == one && !one.window.open)
+	preview_drag_end(app, {kind = .New_Window, tab = one.serial})
+	two := second_tab(app, "http://two.local/", "Two")
+	testing.expect(t, fr(app) == two && preview_attached(&app.preview) == 1)
+	preview_drag_end(app, {kind = .New_Window, tab = two.serial})
+	w := (memory.new(platform.Window, context.allocator) or_else nil)
+	preview_page_moved(two, w)
+	preview_drag_end(app, {kind = .Moved, tab = one.serial, to = {window = app.win}})
+	testing.expect(t, fr(app) == one && fake(two).window == w)
+	preview_drag_end(app, {kind = .New_Window, tab = one.serial})
+	go_to(app, "b")
+	testing.expect(t, !one.window.open && !two.window.open && fr(app) == nil)
+	preview_drag_end(app, {kind = .New_Window, tab = one.serial})
+	go_to(app, "a")
+	testing.expect(t, preview_attached(&app.preview) == 2 && fake(one) == page && !page.closed)
+}
+
+@(test)
+preview_drag_refused_window_returns_the_last_tab :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		refused := false
+		ui.views_set_windows(&app.program_views, {user = &refused,
+			open = proc(user: rawptr, ask: ui.View_Window_Ask) -> (^ui.State, ^platform.Window, rawptr) {
+				(^bool)(user)^ = ask.under_children
+				return nil, nil, nil
+			}})
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://one.local/", "One")
+		one := fr(app)
+		page := fake(one)
+		session.frames(s, 3)
+		app.preview.drag.transport_set = .Window
+		from := session.center(session.get(s, "pv_tab_0"))
+		session.drag(s, from, from + {0, 100})
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			return the_app.preview.detached == 0 && session.find(s, "pv_tab_0") != nil
+		}, "the refused page returned")
+		testing.expect(t, refused, "a window with a native child was requested")
+		testing.expect(t, fr(app) == one && fake(one) == page && !page.closed && page.urls.count == 1)
+	})
+}
+
 // The Preview's browser tabs use ui.tabs_ex (Underline): clicking switches tabs, middle-clicking or clicking the close
 // button closes a tab.
 @(test)
