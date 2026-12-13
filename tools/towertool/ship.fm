@@ -170,15 +170,23 @@ run_ship :: proc(args: []string) -> cli.Exit {
 	_ = os.write_standard_output(fmt.temp("ship: {}, commit {}, on master {}\n", version, sha[:7], base[:7]))
 	if dry { _ = os.write_standard_output("ship: ready, nothing done\n"); return .Done }
 
-	if !tower_check(build_options()) { return stop("the full local check failed: nothing pushed") }
+	totals := strings.trim_space(read_text(".github/test-totals"))
+	prefix, key_code := toolbox.capture({"git", "config", "--local", "--path", "--get", "trame.testSigningKey"})
+	key := strings.trim_space(prefix)
+	if key_code != 0 || key == "" { return stop("set trame.testSigningKey to the local Cosign key prefix") }
+	if !run("nix", "run", "github:sachahjkl/trame/00ad814fcf5b4bba6c38f520d6b32d28a7786488#testproof", "--",
+		"record", "sachahjkl/tower", totals, key) { return stop("the signed local check failed: nothing pushed") }
 	head, head_code := toolbox.capture({"git", "rev-parse", "HEAD"})
 	status, status_code := toolbox.capture({"git", "status", "--porcelain"})
 	if head_code != 0 || strings.trim_space(head) != sha || status_code != 0 || strings.trim_space(status) != "" {
 		return stop("the working tree or commit changed during the local check: nothing pushed")
 	}
 
-	if !run("git", "push", "-q", "origin", fmt.temp("{}:refs/heads/{}", sha, branch)) { return stop("the branch was not pushed") }
-	runs, _ := toolbox.capture({"gh", "run", "list", "--workflow", "ci.yml", "--commit", sha, "--json", "databaseId,headSha,conclusion"})
+	note := fmt.temp("refs/notes/test-results/{}", sha)
+	if !run("git", "push", "-q", "--atomic", "origin", fmt.temp("{}:refs/heads/{}", sha, branch), note) {
+		return stop("the release branch and signed test result were not pushed")
+	}
+	runs, _ := toolbox.capture({"gh", "run", "list", "--workflow", "ci.yml", "--branch", branch, "--event", "workflow_dispatch", "--commit", sha, "--json", "databaseId,headSha,conclusion"})
 	if green_run_of_sha(runs, sha) {
 		_ = os.write_standard_output(fmt.temp("ship: CI is already green for {}\n", sha[:7]))
 	} else {

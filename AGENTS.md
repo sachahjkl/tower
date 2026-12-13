@@ -23,7 +23,10 @@ Every step is a command of `tools/towertool` (`help` lists them), on Windows and
 - `ci` compiles the program tests, runs the update and tool tests, builds the release and checks the Windows launcher.
 - `check` runs the changelog, the scopes, the catalogues, the notices, the flake pin, `formula check` of each system and
   of the tool, the tests, then a release build that takes the program's place.
-- `ship <version>` publishes a release from the branch `release/<version>`: CI, tag, release, master, the site.
+- When a test count changes, update `.github/test-totals` (Linux: update, tool, application).
+- Set the signing key prefix with `git config --local trame.testSigningKey /absolute/path/to/key-prefix`.
+- `ship <version>` runs the full check in isolation on Linux. It signs the result and pushes its Git note
+  with `release/<version>`. CI and the tag verify the note against `TEST_PROOF_PUBLIC_KEY`.
 - Linux: `nix develop` first (`flake.nix`).
 
 ## Key prompts
