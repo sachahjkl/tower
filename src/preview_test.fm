@@ -15,7 +15,10 @@ fmt :: #import "std:format"
 #import "std:testing"
 #import "trame:markdown"
 #import "trame:platform"
+#import "trame:png"
 session :: #import "trame:testkit/session"
+lucide :: #import "trame:lucide"
+host :: #import "trame:host"
 #import "trame:testkit/unwatched"
 #import "trame:ui"
 
@@ -1284,6 +1287,95 @@ preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
 		preview_close(app)
 		session.frames(s, 3)
 		testing.expect(t, !ui.has_native_children(s.state), "closing preview unregisters native child")
+	})
+}
+
+@(test)
+drag_card_follows_the_grab_without_neighbouring_tabs :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://one.local/", "Notebook")
+		page := second_tab(app, "http://two.local/", "Neighbour")
+		session.wait_idle(s)
+		for kind in 0 ..< 3 {
+			browser := kind != 1
+			win := s
+			if kind == 2 {
+				preview_drag_end(app, {kind = .New_Window, tab = page.serial})
+				session.wait_until(s, proc(s: ^session.Session) -> bool {
+					p := &(^App)(s.user).preview
+					return p.detached == 1 && to_slice(p.tabs)[preview_attached(p)].window.shown
+				}, "the detached tab is ready")
+				win = session.view_window(s, &app.program_views, PREVIEW_PAGE_VIEW, page.id)
+				if !testing.expect(t, win != nil, "the page has its own window") { return }
+			}
+			source := browser ? session.get(win, "pv_tab_0") : session.get(win, "item", within = session.get(win, "r_ses_bench"))
+			m := browser ? &app.preview.drag : &app.session_windows.drag
+			m.transport_set = .Icon
+			grab := source.rect.min + source.size * {0.25, 0.5}
+			session.press(win, grab)
+			// Render the source frames without giving the pointer to the operating system.
+			normal := s.app_frame
+			s.app_frame = proc(user: rawptr) {
+				app := (^App)(user)
+				source := app.preview.drag.from.window
+				for h := app.gfx.hosts; h != nil; h = h.next {
+					if h.win != source { continue }
+					// Only the source can draw into the single offscreen target during the drag.
+					skip := h.no_picture
+					h.no_picture = false
+					host.host_frame(h, inner = true)
+					h.no_picture = skip
+					return
+				}
+				host.host_frame(&app.window)
+			}
+			session.move(win, {400, 240})
+			card := session.find(win, "tab_out_card")
+			if !testing.expectf(t, card != nil, "the source window builds a separate card: kind {} phase {} out {} target {} size {}", kind, m.phase, m.out, m.place.bar, win.win.size) { return }
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+				app := (^App)(s.user)
+				return platform.drag_image_valid(app.preview.drag.picture) || platform.drag_image_valid(app.session_windows.drag.picture)
+			}, "the rendered card is ready")
+			card = session.get(win, "tab_out_card")
+			words := kind == 2 ? "Neighbour" : browser ? "Notebook" : "Session 0"
+			testing.expect(t, ui.box_find(win.state, "drag_title", words, within = card) != nil, "only the lifted title")
+			testing.expect(t, session.find(win, browser ? fmt.temp("glyph_{}", lucide.GLOBE) : "badge", within = card) != nil, "the card has its own icon")
+			testing.expect(t, ui.box_find(win.state, "", kind == 2 ? "Notebook" : "Neighbour", within = card) == nil && session.find(win, "pv_tab_x_0", within = card) == nil)
+			icon := ui.tab_out_drag_image(m, context.temp_allocator)
+			if !testing.expect(t, platform.drag_image_valid(icon), "the system receives an image") { return }
+			pad := (icon.size.x - int(card.size.x)) / 2
+			testing.expect(t, pad > 0 && icon.size.y == int(card.size.y) + 2 * pad && icon.rgba[3] == 0, "transparent corners outside the card")
+			testing.expect(t, abs(f32(icon.offset.x - pad) - card.size.x * 0.25) <= 1 && abs(f32(icon.offset.y - pad) - card.size.y * 0.5) <= 1, "the grab stays at a quarter of the width")
+			image := session.Image{icon.rgba, icon.size.x, icon.size.y}
+			fill := session.pixel(image, icon.size.x - pad - 4, icon.size.y / 2)
+			frame_pixels := session.capture(s)
+			changed, mark, ink := 0, 0, 0
+			title := session.get(win, "drag_title", within = card)
+			for y in pad ..< int(card.size.y) - pad {
+				for x in pad ..< int(card.size.x) - pad {
+					pixel := session.pixel(image, x + pad, y + pad)
+					if !session.near(pixel, fill, 30) {
+						if f32(x) + card.rect.min.x < title.rect.min.x { mark += 1 } else { ink += 1 }
+					}
+					want := session.pixel(frame_pixels, int(card.rect.min.x) + x, int(card.rect.min.y) + y)
+					if !session.near(pixel, want, 2) { changed += 1 }
+				}
+			}
+			testing.expect_value(t, changed, 0)
+			testing.expectf(t, mark > 10 && ink > 20, "icon and title pixels: {}, {}", mark, ink)
+			name := kind == 2 ? "drag-return.png" : browser ? "drag-page.png" : "drag-session.png"
+			data := png.encode(icon.rgba, icon.size.x, icon.size.y, allocator = context.temp_allocator)
+			testing.expect(t, os.write_entire_file(session.out_path(s, name), data) == .None)
+			ui.tab_out_cancel(m)
+			s.app_frame = normal
+			session.release(win, win.pointer)
+			session.wait_idle(s)
+			testing.expect(t, session.find(win, "tab_out_card") == nil, "cancel removes the card")
+		}
 	})
 }
 

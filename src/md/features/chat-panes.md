@@ -15,6 +15,8 @@ Keep two slots available for the aside and Swarm. Slot zero is valid for a sessi
 
 The native caption replaces the conversation header. Both use the same toolbar, but the detached
 caption addresses its own pane even when Home is active. Only the title starts a return drag.
+The list and caption share a compact drag card with the session avatar and title. Trame maps the grip
+from the source row or caption onto the card. The landing slot stays in the sorted list.
 Each detached window keeps its own Swarm graph, selection and media filter. A tool shares the window
 with the conversation, initially in equal columns. Keep the same chat and composer boxes while the
 right panel opens, changes or closes. Reflow around the reading position. Only a reader already at
