@@ -4,6 +4,23 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.103.0] - 2026-12-13 19:24
+
+### Added
+- **Quick build checks.** Run `towertool ci` to compile the application tests, run update and tool tests and build Tower. Use `towertool check` for the full suite.
+
+### Changed
+- **Signed release checks.** Tower verifies the complete local Linux test run against the exact release commit before publication.
+- **Check releases locally before publishing.** The ship command runs the complete test suite, including visual checks, before it pushes the release branch.
+- **Drag tabs and conversations by their icon and title.** A compact card follows the pointer and keeps the original grip, even when you drag a tab back from another window.
+- **More room for session titles.** Inbox puts the project, subagent count and age on a second line with higher contrast. A tighter circular notch in the avatar leaves room for the status lamp and its halo.
+
+### Fixed
+- **Show the Tower logo in Setup.** The installer now displays the Tower logo instead of the letter T.
+- **Readable Mermaid labels.** Flowcharts now adjust text contrast to the background of each coloured node in light and dark themes.
+- **Keep small status lights visible.** The green halo around an active conversation stays visible on light backgrounds at standard display density.
+- **Reuse the Linux binary cache.** Git and GitHub installations of the same revision now use the same Tower package.
+
 ## [0.102.0] - 2026-12-13 14:24
 
 ### Added
@@ -2329,6 +2346,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.103.0]: https://github.com/sachahjkl/tower/releases/tag/v0.103.0
 [0.102.0]: https://github.com/sachahjkl/tower/releases/tag/v0.102.0
 [0.101.0]: https://github.com/sachahjkl/tower/releases/tag/v0.101.0
 [0.100.0]: https://github.com/sachahjkl/tower/releases/tag/v0.100.0
