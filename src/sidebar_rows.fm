@@ -236,14 +236,27 @@ archive_progress :: proc(app: ^App, s: ^Session_Info, size: f32) -> bool {
 	return true
 }
 
-// A session of the sidebar; `depth` 1: a sub-agent listed under its parent. `kids`: its sub-agents (indices into
-// app.sessions), listed under it when its toggle is open. `project`: its folder under its title, when the list does not say it.
 // A session's mark: its project's logo; else the first letter of its title on a colour of the palette its id picks (the same session, the same colour,
 // whatever its title becomes), the colour faint behind, full on the letter.
 session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32) {
 	if archive_progress(app, s, size) { return }
 	if logo_of(app, "###badge_logo", project_logo(app, s.project), size) { return }   // (its project's logo, when it has one)
 	letter_badge(app, s.id, s.title, size)
+}
+
+// Keep the lamp out of the row layout so a state change leaves the title in place.
+sidebar_session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32, light: Session_Light) {
+	ui.next({width = ui.px(size), height = ui.px(size), axis = .X})
+	if ui.parent(ui.build_box({}, "###face")) {
+		session_badge(app, s, size, em)
+		if light != .Rest {
+			ui.next({fixed_x = 0, fixed_y = 0, width = ui.pct(1), height = ui.pct(1), axis = .X, cross = .Start})
+			if ui.parent(ui.build_box({}, "###light")) {
+				ui.spacer(ui.fill())
+				session_light_lamp(s, light, em, backed = true)
+			}
+		}
+	}
 }
 
 // The first letter of a title on the colour its id picks.
@@ -285,18 +298,22 @@ session_light_from :: proc(s: ^Session_Info, shown: string, waiting, busy, backg
 }
 
 // The lamp of a light; an unseen end is how it ended, the lamp without its light.
-session_light_lamp :: proc(s: ^Session_Info, light: Session_Light, em: f32) {
+session_light_lamp :: proc(s: ^Session_Info, light: Session_Light, em: f32, backed := false) {
+	id: string
+	color: Color
 	switch light {
-	case .Waits:      session_lamp("###waits", LAMP_WAITS, em)
-	case .Running:    session_lamp("###busy", LAMP_WORKING, em)
-	case .Background: session_lamp("###bg", LAMP_BACKGROUND, em)
+	case .Waits:      id, color = "###waits", draw.hex(LAMP_WAITS)
+	case .Running:    id, color = "###busy", draw.hex(LAMP_WORKING)
+	case .Background: id, color = "###bg", draw.hex(LAMP_BACKGROUND)
 	case .Unseen:
 		st, _ := state_of_word(s.outcome)
-		session_lamp_off("###unseen", sub_state_color(st), em)
-	case .Rest:
+		id, color = "###unseen", sub_state_color(st)
+	case .Rest: return
 	}
+	lamp(id, color, size = em * SESSION_LAMP_EM, halo = light != .Unseen, backed = backed)
 }
 
+// Depth 1 is a sub-agent listed under its parent. Project adds the folder on a second line.
 session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0, kids: []int = nil, project := false) {
 	pane := main_pane(app)
 	selected := s.id == pane.chat.id
@@ -330,7 +347,8 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 		if ui.parent(b) {
 			ui.spacer(ui.px(em * (s.parent != "" && depth == 0 ? 1.6 : ui.SPACE_4)))   // (1.6: a sub-agent's row lines up under its parent's title)
 			if depth == 0 {
-				session_badge(app, s, math.round(em * (project ? SESSION_BADGE_INBOX_EM : SESSION_BADGE_EM)), em)
+				size := math.round(em * (project ? SESSION_BADGE_INBOX_EM : SESSION_BADGE_EM))
+				sidebar_session_badge(app, s, size, em, session_light(app, s))
 				ui.space(ui.ICON_GAP)
 			}
 			busy := collections.get(&app.busy, s.id) or_else false
@@ -341,9 +359,6 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 				state_mark("###st", st, size = em * 0.75)
 				ui.space(ui.SPACE_1)
 				text("ag", s.agent, inked(b, ui.theme_color("faint text")), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_CAPTION)})
-				ui.space(ui.SPACE_1)
-			} else if light := session_light(app, s); light != .Rest {
-				session_light_lamp(s, light, em)
 				ui.space(ui.SPACE_1)
 			}
 			title := s.title != "" ? s.title : i18n.tr("Untitled")
