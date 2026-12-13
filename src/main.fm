@@ -93,7 +93,9 @@ App :: struct {
 	pending:        i32,       // (atomic) requests in flight
 
 	using known:     Server_Known,      // what we know, as long as that server is the one
-	panes:           [PANES_MAX]Chat_Pane,   // the conversations shown: MAIN_PANE is the main view
+	panes:           [PANES_MAX]Chat_Pane,
+	main_slot:       int,
+	session_windows: Session_Windows,
 	btw:             int,               // the slot of the pane the /btw panel shows (0: none)
 	drafts:          collections.Map(string, Draft),  // each session's composer while no pane shows it (keys owned)
 	// the parts opened by the user, by the hash of their id: an id names one part of one session, so one set serves every pane, and the
@@ -249,7 +251,10 @@ clip_set :: proc(text: string) { ui.window_clipboard_set(text) }
 // of the views come after it, in it; then the page of the Preview goes where its panel was laid out, in whichever window.
 frame :: proc(app: ^App, inner := false) {
 	host.host_frame(&app.window, inner)
-	if !inner { preview_after_frames(app) }
+	if !inner {
+		preview_after_frames(app)
+		session_windows_finish(app)
+	}
 }
 
 main_window_adopt :: proc(app: ^App) {
@@ -316,7 +321,9 @@ main_input :: proc(h: ^host.Host, read: []platform.Event) -> []platform.Event {
 	for e in events {
 		if e.kind == .Mouse_Move || e.kind == .Scroll { app.cx.pointer_ms = ui.now_ms() }
 		if e.kind == .Scroll || e.kind == .Key_Press {   // (the reader goes elsewhere: the view is theirs)
-			for &pane in app.panes { chat_scroll_event(&pane, Scroll_Signal.Restore_End) }
+			for &pane, i in app.panes {
+				if app.session_windows.slots[i].app == nil { chat_scroll_event(&pane, Scroll_Signal.Restore_End) }
+			}
 		}
 		attach_drop_event(app, e)
 		notify_event(app, e)
@@ -345,10 +352,10 @@ main_builds :: proc(h: ^host.Host, size: draw.Vec2, events: []platform.Event, dt
 	// Anchored in this build. Anchored through these builds, the bottom stays let go of; Frame_Done ends it.) Each pane is held in
 	// turn: a build is the whole window's.
 	for &pane, i in app.panes {
-		if pane_is_shown(app, i) { main_builds_held(app, &pane, size) }
+		if pane_is_shown(app, i) && app.session_windows.slots[i].app == nil { main_builds_held(app, &pane, size) }
 	}
 	for &pane, i in app.panes {
-		if !pane_is_shown(app, i) { continue }
+		if !pane_is_shown(app, i) || app.session_windows.slots[i].app != nil { continue }
 		if b := pane.conversation.scroll_box; b != nil { pane.conversation.height = b.view_bounds.y }
 		chat_scroll_event(&pane, Scroll_Signal.Frame_Done)
 		if b := pane.conversation.scroll_box; b != nil { load_older(app, &pane, b) }
@@ -787,6 +794,7 @@ main :: proc() {
 	// (the name let go before the long end: a start from now on owns it; Restart's copy starts last, below)
 	instance.serve_stop(server)
 	// (after the last build: which views were open is written, their windows close)
+	session_drag_destroy(app)
 	ui.views_destroy(&app.program_views)
 	threads_stop(app)
 	updates_stop(app)   // (before the state's posts close: no news after it)

@@ -5,6 +5,20 @@ there, and shows the fork in a panel on the right, while the session stays shown
 conversation like any other: it is continued in the panel, with the same composer, and closing the panel leaves it a
 session of the sidebar.
 
+## Session windows
+
+Dragging a session out of the list gives its pane a native window. A pane stays in its slot:
+requests, attachments and pending sends identify that slot. Moving its contents to a different
+slot invalidates those references. Instead, the connection remembers which slot is the main view.
+When that view leaves, a free slot shows Home. A session not yet open starts one read in a free slot.
+Keep two slots available for the aside and Swarm. Slot zero is valid for a session window.
+
+The window title is the return handle. During a return the list opens a gap at the session's sorted
+position. A drop never changes a project, pin, parent or order. Closing the window or choosing the
+session again also selects its existing pane. Preserve the previous main draft through the usual
+pane close. Restore the top message and offset or follow the bottom in the new window's boxes.
+On a server switch, retire the windows with the other views of that connection and save their drafts.
+
 ## Column width
 
 Both panes use Trame's reading column. Only the main pane changes the shared preference.
@@ -19,7 +33,7 @@ bolted on beside it would duplicate each of them, or special-case "btw" in each.
 
 A **pane** (`Chat_Pane`) is what one shown conversation needs: its `Chat`, its view state (scroll, find, prompt
 rail), its composer (text, attachments, mentions, history, queue, drafts' place), its reading (`remote.Remote`) and
-the lifetime of its requests. The window has a list of panes; the main view is pane 0, `/btw`'s panel another.
+the lifetime of its requests. The main view starts in pane 0. Each window and panel uses a separate pane.
 Everything that read `app.chat` or `app.composer` reads the pane it is given.
 
 - **Requests** carry the pane they are for (`Request.pane`, its mark and its chat's generation): an answer for a pane
@@ -62,7 +76,7 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
 
 ## Layer 1 decisions
 
-- **A fixed array** of `PANES_MAX` panes in `App`, `MAIN_PANE` the main view, a slot `shown` or not. A request's worker reads
+- **A fixed array** of `PANES_MAX` panes in `App`, `main_slot` the main view, a slot `shown` or not. A request's worker reads
   its pane's mark from another thread at any time (`req_unwanted`); a slot never moves nor dies, so no lock and no count of
   references guard it. A request carries the slot and the mark: a pane closed, or opened again in the same slot, moved its
   mark and its chat's generation, and what was asked for the old one is dropped. A list of pointers needed both.

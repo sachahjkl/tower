@@ -1,0 +1,287 @@
+#module tower
+
+#import "std:collections"
+
+#import "std:strings"
+#import "trame:platform"
+#import "trame:ui"
+host :: #import "trame:host"
+i18n :: #import "trame:i18n"
+fmt :: #import "std:format"
+
+SESSION_WINDOW_VIEW :: "conversation-window"
+SESSION_LIST_BAR :: 0
+SESSION_TITLE_BAR :: 1
+
+Session_Window :: struct {
+	app: ^App,
+	slot: int,
+	win: ^platform.Window,
+	at: Maybe([2]int),
+}
+
+Session_Windows :: struct {
+	slots: [PANES_MAX]Session_Window,
+	count: int,
+	list: ^platform.Window,
+	list_rect: ui.Rect,
+	drag: ui.Tab_Out,
+	id: string, // owned across list refreshes and nested native drag frames
+}
+
+session_window_for :: proc(app: ^App, id: string) -> ^Session_Window {
+	if app.visiting != nil || app.session_windows.count == 0 || id == "" { return nil }
+	for &w, i in app.session_windows.slots {
+		if w.app != nil && app.panes[i].chat.id == id { return &w }
+	}
+	return nil
+}
+
+// A box belongs to one ui.State. Only the message and offset survive the move.
+session_window_scroll :: proc(p: ^Chat_Pane) {
+	p.conversation.scroll_box, p.chat.view_box = nil, nil
+	p.conversation.scroll_key, p.conversation.root = 0, 0
+	p.view.left_down, p.view.selecting, p.view.chat_target = false, false, 0
+	chat_scroll_event(p, Scroll_Hold_View{p.chat.view_msg, p.chat.view_dy})
+}
+
+session_window_detach :: proc(app: ^App, id: string, at: Maybe([2]int)) {
+	ws := &app.session_windows
+	if app.visiting != nil || id == "" || session_window_for(app, id) != nil || ws.count >= SESSION_WINDOWS_MAX { return }
+	free := pane_free(app, session_window = true)
+	if free == nil { return }
+	p := main_pane(app)
+	if p.chat.id == id {
+		nav_visit(app, id, "")
+		for s in to_slice(app.nav.drilled) { delete(s) }
+		clear(&app.nav.drilled)
+		find_pane_closed(app, p)
+		// Workers keep addressing p. Home takes an empty slot without leaving an empty draft over its saved one.
+		p.shown = true
+		app.main_slot = pane_index(app, free)
+		chat_reset(&free.chat)
+		pane_marked(app, free)
+		free.chat.loaded = true
+		draft_enter(app, free)
+		chat_view_start(free, 0)
+		if s := find_session(app, id); s != nil { free.chat.new_dir = strings.clone(s.directory, free.chat.alloc) or_else "" }
+		last_session_keep(app)
+		chat_shown_changed(app)
+	} else {
+		if find_session(app, id) == nil { return }
+		p = free
+		pane_show(app, p, id)
+	}
+	session_window_scroll(p)
+	p.composer.focus_next = true
+	i := pane_index(app, p)
+	w := &ws.slots[i]
+	w^ = {app = app, slot = i, at = at}
+	ws.count += 1
+	ui.view_open(&app.program_views, SESSION_WINDOW_VIEW, w, p.chat.id, &app.state)
+	ui.view_present(&app.program_views, SESSION_WINDOW_VIEW, .External, instance = p.chat.id)
+}
+
+session_window_close :: proc(w: ^Session_Window) {
+	app := w.app
+	if w.win != nil { ui.tab_out_window_gone(&app.session_windows.drag, w.win) }
+	ui.view_close(&app.program_views, SESSION_WINDOW_VIEW, app.panes[w.slot].chat.id)
+	app.session_windows.count -= 1
+	w^ = {}
+}
+
+session_window_return :: proc(w: ^Session_Window) {
+	app, slot := w.app, w.slot
+	old, p := main_pane(app), &app.panes[slot]
+	nav_visit(app, old.chat.id, p.chat.id)
+	session_window_close(w)
+	session_window_scroll(p)
+	old.shown, p.shown = true, false
+	app.main_slot = slot
+	pane_close(app, old)
+	chat_view_start(old, 0)
+	p.composer.focus_next = true
+	last_session_keep(app)
+	missed_visit(app, p.chat.id)
+	activity_reset(app)
+	host.host_settle(&app.window)
+}
+
+// A direct return starts a root visit. A link or history step sets its own path through open_chat.
+session_window_rejoin :: proc(w: ^Session_Window) {
+	for id in to_slice(w.app.nav.drilled) { delete(id) }
+	clear(&w.app.nav.drilled)
+	session_window_return(w)
+}
+
+session_window_discard :: proc(w: ^Session_Window) {
+	app, slot := w.app, w.slot
+	session_window_close(w)
+	pane_close(app, &app.panes[slot])
+}
+
+session_drag_destroy :: proc(app: ^App) {
+	ws := &app.session_windows
+	ui.tab_out_destroy(&ws.drag)
+	delete(ws.id)
+	ws.id = ""
+	ws.list = nil
+}
+
+session_windows_hide :: proc(app: ^App) {
+	btw_close(app)
+	if app.visiting != nil { return }
+	ws := &app.session_windows
+	for &w in ws.slots { if w.app != nil { session_window_discard(&w) } }
+	session_drag_destroy(app)
+}
+
+session_window_moved :: proc(data: rawptr, win: ^platform.Window) {
+	w := (^Session_Window)(data)
+	if w.app == nil { return }
+	if w.win != nil { ui.tab_out_window_gone(&w.app.session_windows.drag, w.win) }
+	w.win = win == w.app.win ? nil : win
+	if at, ok := w.at.?; ok && w.win != nil {
+		platform.move_window(win, at.x, at.y)
+		w.at = nil
+	}
+}
+
+session_window_view :: proc(v: ^ui.View, w: ^Session_Window) {
+	if v.presentation != .External || w.app == nil { return }
+	app := w.app
+	p := &app.panes[w.slot]
+	palette_choose(app)
+	chooser_build(app)
+	title := i18n.tr("Untitled")
+	if s := find_session(app, p.chat.id); s != nil && s.title != "" { title = s.title }
+	ui.view_title(v, title)
+	if ui.view_header_tools(v) {
+		ui.next({width = ui.fill(), height = ui.pct(1), text_pad = ui.font_size()})
+		b := ui.build_box({.Clickable, .Draw_Text, .Clip}, fmt.temp("{}###session_handle", title))
+		session_drag_source(app, p.chat.id, SESSION_TITLE_BAR, ui.signal(b))
+		m := &app.session_windows.drag
+		before := m.place
+		ui.tab_out_bar(m, built_state(app).window, SESSION_TITLE_BAR, b.rect, nil)
+		if before != m.place { host.host_settle(&app.window) }
+	}
+	st := built_state(app)
+	if st.scroll_delta != {} { chat_scroll_event(p, Scroll_Signal.Restore_End) }
+	conversation(app, p, ui.font_size(), ui.view_room(v).x)
+	if b := p.conversation.scroll_box; b != nil {
+		p.conversation.height = b.view_bounds.y
+		load_older(app, p, b)
+	}
+	chat_scroll_event(p, Scroll_Signal.Frame_Done)
+}
+
+session_list_moved :: proc(data: rawptr, win: ^platform.Window) {
+	app := (^App)(data)
+	ws := &app.session_windows
+	if ws.list != nil && ws.list != win { ui.tab_out_window_gone(&ws.drag, ws.list) }
+	ws.list = win
+}
+
+session_list_bar :: proc(app: ^App) {
+	win := built_state(app).window
+	if win == nil { return }
+	session_list_moved(app, win)
+	ws := &app.session_windows
+	ws.list_rect = ui.parent_box().rect
+	ws.drag.preview_drawn = false
+	ui.tab_out_bar(&ws.drag, win, SESSION_LIST_BAR, ws.list_rect, nil, vertical = true)
+}
+
+session_drag_source :: proc(app: ^App, id: string, bar: u64, sig: ui.Signal) -> bool {
+	ws := &app.session_windows
+	m := &ws.drag
+	win := built_state(app).window
+	if win == nil || sig.box == nil { return false }
+	if sig.pointer_pressed && !app.program_views.drag_locked && m.ended == nil &&
+	   (bar != SESSION_LIST_BAR || ws.count < SESSION_WINDOWS_MAX) &&
+	   ui.tab_out_press(m, win, bar, 0, 1, sig.box.rect, ui.mouse_pos()) {
+		delete(ws.id)
+		ws.id = strings.clone(id, context.allocator) or_else ""
+	}
+	if ws.id != id { return false }
+	if m.phase == .Lifted && m.from.window == win && m.from.bar == bar {
+		if !m.picture_asked || m.renderer == nil || !m.renderer.capture.requested { sig.box.transparency = 0.65 }
+		return true
+	}
+	return m.ended != nil
+}
+
+session_return_target :: proc(ws: ^Session_Windows) -> bool {
+	m := &ws.drag
+	return m.phase == .Lifted && m.from.bar == SESSION_TITLE_BAR && ws.list != nil &&
+	       m.place.window == ws.list && m.place.bar == SESSION_LIST_BAR
+}
+
+session_gap_box :: proc(app: ^App, height: f32, key: string) -> ^ui.Box {
+	accent := ui.theme_color("accent")
+	title := app.session_windows.id
+	if s := find_session(app, title); s != nil && s.title != "" { title = s.title }
+	ui.next({width = ui.fill(), height = ui.px(height), bg = accent * {1, 1, 1, 0.2}, border = accent, text_pad = ui.font_size() * 0.5})
+	return ui.build_box({.Draw_Background, .Draw_Border, .Draw_Text, .Clip}, fmt.temp("{}###{}", title, key))
+}
+
+// Reserve exactly the sorted row while returning. Never turn a pointer position into a new project or pin.
+session_window_gap :: proc(app: ^App, id: string, height: f32) -> bool {
+	ws := &app.session_windows
+	if session_window_for(app, id) == nil { return false }
+	if ws.id == id && session_return_target(ws) {
+		b := session_gap_box(app, height, "session_gap")
+		ws.drag.preview_drawn = b.rect.max.y > ws.list_rect.min.y && b.rect.min.y < ws.list_rect.max.y
+	}
+	return true
+}
+
+// A filter, a folded group or the scroll position can hide the sorted row.
+session_list_end :: proc(app: ^App, em: f32) {
+	ws := &app.session_windows
+	if !session_return_target(ws) || ws.drag.preview_drawn { return }
+	_ = session_gap_box(app, em * 2.3, "session_return")
+	ws.drag.preview_drawn = true
+}
+
+session_drag_frame :: proc(user: rawptr) {
+	ws := &(^App)(user).session_windows
+	src := ws.drag.from.window
+	if src != nil && src.on_frame != nil { src.on_frame(src.user) }
+	if ws.list != nil && ws.list != src && ws.list.on_frame != nil { ws.list.on_frame(ws.list.user) }
+}
+
+session_drag_end :: proc(user: rawptr, e: ui.Tab_Out_End) {
+	app := (^App)(user)
+	ws := &app.session_windows
+	defer host.host_settle(&app.window)
+	w := session_window_for(app, ws.id)
+	switch e.kind {
+	case .Moved:
+		if w != nil && e.from.bar == SESSION_TITLE_BAR && e.to.window == ws.list && e.to.bar == SESSION_LIST_BAR {
+			session_window_rejoin(w)
+		}
+	case .New_Window:
+		if e.from.bar == SESSION_LIST_BAR {
+			session_window_detach(app, ws.id, e.at)
+		} else if at, ok := e.at.?; ok && w != nil && w.win != nil {
+			platform.move_window(w.win, at.x, at.y)
+		}
+	case .Taken, .Cancelled:
+	}
+}
+
+session_windows_finish :: proc(app: ^App) {
+	ws, vs := &app.session_windows, &app.program_views
+	if ws.list != nil && !ui.view_is_open(vs, SIDEBAR_VIEW) { session_list_moved(app, nil) }
+	ws.drag.renderer = &app.r
+	ws.drag.program = {user = app, frame = session_drag_frame, ended = session_drag_end}
+	ui.tab_out_run(&ws.drag)
+	for &w, i in ws.slots {
+		if w.app == nil { continue }
+		id := app.panes[i].chat.id
+		if !ui.view_is_open(vs, SESSION_WINDOW_VIEW, id) || ui.view_presentation(vs, SESSION_WINDOW_VIEW, id) != .External {
+			session_window_rejoin(&w)
+		}
+	}
+}

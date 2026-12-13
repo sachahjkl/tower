@@ -1,4 +1,4 @@
-// A pane: what one shown conversation needs (src/md/features/chat-panes.md). The main view is pane 0; every piece of the program that
+// A pane: what one shown conversation needs (src/md/features/chat-panes.md). Every piece of the program that
 // read the one conversation reads the pane it is given, or, for what acts on the main view (the sidebar, the commands, the palette, the
 // home page), main_pane.
 #module tower
@@ -13,11 +13,11 @@ remote :: #import "trame:remote"
 // The panes live in a fixed array inside App, not behind pointers that a close would free: a request's worker reads its pane's mark
 // (req_unwanted) from another thread at any moment, and an address that never moves nor dies needs no lock nor reference count. A
 // pane closed and opened again in the same slot moves its mark, so what was asked for the old one is dropped.
-PANES_MAX :: 4
-MAIN_PANE :: 0
+SESSION_WINDOWS_MAX :: 4
+PANES_MAX :: 1 + SESSION_WINDOWS_MAX + 2   // main and native windows, then aside and Swarm
 
 Chat_Pane :: struct {
-	shown:        bool,               // the slot holds a pane (MAIN_PANE always does: pane_open)
+	shown:        bool,               // a secondary pane occupies this slot
 	id_shown:     bool,               // its header showed the session's id in the last build (chat_header: the decision's memory)
 	chat:         Chat,
 	view:         Chat_View_State,    // where it is read, and how it moves (one per session shown: chat_view_start starts it over)
@@ -46,14 +46,14 @@ Chat_View_State :: struct {
 	selecting:    bool,          // a selecting drag holds the pointer in this build (chat_scroll_place, for chat_scroll_settle)
 }
 
-main_pane :: proc(app: ^App) -> ^Chat_Pane { return &app.panes[MAIN_PANE] }
+main_pane :: proc(app: ^App) -> ^Chat_Pane { return &app.panes[app.main_slot] }
 
 // Whether pane `i` shows a session (the main view's home page included). A pane that waits for its fork shows none: its empty id is
 // not the home page's, and what goes to a session shown (its events, its draft, what failed) must not land in it.
 pane_is_shown :: proc(app: ^App, i: int) -> bool { return pane_open(app, i) && !pane_forking(&app.panes[i]) }
 
 // Whether slot `i` holds a pane, shown or waiting for its fork.
-pane_open :: proc(app: ^App, i: int) -> bool { return i == MAIN_PANE || app.panes[i].shown }
+pane_open :: proc(app: ^App, i: int) -> bool { return i == app.main_slot || app.panes[i].shown }
 
 // It is the panel of a /btw whose fork is not made yet (chat-panes.md, "The panel opens at once").
 pane_forking :: proc(pane: ^Chat_Pane) -> bool { return pane.shown && pane.aside != 0 && pane.chat.id == "" }
@@ -84,8 +84,11 @@ pane_shows :: proc(app: ^App, sid: string) -> bool {
 }
 
 // A free slot, or nil: every pane is shown.
-pane_free :: proc(app: ^App) -> ^Chat_Pane {
-	for &pane, i in app.panes { if i != MAIN_PANE && !pane.shown { return &pane } }
+pane_free :: proc(app: ^App, session_window := false) -> ^Chat_Pane {
+	// Reserve the last slots for aside and Swarm. Both use zero for no pane.
+	for &pane, i in app.panes {
+		if session_window == (i <= SESSION_WINDOWS_MAX) && !pane_open(app, i) { return &pane }
+	}
 	return nil
 }
 
@@ -145,6 +148,9 @@ pane_close :: proc(app: ^App, pane: ^Chat_Pane) {
 
 // The pane the keyboard is in: the panel's while the focus is in its view, else the main view's.
 keys_pane :: proc(app: ^App) -> ^Chat_Pane {
+	for w, i in app.session_windows.slots {
+		if w.app != nil && ui.view_has_focus(&app.program_views, SESSION_WINDOW_VIEW, app.panes[i].chat.id) { return &app.panes[i] }
+	}
 	if p := btw_pane(app); p != nil && ui.view_has_focus(&app.program_views, BTW_VIEW) { return p }
 	if p := swarm_pane(app); p != nil && p.composer.focused { return p }   // (the swarm's pane: swarm.md)
 	return main_pane(app)
@@ -155,7 +161,7 @@ keys_pane :: proc(app: ^App) -> ^Chat_Pane {
 pane_at :: proc(app: ^App, pos: [2]f32) -> ^Chat_Pane {
 	s := built_state(app)
 	for &pane, i in app.panes {
-		if i == MAIN_PANE || !pane.shown || pane.conversation.root == 0 { continue }
+		if i == app.main_slot || !pane.shown || pane.conversation.root == 0 { continue }
 		b := collections.get(&s.boxes, pane.conversation.root) or_else nil
 		if b != nil && ui.box_current(s, b) && draw.rect_contains(b.rect, pos) { return &pane }
 	}
