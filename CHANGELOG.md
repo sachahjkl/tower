@@ -4,6 +4,14 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.99.0] - 2026-12-13 10:33
+
+### Added
+- **Detach conversations.** Drag a session out of the list to use it in a separate window. Drag its title back or close the window to return.
+
+### Fixed
+- **Preview tabs show where they will land.** When you drag a tab back from its window, the other tabs move aside. The source tab fades until you drop it or cancel.
+
 ## [0.98.0] - 2026-12-13 08:39
 
 ### Added
@@ -2284,6 +2292,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.99.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.98.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.97.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.96.5]: https://github.com/sachahjkl/tower/releases/tag/v%s
