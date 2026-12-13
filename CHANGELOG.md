@@ -4,6 +4,14 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.104.0] - 2026-12-13 21:11
+
+### Added
+- **Read equations in replies.** Tower typesets inline and display LaTeX. Copying an equation keeps its LaTeX source.
+
+### Fixed
+- **Undock an image.** A docked image keeps its title bar. Use the panel menu to open it as a floating window.
+
 ## [0.103.0] - 2026-12-13 19:24
 
 ### Added
@@ -2346,6 +2354,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.104.0]: https://github.com/sachahjkl/tower/releases/tag/v0.104.0
 [0.103.0]: https://github.com/sachahjkl/tower/releases/tag/v0.103.0
 [0.102.0]: https://github.com/sachahjkl/tower/releases/tag/v0.102.0
 [0.101.0]: https://github.com/sachahjkl/tower/releases/tag/v0.101.0
