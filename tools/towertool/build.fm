@@ -56,12 +56,6 @@ build_options :: proc() -> toolbox.Build_Options {
 	}
 }
 
-fast_test_options :: proc() -> toolbox.Build_Options {
-	o := build_options()
-	o.tests = TOWER_FAST_TESTS[:]
-	return o
-}
-
 @(private = "file")
 force_native: bool
 @(private = "file")
@@ -88,15 +82,18 @@ run_build :: proc(args: []string) -> cli.Exit {
 run_test :: proc(args: []string) -> cli.Exit {
 	if len(args) == 0 { return toolbox.ended(tower_test(build_options())) }
 	if len(args) == 1 && args[0] == "--build-only" {
-		o := build_options()
-		if _, ok := build_src_test_exe(o); !ok { return .Failed }
-		return toolbox.ended(tower_run_fast_tests(o))
+		return toolbox.ended(tower_test(build_options(), build_only = true))
 	}
 	if len(args) != 1 || args[0] == "" || strings.has_prefix(args[0], "-") {
 		_ = os.write_standard_error("test [filter | --build-only]\n")
 		return .Usage
 	}
 	return toolbox.ended(tower_test(build_options(), args[0]))
+}
+
+run_ci :: proc(args: []string) -> cli.Exit {
+	if len(args) > 0 { _ = os.write_standard_error("ci\n"); return .Usage }
+	return toolbox.ended(tower_check(build_options(), build_only = true))
 }
 
 run_check :: proc(args: []string) -> cli.Exit {
@@ -278,11 +275,11 @@ tower_run_fast_tests :: proc(o: toolbox.Build_Options) -> bool {
 	return true
 }
 
-tower_test :: proc(o: toolbox.Build_Options, filter := "") -> bool {
+tower_test :: proc(o: toolbox.Build_Options, filter := "", build_only := false) -> bool {
 	if filter == "" && !tower_run_fast_tests(o) { return false }
 	exe, ok := build_src_test_exe(o)
 	if !ok { return false }
-	return run_test_exe(exe, tower_test_env(filter))
+	return build_only || run_test_exe(exe, tower_test_env(filter))
 }
 
 @(private = "file")
@@ -311,7 +308,7 @@ catalogues_check :: proc(c: toolbox.I18n_Catalogues) -> bool {
 	return true
 }
 
-tower_check :: proc(o: toolbox.Build_Options) -> bool {
+tower_check :: proc(o: toolbox.Build_Options, build_only := false) -> bool {
 	p := o.project
 	// 1. Changelog and roadmap
 	cl := o.changelog_command
@@ -344,7 +341,7 @@ tower_check :: proc(o: toolbox.Build_Options) -> bool {
 	// The check ends with a distribution build. Test that same library and build it only once.
 	dist_native = true
 	// 9. Tests
-	if !tower_test(o) { return false }
+	if !tower_test(o, build_only = build_only) { return false }
 	// 10. Release build
 	if !tower_build(o, release = true) { return false }
 	// 11. Windows launcher check

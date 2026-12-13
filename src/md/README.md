@@ -6,6 +6,9 @@ purpose, the decisions, what was refused.
 - Before the first push, ship runs the full local check, including rendered tests and captures.
   A green remote build cannot replace it. Push and tag only the commit that passed the local check.
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
+- CI builds the application tests on each target but only runs the update and tool tests. Software rendering
+  dominates the Windows job. The full local check owns the application tests and their pixel assertions.
+  Windows CI still starts the release executable to catch a broken manifest.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
 - Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while

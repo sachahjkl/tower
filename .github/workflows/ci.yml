@@ -1,8 +1,6 @@
 name: CI
 
-# Every push to master and every pull request: towertool check (the changelog and the roadmap, scopes, catalogues,
-# notices, flake pin, formula check of the program for Linux and Windows and of the tool, the tests with their headless
-# frames, a release build), in the flake's shell on Linux and with Formula on Windows. Both programs are kept as artifacts.
+# Compile the application tests on both targets. Run the full suite locally before shipping.
 on:
   push:
     branches: [master]
@@ -37,7 +35,7 @@ jobs:
           echo "checked=$checked" >> "$GITHUB_OUTPUT"
 
   # Linux: the flake's development shell (nix develop), as on a developer's machine: Formula, prebuilt trame_native
-  # and libghostty-vt (TRAME_NATIVE_PREBUILT from cache.froment.software), Mesa's lavapipe. No Cargo or Zig build.
+  # and libghostty-vt (TRAME_NATIVE_PREBUILT from cache.froment.software). No Cargo or Zig build.
   linux:
     needs: prior
     if: needs.prior.outputs.checked != 'true'
@@ -51,13 +49,7 @@ jobs:
 
       - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@v6.2.0
 
-      # (Vulkan's drivers are in /run/opengl-driver on NixOS: here, Mesa's software one from the flake's nixpkgs)
-      - name: lavapipe
-        run: |
-          mesa="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#mesa | head -1)"
-          echo "VK_DRIVER_FILES=$(find "$mesa" -name 'lvp_icd*.json' | head -1)" >> "$GITHUB_ENV"
-
-      - name: towertool check
+      - name: towertool ci
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -67,20 +59,18 @@ jobs:
             formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/towertool -o build/towertool.o
             cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool
             rm -f build/towertool.o
-            ./build/towertool check
+            ./build/towertool ci
           '
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: tower-linux-x64-${{ github.sha }}
-          path: |
-            build/tower
-            build/session/**
+          path: build/tower
           if-no-files-found: warn
 
   # Windows: formula check, native/tower_native (WebView2 + trame_mermaid + trame_webp) + prebuilt libghostty-vt,
-  # the tests (their frames on WARP, Direct3D's software renderer), a release build and launcher check.
+  # a release build and launcher check.
   windows:
     needs: prior
     name: Windows x64
@@ -106,7 +96,7 @@ jobs:
             build/LICENSE-WARP.txt
           key: d3d12-windows-v2-${{ hashFiles('ext/trame/tools/trame/d3d12_runtime.fm') }}
 
-      - name: towertool check
+      - name: towertool ci
         if: needs.prior.outputs.checked != 'true'
         shell: pwsh
         env:
@@ -118,7 +108,7 @@ jobs:
           lld-link build/towertool.obj kernel32.lib user32.lib advapi32.lib shell32.lib ws2_32.lib bcrypt.lib ole32.lib winhttp.lib psapi.lib /SUBSYSTEM:CONSOLE /OUT:build/towertool.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item -Force -ErrorAction SilentlyContinue build/towertool.obj
-          ./build/towertool.exe check
+          ./build/towertool.exe ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       # A tag cannot seed master. On a new native key, build the library here even if ship ran all tests.
@@ -154,9 +144,7 @@ jobs:
         if: always() && needs.prior.outputs.checked != 'true'
         with:
           name: tower-windows-x64-${{ github.sha }}
-          path: |
-            build/tower.exe
-            build/session/**
+          path: build/tower.exe
           if-no-files-found: warn
 
   # The flake's package, as a person's `nix profile upgrade` builds it. On push to master, nix-cache.yml builds and caches it.
