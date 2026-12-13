@@ -33,7 +33,8 @@ need separate placement. A jump to the end must not allocate a layout record per
 - **What a row becomes.** Each session is its mark: the avatar (`session_badge`: its project's logo, else its title's
   letter in the colour its id picks) with the lamp centred on the avatar's top right vertex, the ground of the session
   shown behind it (`item_draw`, the row's). A groove stands between two sections where the list has a header.
-- **The lamp belongs to the avatar.** Draw the halo over the avatar cutout so light reaches the lens edge.
+- **The lamp belongs to the avatar.** Cut a crisp circular notch in the avatar, wider than the lens.
+  Draw the halo over the notch so light reaches the lens edge.
   A short reflection across the crown gives the lens a glossy surface even at small sizes.
   The title keeps its full line. Group the folder, agent count and age below it so the title never competes
   with a button. Keep the disclosure target at full height even when its background is hidden.
