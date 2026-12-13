@@ -4,6 +4,9 @@ The design of Tower's parts, beside the code (https://srcmd.org). The code says 
 purpose, the decisions, what was refused.
 
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
+- Windows checks and tags share the distribution library and its source stamp. Only the default branch can
+  seed a cache for future tags. A successful release check covers the same commit when it reaches master.
+  A cold cache still needs a distribution build on master, even when the tests already passed.
 - Give each layout pass its own active build callback. A pass that restores a scroll anchor must not
   deliver new replies. Finish terminal updates only after that pass has built its views.
 - Give each Trame builder its own positive block. The menu closes even if the selected server disappears.
