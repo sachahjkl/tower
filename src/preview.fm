@@ -300,12 +300,13 @@ preview_strip :: proc(app: ^App, page: ^Preview_Tab, em: f32, shown: bool) {
 		title := t.title != "" ? t.title : t.url != "" ? t.url : i18n.tr("New tab")
 		labels[i] = label_safe(ellipsize(title, PREVIEW_TAB_TITLE_MOST))
 	}
-	strip := Preview_Strip{browser = p, tabs = tabs, bar = bar, window = built_state(app).window,
+	strip := Preview_Strip{browser = p, tabs = tabs, bar = bar, window = built_state(app).window, shown = shown,
+		boxes = (memory.make_slice(^ui.Box, len(tabs), context.temp_allocator) or_else nil),
 		edges = (memory.make_slice(f32, len(tabs) + 1, context.temp_allocator) or_else nil)}
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * PREVIEW_TAB_H_EM)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###pv_tabs") {
-		rect := ui.parent_box().rect
-		strip.edges[0] = rect.min.x
+		strip.rect = ui.parent_box().rect
+		strip.edges[0] = strip.rect.min.x
 		if ui.tabs_over(.Underline, {ground = ui.theme_color("background")}) {
 			if ui.style({font_size = math.round(em * FS_NOTE)}) {
 				res := ui.tabs_ex("###pv_tab", labels, nil, &chosen, {
@@ -313,7 +314,10 @@ preview_strip :: proc(app: ^App, page: ^Preview_Tab, em: f32, shown: bool) {
 					user = &strip,
 					content = proc(user: rawptr, tc: ui.Tab_Content) {
 						s := (^Preview_Strip)(user)
-						s.edges[tc.index], s.edges[tc.index + 1] = tc.box.rect.min.x, tc.box.rect.max.x
+						s.boxes[tc.index] = tc.box
+						// A strip nudge changes the drawn rect, but leaves the layout position intact.
+						x := tc.box.parent.rect.min.x + tc.box.rel_pos.x
+						s.edges[tc.index], s.edges[tc.index + 1] = x, x + tc.box.size.x
 						if ui.mouse_pressed() && ui.active_key() == tc.box.key && !s.tabs[tc.index].app.program_views.drag_locked {
 							ui.tab_out_press(&s.browser.drag, s.window, s.bar, tc.index, s.tabs[tc.index].serial, tc.box.rect, ui.mouse_pos())
 						}
@@ -332,6 +336,7 @@ preview_strip :: proc(app: ^App, page: ^Preview_Tab, em: f32, shown: bool) {
 					},
 					after = proc(user: rawptr) {
 						s := (^Preview_Strip)(user)
+						if s.shown { preview_drag_bar(s) }
 						if s.bar != 0 { return }
 						p := s.browser
 						em := ui.font_size()
@@ -345,11 +350,26 @@ preview_strip :: proc(app: ^App, page: ^Preview_Tab, em: f32, shown: bool) {
 						ui.space(ui.SPACE_1)
 					},
 				})
-				if res.changed && chosen >= 0 && chosen < len(tabs) { p.due_front = tabs[chosen] }
+				// The lifted tab can finish under the pointer. Its release is a drop, not a click.
+				if res.changed && p.drag.ended == nil && chosen >= 0 && chosen < len(tabs) { p.due_front = tabs[chosen] }
 				if res.closed >= 0 && res.closed < len(tabs) { p.due_close = tabs[res.closed] }
 			}
 		}
-		if shown { preview_drag_bar(&strip, rect) }
+		if strip.show_gap {
+			ui.parent_box().flags += {.Clip}
+			marker := ui.tab_out_marker(&p.drag, strip.window, bar, em * 0.25)
+			if marker != nil && p.drag.from.bar != 0 {
+				for t in to_slice(p.tabs)[len(tabs):] {
+					if t.serial != p.drag.tab { continue }
+					title := t.title != "" ? t.title : t.url != "" ? t.url : i18n.tr("New tab")
+					if ui.parent(marker) {
+						ui.next({width = ui.fill(), height = ui.pct(1), font_size = math.round(em * FS_NOTE), text_align = .Center})
+						ui.label(fmt.temp("{}###pv_return_title", label_safe(ellipsize(title, PREVIEW_TAB_TITLE_MOST))))
+					}
+					break
+				}
+			}
+		}
 	}
 }
 

@@ -17,6 +17,9 @@ Preview_Strip :: struct {
 	tabs: []^Preview_Tab,
 	bar: u64,
 	window: ^platform.Window,
+	shown, show_gap: bool,
+	rect: Rect,
+	boxes: []^ui.Box,
 	edges: []f32,
 }
 
@@ -43,17 +46,30 @@ preview_page_moved :: proc(data: rawptr, win: ^platform.Window) {
 }
 
 // A page window is a source only. The panel remains a target even with no tabs.
-preview_drag_bar :: proc(s: ^Preview_Strip, rect: Rect) {
+preview_drag_bar :: proc(s: ^Preview_Strip) {
 	m := &s.browser.drag
 	was := m.place
-	ui.tab_out_bar(m, s.window, s.bar, rect, s.edges)
+	ui.tab_out_bar(m, s.window, s.bar, s.rect, s.edges)
 	if s.bar != 0 && was != m.place { host.host_settle(&s.tabs[0].app.window) }
-	if s.bar != 0 || m.phase != .Lifted || m.place.window != s.window || m.place.bar != 0 { return }
-	// The strip keeps its layout during the drag. Mark the gap at its original edge.
-	x := s.edges[clamp(m.place.gap, 0, len(s.edges) - 1)]
-	ui.next({width = ui.px(3), height = ui.pct(1), bg = ui.hue(.Accent)})
-	marker := ui.build_box({.Floating_X, .Floating_Y, .Draw_Background}, "###pv_gap")
-	marker.fixed_pos = {clamp(x - rect.min.x, 0, max(0, rect.max.x - rect.min.x - 3)), 0}
+	if m.phase != .Lifted { return }
+	// The icon reads the source pixels from the frame that receives the capture request.
+	if m.from.window == s.window && m.picture_asked && m.renderer != nil && m.renderer.capture.requested { return }
+	for b, i in s.boxes {
+		if s.tabs[i].serial == m.tab { b.transparency = 0.65 }
+	}
+	if s.bar != 0 || m.place.window == nil || m.place.window != s.window || m.place.bar != 0 { return }
+	s.show_gap = true
+	for b, i in s.boxes {
+		if ui.tab_out_lifted(m, s.window, s.bar, i) {
+			// A local reorder closes the old slot. Keep the faded title in the new one.
+			if r, ok := ui.tab_out_marker_rect(m, s.window, s.bar); ok {
+				ui.strip_nudge(b, {r.min.x - s.edges[i], 0})
+			}
+		} else {
+			ui.strip_nudge(b, {ui.tab_out_shift(m, s.window, s.bar, i), 0})
+		}
+	}
+	ui.strip_nudge(ui.parent_box(), {ui.tab_out_shift(m, s.window, s.bar, len(s.tabs)), 0})
 }
 
 preview_window_close :: proc(app: ^App, t: ^Preview_Tab) {
@@ -90,7 +106,9 @@ preview_drag_end :: proc(user: rawptr, e: ui.Tab_Out_End) {
 	for t, i in to_slice(p.tabs) {
 		if t.serial != e.tab { continue }
 		switch e.kind {
-		case .Taken, .Cancelled: return
+		case .Taken, .Cancelled:
+			host.host_settle(&app.window)
+			return
 		case .Moved:
 			if e.to.bar != 0 || e.to.window != preview_panel_window(app) { return }
 			gap := clamp(e.to.gap, 0, n)
@@ -123,11 +141,20 @@ preview_drag_end :: proc(user: rawptr, e: ui.Tab_Out_End) {
 	}
 }
 
+// The system drag blocks the regular frame loop. A window callback paints without committing a drop.
+preview_drag_frame :: proc(user: rawptr) {
+	app := (^App)(user)
+	source := app.preview.drag.from.window
+	if source != nil && source.on_frame != nil { source.on_frame(source.user) }
+	panel := preview_panel_window(app)
+	if panel != nil && panel != source && panel.on_frame != nil { panel.on_frame(panel.user) }
+}
+
 preview_drag_finish :: proc(app: ^App) {
 	p := &app.preview
 	if !p.shown && app.previews.win == nil && p.drag.bars.count > 0 { ui.tab_out_window_gone(&p.drag, app.win) }
 	p.drag.renderer = &app.r
-	p.drag.program = {user = app, ended = preview_drag_end}
+	p.drag.program = {user = app, frame = preview_drag_frame, ended = preview_drag_end}
 	ui.tab_out_run(&p.drag)
 	vs := &app.program_views
 	// A refused window or the window header's return action also rejoins the strip.

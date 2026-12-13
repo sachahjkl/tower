@@ -1288,6 +1288,55 @@ preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
 }
 
 @(test)
+preview_drag_feedback_tracks_the_unshifted_gap :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.previews.host = bench_web_host(present = true)
+		preview_show(app)
+		loaded(app, "http://one.local/", "One")
+		_ = second_tab(app, "http://two.local/", "Two")
+		page := second_tab(app, "http://three.local/", "Three")
+		preview_drag_end(app, {kind = .New_Window, tab = page.serial})
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			p := &(^App)(s.user).preview
+			return p.detached == 1 && to_slice(p.tabs)[preview_attached(p)].window.shown
+		}, "the detached page is visible")
+		w := session.view_window(s, &app.program_views, PREVIEW_PAGE_VIEW, page.id)
+		if !testing.expect(t, w != nil, "detached page window") { return }
+		source := session.get(w, "pv_tab_0")
+		a, b := session.get(s, "pv_tab_0"), session.get(s, "pv_tab_1")
+		plus := session.get(s, "pv_new")
+		left, right, add := a.rect.min.x, b.rect.min.x, plus.rect.min.x
+		// Supply the place reported by a different window while the panel builds several frames.
+		m := &app.preview.drag
+		m.phase, m.from, m.place = .Lifted, {w.win, page.serial, 0}, {app.win, 0, 1}
+		m.tab, m.tab_rect = page.serial, {{0, 0}, {87, 30}}
+		m.started, m.transport = true, .Icon
+		for _ in 0 ..< 3 { m.program.frame(m.program.user) }
+		testing.expect(t, source.transparency > 0 && source.transparency < 1, "the detached tab fades")
+		ghost := session.get(s, "tab_out_marker")
+		testing.expect(t, session.find(s, "pv_return_title") != nil, "the slot carries the returning title")
+		testing.expect(t, ghost.rect.min.x == right && ghost.rect.max.x == right + 87)
+		testing.expect(t, a.rect.min.x == left && b.rect.min.x == right + 87 && plus.rect.min.x == add + 87)
+		m.place.gap = 0
+		session.frames(s, 3)
+		testing.expect(t, ghost.rect.min.x == left && a.rect.min.x == left + 87)
+		ui.tab_out_cancel(m)
+		session.frames(s, 2)
+		testing.expect(t, source.transparency == 0)
+		testing.expect(t, session.find(s, "tab_out_marker") == nil && b.rect.min.x == right && plus.rect.min.x == add)
+
+		session.press(s, session.center(a))
+		session.move(s, {b.rect.max.x - 2, session.center(b).y})
+		testing.expect(t, a.transparency > 0 && a.transparency < 1 && b.rect.min.x == left)
+		ui.tab_out_cancel(m)
+		session.release(s, s.pointer)
+		testing.expect(t, a.transparency == 0 && a.rect.min.x == left && b.rect.min.x == right)
+	})
+}
+
+@(test)
 preview_drag_along_the_strip_keeps_the_front_page :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }

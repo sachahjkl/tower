@@ -152,6 +152,12 @@ Use one Tab_Out for the browser. Commit a drop between frames and resolve the pa
 an agent can close or move a page during the drag. The gap includes the source only for a local reorder.
 Each page window reports its own layout and focus. Reparent the child before closing its window.
 
+Keep the source tab faint until release or cancellation, including in a page window. Capture the drag card
+before fading the source. Over the panel, show the full landing slot and move the neighbouring tabs and
+the new-tab button aside. Measure gaps from layout positions so the moving tabs cannot change the target.
+While the system owns the drag loop, repaint the source and panel through their window callbacks.
+For a returning page, the slot replaces the floating card. Show its title there until the drop.
+
 ## A dialog opens with its answer
 
 A dialog whose content comes from the server or a worker calls `ui.view_not_ready` while that answer is on its way. Its
