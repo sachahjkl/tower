@@ -1,6 +1,7 @@
 #module tower
 
 #import "std:collections"
+#import "std:math"
 
 #import "std:strings"
 #import "trame:platform"
@@ -15,6 +16,8 @@ SESSION_TITLE_BAR :: 1
 
 Session_Window :: struct {
 	body: string,
+	share: f32,
+	reflow: bool,
 	swarm: Swarm_View,
 	media: Media_View,
 	app: ^App,
@@ -178,7 +181,6 @@ session_window_body :: proc(w: ^Session_Window, body: string) {
 	w.swarm.focus_due = w.swarm.open
 	p := &w.app.panes[w.slot]
 	if w.body == "" { p.composer.focus_next = true }
-	session_window_scroll(p)
 	host.host_settle(&w.app.window)
 }
 
@@ -199,19 +201,47 @@ session_window_view :: proc(v: ^ui.View, w: ^Session_Window) {
 		session_caption(app, p, title, s, ui.font_size())
 	}
 	if w.body != "" && w.body != SWARM_VIEW && ui.key_press(.Escape) { session_window_body(w, w.body) }
-	switch w.body {
-	case SWARM_VIEW: swarm_area(app, ui.font_size()); return
-	case MEDIA_VIEW: media_body(app, p, &w.media); return
-	case STATS_VIEW:
-		app.stats.width = ui.view_room(v).x
-		stats_panel(app, ui.font_size())
-		return
-	case BLOCK_VIEW: block_body(app, p); return
+	em := ui.font_size()
+	width := ui.view_room(v).x
+	ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
+	if ui.row(id = "###session_content") {
+		if w.body == "" {
+			session_window_chat(app, p, em, width)
+			return
+		}
+		room := max(1, width - max(1, math.round(ui.scale())))
+		if w.share == 0 { w.share = 0.5 }
+		least := min(0.5, 16 * em / room)
+		left := math.round(room * clamp(w.share, least, 1 - least))
+		session_window_chat(app, p, em, left)
+		if ui.splitter("###session_split", .X, &w.share, least, 1 - least, {unit = room, default_size = 0.5, flush = true}).changed {
+			host.host_settle(&app.window)
+		}
+		ui.next({width = ui.px(room - left), height = ui.fill(), axis = .Y})
+		if ui.column(flags = {.Fits_Width, .Clip}, id = "###session_panel") {
+			switch w.body {
+			case SWARM_VIEW: swarm_area(app, em)
+			case MEDIA_VIEW: media_body(app, p, &w.media)
+			case STATS_VIEW:
+				app.stats.width = room - left
+				stats_panel(app, em)
+			case BLOCK_VIEW: block_body(app, p)
+			}
+		}
 	}
+}
+
+session_window_chat :: proc(app: ^App, p: ^Chat_Pane, em, width: f32) {
+	w := app.session_windows.building
+	// The lazy column learns the new heights after layout. Keep the end pinned until they settle.
+	changed := p.conversation.width != width
+	if changed { chat_scroll_event(p, Scroll_Hold_View{p.chat.view_msg, p.chat.view_dy}) }
+	if w.reflow && chat_following(p) { chat_scroll_event(p, Scroll_Signal.Snap) }
 	st := built_state(app)
 	if st.scroll_delta != {} { chat_scroll_event(p, Scroll_Signal.Restore_End) }
-	conversation(app, p, ui.font_size(), ui.view_room(v).x)
+	conversation(app, p, em, width)
 	if b := p.conversation.scroll_box; b != nil {
+		w.reflow = changed || (w.reflow && p.conversation.height != b.view_bounds.y)
 		p.conversation.height = b.view_bounds.y
 		load_older(app, p, b)
 	}

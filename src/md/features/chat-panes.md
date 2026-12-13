@@ -15,8 +15,10 @@ Keep two slots available for the aside and Swarm. Slot zero is valid for a sessi
 
 The native caption replaces the conversation header. Both use the same toolbar, but the detached
 caption addresses its own pane even when Home is active. Only the title starts a return drag.
-Each detached window keeps its own Swarm graph, selection and media filter. Switching the body
-does not navigate the main window. The statistics reader follows its requesting pane until closed.
+Each detached window keeps its own Swarm graph, selection and media filter. A tool shares the window
+with the conversation, initially in equal columns. Keep the same chat and composer boxes while the
+right panel opens, changes or closes. Reflow around the reading position. Only a reader already at
+the bottom follows new messages. The statistics reader follows its requesting pane until closed.
 
 The window title is the return handle. During a return the list opens a gap at the session's sorted
 position. A drop never changes a project, pin, parent or order. Closing the window or choosing the
