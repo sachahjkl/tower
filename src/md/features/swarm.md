@@ -122,6 +122,13 @@ panel. A layout now is a function of the tree shown, the place's size and the pe
 
 ## Hide finished
 
+The main zone belongs to the window, but the choice to replace a conversation belongs to its server and session.
+Remember that choice in memory. Restore it when returning, and keep the exit button even on a single-node graph.
+
+Limit finished sub-agents by end time, including unread results. Keep at most `swarm.finished_limit` (default 10)
+after the age and read filters below. Live paths and the selection always survive. Jobs have their own age filter.
+Turning off Hide finished reveals the full tree.
+
 Agents that ended long ago clutter the tree. The bar's "Hide finished" checkbox (`swarm.hide_finished`, on by
 default) hides a finished, failed or stopped node **when it ended more than `swarm.hide_after` minutes ago (5 by
 default) and its result was read**. It stays when:

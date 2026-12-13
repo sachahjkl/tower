@@ -537,6 +537,50 @@ SWARM_KID_PAGE :: `{"data":[{"id":"a1","type":"assistant","agent":"build","model
 @(private = "file")
 SWARM_KID_A_PAGE :: `{"data":[{"id":"a1","type":"assistant","agent":"explore","model":{"id":"claude-sonnet-4","providerID":"p"},"time":{"created":1700000060000},"content":[{"type":"text","text":"The loaders accept PNG, JPEG and WebP. The PNG path needs a fix in src/png.odin before the formats can be listed."}]},{"id":"u1","type":"user","text":"Read the image formats the loaders accept.","time":{"created":1700000000000}}],"cursor":{"next":""}}`
 
+@(test)
+swarm_scope_follows_the_session :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		root := swarm_window_tree(t, app)
+		defer delete(root)
+		session.key(s, .W, {.Ctrl, .Shift})
+		session.wait_box(s, "swarm_graph")
+		open_chat(app, "alone")
+		session.frames(s, 4)
+		testing.expect(t, !swarm_in_main(app), "another session opens its conversation")
+		swarm_main_on(app)
+		session.frames(s, 4)
+		testing.expect(t, session.find(s, "swarm") != nil, "even an empty graph has an exit")
+		swarm_main_off(app)
+		open_chat(app, root)
+		session.frames(s, 4)
+		testing.expect(t, swarm_in_main(app), "returning restores only this session's graph")
+	})
+}
+
+@(test)
+swarm_scope_limits_unread_agents :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	prefs_refresh(app)
+	testing.expect_value(t, app.prefs.swarm_limit, 10)
+	tree: Swarm
+	collections.append(&tree.nodes, Swarm_Node{id = "root", parent = -1})
+	for i in 0 ..< 33 {
+		collections.append(&tree.nodes, Swarm_Node{id = fmt.temp("child_{}", i), kind = .Subagent, parent = 0, state = .Done, ended = f64((i * 7) % 33 + 1)})
+	}
+	collections.append(&tree.nodes, Swarm_Node{id = "active", kind = .Subagent, parent = 0, state = .Running})
+	defer delete(tree.nodes)
+	out, hidden, _ := swarm_visible(app, &tree, context.temp_allocator)
+	testing.expect_value(t, hidden, 23)
+	for &x in to_slice(out.nodes) { testing.expect(t, x.state != .Done || x.ended > 23, "rank by end, not creation order") }
+	pref_set(app, "swarm.finished_limit", "2")
+	small, _, _ := swarm_visible(app, &tree, context.temp_allocator)
+	testing.expect_value(t, small.nodes.count, 4)
+	testing.expect(t, to_slice(small.nodes)[small.nodes.count-1].id == "active", "live work stays visible")
+}
+
 // The swarm as the main view (swarm.md, "The view", "Working from the swarm", "Keys"): it takes the conversation's place and
 // gives it back with its pan, zoom and selection; a sub-agent selected shows its session under the graph, and a prompt typed
 // there goes to that session; a wait is answered there; a shell shows its output; the arrows move the selection; Escape

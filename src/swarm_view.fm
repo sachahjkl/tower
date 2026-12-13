@@ -98,7 +98,7 @@ Swarm_At :: struct {
 	layout:                                   Swarm_Layout,   // the person's choice
 	level:                                    Swarm_Level,
 	hide:                                     bool,
-	hide_min:                                 int,
+	hide_min, limit:                                 int,
 	room:                                     [2]f32,         // the graph's place, logical px, by 8
 	sel, read:                                u64,            // the selection, the results read
 }
@@ -192,6 +192,8 @@ Swarm_Fit_At :: struct { offset: [2]f32, zoom: f32 }
 
 // The panel's state: whether it is open (the program's state is the truth: views.md), the graph's view, what the person chose.
 Swarm_View :: struct {
+	current: u64,
+	main_sessions: collections.Map(u64, bool),
 	open:     bool,
 	kept:     Swarm_Kept,
 	view:     ui.Graph_View,
@@ -233,6 +235,26 @@ swarm_close :: proc(app: ^App) {
 	host.host_settle(&app.window)
 }
 
+// A shared dock must not turn a change of conversation into a change of mode.
+swarm_session_key :: proc(app: ^App) -> u64 {
+	id := main_pane(app).chat.id
+	if id == "" { return 0 }
+	return hash.fnv64a(transmute([]u8)fmt.temp("{} {}", pins_server(app), id))
+}
+
+swarm_follow_session :: proc(app: ^App) {
+	sv := &app.swarm
+	key := swarm_session_key(app)
+	if key == sv.current { return }
+	if sv.current != 0 {
+		if swarm_in_main(app) { collections.set(&sv.main_sessions, sv.current, true) }
+		else { collections.remove(&sv.main_sessions, sv.current) }
+	}
+	sv.current = key
+	if collections.has(&sv.main_sessions, key) { swarm_main_on(app) }
+	else if swarm_in_main(app) { swarm_close(app) }
+}
+
 // Whether the swarm's view is in the main zone (the toolkit's: in place of the conversation).
 swarm_in_main :: proc(app: ^App) -> bool {
 	id, ok := main_view(app)
@@ -243,6 +265,7 @@ swarm_in_main :: proc(app: ^App) -> bool {
 // one: from a panel it moves there.
 swarm_main_on :: proc(app: ^App) {
 	sv := &app.swarm
+	sv.current = swarm_session_key(app)
 	show_main(app, SWARM_VIEW, app)
 	sv.open, sv.focus_due = true, true
 	host.host_settle(&app.window)
@@ -289,7 +312,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 	at := Swarm_At{
 		root = hash.fnv64a(transmute([]u8)root), sessions = app.cx.sessions_ver, marks = app.cx.marks_ver, children = c.children_ver,
 		subs = c.subs_seq, live = c.live_ver, jobs = app.activity.jobs_ver, gen = c.gen, em = em, look = look,
-		layout = app.prefs.swarm_layout, level = app.prefs.swarm_level, hide = app.prefs.swarm_hide, hide_min = app.prefs.swarm_hide_min, room = room,
+		layout = app.prefs.swarm_layout, level = app.prefs.swarm_level, hide = app.prefs.swarm_hide, limit = app.prefs.swarm_limit, hide_min = app.prefs.swarm_hide_min, room = room,
 		sel = sv.sel_ver, read = sv.read_ver,
 	}
 	// (a node kept for its recent end passes its time: the one comparison a frame makes)
@@ -347,6 +370,8 @@ swarm_free :: proc(app: ^App) {
 	delete(k.from)
 	swarm_manual_clear(k)
 	delete(k.manual_pos)
+	delete(sv.main_sessions)
+	sv.main_sessions, sv.current = {}, 0
 	delete(sv.level_parent)
 	sv.level_parent = {}
 	delete(sv.selected)
@@ -503,6 +528,25 @@ swarm_visible :: proc(app: ^App, full: ^Swarm, a: Allocator) -> (out: Swarm, hid
 			if t := x.ended + after; next == 0 || t < next { next = t }
 		}
 	}
+	// Bound the shortlist, not the whole tree. Keep the original display order and restore paths below.
+	nodes := to_slice(full.nodes)
+	latest: [100]int
+	count := 0
+	limit := min(len(latest), max(0, app.prefs.swarm_limit))
+	for &x, i in nodes {
+		if !keep[i] || x.kind != .Subagent || swarm_live(x.state) || collections.has(&selected, x.id) { continue }
+		keep[i] = false
+		if limit == 0 { continue }
+		if count == limit && nodes[latest[count-1]].ended >= x.ended { continue }
+		j := min(count, limit-1)
+		for j > 0 && nodes[latest[j-1]].ended < x.ended {
+			latest[j] = latest[j-1]
+			j -= 1
+		}
+		latest[j] = i
+		count = min(count+1, limit)
+	}
+	for i in latest[:count] { keep[i] = true }
 	// (a parent comes before its children, depth-first: from the end, every kept node keeps its parent)
 	for i := n - 1; i > 0; i -= 1 { if keep[i] { keep[to_slice(full.nodes)[i].parent] = true } }
 	at := (mem.make_slice(int, int(n), context.temp_allocator) or_else nil)
@@ -906,7 +950,7 @@ swarm_tool :: proc(app: ^App, pane: ^Chat_Pane) {
 	if pane != main_pane(app) || pane.chat.id == "" { return }
 	k := &app.swarm.kept
 	k = swarm_sync(app, k.made ? k.em : ui.font_size() / max(ui.scale(), 0.01), swarm_look())
-	if k.model.nodes.count < 2 { return }
+	if k.model.nodes.count < 2 && k.hidden == 0 && !swarm_in_main(app) { return }
 	_ = ui.toolbar_command(&app.palette.actions, "swarm.open", {priority = 1}, widget_id = "swarm")
 }
 
