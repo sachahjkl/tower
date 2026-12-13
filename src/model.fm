@@ -391,15 +391,35 @@ find_session :: proc(app: ^App, id: string) -> ^Session_Info {
 	return nil
 }
 
-// Only the interface edits the sessions. The filter reads a separate set of immutable rows in the same arena.
+// Only the interface edits the sessions. Workers read the immutable source and title rows.
 Prepared_Sessions :: struct {
 	refs: int,
 	arena: mem.Growing_Arena,
 	sessions: collections.Array(Session_Info),
 	index: collections.Map(string, int),
 	titles: []Home_Title,
+	source: []Session_Info,
+	cursors: collections.Map(string, bool),
+	next: string,
+	depth: int,
+	failed: bool,
 	first_root: string,
 }
+
+Session_Change :: struct {
+	index: int,
+	row: Session_Info,
+	previous: ^Session_Change,
+}
+
+session_row_changed :: proc(app: ^App, s: ^Session_Info) {
+	i, ok := collections.get(&app.session_at, s.id)
+	if !ok { return }
+	change := mem.new(Session_Change, arena_alloc(&app.prepared.arena)) or_else nil
+	change^ = {i, s^, app.session_changes}
+	app.session_changes = change
+}
+
 
 sessions_new :: proc() -> ^Prepared_Sessions {
 	a := os.heap_allocator()
@@ -431,7 +451,8 @@ sessions_publish :: proc(app: ^App, p: ^Prepared_Sessions) {
 	home_filter_cancel(&app.home_search)
 	sessions_release(app.prepared)
 	app.prepared, app.sessions, app.session_at = p, p.sessions, p.index
-	app.title_changes = nil
+	app.session_changes = nil
+	app.sessions_history_failed = p.failed
 	sessions_revised(app)
 }
 
@@ -443,14 +464,14 @@ sessions_revised :: proc(app: ^App) {
 
 session_renamed :: proc(app: ^App, s: ^Session_Info, title: string) {
 	s.title = strings.clone(title, arena_alloc(&app.prepared.arena)) or_else ""
-	home_title_changed(app, s)
+	session_row_changed(app, s)
 	sessions_revised(app)
 }
 
 sessions_end :: proc(known: ^Server_Known) {
 	home_search_destroy(&known.home_search)
 	sessions_release(known.prepared)
-	known.prepared, known.title_changes = nil, nil
+	known.prepared, known.session_changes = nil, nil
 	known.sessions, known.session_at = {}, {}
 }
 
@@ -600,32 +621,77 @@ load_children :: proc(app: ^App, pane: ^Chat_Pane) {
 	request(app, .Children, "GET", fmt.temp("/api/session?limit={}&parentID={}", SESSIONS_LIMIT, pane.chat.id), tag = pane.chat.id, pane = pane)
 }
 
-// The activity page also feeds Swarm. A full page of children must not evict their parents.
-sessions_add_roots :: proc(p: ^Prepared_Sessions, c: ^Conn) {
-	if c == nil || c.transport.fetch == nil || p.sessions.count < SESSIONS_LIMIT { return }
-	seen := collections.map_make(string, bool, p.sessions.count, context.allocator)
-	defer collections.destroy(&seen)
-	for s in to_slice(p.sessions) { if s.parent == "" { collections.set(&seen, s.id, true) } }
-	if seen.count == p.sessions.count { return }
-	path := fmt.temp("/api/session?limit={}&order=desc&parentID=null", SESSIONS_LIMIT)
-	status, body, ok := c.transport.fetch(c, "GET", path, "", context.allocator)
-	if !ok || status != 200 { return }
-	roots, err := json.parse(transmute([]u8)(body), allocator = context.allocator)
-	if err != nil { return }
-	for it in to_slice(json.array(roots, "data")) {
-		id := json.text(it, "id")
-		if id == "" || json.text(it, "parentID") != "" || (collections.get(&seen, id) or_else false) { continue }
-		collections.append(&p.sessions, session_from_json(it, arena_alloc(&p.arena)))
+// The new snapshot must own its text after the previous snapshot is released.
+session_copy :: proc(row: Session_Info, a: Allocator) -> Session_Info {
+	s := row
+	for field in ([]^string{&s.id, &s.title, &s.parent, &s.directory, &s.agent, &s.model, &s.provider, &s.outcome, &s.project, &s.variant, &s.lazy_id}) {
+		field^ = strings.clone(field^, a) or_else ""
 	}
+	return s
 }
-sessions_prepare :: proc(v: json.Value, c: ^Conn = nil) -> ^Prepared_Sessions {
+
+sessions_prepare :: proc(v: json.Value, r: ^Request = nil) -> ^Prepared_Sessions {
 	p := sessions_new()
 	a := arena_alloc(&p.arena)
 	p.sessions = collections.array_make(Session_Info, allocator = a)
-	for it in to_slice(json.array(v, "data")) { collections.append(&p.sessions, session_from_json(it, a)) }
-	sessions_add_roots(p, c)
+	p.cursors = collections.map_make(string, bool, allocator = a)
+	seen := collections.map_make(string, bool, allocator = context.temp_allocator)
+	page: mem.Growing_Arena
+	defer mem.destroy(&page)
+	roots := v
+	if r != nil && r.previous != nil {
+		edits := session_edits(r.changes)
+		for s, i in r.previous.source {
+			if edit, ok := collections.get(&edits, i); ok { s = edit.row }
+			row := session_copy(s, a)
+			collections.append(&p.sessions, row)
+			collections.set(&seen, row.id, true)
+		}
+		for cursor in r.previous.cursors.entries {
+			if cursor.state == .Occupied { collections.set(&p.cursors, strings.clone(cursor.key, a) or_else "", true) }
+		}
+		p.depth = r.previous.depth
+	} else {
+		children := false
+		for it in to_slice(json.array(v, "data")) {
+			s := session_from_json(it, a)
+			children = children || s.parent != ""
+			collections.append(&p.sessions, s)
+			collections.set(&seen, s.id, true)
+		}
+		// Swarm consumes recent activity. Its cursor can lead to more children, even if this page has none.
+		if r != nil && r.conn != nil && r.conn.transport.fetch != nil && (json.text(v, "cursor", "next") != "" || (children && p.sessions.count >= SESSIONS_LIMIT)) {
+			roots = session_roots(r.conn, "", arena_renew(&page))
+		}
+	}
+	for {
+		if roots == nil { p.failed = true; break }
+		for it in to_slice(json.array(roots, "data")) {
+			id := json.text(it, "id")
+			if id == "" || json.text(it, "parentID") != "" || (collections.get(&seen, id) or_else false) { continue }
+			// The next fetch resets the page arena. Keep the key in the snapshot.
+			row := session_from_json(it, a)
+			collections.append(&p.sessions, row)
+			collections.set(&seen, row.id, true)
+		}
+		p.depth += 1
+		next := json.text(roots, "cursor", "next")
+		if next == "" { p.next = ""; break }
+		if collections.has(&p.cursors, next) {
+			p.next, p.failed = "", true
+			break
+		}
+		p.next = strings.clone(next, a) or_else ""
+		collections.set(&p.cursors, p.next, true)
+		if r == nil || r.conn.transport.fetch == nil || (r.tag != "history" && p.depth >= r.depth) { break }
+		roots = session_roots(r.conn, p.next, arena_renew(&page))
+	}
 	slice.sort_by(to_slice(p.sessions), proc(x, y: Session_Info) -> bool { return x.updated > y.updated })
 	sessions_index(p)
+	if p.next != "" && !p.failed {
+		p.source = mem.make_slice(Session_Info, p.sessions.count, a) or_else nil
+		copy(p.source, to_slice(p.sessions))
+	}
 	return p
 }
 
@@ -1310,7 +1376,24 @@ tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator) {
 // What the answers to the model's requests do (net module REQ_FACTS)
 
 sessions_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	if r.previous != nil && app.prepared != r.previous { return }
 	prepared := r.prepared
+	if prepared.failed && r.previous == nil && app.prepared != nil {
+		app.sessions_history_failed = true
+		return
+	}
+	if r.previous != nil && app.session_changes != r.changes {
+		edits := session_edits(app.session_changes, stop = r.changes)
+		for edit in edits.entries {
+			if edit.state != .Occupied { continue }
+			if i, ok := collections.get(&prepared.index, edit.value.row.id); ok {
+				row := session_copy(edit.value.row, arena_alloc(&prepared.arena))
+				to_slice(prepared.sessions)[i] = row
+				prepared.titles[i] = home_title(&row)
+				if len(prepared.source) > 0 { prepared.source[i] = row }
+			}
+		}
+	}
 	r.prepared = nil
 	sessions_accept(app, prepared)
 }

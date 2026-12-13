@@ -253,6 +253,9 @@ Request :: struct {
 	// ... read on its thread: nothing here waits for it on the interface's (nil: read there, by answer)
 	read_in:    ^mem.Growing_Arena,
 	prepared:   ^Prepared_Sessions,
+	previous:   ^Prepared_Sessions,
+	changes:    ^Session_Change,
+	depth:      int,
 	matches:    collections.Array(Session_Info),
 	artifact_url: string,
 	value:      json.Value,
@@ -299,6 +302,17 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	r := (mem.new(Request, context.allocator) or_else nil)
 	r^ = {kind = kind, method = (strings.clone(method, context.allocator) or_else ""), path = (strings.clone(path, context.allocator) or_else ""), body = (strings.clone(body, context.allocator) or_else ""), tag = (strings.clone(tag, context.allocator) or_else ""), pane = pane_index(app, p), gen = p.chat.gen, conn = to, app = app, delay = delay, reading = reading, out = out, asked_at = app.cx.stream_seq, prompt = prompt}
 	r.life, r.pane_mark = REQ_FACTS[kind].life, to.marks[r.pane].load(.Acquire)
+	if kind == .Sessions {
+		app.sessions_request += 1
+		r.out = app.sessions_request
+		app.sessions_load = .Refresh
+		if app.prepared != nil { r.depth = app.prepared.depth }
+		if tag != "" && app.prepared != nil {
+			app.sessions_load = .Page
+			r.previous, r.changes = app.prepared, app.session_changes
+			intrinsics.atomic_add(&r.previous.refs, 1)
+		}
+	}
 	if reading != nil { r.ticket = reading.ticket }
 	intrinsics.atomic_add(&app.pending, 1)
 	collections.append(&app.cx.flights, Flight{kind, (strings.clone(tag, context.allocator) or_else ""), to})
@@ -361,7 +375,10 @@ req_read :: proc(r: ^Request) {
 	_ctx := context; _ctx.allocator = arena_alloc(r.read_in); context = _ctx
 	v, err := json.parse(transmute([]u8)(r.resp), allocator = context.allocator)
 	r.value, r.unreadable = v, err != nil
-	if r.kind == .Sessions && !r.unreadable { r.prepared = sessions_prepare(v, r.conn) }
+	if r.kind == .Sessions && !r.unreadable {
+		r.unreadable = json.array(v, "data") == nil
+		if !r.unreadable { r.prepared = sessions_prepare(v, r) }
+	}
 	if r.kind == .Home_Search && !r.unreadable { r.matches = home_search_read(v, context.allocator) }
 	if r.kind == .Artifact_Open && !r.unreadable { r.artifact_url = artifact_materialize(r, v) }
 }
@@ -376,6 +393,7 @@ answers_spent_free :: proc(app: ^App) {
 }
 
 request_free :: proc(r: ^Request) {
+	sessions_release(r.previous)
 	sessions_release(r.prepared)
 	if r.read_in != nil {
 		mem.growing_arena_destroy(r.read_in)
@@ -423,7 +441,7 @@ Req_Facts :: struct {
 quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) { return true }
 
 @(rodata) REQ_FACTS := [Req_Kind]Req_Facts{
-	.Sessions         = {json = true, on_ok = sessions_on_ok},
+	.Sessions         = {json = true, on_ok = sessions_on_ok, on_fail = sessions_failed},
 	.Home_Search      = {json = true, on_ok = home_search_on_ok, on_fail = home_search_on_fail},
 	.Messages         = {json = true, life = .Chat, on_ok = messages_on_ok, on_fail = messages_on_fail},
 	.Older            = {json = true, life = .Chat, on_ok = older_on_ok, on_fail = older_on_fail},
@@ -582,6 +600,14 @@ answer :: proc(app: ^App, r: ^Request) {
 // An answer of a live connection, its world in the App.
 @(private = "file")
 answer_live :: proc(app: ^App, r: ^Request) {
+	if r.kind == .Sessions {
+		if r.out != app.sessions_request { return }
+		app.sessions_load = .Idle
+	}
+	defer if r.kind == .Sessions && r.previous != nil && app.sessions_refresh_waiting {
+		app.sessions_refresh_waiting = false
+		sessions_refresh(app)
+	}
 	if (r.reading != nil && !remote.current(r.reading, r.ticket)) || r.dropped || req_outlived(app, r) {   // a reading given up, a conversation left
 		answer_left(app, r)
 		return
@@ -629,9 +655,47 @@ answer_failed :: proc(app: ^App, r: ^Request, f: Failure, message: string) {
 }
 
 SESSIONS_LIMIT :: 200
+Sessions_Load :: enum u8 { Idle, Refresh, Page }
+
+session_page_path :: proc(cursor: string) -> string {
+	if cursor == "" { return fmt.temp("/api/session?limit={}&order=desc&parentID=null", SESSIONS_LIMIT) }
+	return fmt.temp("/api/session?limit={}&cursor={}", SESSIONS_LIMIT, tk_http.component_encode(cursor, context.temp_allocator))
+}
+
+session_roots :: proc(c: ^Conn, cursor: string, a: Allocator) -> json.Value {
+	path := session_page_path(cursor)
+	status, body, ok := c.transport.fetch(c, "GET", path, "", a)
+	if !ok || status != 200 {
+		log.warn(fmt.temp("Session history request failed: {} (status {})", path, status))
+		return nil
+	}
+	_ctx := context; _ctx.allocator = a; context = _ctx
+	v, err := json.parse(transmute([]u8)(body), allocator = context.allocator)
+	if err != nil || json.array(v, "data") == nil {
+		log.warn(fmt.temp("Unreadable session history: {}", path))
+		return nil
+	}
+	return v
+}
+
+sessions_more :: proc(app: ^App, all := false) {
+	p := app.prepared
+	if p == nil || p.next == "" || app.sessions_history_failed || app.sessions_load != .Idle { return }
+	request(app, .Sessions, "GET", session_page_path(p.next), tag = all ? "history" : "more")
+}
+
+sessions_failed :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> bool {
+	if r.previous == nil || app.prepared == r.previous { app.sessions_history_failed = true }
+	return false
+}
+
+sessions_refresh :: proc(app: ^App) {
+	request(app, .Sessions, "GET", fmt.temp("/api/session?limit={}&order=desc", SESSIONS_LIMIT))
+}
 
 refresh_sessions :: proc(app: ^App) {
-	request(app, .Sessions, "GET", fmt.temp("/api/session?limit={}&order=desc", SESSIONS_LIMIT))
+	if app.sessions_load == .Page { app.sessions_refresh_waiting = true }
+	else { sessions_refresh(app) }
 	request(app, .Active, "GET", "/api/session/active")
 	background_read(app)
 }

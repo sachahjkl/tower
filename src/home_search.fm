@@ -31,23 +31,8 @@ Home_Title :: struct {
 	child, archived: bool,
 }
 
-Home_Title_Change :: struct {
-	index: int,
-	row: Home_Title,
-	previous: ^Home_Title_Change,
-}
-
 home_title :: proc(s: ^Session_Info) -> Home_Title {
 	return {s.title, s.parent != "", s.archived > 0}
-}
-
-// A worker can still be reading the previous version of this row.
-home_title_changed :: proc(app: ^App, s: ^Session_Info) {
-	i, ok := collections.get(&app.session_at, s.id)
-	if !ok { return }
-	change := mem.new(Home_Title_Change, arena_alloc(&app.prepared.arena)) or_else nil
-	change^ = {i, home_title(s), app.title_changes}
-	app.title_changes = change
 }
 
 Home_Revision :: struct {
@@ -62,7 +47,7 @@ Home_Filter :: struct {
 	refs: int,
 	revision: Home_Revision,
 	prepared: ^Prepared_Sessions,
-	changes: ^Home_Title_Change,
+	changes: ^Session_Change,
 	query: string,
 	indices: collections.Array(int),
 }
@@ -76,22 +61,24 @@ home_filter_free :: proc(data: rawptr) {
 	mem.free(job, os.heap_allocator())
 }
 
+// Newest first: each row's first change supersedes all earlier ones.
+session_edits :: proc(first: ^Session_Change, stop: ^Session_Change = nil, read: ^ui.Shared_Read = nil) -> collections.Map(int, ^Session_Change) {
+	changes := collections.map_make(int, ^Session_Change, allocator = context.temp_allocator)
+	for c := first; c != nil && c != stop; c = c.previous {
+		if read != nil && ui.read_cancelled(read) { break }
+		if _, found := collections.get(&changes, c.index); !found { collections.set(&changes, c.index, c) }
+	}
+	return changes
+}
+
 home_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
 	job := (^Home_Filter)(data)
 	needle := strings.to_lower(job.query, context.temp_allocator) or_else ""
-	changes: collections.Map(int, Home_Title)
-	if job.changes != nil {
-		// Newest first: each row's first change supersedes all earlier ones.
-		changes = collections.map_make(int, Home_Title, allocator = context.temp_allocator)
-		for c := job.changes; c != nil; c = c.previous {
-			if ui.read_cancelled(read) { return }
-			if _, found := collections.get(&changes, c.index); !found { collections.set(&changes, c.index, c.row) }
-		}
-	}
+	changes := session_edits(job.changes, read = read)
 	for original, i in job.prepared.titles {
 		if ui.read_cancelled(read) { return }
 		row := original
-		if changes.count > 0 { row = collections.get(&changes, i) or_else original }
+		if edit, ok := collections.get(&changes, i); ok { row = home_title(&edit.row) }
 		if row.child || row.archived { continue }
 		if strings.contains(strings.to_lower(row.title, context.temp_allocator) or_else "", needle) {
 			collections.append(&job.indices, i)
@@ -122,7 +109,7 @@ home_filter_start :: proc(app: ^App) {
 	a := os.heap_allocator()
 	h.filtering = true
 	job := mem.new(Home_Filter, a) or_else nil
-	job^ = {refs = 1, revision = h.revision, prepared = app.prepared, changes = app.title_changes,
+	job^ = {refs = 1, revision = h.revision, prepared = app.prepared, changes = app.session_changes,
 		query = strings.clone(h.query, a) or_else "", indices = collections.array_make(int, allocator = a)}
 	intrinsics.atomic_add(&job.prepared.refs, 1)
 	// Each account has its own live Conn, even when both use the same URL.
@@ -290,8 +277,12 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 	ui.space(ui.SPACE_3)
 	home_search_update(app, strings.trim_space(ui.line_edit_string(&h.field)))
 	if h.query == "" { return false }
-	if h.pending { info_line(app, "###home_pending", i18n.tr("Loading…"), em, ui.theme_color("weak text")) }
-	if h.failed { info_line(app, "###home_failed", i18n.tr("Server search failed"), em, ui.hue(.Red)) }
+	sessions_more(app, all = true)
+	p := app.prepared
+	pending := h.pending || (p != nil && p.next != "" && !app.sessions_history_failed) || (p == nil && app.sessions_load != .Idle)
+	failed := h.failed || app.sessions_history_failed
+	if pending { info_line(app, "###home_pending", i18n.tr("Loading…"), em, ui.theme_color("weak text")) }
+	if failed { info_line(app, "###home_failed", i18n.tr("Server search failed"), em, ui.hue(.Red)) }
 	count := len(h.local)
 	home_search_local(app, em, now)
 	if h.page.count > 0 {
@@ -307,7 +298,7 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 			}
 		}
 	}
-	if count == 0 && !h.pending && !h.filtering && !h.failed {
+	if count == 0 && !pending && !h.filtering && !failed {
 		info_line(app, "###home_empty", i18n.tr("No matching sessions"), em, ui.theme_color("weak text"))
 	}
 	ui.space(ui.PAGE_MARGIN)

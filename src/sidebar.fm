@@ -54,6 +54,7 @@ Side_Section :: struct {
 	shut:    bool,     // folded until it is opened (Archived)
 	across:  bool,     // its rows come from several projects and no project header names them: each says its own (Pinned)
 	items:   collections.Array(int),
+	special: collections.Array(int),
 }
 
 ARCHIVED_TITLE: string = i18n.later("Archived")   // (a section's title: translated where it is shown)
@@ -72,6 +73,7 @@ session_seen :: proc(app: ^App, s: ^Session_Info) {
 	if s.idle <= s.viewed || !caps_has(app, .Viewed) { return }
 	request(app, .Session_Viewed, "POST", fmt.temp("/api/session/{}/view", s.id), fmt.temp(`{{"idle":{:.0f}}}`, s.idle), s.id)
 	s.viewed = s.idle
+	session_row_changed(app, s)
 	marks_changed(app)
 }
 
@@ -83,12 +85,17 @@ session_ended :: proc(app: ^App, id, outcome: string) {
 	if s == nil || id == pane.chat.id { return }
 	s.idle = max(s.idle, s.viewed + 1)
 	s.outcome = outcome   // (a literal, or the word of the next list)
+	session_row_changed(app, s)
 	marks_changed(app)
 }
 
 // Someone looked at it, here or elsewhere.
 session_viewed :: proc(app: ^App, id: string, idle: f64) {
-	if s := find_session(app, id); s != nil { s.viewed = max(s.viewed, idle); marks_changed(app) }
+	if s := find_session(app, id); s != nil && idle > s.viewed {
+		s.viewed = idle
+		session_row_changed(app, s)
+		marks_changed(app)
+	}
 }
 
 // The list says what ended: the one shown was in front of the person.
@@ -166,7 +173,7 @@ session_archived_seen :: proc(app: ^App, id: string, at: f64) {
 	s := find_session(app, id)
 	if s == nil || (s.archived > 0) == (at > 0) { return }
 	s.archived = at
-	home_title_changed(app, s)
+	session_row_changed(app, s)
 	app.roster_dirty = true
 	marks_changed(app)
 }
@@ -239,6 +246,7 @@ inbox_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Arra
 Side_Held :: struct { key: u64, dir, title: string, unseen, shut, across: bool, ids: collections.Array(string) }   // (owned)
 
 Side_Hold :: struct {
+	depth: int,
 	on:       bool,
 	sections: collections.Array(Side_Held),
 	over:     u64,        // what the list is of: another search, mode or preference is another list
@@ -262,6 +270,7 @@ Side_Kept :: struct {
 
 	sections_arena: mem.Growing_Arena,
 	sections_made:  bool,
+	windows: int,
 	sections_rows, sections_marks, sections_hold: u64,   // rows_ver, marks_ver and Side_Hold.ver they were made at
 	shown:          string,          // the main view's chat id they were made with (sections_arena)
 	sections:       []Side_Section,
@@ -292,6 +301,7 @@ sidebar_view :: proc(app: ^App, query: string, wanted: bool) -> []Side_Section {
 	side_sections_refresh(app)
 	if !h.on && wanted {
 		h.on, h.over = true, k.of
+		h.depth = app.prepared != nil ? app.prepared.depth : 0
 		for &sec in k.sections {
 			held := Side_Held{key = sec.key, dir = (strings.clone(sec.dir, context.allocator) or_else ""), title = (strings.clone(sec.title, context.allocator) or_else ""), unseen = sec.unseen, shut = sec.shut, across = sec.across}
 			for i in to_slice(sec.items) { collections.append(&held.ids, (strings.clone(to_slice(app.sessions)[i].id, context.allocator) or_else "")) }
@@ -330,9 +340,21 @@ side_sections_refresh :: proc(app: ^App) {
 	pane := main_pane(app)
 	k := &app.sidebar.kept
 	h := &app.sidebar.hold
-	if k.sections_made && k.sections_rows == k.rows_ver && k.sections_marks == app.cx.marks_ver && k.sections_hold == h.ver && k.shown == pane.chat.id { return }
+	if k.sections_made && k.windows == app.session_windows.count && k.sections_rows == k.rows_ver && k.sections_marks == app.cx.marks_ver && k.sections_hold == h.ver && k.shown == pane.chat.id { return }
 	a := arena_renew(&k.sections_arena)
 	k.sections = h.on ? held_sections(app, k.rows, a) : sidebar_sections(app, k.rows, k.mode, a)
+	// Regular rows have one height. These few exceptions split them into constant-height ranges.
+	for &sec in k.sections {
+		sec.special = collections.array_make(int, allocator = a)
+		for index, pos in to_slice(sec.items) {
+			id := to_slice(app.sessions)[index].id
+			if id == pane.chat.id || session_window_for(app, id) != nil ||
+			   (k.subagents == "nested" && app.sidebar.sub_open.count > 0 && (collections.get(&app.sidebar.sub_open, hash.fnv64a(transmute([]u8)id)) or_else false)) {
+				collections.append(&sec.special, pos)
+			}
+		}
+	}
+	k.windows = app.session_windows.count
 	k.sections_made, k.sections_rows, k.sections_marks, k.sections_hold = true, k.rows_ver, app.cx.marks_ver, h.ver
 	k.shown = (strings.clone(pane.chat.id, a) or_else "")
 	k.sections_computed += 1
@@ -347,10 +369,22 @@ held_sections :: proc(app: ^App, rows: []int, a: Allocator) -> []Side_Section {
 	sections := collections.array_make(Side_Section, h.sections.count, a)
 	for &held in to_slice(h.sections) {
 		sec := Side_Section{key = held.key, dir = (strings.clone(held.dir, a) or_else ""), title = (strings.clone(held.title, a) or_else ""), unseen = held.unseen, shut = held.shut, across = held.across, items = collections.array_make(int, held.ids.count, a)}
-		for id in to_slice(held.ids) { if i, there := collections.get(&app.session_at, id); there && listed[i] { collections.append(&sec.items, i) } }
+		for id in to_slice(held.ids) { if i, there := collections.get(&app.session_at, id); there && listed[i] { collections.append(&sec.items, i); listed[i] = false } }
 		if sec.items.count == 0 { continue }
 		sec.lazy_id = side_section_lazy_id(sec.key, a)
 		collections.append(&sections, sec)
+	}
+	if app.prepared != nil && app.prepared.depth > h.depth {
+		// Older rows extend their section. A live row already held keeps its place until the pointer rests.
+		older := collections.array_make(int, allocator = context.temp_allocator)
+		for i in rows { if listed[i] { collections.append(&older, i) } }
+		positions := collections.map_make(u64, int, allocator = context.temp_allocator)
+		for sec, i in to_slice(sections) { collections.set(&positions, sec.key, i) }
+		for sec in sidebar_sections(app, to_slice(older), app.prefs.sidebar_mode, a) {
+			if i, ok := collections.get(&positions, sec.key); ok {
+				collections.append_slice(&to_slice(sections)[i].items, to_slice(sec.items))
+			} else { collections.append(&sections, sec) }
+		}
 	}
 	return to_slice(sections)
 }

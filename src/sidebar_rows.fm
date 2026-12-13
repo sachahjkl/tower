@@ -132,9 +132,12 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 	// the sidebar's right edge: a carved line
 }
 
+sidebar_near_end :: proc(list: ^ui.Box) -> bool {
+	return list.size.y > 0 && ui.view_limit(list) - list.view_off.y <= list.size.y * 0.5
+}
+
 sessions_list :: proc(app: ^App, em: f32) {
 	session_list_bar(app)
-	pane := main_pane(app)
 
 	if !app.sessions_loaded {
 		ui.space(ui.SPACE_4)
@@ -142,34 +145,68 @@ sessions_list :: proc(app: ^App, em: f32) {
 		if ui.tags("weak") { ui.label(online(app) ? i18n.tr("Loading…") : i18n.tr("Connecting…")) }
 		return
 	}
-	sections := sidebar_view(app, ui.line_edit_string(&app.sidebar.search), sidebar_hold_wanted(app, ui.parent_box()))
-	kids := app.sidebar.kept.kids   // (the sub-agents of each session, listed under it unless the list is flat)
+	list := ui.parent_box()
+	query := ui.line_edit_string(&app.sidebar.search)
+	if query != "" || sidebar_near_end(list) { sessions_more(app, all = query != "") }
+	sections := sidebar_view(app, query, sidebar_hold_wanted(app, list))
+
 	mode := app.prefs.sidebar_mode
 	now := now_epoch_ms()
 	ui.space(ui.SPACE_2)
-	// Only the rows near the view are built (the toolkit's lazy column, as the conversation's): a header or a session
-	// each, the others stand as their height. Hundreds of sessions were built and drawn at every frame.
+
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.column(id = "###rows") {
-		lz := ui.lazy_begin()
-		gap := false   // (between a section's last session and the next section)
+		gap := false
 		for &sec in sections {
 			folded := collections.get(&app.sidebar.folded, sec.key) or_else sec.shut
-			if ui.lazy_item(lz, sec.lazy_id) {
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+			if ui.column(id = sec.lazy_id) {
 				if gap { ui.space(ui.SPACE_2) }
 				if sec.title != "" { inbox_header(app, &sec, folded, em) } else { group_header(app, &sec, folded, em) }
-			}
-			gap = !folded
-			if folded { continue }
-			for i in to_slice(sec.items) {
-				s := &to_slice(app.sessions)[i]
-				if ui.lazy_item(lz, s.lazy_id, always = s.id == pane.chat.id) {
-					session_item(app, s, em, now, 0, app.prefs.subagents == "nested" ? children_of(app, s.id, kids) : nil, project = mode == .Inbox || sec.across)
+				gap = !folded
+				if folded { continue }
+				project := mode == .Inbox || sec.across
+				items := to_slice(sec.items)
+				first := 0
+				for pos in to_slice(sec.special) {
+					sidebar_range(app, items[first:pos], em, now, project)
+					sidebar_item(app, items[pos], em, now, project)
+					first = pos + 1
 				}
+				sidebar_range(app, items[first:], em, now, project)
 			}
 		}
 	}
 	sidebar_footer(app, em)
+}
+
+@(private = "file")
+sidebar_item :: proc(app: ^App, index: int, em: f32, now: f64, project: bool) {
+	s := &to_slice(app.sessions)[index]
+	kids := app.prefs.subagents == "nested" ? children_of(app, s.id, app.sidebar.kept.kids) : nil
+	session_item(app, s, em, now, 0, kids, project)
+}
+
+@(private = "file")
+sidebar_range :: proc(app: ^App, items: []int, em: f32, now: f64, project: bool) {
+	if len(items) == 0 { return }
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+	if ui.column(id = to_slice(app.sessions)[items[0]].lazy_id) {
+		lz := ui.lazy_begin()
+		height := session_item_height(em, project, 0)
+		cursor := 0
+		for band in home_row_bands(lz, len(items), height) {
+			if band.first >= band.after { continue }
+			if band.first > cursor { ui.spacer(ui.px(f32(band.first - cursor) * height)) }
+			for i in items[band.first:band.after] { sidebar_item(app, i, em, now, project) }
+			cursor = band.after
+		}
+		if cursor < len(items) { ui.spacer(ui.px(f32(len(items) - cursor) * height)) }
+	}
+}
+
+session_item_height :: proc(em: f32, project: bool, depth: int) -> f32 {
+	return math.round(em * (project ? SIDE_INBOX_ROW_EM : depth > 0 ? 2.0 : 2.3))
 }
 
 // After the rows: the settings, and the menus the rows open.
@@ -318,7 +355,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 	pane := main_pane(app)
 	selected := s.id == pane.chat.id
 	sub_list := false
-	height := math.round(em * (project ? SIDE_INBOX_ROW_EM : depth > 0 ? 2.0 : 2.3))
+	height := session_item_height(em, project, depth)
 	if session_window_gap(app, s.id, height) { return }
 	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
 	if ui.row(.Center, id = fmt.temp("###r_{}", s.id)) {

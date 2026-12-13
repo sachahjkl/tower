@@ -3,6 +3,13 @@
 The sidebar can shrink to a rail: a narrow column of the sessions' marks only, each one's details in a rich tooltip
 on hover. A person keeps their sessions in reach and gives the conversation the width.
 
+## History
+
+The list and the rail request older roots near their lower edge. Loading older rows must not move
+a row under the pointer. Append older rows to the held sections and keep new live activity pending.
+Use the visible and target bands for fixed-height rows. Only selected, detached and expanded rows
+need separate placement. A jump to the end must not allocate a layout record per skipped session.
+
 ## The model
 
 - **The rail is the sidebar view minimised.** The sidebar is a view of the toolkit (`SIDEBAR_VIEW`, at the left), with

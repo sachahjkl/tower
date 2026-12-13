@@ -1,9 +1,12 @@
 # Home search
 
 Home searches root sessions by title on the current server. It excludes archived sessions, like Recent.
-A full page of recent activity can contain only subagents. In that case, and whenever a full page contains
-children, the session worker also reads the latest 200 root sessions, including archives. Merge by ID before
-publishing one sorted snapshot. Swarm still needs recent children. A title search must never replace that list.
+Read recent activity for Swarm independently of the root history. A page holds at most 200 sessions.
+Follow the server's root cursor near the bottom of the virtual list. Include archives and merge by ID.
+A search reads the remaining pages on one worker and publishes them together. Keep the loaded depth on refresh.
+Stop at a repeated cursor or a failed page. Keep loaded pages on failure, and wait for a refresh before retrying.
+Home reports loading until the history is ready. It reports an error if it cannot complete the search.
+Number refreshes per connection. Defer a refresh until the batch in flight has published its depth.
 
 Each connection owns its field and results. Start matching loaded titles on a worker immediately. After 150 ms without an edit,
 ask for the newest 50 matches across all folders. Keep the last server page visible until the next answer.
@@ -14,10 +17,11 @@ Use the connection's world and a request number: the text alone cannot distingui
 
 Share local reads only within one connection, session revision, marks revision and query.
 Two accounts can use the same URL. Their live connections never share a title snapshot.
-Use a connection number that never repeats within the window. Workers never borrow a Conn.
+Use a connection number that never repeats within the window. Title filter workers never borrow a Conn.
 The session request worker sorts the list and builds the title snapshot and index together.
 Only the interface edits session rows. Workers read immutable title bytes and the visibility flags from the snapshot.
-An archive or rename publishes a single replacement row until the next refresh. Each job captures the current replacements.
+Each local row edit publishes an immutable replacement. Workers capture these replacements at dispatch.
+Before publishing an appended page, apply edits that arrived since dispatch to the new snapshot by session ID.
 The list and its readers hold references to the session arena. A refresh releases only the list's reference.
 Home retains the shared result before Trame releases it. Dispatch and delivery never walk the session list or the matches.
 All local rows have the same height. Convert pixel bounds directly to row numbers at the current zoom.

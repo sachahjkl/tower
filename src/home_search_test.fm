@@ -33,6 +33,165 @@ home_search_fixture :: proc(app: ^App, title: string) {
 }
 
 @(test)
+home_search_scroll_beyond_two_hundred :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+		page := strings.builder_make(allocator = context.temp_allocator)
+		app.conn.transport.fetch = proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (int, string, bool) {
+			if strings.contains(path, "cursor=extra") { return 200, strings.clone(`{"cursor":{"next":"end"},"data":[{"id":"extra","title":"One"}]}`, allocator) or_else "", true }
+			if strings.contains(path, "cursor=end") { return 200, strings.clone(`{"data":[{"id":"other","title":"Two"},{"id":"extra","title":"One"}]}`, allocator) or_else "", true }
+			if strings.contains(path, "cursor=older%2Bpage") {
+				return 200, `{"cursor":{"next":"last"},"data":[{"id":"older","title":"Cliche"},{"id":"archive","title":"Cliche archived","time":{"archived":42}}]}`, true
+			}
+			if !strings.contains(path, "parentID=null") { return 400, "", true }
+			return 200, `{"cursor":{"next":"older+page"},"data":[{"id":"root199"}]}`, true
+		}
+		strings.builder_write_string(&page, `{"cursor":{"next":"activity"},"data":[`)
+		for i in 0 ..< 200 {
+			if i > 0 { strings.builder_write_string(&page, ",") }
+			fmt.write(&page, `{{"id":"root{}","title":"Conversation {}","time":{{"updated":{}}}}}`, i, i, 500 - i)
+		}
+		strings.builder_write_string(&page, "]}")
+		refresh_sessions(app)
+		bench_answer(app, bench_take(t, .Sessions), 200, strings.to_string(&page))
+		session.frames(s, 6)
+		testing.expect_value(t, bench_count(.Sessions), 0)
+		list := session.get(s, "sessions")
+		session_archived_seen(app, "root1", 42)
+		session_archived_seen(app, "root1", 0)
+		session_viewed(app, "root1", 42)
+		ui.view_jump(list, ui.view_limit(list))
+		session.frames(s, 5)
+		if !testing.expect_value(t, bench_count(.Sessions), 1) { return }
+		next := bench_take(t, .Sessions)
+		testing.expect(t, strings.contains(next.path, "cursor=older%2Bpage"))
+		session_ended(app, "root1", "failed")
+		bench_answer(app, next, 200, `{"data":[{"id":"root199"},{"id":"older","title":"Cliche"},{"id":"archive","title":"Cliche archived","time":{"archived":42}}]}`)
+		session.frames(s, 5)
+		testing.expect_value(t, app.sessions.count, 202)
+		testing.expect(t, find_session(app, "older") != nil && session_is_archived(app, "archive"))
+		testing.expect(t, !session_is_archived(app, "root1"), "pagination preserves the most recent local edit")
+		if row := find_session(app, "root1"); row != nil {
+			testing.expect_value(t, row.viewed, f64(42))
+			testing.expect_value(t, row.idle, f64(43))
+			testing.expect_value(t, row.outcome, "failed")
+		}
+		testing.expect_value(t, bench_count(.Sessions), 0)
+		ui.view_jump(list, 0)
+		refresh_sessions(app)
+		bench_answer(app, bench_take(t, .Sessions), 200, strings.to_string(&page))
+		session.frames(s, 4)
+		testing.expect(t, session_is_archived(app, "archive"), "refresh preserves the loaded depth")
+		testing.expect_value(t, app.sessions.count, 202)
+		ui.line_edit_set(&app.sidebar.search, "Cliche")
+		session.frames(s, 5)
+		if !testing.expect_value(t, bench_count(.Sessions), 1) { return }
+		next = bench_take(t, .Sessions)
+		testing.expect(t, strings.contains(next.path, "cursor=last"))
+		bench_answer(app, next, 200, `{"cursor":{"next":"extra"},"data":[{"id":"last","title":"Cliche last"}]}`)
+		testing.expect_value(t, app.sessions.count, 205)
+		testing.expect(t, find_session(app, "other") != nil, "one publication includes all remaining pages")
+		session.frames(s, 4)
+		testing.expect_value(t, len(sidebar_rows(app, "Cliche")), 3)
+		testing.expect_value(t, bench_count(.Sessions), 0)
+		app.conn.transport.fetch = bench_fetch
+		loaded := app.prepared
+		refresh_sessions(app)
+		bench_answer(app, bench_take(t, .Sessions), 200, strings.to_string(&page))
+		testing.expect(t, find_session(app, "last") != nil, "a failed root refresh keeps the loaded history")
+		testing.expect(t, app.prepared == loaded)
+	})
+}
+
+@(test)
+home_search_ignores_out_of_order_refresh :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.opened_first = true
+	refresh_sessions(app)
+	old := bench_take(t, .Sessions)
+	refresh_sessions(app)
+	bench_answer(app, bench_take(t, .Sessions), 200, `{"data":[{"id":"new"}]}`)
+	bench_answer(app, old, 200, `{"data":[{"id":"old"}]}`)
+	testing.expect(t, find_session(app, "new") != nil && find_session(app, "old") == nil)
+}
+
+@(test)
+home_search_batches_history_and_stops_at_cursor_cycle :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+		app.conn.transport.fetch = proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (int, string, bool) {
+			if strings.contains(path, "parentID=null") { return 200, `{"cursor":{"next":"a"},"data":[]}`, true }
+			if strings.contains(path, "cursor=b") { return 200, `{"cursor":{"next":"a"},"data":[{"id":"match","title":"Cliche"}]}`, true }
+			return 500, "", true
+		}
+		refresh_sessions(app)
+		bench_answer(app, bench_take(t, .Sessions), 200, `{"cursor":{"next":"activity"},"data":[{"id":"root"}]}`)
+		chat_home(app)
+		ui.line_edit_set(&app.home_search.field, "Cliche")
+		home_search_update(app, "Cliche")
+		app.home_search.due, app.home_search.pending = {}, false
+		if !home_filter_wait(t, app) { return }
+		session.frame(s)
+		testing.expect(t, session.find(s, "home_empty") == nil, "history is still loading")
+		next := bench_take(t, .Sessions)
+		testing.expect(t, strings.contains(next.path, "cursor=a"))
+		revision := app.cx.sessions_ver
+		refresh_sessions(app)
+		testing.expect(t, bench_count(.Sessions) == 0, "refresh waits for the batch's final depth")
+		bench_answer(app, next, 200, `{"cursor":{"next":"b"},"data":[{"id":"older"}]}`)
+		testing.expect(t, find_session(app, "older") != nil && find_session(app, "match") != nil)
+		testing.expect_value(t, app.cx.sessions_ver, revision + 1)
+		testing.expect_value(t, app.prepared.next, "")
+		testing.expect(t, app.sessions_history_failed, "a repeated cursor leaves the history incomplete")
+		refresh := bench_take(t, .Sessions)
+		testing.expect_value(t, refresh.depth, 3)
+		bench_answer(app, refresh, 200, `{"data":[{"id":"match","title":"Cliche"}]}`)
+		session.frame(s)
+		testing.expect_value(t, bench_count(.Sessions), 0)
+	})
+}
+
+@(test)
+home_search_stops_on_a_failed_history_request :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+		chat_home(app)
+		ui.line_edit_set(&app.home_search.field, "Cliche")
+		home_search_update(app, "Cliche")
+		app.home_search.due, app.home_search.pending = {}, false
+		refresh_sessions(app)
+		bench_answer(app, bench_take(t, .Sessions), 503, "unavailable")
+		if !home_filter_wait(t, app) { return }
+		session.frame(s)
+		testing.expect(t, session.find(s, "home_failed") != nil && session.find(s, "home_empty") == nil)
+		testing.expect_value(t, bench_count(.Sessions), 0)
+
+		app.conn.transport.fetch = proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (int, string, bool) {
+			if strings.contains(path, "parentID=null") { return 200, `{"cursor":{"next":"a"},"data":[]}`, true }
+			return 503, "", true
+		}
+		refresh_sessions(app)
+		bench_answer(app, bench_take(t, .Sessions), 200, `{"cursor":{"next":"activity"},"data":[{"id":"root"}]}`)
+		session.frame(s)
+		bench_answer(app, bench_take(t, .Sessions), 200, `{"cursor":{"next":"b"},"data":[{"id":"older"}]}`)
+		session.frame(s)
+		testing.expect(t, find_session(app, "root") != nil && find_session(app, "older") != nil)
+		testing.expect(t, session.find(s, "home_failed") != nil && session.find(s, "home_empty") == nil)
+		testing.expect_value(t, bench_count(.Sessions), 0)
+	})
+}
+
+@(test)
 home_search_agents_cannot_displace_conversations :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()
@@ -77,7 +236,7 @@ home_search_rename_and_refresh_replace_the_published_title :: proc(t: ^testing.T
 	if !home_filter_wait(t, app) { return }
 	testing.expect_value(t, len(app.home_search.local), 1)
 	home_search_fixture(app, "Delta")
-	testing.expect(t, app.title_changes == nil && app.home_search.result == nil)
+	testing.expect(t, app.session_changes == nil && app.home_search.result == nil)
 	home_search_update(app, "gamma")
 	if !home_filter_wait(t, app) { return }
 	testing.expect_value(t, len(app.home_search.local), 0)
