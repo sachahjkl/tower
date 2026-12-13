@@ -33,8 +33,9 @@ need separate placement. A jump to the end must not allocate a layout record per
 - **What a row becomes.** Each session is its mark: the avatar (`session_badge`: its project's logo, else its title's
   letter in the colour its id picks) with the lamp centred on the avatar's top right vertex, the ground of the session
   shown behind it (`item_draw`, the row's). A groove stands between two sections where the list has a header.
-- **The lamp belongs to the avatar.** The list and the rail share the same overlay. A dark or light backing from the
-  sidebar theme separates the lamp from the avatar. The title keeps the same position and width when the state changes.
+- **The lamp belongs to the avatar.** A solid dot and a ring in the row colour separate status from the logo.
+  The title keeps its full line. Group the folder, agent count and age below it so the title never competes
+  with a button. Keep the disclosure target at full height even when its background is hidden.
 - **One lamp, one rule.** `session_light` says what a session's lamp says, in the order one wins over another (waits,
   runs, runs in the background, finished unseen, rest); the row, the mark and the card's words all read it. A sub-agent
   has no mark: a parent at rest whose sub-agent runs lights its mark as running, and its card says how many run.
