@@ -4,6 +4,8 @@ The design of Tower's parts, beside the code (https://srcmd.org). The code says 
 purpose, the decisions, what was refused.
 
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
+- Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while
+  Git flake inputs use LF. Including that file gives the same revision two different cache paths.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can
   seed a cache for future tags. A successful release check covers the same commit when it reaches master.
   A cold cache still needs a distribution build on master, even when the tests already passed.
