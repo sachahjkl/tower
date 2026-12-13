@@ -133,7 +133,7 @@ Message :: struct {
 	// a sub-agent's result handed back to this session (a synthetic message whose metadata.source is "subagent")
 	sub_child, sub_state, sub_agent, sub_desc: string,
 	sub_running: bool,   // its tag's state is "running": the child went idle while its own background work runs on
-	event_sender, event_body: string, // borrowed from the original synthetic text
+	event_sender, event_session, event_body: string, // borrowed from the original synthetic text
 	// synthetic: the harness's reports of background jobs that ended, when its text is only those
 	jobs:      []Job_Report,
 	// synthetic: an MCP server's event that woke the session (metadata.source \"mcp.event\" with an eventID; mcp events)
@@ -1140,26 +1140,29 @@ synthetic_set :: proc(m: ^Message, it: json.Value, a: Allocator) {
 			}
 		}
 	} else {
-		m.event_sender, m.event_body = session_mail(m.text)
+		m.event_sender, m.event_session, m.event_body = session_mail(m.text)
 	}
 }
 
 // OpenCode appends routing instructions after the envelope. Unknown events stay readable in full.
-session_mail :: proc(raw: string) -> (sender, body: string) {
+session_mail :: proc(raw: string) -> (sender, session_id, body: string) {
 	t := strings.trim_space(raw)
-	if !strings.has_prefix(t, "<session-mail ") { return "", raw }
+	if !strings.has_prefix(t, "<session-mail ") { return "", "", raw }
 	head, _, rest := strings.partition(t, ">")
 	_, _, from := strings.partition(head, ` from="`)
 	sender, quote, _ := strings.partition(from, `"`)
-	if sender == "" || quote == "" { return "", raw }
+	if sender == "" || quote == "" { return "", "", raw }
 	end :: "</session-mail>"
 	stop := strings.last_index_string(rest, end)
-	if stop < 0 { return "", raw }
+	if stop < 0 { return "", "", raw }
 	tail := strings.trim_space(rest[stop+len(end):])
-	if tail != "" && !strings.has_prefix(tail, "Another OpenCode session sent this message, not the user.") { return "", raw }
+	if tail != "" && !strings.has_prefix(tail, "Another OpenCode session sent this message, not the user.") { return "", "", raw }
 	body = strings.trim_space(rest[:stop])
-	if body == "" { return "", raw }
-	return sender, body
+	if body == "" { return "", "", raw }
+	_, _, source := strings.partition(head, ` session="`)
+	session_id, closing, _ := strings.partition(source, `"`)
+	if closing == "" { session_id = "" }
+	return sender, session_id, body
 }
 
 // The state attribute of a sub-agent report's opening tag ("": none).
