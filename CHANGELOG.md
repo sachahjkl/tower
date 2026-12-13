@@ -4,6 +4,19 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.100.0] - 2026-12-13 11:25
+
+### Added
+- **Download links in remote replies.** Click a file link to save the server file on this computer.
+- **Dictate with Hex.** When Hex is running, use the microphone to preview speech and add the transcript to the original draft, even after switching windows.
+
+### Changed
+- **Limit finished sub-agents.** Hide finished keeps up to ten recent sub-agents by default, including unread results. Change the limit under Behaviour.
+
+### Fixed
+- **Markdown tables.** A thin square outline replaces the recessed frame. Alternating rows extend to both edges.
+- **Swarm stays with its session.** Returning to a session restores its graph. The Swarm button also closes a graph with no children.
+
 ## [0.99.0] - 2026-12-13 10:33
 
 ### Added
@@ -2292,6 +2305,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.100.0]: https://github.com/sachahjkl/tower/releases/tag/v0.100.0
 [0.99.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.98.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.97.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
