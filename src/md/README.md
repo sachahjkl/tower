@@ -9,6 +9,9 @@ purpose, the decisions, what was refused.
 - CI builds the application tests on each target but only runs the update and tool tests. Software rendering
   dominates the Windows job. The full local check owns the application tests and their pixel assertions.
   Windows CI still starts the release executable to catch a broken manifest.
+- A release must have a signed result for the exact commit. The Linux worker runs the update, tool
+  and program suites in that order. Their expected totals live in `.github/test-totals`. The branch
+  and its Git note travel in one push. Verify the note again on the tag so a direct tag cannot bypass it.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
 - Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while
