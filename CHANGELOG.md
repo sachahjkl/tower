@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.101.0] - 2026-12-13 11:50
+
+### Changed
+- **Detached conversations keep their session controls.** The window title bar shows the logo, title and session actions. Open Swarm there without leaving the conversation in the main window.
+
 ## [0.100.0] - 2026-12-13 11:25
 
 ### Added
@@ -2305,6 +2310,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.101.0]: https://github.com/sachahjkl/tower/releases/tag/v0.101.0
 [0.100.0]: https://github.com/sachahjkl/tower/releases/tag/v0.100.0
 [0.99.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
 [0.98.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
