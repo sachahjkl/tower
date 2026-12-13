@@ -1333,14 +1333,21 @@ drag_card_follows_the_grab_without_neighbouring_tabs :: proc(t: ^testing.T) {
 				}
 				host.host_frame(&app.window)
 			}
-			session.move(win, {400, 240})
+			win.pointer = {400, 240}
+			session.event(win, {kind = .Mouse_Move, pos = win.pointer})
+			session.frame(s)
 			card := session.find(win, "tab_out_card")
 			if !testing.expectf(t, card != nil, "the source window builds a separate card: kind {} phase {} out {} target {} size {}", kind, m.phase, m.out, m.place.bar, win.win.size) { return }
-			session.wait_until(s, proc(s: ^session.Session) -> bool {
-				app := (^App)(s.user)
-				return platform.drag_image_valid(app.preview.drag.picture) || platform.drag_image_valid(app.session_windows.drag.picture)
+			// Compare with the frame that supplied the image, before the pointer or the scene moves.
+			if !testing.expect(t, m.picture_asked, "the source requested a capture on lift") { return }
+			frame_pixels := session.capture(s)
+			origin := card.rect.min
+			session.move(win, {215, 180})
+			session.wait_until(s, m, proc(s: ^session.Session, drag: ^ui.Tab_Out) -> bool {
+				return platform.drag_image_valid(drag.picture)
 			}, "the rendered card is ready")
 			card = session.get(win, "tab_out_card")
+			testing.expect(t, card.rect.min != origin, "the card follows the pointer after capture")
 			words := kind == 2 ? "Neighbour" : browser ? "Notebook" : "Session 0"
 			testing.expect(t, ui.box_find(win.state, "drag_title", words, within = card) != nil, "only the lifted title")
 			testing.expect(t, session.find(win, browser ? fmt.temp("glyph_{}", lucide.GLOBE) : "badge", within = card) != nil, "the card has its own icon")
@@ -1352,7 +1359,6 @@ drag_card_follows_the_grab_without_neighbouring_tabs :: proc(t: ^testing.T) {
 			testing.expect(t, abs(f32(icon.offset.x - pad) - card.size.x * 0.25) <= 1 && abs(f32(icon.offset.y - pad) - card.size.y * 0.5) <= 1, "the grab stays at a quarter of the width")
 			image := session.Image{icon.rgba, icon.size.x, icon.size.y}
 			fill := session.pixel(image, icon.size.x - pad - 4, icon.size.y / 2)
-			frame_pixels := session.capture(s)
 			changed, mark, ink := 0, 0, 0
 			title := session.get(win, "drag_title", within = card)
 			for y in pad ..< int(card.size.y) - pad {
@@ -1361,7 +1367,7 @@ drag_card_follows_the_grab_without_neighbouring_tabs :: proc(t: ^testing.T) {
 					if !session.near(pixel, fill, 30) {
 						if f32(x) + card.rect.min.x < title.rect.min.x { mark += 1 } else { ink += 1 }
 					}
-					want := session.pixel(frame_pixels, int(card.rect.min.x) + x, int(card.rect.min.y) + y)
+					want := session.pixel(frame_pixels, int(origin.x) + x, int(origin.y) + y)
 					if !session.near(pixel, want, 2) { changed += 1 }
 				}
 			}
