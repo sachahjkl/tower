@@ -13,6 +13,7 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "trame:draw"
 #import "trame:markdown"
+#import "trame:timefmt"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
@@ -339,7 +340,7 @@ message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, i: int, em: f32) {
 		next := i + 1 < c.messages.count ? &to_slice(c.messages)[i + 1] : nil
 		assistant_message(app, pane, m, i, em, continues(prev, m), next != nil && continues(m, next) ? next : nil, prev)
 	case .Synthetic:
-		if m.sub_child != "" { subagent_result(app, pane, m, em) } else if m.mcp_event != "" { mcp_wake_note(app, pane, m, em) } else if len(m.jobs) > 0 { job_reports(app, pane, m, em) } else { note_line(app, m, em, lucide.ZAP, m.text != "" ? first_line(m.text) : i18n.tr("synthetic message")) }
+		if m.sub_child != "" { subagent_result(app, pane, m, em) } else if m.mcp_event != "" { mcp_wake_note(app, pane, m, em) } else if len(m.jobs) > 0 { job_reports(app, pane, m, em) } else { event_message(app, pane, m, em) }
 	case .Shell:       note_line(app, m, em, lucide.SQUARE_TERMINAL, fmt.temp("$ {}", m.text))
 	case .Compaction:  note_line(app, m, em, lucide.LIST, i18n.tr("Conversation compacted"))
 	case .Idle:        if i < c.messages.count - 1 { turn_end(app, m, em) }
@@ -465,6 +466,12 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 			if m.mcp_data != "" { mono_well_text(t, m.mcp_data, TOOL_INPUT_LINES_MAX) }
 		} else if len(m.jobs) > 0 {
 			job_reports_text(t, app, m)
+		} else if m.event_body != "" {
+			open := part_open(app, m.id)
+			if copy_fold(t, m.id, open) {
+				defer copy_unfold(t, open)
+				copy_box(t, m.event_body)
+			}
 		}
 	}
 }
@@ -488,6 +495,80 @@ first_line :: proc(s: string) -> string {
 	t := strings.trim_space(s)
 	if i := strings.index_byte(t, '\n'); i >= 0 { return t[:i] }
 	return t
+}
+
+// The fixed labels, the subject's share and any controls after the timestamp come first.
+timeline_stamp :: proc(app: ^App, started: f64, elapsed: string, em, reserve: f32) -> string {
+	if started <= 0 { return elapsed }
+	clock := clock_text(started, app.prefs.clock24)
+	short := elapsed != "" ? elapsed : clock
+	head := ui.parent_box()
+	room := head.size.x - ui.natural_width(head) - em * reserve
+	if room <= 0 { return short }
+	full := fmt.temp("{}  {}", date_text(started), clock)
+	if elapsed != "" { full = fmt.temp("{}  ·  {}", full, elapsed) }
+	if ui.text_width(app.mono, math.round(em * FS_CAPTION), full) <= room { return full }
+	return short
+}
+
+message_when :: proc(app: ^App, m: ^Message, em: f32, reserve: f32 = 1, elapsed: string = "") {
+	if m.created <= 0 { return }
+	label := timeline_stamp(app, m.created, elapsed, em, reserve)
+	text("at", label, ui.theme_color("weak text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
+	if ui.hovered_box_for(ui.parent_box().last) {
+		if ui.tooltip() { ui.tooltip_text(fmt.temp("{}  {}", timefmt.date(m.created, timefmt.local_offset_minutes(), true), clock_text(m.created, app.prefs.clock24, true))) }
+	}
+}
+
+event_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
+	body := m.event_body
+	if body == "" { note_line(app, m, em, lucide.ZAP, i18n.tr("synthetic message")); return }
+	open := part_open(app, m.id)
+	preview := first_line(body)
+	mail := m.event_sender != ""
+	ink := ui.theme_color("weak text")
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center, cursor = .Hand})
+	ui.a11y({role = .Button, name = mail ? fmt.temp("{} · {}", m.event_sender, preview) : preview})
+	head := ui.build_box({.Clickable, .Focusable, .Hot_Within}, fmt.temp("###n_{}", m.id))
+	head.custom = part_head_draw
+	if ui.signal(head).clicked { part_toggle(app, pane, m.id, head) }
+	if ui.parent(head) {
+		ui.space(ui.SPACE_2)
+		if mail {
+			small := math.round(em * FS_SMALL)
+			sender := ui.elide(app.mono_bold, small, m.event_sender, min(12 * em, head.size.x * 0.25), .Middle)
+			glyph(lucide.MAIL, ui.hue(.Green), math.round(em * ICON_REGULAR))
+			ui.space(ui.SPACE_2)
+			text("sender", sender, ui.hue(.Green), ui.Style_Mod{font = app.mono_bold, font_size = small})
+			if head.size.x >= 28 * em {
+				ui.space(ui.SPACE_2)
+				glyph(lucide.ARROW_RIGHT, ink, math.round(em * ICON_TINY))
+				ui.space(ui.SPACE_2)
+				target := session_title_of(app, pane.chat.id)
+				if target == pane.chat.id { target = i18n.tr("This session") }
+				text("recipient", ui.elide(app.mono, small, target, min(15 * em, head.size.x * 0.24)), ink, ui.Style_Mod{font = app.mono, font_size = small})
+			}
+		} else {
+			glyph(lucide.ZAP, ink, math.round(em * ICON_SMALL))
+		}
+		ui.space(ui.SPACE_3)
+		if open { ui.spacer(ui.fill()) } else {
+			text("preview", preview, ink, ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill())
+		}
+		message_when(app, m, em, 12)
+		ui.space(ui.SPACE_2)
+		glyph(open ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, ink, math.round(em * ICON_TINY))
+		ui.space(ui.ICON_GAP)
+	}
+	if open {
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+		if rail_row("###event_body", ui.with_alpha(mail ? ui.hue(.Green) : ink, 0.55)) {
+			ui.space(ui.SPACE_4)
+			ui.next({width = ui.fill(), flags = {.Selectable}})
+			ui.paragraph(fmt.temp("{}###event_text", label_safe(body)))
+		}
+	}
+	ui.space(ui.SPACE_2)
 }
 
 note_line :: proc(app: ^App, m: ^Message, em: f32, icon: string, s: string) {
@@ -561,7 +642,7 @@ user_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 			ui.space(ui.SPACE_1)
 			text("you", i18n.tr("You"), ui.hue(.Accent), ui.Style_Mod{font = app.mono_bold, font_size = math.round(em * FS_SMALL)})
 			ui.spacer(ui.fill())
-			text("at", clock_text(m.created, app.prefs.clock24), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
+			message_when(app, m, em)
 		}
 		ui.space(ui.SPACE_1)
 		runs := link_runs(&m.text_runs, m.text, {color = ui.theme_color("text")}, pane.chat.alloc)
@@ -633,7 +714,7 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em
 				text("md", m.model, ui.theme_color("weak text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
 			}
 			ui.spacer(ui.fill())
-			text("at", clock_text(m.created, app.prefs.clock24), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
+			message_when(app, m, em, elapsed = next == nil && m.completed > m.created ? elapsed_text(m.created, m.completed) : "")
 		}
 		ui.space(ui.SPACE_2)
 		}

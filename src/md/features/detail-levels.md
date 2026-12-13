@@ -4,6 +4,15 @@ How much of an agent's work shows in a conversation, and how consecutive routine
 timeline row. The code is `src/detail_levels.fm`, wired into `conversation.fm`, `message_parts.fm`,
 `settings.fm`, `chrome.fm` and `commands.fm`; the tests are `src/detail_levels_test.fm`.
 
+## Events and message times
+
+Synthetic events without a dedicated card use the same anchored fold as tool calls. Session mail
+shows a green envelope, sender, destination and preview instead of the transport header. Keep the original payload in the
+message. Find can reveal the body while folded. Selection copies the visible body only.
+
+The local date shares the time line with the clock and elapsed time. Keep the duration when the
+line narrows. The timestamp still gives the full date and time on hover.
+
 ## Purpose
 
 An agent often makes many read, search or shell calls before it edits a file or answers. Showing every routine call as
