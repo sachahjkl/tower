@@ -18,9 +18,29 @@ permissions:
   id-token: write
 
 jobs:
+  # ship fast-forwards master only after CI on release/<version> passed for this exact commit.
+  prior:
+    name: Find a completed release check
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      checked: ${{ steps.release.outputs.checked }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != push ]; then exit 0; fi
+          checked=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=workflow_dispatch&status=success" \
+            --jq 'any(.workflow_runs[]; .head_branch | startswith("release/"))' || echo false)
+          echo "checked=$checked" >> "$GITHUB_OUTPUT"
+
   # Linux: the flake's development shell (nix develop), as on a developer's machine: Formula, prebuilt trame_native
   # and libghostty-vt (TRAME_NATIVE_PREBUILT from cache.froment.software), Mesa's lavapipe. No Cargo or Zig build.
   linux:
+    needs: prior
+    if: needs.prior.outputs.checked != 'true'
     name: Linux x64
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -62,6 +82,7 @@ jobs:
   # Windows: formula check, native/tower_native (WebView2 + trame_mermaid + trame_webp) + prebuilt libghostty-vt,
   # the tests (their frames on WARP, Direct3D's software renderer), a release build and launcher check.
   windows:
+    needs: prior
     name: Windows x64
     runs-on: windows-2025
     timeout-minutes: 45
@@ -72,14 +93,8 @@ jobs:
 
       - uses: ./ext/trame/.github/actions/setup-formula
 
-      # Cargo's target directory for native/tower_native (WebView2 + trame_mermaid + trame_webp)
       - id: cache-native
-        uses: actions/cache/restore@v6
-        with:
-          path: build/native
-          key: native-windows-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/**/Cargo.toml', 'native/**/src/**', 'ext/trame/native/mermaid/**', 'ext/trame/native/webp/**', 'ext/trame/src/toolbox/coff_dedup.fm') }}
-          restore-keys: |
-            native-windows-
+        uses: ./.github/actions/restore-native
 
       - name: Restore D3D12 runtime cache
         id: cache-d3d12
@@ -92,6 +107,7 @@ jobs:
           key: d3d12-windows-v2-${{ hashFiles('ext/trame/tools/trame/d3d12_runtime.fm') }}
 
       - name: towertool check
+        if: needs.prior.outputs.checked != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -105,13 +121,23 @@ jobs:
           ./build/towertool.exe check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      # A tag cannot seed master. On a new native key, build the library here even if ship ran all tests.
+      - name: Seed the distribution library after a release
+        if: needs.prior.outputs.checked == 'true' && steps.cache-native.outputs.hit != 'true'
+        shell: cmd
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: call build.bat release
+
       - name: Save native cache
-        if: always() && steps.cache-native.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/master' && steps.cache-native.outputs.hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
-          path: build/native
-          key: ${{ steps.cache-native.outputs.cache-primary-key }}
+          path: |
+            build/native/tower_native.lib
+            build/native/STAMP
+          key: ${{ steps.cache-native.outputs.key }}
 
       - name: Save D3D12 runtime cache
         if: always() && steps.cache-d3d12.outputs.cache-hit != 'true'
@@ -125,7 +151,7 @@ jobs:
           key: d3d12-windows-v2-${{ hashFiles('ext/trame/tools/trame/d3d12_runtime.fm') }}
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && needs.prior.outputs.checked != 'true'
         with:
           name: tower-windows-x64-${{ github.sha }}
           path: |

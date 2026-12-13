@@ -6,6 +6,11 @@ purpose, the decisions, what was refused.
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
+- Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while
+  Git flake inputs use LF. Including that file gives the same revision two different cache paths.
+- Windows checks and tags share the distribution library and its source stamp. Only the default branch can
+  seed a cache for future tags. A successful release check covers the same commit when it reaches master.
+  A cold cache still needs a distribution build on master, even when the tests already passed.
 - Give each layout pass its own active build callback. A pass that restores a scroll anchor must not
   deliver new replies. Finish terminal updates only after that pass has built its views.
 - Give each Trame builder its own positive block. The menu closes even if the selected server disappears.

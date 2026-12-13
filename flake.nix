@@ -65,8 +65,17 @@
       inherit version;
       src = lib.fileset.toSource {
         root = ./.;
-        # (the site stays out, but the vendor's mark the setup screen #loads from it comes along)
-        fileset = lib.fileset.union ./site/img/froment-software-64.png (lib.fileset.difference ./. (lib.fileset.unions (map lib.fileset.maybeMissing [./site ./docs ./build ./ext/trame ./src/md])));
+        # Git archives and Git checkouts disagree on build.bat line endings. Both must use the same cache entry.
+        fileset = lib.fileset.unions [
+          ./assets
+          ./CHANGELOG.md
+          ./flake.nix
+          ./i18n
+          ./LICENSE
+          ./site/img/froment-software-64.png
+          (lib.fileset.difference ./src ./src/md)
+          ./tools/towertool
+        ];
       };
       TRAME = trame;
       TRAME_NATIVE_PREBUILT = trameNative;
@@ -144,7 +153,11 @@
     };
 
     preCommit = git-hooks.lib.${system}.run {
-      src = ./.;
+      # The hooks check Nix files only. Keep the worktree's .git pointer out of the sandbox.
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = ./flake.nix;
+      };
       package = pkgs.prek;
       hooks = {
         alejandra.enable = true;
