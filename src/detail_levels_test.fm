@@ -27,6 +27,25 @@ detail_load_page :: proc(t: ^testing.T, app: ^App, s: ^session.Session, body: st
 	session.frames(s, 6)
 }
 
+event_hover_check :: proc(t: ^testing.T, s: ^session.Session) {
+	session.hover(s, "n_mail")
+	session.wait_idle(s)
+	head := session.get(s, "n_mail")
+	body := session.get(s, "event_body")
+	rail := session.find(s, "event_rail")
+	testing.expect(t, rail != nil && rail.rect.min.y == head.rect.min.y && rail.rect.max.y == body.rect.max.y, "one rail spans the header and body")
+	img := session.capture(s)
+	x, y := int(head.rect.min.x), int(head.rect.min.y)
+	fill := session.pixel(img, x + 7, y + 3)
+	testing.expect(t, session.near(session.pixel(img, x, y), fill, 3), "the header meets the rail without a rounded cutout")
+	for id in ([]string{"sender", "recipient", "at"}) {
+		label := session.get(s, id, within = head)
+		ratio := ui.contrast(label.text_color, head.bg)
+		fmt.println("Event hover {}: {:.2f}", id, ratio)
+		testing.expectf(t, .Draw_Background in head.flags && ratio >= 4.5, "{} on hover: {:.2f}", id, ratio)
+	}
+}
+
 @(test)
 detail_event_and_message_dates :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
@@ -45,12 +64,15 @@ detail_event_and_message_dates :: proc(t: ^testing.T) {
 		whole, ok := message_text(pane, 1, context.temp_allocator, true)
 		testing.expect(t, ok && strings.contains(whole, "All three"), "find sees the folded message")
 		testing.expect(t, session.find(s, "event_body") == nil)
+		anchor := session.get(s, "n_mail")
 		session.click(s, "n_mail")
 		session.frames(s, 4)
 		testing.expect(t, session.find(s, "event_body") != nil, "click opens the event")
+		testing.expect(t, session.get(s, "n_mail") == anchor, "the event keeps its scroll anchor")
 		visible, _ := message_text(pane, 1, context.temp_allocator, false)
 		testing.expect_value(t, visible, "The release is ready.\nAll three applications passed their checks.")
 		testing.expect(t, session.find(s, "sender_logo") == nil, "no placeholder for a missing icon")
+		event_hover_check(t, s)
 		session.save_png(s, "event-open.png")
 		session.click(s, "n_mail")
 		session.frames(s, 3)
@@ -68,6 +90,7 @@ detail_event_and_message_dates :: proc(t: ^testing.T) {
 		testing.expect(t, session.find(s, "event_body") != nil, "find opens the matching event")
 		testing.expect_value(t, session.get(s, "recipient").text, "Tower")
 		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "sender_logo") != nil }, "sender project icon")
+		event_hover_check(t, s)
 		session.save_png(s, "event-dark.png")
 		session.click(s, "n_mail")
 		session.frames(s, 3)

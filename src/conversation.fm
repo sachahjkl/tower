@@ -511,10 +511,10 @@ timeline_stamp :: proc(app: ^App, started: f64, elapsed: string, em, reserve: f3
 	return short
 }
 
-message_when :: proc(app: ^App, m: ^Message, em: f32, reserve: f32 = 1, elapsed: string = "") {
+message_when :: proc(app: ^App, m: ^Message, em: f32, reserve: f32 = 1, elapsed: string = "", ink: Color = ui.theme_color("weak text")) {
 	if m.created <= 0 { return }
 	label := timeline_stamp(app, m.created, elapsed, em, reserve)
-	text("at", label, ui.theme_color("weak text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
+	text("at", label, ink, ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)})
 	if ui.hovered_box_for(ui.parent_box().last) {
 		if ui.tooltip() { ui.tooltip_text(fmt.temp("{}  {}", timefmt.date(m.created, timefmt.local_offset_minutes(), true), clock_text(m.created, app.prefs.clock24, true))) }
 	}
@@ -524,25 +524,48 @@ event_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 	body := m.event_body
 	if body == "" { note_line(app, m, em, lucide.ZAP, i18n.tr("synthetic message")); return }
 	open := part_open(app, m.id)
-	preview := first_line(body)
+	accent := m.event_sender != "" ? ui.hue(.Green) : ui.theme_color("weak text")
+	// Keep the same header box: the scroll anchor points to it across a fold.
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
+	if rail_row("###event_rail", open ? accent : CLEAR) {
+		ui.spacer(ui.px(math.floor(2.5 * ui.scale())))
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
+		if ui.column(id = "###event_content") {
+			event_header(app, pane, m, em, open, accent)
+			if open {
+				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+				if ui.row(id = "###event_body") {
+					ui.space(ui.SPACE_3)
+					ui.next({width = ui.fill(), flags = {.Selectable}})
+					ui.paragraph(fmt.temp("{}###event_text", label_safe(body)))
+				}
+			}
+		}
+	}
+	ui.space(ui.SPACE_2)
+}
+
+event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bool, accent: Color) {
+	preview := first_line(m.event_body)
 	mail := m.event_sender != ""
-	ink := ui.theme_color("weak text")
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center, cursor = .Hand})
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center, cursor = .Hand, radius = 0})
 	ui.a11y({role = .Button, name = mail ? fmt.temp("{} · {}", m.event_sender, preview) : preview})
-	head := ui.build_box({.Clickable, .Focusable, .Hot_Within}, fmt.temp("###n_{}", m.id))
-	head.custom = part_head_draw
+	head := ui.build_box({.Clickable, .Focusable, .Hot_Within, .Draw_Background}, fmt.temp("###n_{}", m.id))
 	if ui.signal(head).clicked { part_toggle(app, pane, m.id, head) }
+	head.bg = ui.srgb_step(ui.theme_color("background"), accent, (open ? 0.045 : 0) + head.hot_t * 0.09)
+	ink := ui.readable(ui.theme_color("soft text"), head.bg, READABLE_TEXT)
+	mark := ui.readable(accent, head.bg, READABLE_TEXT)
 	if ui.parent(head) {
-		ui.space(ui.SPACE_2)
+		ui.space(ui.SPACE_3)
 		if mail {
 			small := math.round(em * FS_SMALL)
 			sender := ui.elide(app.mono_bold, small, m.event_sender, min(12 * em, head.size.x * 0.25), .Middle)
-			glyph(lucide.MAIL, ui.hue(.Green), math.round(em * ICON_REGULAR))
+			glyph(lucide.MAIL, mark, math.round(em * ICON_REGULAR))
 			ui.space(ui.SPACE_2)
 			if source := find_session(app, m.event_session); source != nil {
 				if logo_of(app, "###sender_logo", project_logo(app, source.project), math.round(em * 1.15)) { ui.space(ui.SPACE_1) }
 			}
-			text("sender", sender, ui.hue(.Green), ui.Style_Mod{font = app.mono_bold, font_size = small})
+			text("sender", sender, mark, ui.Style_Mod{font = app.mono_bold, font_size = small})
 			if head.size.x >= 28 * em {
 				ui.space(ui.SPACE_2)
 				glyph(lucide.ARROW_RIGHT, ink, math.round(em * ICON_TINY))
@@ -558,20 +581,11 @@ event_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 		if open { ui.spacer(ui.fill()) } else {
 			text("preview", preview, ink, ui.Style_Mod{font_size = math.round(em * FS_NOTE)}, ui.fill())
 		}
-		message_when(app, m, em, 12)
+		message_when(app, m, em, 12, ink = ink)
 		ui.space(ui.SPACE_2)
 		glyph(open ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, ink, math.round(em * ICON_TINY))
 		ui.space(ui.ICON_GAP)
 	}
-	if open {
-		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-		if rail_row("###event_body", ui.with_alpha(mail ? ui.hue(.Green) : ink, 0.55)) {
-			ui.space(ui.SPACE_4)
-			ui.next({width = ui.fill(), flags = {.Selectable}})
-			ui.paragraph(fmt.temp("{}###event_text", label_safe(body)))
-		}
-	}
-	ui.space(ui.SPACE_2)
 }
 
 note_line :: proc(app: ^App, m: ^Message, em: f32, icon: string, s: string) {
