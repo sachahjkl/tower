@@ -31,7 +31,7 @@ need separate placement. A jump to the end must not allocate a layout record per
   the rail's centre, so it is the same pixel in both forms (24, 60 at 1600×1000): it stays under the pointer that folds
   and unfolds.
 - **What a row becomes.** Each session is its mark: the avatar (`session_badge`: its project's logo, else its title's
-  letter in the colour its id picks) with its lamp over the avatar's top right corner, the ground of the session
+  letter in the colour its id picks) with the lamp centred on the avatar's top right vertex, the ground of the session
   shown behind it (`item_draw`, the row's). A groove stands between two sections where the list has a header.
 - **The lamp belongs to the avatar.** The list and the rail share the same overlay. A dark or light backing from the
   sidebar theme separates the lamp from the avatar. The title keeps the same position and width when the state changes.
