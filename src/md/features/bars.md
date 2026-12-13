@@ -11,6 +11,15 @@ Each command has one target, whether it came from the bar, More tools, the palet
 At 14 em, the full French search label exceeds the field width. The visible hint can omit the target
 because the session list is beside it. Keep the target in the accessible name, even after typing.
 
+## Hex dictation
+
+Use Hex's local /dictations API, never its simulated paste. A dictation belongs to the connection,
+session and composer that started it. It outlives focus. Keep partial text outside the editor until
+Finish. Append the final transcript once, preserving edits, and never submit it.
+Only a running local instance with serviceCapture gets a microphone. The control worker renews the
+ten-second lease independently of frames. Levels and partial text use separate event streams so
+silence cannot block Finish. Cancel on shutdown and when the preference is turned off.
+
 ## Composer and header
 
 Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is

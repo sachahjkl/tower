@@ -1,0 +1,217 @@
+#module tower
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+http :: #import "trame:http"
+
+#import "trame:tasks"
+#import "trame:ui"
+
+// Only the serial control worker writes the service. Observers borrow the endpoint
+// until both streams have stopped. Neither the bearer nor the lease enters a UI post.
+Hex_Service :: struct {
+	app: ^App,
+	control, streams: tasks.Pool,
+	stop: http.Stop,
+	enabled, available, partials: bool,
+	skip: int,
+	url, bearer, owner: string,
+	id: i64,
+}
+
+HEX_WORD :: u64(0x484558)
+Hex_Message :: struct { app: ^App, event: Hex_Event, text: string, level: f32 }
+
+hex_message_free :: proc(m: ^Hex_Message) {
+	delete(m.text, os.heap_allocator())
+	memory.free(m, os.heap_allocator())
+}
+
+hex_post :: proc(s: ^Hex_Service, event: Hex_Event, text := "", level: f32 = 0) {
+	m := memory.new(Hex_Message, os.heap_allocator()) or_else nil
+	m^ = {s.app, event, strings.clone(text, os.heap_allocator()) or_else "", level}
+	if !ui.post(&s.app.state, hex_answer, m, HEX_WORD) { hex_message_free(m) }
+}
+
+hex_answer :: proc(data: rawptr, _: u64) {
+	m := (^Hex_Message)(data)
+	defer hex_message_free(m)
+	hex_receive(m.app, m.event, m.text, m.level)
+}
+
+hex_init :: proc(app: ^App) {
+	s := &app.hex.service
+	s.app, s.enabled = app, app.prefs.hex
+	tasks.start(&s.control, {threads = 1})
+	hex_queue(app, hex_tick)
+}
+
+hex_queue :: proc(app: ^App, work: tasks.Work) {
+	s := &app.hex.service
+	if s.app != nil { tasks.add(&s.control, work, s) }
+}
+
+hex_cancel :: proc(app: ^App) {
+	if app.hex.phase == .Idle || app.hex.phase == .Cancelling { return }
+	app.hex.phase = .Cancelling
+	hex_queue(app, hex_cancel_work)
+}
+
+hex_enable :: proc(app: ^App, enabled: bool) {
+	if !enabled { hex_cancel(app) }
+	if enabled { hex_queue(app, hex_enable_work) } else { hex_queue(app, hex_disable_work) }
+}
+
+hex_enable_work :: proc(data: rawptr) {
+	s := (^Hex_Service)(data)
+	if !s.enabled { s.enabled, s.skip = true, 0 }
+}
+
+hex_disable_work :: proc(data: rawptr) {
+	s := (^Hex_Service)(data)
+	s.enabled = false
+	hex_available(s, false)
+}
+
+hex_end :: proc(app: ^App) {
+	s := &app.hex.service
+	hex_cancel(app)
+	if tasks.stop(&s.control, bound = 4*time.Second) {
+		delete(s.url, os.heap_allocator())
+		delete(s.bearer, os.heap_allocator())
+	}
+	hex_reset(app)
+}
+
+hex_available :: proc(s: ^Hex_Service, ready: bool) {
+	if s.available != ready { s.available = ready; hex_post(s, ready ? .Available : .Offline) }
+}
+
+// Hex expires unattended recordings after ten seconds. The heartbeat must continue
+// when the window is minimised and no frames run.
+hex_tick :: proc(data: rawptr) {
+	s := (^Hex_Service)(data)
+	if s.id != 0 {
+		_, ok := hex_request(s, "POST", "heartbeat")
+		if !ok {
+			hex_release(s)
+			hex_available(s, false)
+			hex_post(s, .Failed)
+		}
+	} else if s.enabled {
+		if s.skip == 0 { hex_available(s, hex_discover(s)); s.skip = 4 }
+		else { s.skip -= 1 }
+	}
+	tasks.add(&s.control, hex_tick, s, {after_ms = 2000})
+}
+
+hex_discover :: proc(s: ^Hex_Service) -> bool {
+	a := context.temp_allocator
+	dir := hex_dir()
+	if dir == "" { return false }
+	bytes, err := read_file_bytes(a, pjoin({dir, "local-api.json"}))
+	if err != nil { return false }
+	v, parse := json.parse(bytes, allocator = a)
+	if parse != nil || json.text(v, "apiVersion") != "2" { return false }
+	port, token := int(json.number(v, "port")), json.text(v, "token")
+	if port <= 0 || port > 65535 || token == "" { return false }
+	delete(s.url, os.heap_allocator())
+	delete(s.bearer, os.heap_allocator())
+	s.url = strings.clone(fmt.temp("http://127.0.0.1:{}", port), os.heap_allocator()) or_else ""
+	s.bearer = strings.clone(fmt.temp("Bearer {}", token), os.heap_allocator()) or_else ""
+	caps, ok := hex_request(s, "GET", "/capabilities")
+	s.partials = ok && json.boolean(caps, "dictationPartials")
+	return ok && json.boolean(caps, "serviceCapture")
+}
+
+hex_endpoint :: proc(s: ^Hex_Service, path: string) -> (string, http.Request) {
+	headers := memory.make_slice(http.Header, 3, context.temp_allocator) or_else nil
+	headers[0] = {"Authorization", s.bearer}
+	headers[1] = {"Content-Type", "application/json"}
+	url := fmt.temp("{}{}", s.url, path)
+	if s.id != 0 {
+		headers[2] = {"X-Hex-Dictation-Token", s.owner}
+		url = fmt.temp("{}/dictations/{}/{}", s.url, s.id, path)
+	} else { headers = headers[:2] }
+	return url, {no_redirects = true, headers = headers, connect_timeout = time.Second, timeout = 3*time.Second, max_bytes = 1<<20}
+}
+
+hex_request :: proc(s: ^Hex_Service, method, path: string, body := "") -> (json.Value, bool) {
+	url, req := hex_endpoint(s, path)
+	req.body = transmute([]u8)body
+	if path == "finish" { req.timeout = 125*time.Second }
+	res, err := http.request(method, url, req, context.temp_allocator)
+	if err != .None || res.status < 200 || res.status >= 300 { return nil, false }
+	if res.status == 204 { return nil, true }
+	v, parse := json.parse(res.body, allocator = context.temp_allocator)
+	return v, parse == nil
+}
+
+hex_start_work :: proc(data: rawptr) {
+	s := (^Hex_Service)(data)
+	if !s.enabled || !hex_discover(s) { hex_available(s, false); hex_post(s, .Failed); return }
+	body := s.partials ? `{"source":"Tower","partials":true}` : `{"source":"Tower"}`
+	v, ok := hex_request(s, "POST", "/dictations", body)
+	id, owner := i64(json.number(v, "id")), json.text(v, "ownerToken")
+	if !ok || id <= 0 || owner == "" { hex_post(s, .Failed); return }
+	s.id, s.owner = id, strings.clone(owner, os.heap_allocator()) or_else ""
+	s.streams, s.stop = {}, {}
+	hex_post(s, .Recording)
+	tasks.start(&s.streams, {threads = s.partials ? 2 : 1})
+	tasks.add(&s.streams, hex_levels, s)
+	if s.partials { tasks.add(&s.streams, hex_partials, s) }
+}
+
+hex_levels :: proc(data: rawptr) { hex_observe((^Hex_Service)(data), "levels") }
+hex_partials :: proc(data: rawptr) { hex_observe((^Hex_Service)(data), "partials") }
+
+hex_observe :: proc(s: ^Hex_Service, path: string) {
+	url, req := hex_endpoint(s, path)
+	req.timeout = 3600*time.Second
+	_, _ = http.events(url, req, hex_observation, s, &s.stop)
+}
+
+hex_observation :: proc(data: rawptr, event: http.Event) -> http.Keep_Going {
+	s := (^Hex_Service)(data)
+	// The stream can run for hours. Release the JSON at each event.
+	temp := memory.growing_arena_make(os.heap_allocator())
+	defer memory.destroy(&temp)
+	a := memory.allocator(&temp)
+	v, err := json.parse(transmute([]u8)event.data, allocator = a)
+	if err != nil { return .Continue }
+	if _, ok := json.path(v, "rmsDb"); ok {
+		level := clamp((f32(json.number(v, "rmsDb")) + 60) / 54, 0, 1)
+		hex_post(s, .Level, level = level)
+	} else {
+		partial := strings.concatenate({json.text(v, "stable"), json.text(v, "tentative")}, a) or_else ""
+		if partial != "" { hex_post(s, .Preview, partial) }
+	}
+	return .Continue
+}
+
+hex_release :: proc(s: ^Hex_Service) {
+	http.stop_ask(&s.stop)
+	_ = tasks.stop(&s.streams)
+	delete(s.owner, os.heap_allocator())
+	s.owner, s.id, s.skip = "", 0, 0
+}
+
+hex_finish_work :: proc(data: rawptr) {
+	s := (^Hex_Service)(data)
+	if s.id == 0 { return }
+	v, ok := hex_request(s, "POST", "finish")
+	hex_release(s)
+	hex_post(s, ok ? .Result : .Failed, json.text(v, "transcript"))
+}
+
+hex_cancel_work :: proc(data: rawptr) {
+	s := (^Hex_Service)(data)
+	if s.id == 0 { return }
+	_, _ = hex_request(s, "POST", "cancel")
+	hex_release(s)
+	hex_post(s, .Cancelled)
+}

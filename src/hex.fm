@@ -1,0 +1,110 @@
+#module tower
+
+#import "std:strings"
+#import "std:os"
+#import "trame:draw"
+#import "trame:ui"
+lucide :: #import "trame:lucide"
+i18n :: #import "trame:i18n"
+
+Hex_Phase :: enum u8 { Idle, Starting, Recording, Finishing, Cancelling }
+Hex_Event :: enum u8 { Available, Offline, Recording, Level, Preview, Result, Failed, Cancelled }
+
+Hex :: struct {
+	service: Hex_Service,
+	available: bool,
+	phase: Hex_Phase,
+	conn: ^Conn,
+	chat: string,
+	slot: int,
+	preview: string,
+	wave: [36]f32,
+}
+
+hex_tool :: proc(app: ^App, pane: ^Chat_Pane) {
+	h := &app.hex
+	if !app.prefs.hex || !h.available || h.phase != .Idle || pane_forking(pane) { return }
+	if ui.toolbar_tool("hex_mic", {label = i18n.tr("Dictate with Hex"), tip = i18n.tr("Dictate with Hex"), icon = lucide.MIC, priority = 3}) {
+		h.conn, h.slot = app.conn, pane_index(app, pane)
+		if h.conn != nil { conn_hold(h.conn) }
+		h.chat = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
+		h.phase = .Starting
+		hex_queue(app, hex_start_work)
+	}
+}
+
+hex_reset :: proc(app: ^App) {
+	h := &app.hex
+	conn_release(app, h.conn)
+	delete(h.chat, os.heap_allocator())
+	delete(h.preview, os.heap_allocator())
+	h.chat, h.preview, h.conn, h.phase, h.wave = "", "", nil, .Idle, {}
+}
+
+hex_receive :: proc(app: ^App, event: Hex_Event, text := "", level: f32 = 0) {
+	h := &app.hex
+	if event == .Available || event == .Offline { h.available = event == .Available; return }
+	if h.phase == .Idle { return }
+	#partial switch event {
+	case .Recording: if h.phase == .Starting { h.phase = .Recording }
+	case .Preview:
+		if h.phase != .Recording { return }
+		delete(h.preview, os.heap_allocator())
+		h.preview = (strings.clone(text, os.heap_allocator()) or_else "")
+	case .Level:
+		for i in 1 ..< len(h.wave) { h.wave[i-1] = h.wave[i] }
+		h.wave[len(h.wave)-1] = level
+	case .Result, .Failed, .Cancelled:
+		defer hex_reset(app)
+		if event == .Cancelled || h.phase == .Cancelling { return }
+		if event == .Failed { ui.announce(&app.announcer, .Bad, i18n.tr("Hex could not complete the dictation")); return }
+		if strings.trim_space(text) == "" { ui.announce(&app.announcer, .Bad, i18n.tr("No speech detected")); return }
+		if !world_enter(app, h.conn) { ui.announce(&app.announcer, .Bad, i18n.tr("The dictation session disconnected")); return }
+		defer world_leave(app, h.conn)
+		composer_take(app, &app.panes[h.slot], h.chat, nil, text, append_text = true)
+	}
+}
+
+hex_wave_draw :: proc(b: ^ui.Box, data: rawptr, dc: ^draw.Context) {
+	h := (^Hex)(data)
+	step := b.size.x / f32(len(h.wave))
+	mid := (b.rect.min.y + b.rect.max.y) * 0.5
+	for v, i in h.wave {
+		x := b.rect.min.x + step * f32(i)
+		height := max(step * 0.32, v * b.size.y * 0.44)
+		draw.rect(dc, {{x, mid-height}, {x + step*0.64, mid+height}}, ui.with_alpha(ui.hue(.Accent), 0.35 + v*0.65), step*0.32)
+	}
+}
+
+hex_preview :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
+	h := &app.hex
+	if h.phase == .Idle || h.phase == .Cancelling { return }
+	here := app.conn == h.conn && pane.chat.id == h.chat
+	if !here && pane != main_pane(app) { return }
+	ui.next({width = ui.fill(), height = ui.px(em * 2.6), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###hex_bar") {
+		ui.space(ui.SPACE_2)
+		glyph(lucide.MIC, ui.hue(.Red), em)
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.px(em * 8), height = ui.px(em * 1.8)})
+		b := ui.build_box({}, "###hex_wave")
+		b.custom, b.custom_user = hex_wave_draw, h
+		ui.space(ui.SPACE_2)
+		label := here ? i18n.tr("Listening…") : i18n.tr("Dictating in another session")
+		if here && h.preview != "" {
+			label = h.preview
+			if box := ui.prev_box("###partial"); box != nil {
+				label = ui.elide(ui.top_style().font, em * FS_LABEL, label, box.size.x, .Middle)
+			}
+		}
+		if h.phase == .Starting { label = i18n.tr("Starting Hex…") }
+		if h.phase == .Finishing { label = i18n.tr("Transcribing…") }
+		text("partial", label, ui.theme_color("text"), ui.Style_Mod{font_size = em * FS_LABEL}, ui.fill())
+		if ui.button("hex_cancel", icon = lucide.X, o = {face = .Ghost, tip = i18n.tr("Discard dictation")}).clicked { hex_cancel(app) }
+		if h.phase == .Recording && ui.button("hex_finish", icon = lucide.CHECK, o = {tip = i18n.tr("Add dictation to draft"), intent = .Primary}).clicked {
+			h.phase = .Finishing
+			hex_queue(app, hex_finish_work)
+		}
+		ui.space(ui.SPACE_2)
+	}
+}
