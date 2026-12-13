@@ -33,6 +33,31 @@ home_search_fixture :: proc(app: ^App, title: string) {
 }
 
 @(test)
+home_search_agents_cannot_displace_conversations :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app := bench_new()
+	app.opened_first = true
+	app.conn.transport.fetch = proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (int, string, bool) {
+		if method != "GET" || !strings.contains(path, "parentID=null") || strings.contains(path, "archived=") { return 400, "", true }
+		return 200, `{"data":[{"id":"recent"},{"id":"older","title":"Cliche"},{"id":"past","time":{"archived":42}}]}`, true
+	}
+	page := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&page, `{"data":[{"id":"recent"}`)
+	for i in 0 ..< 199 {
+		strings.builder_write_string(&page, `,{"id":"child`)
+		strings.builder_write_string(&page, fmt.temp("{}", i))
+		strings.builder_write_string(&page, `","parentID":"recent"}`)
+	}
+	strings.builder_write_string(&page, "]}")
+	refresh_sessions(app)
+	bench_answer(app, bench_take(t, .Sessions), 200, strings.to_string(&page))
+	testing.expect(t, find_session(app, "older") != nil, "older conversation in Recent")
+	testing.expect(t, find_session(app, "past") != nil && find_session(app, "past").archived == 42, "archived conversation")
+	testing.expect(t, find_session(app, "child198") != nil, "Swarm keeps recent children")
+	testing.expect_value(t, app.sessions.count, 202)
+}
+
+@(test)
 home_search_rename_and_refresh_replace_the_published_title :: proc(t: ^testing.T) {
 	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 	app := bench_new()

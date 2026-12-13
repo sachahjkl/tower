@@ -1,7 +1,9 @@
 # Home search
 
 Home searches root sessions by title on the current server. It excludes archived sessions, like Recent.
-The sidebar and the start folders depend on the latest 200 sessions. A search page must never replace that list.
+A full page of recent activity can contain only subagents. In that case, and whenever a full page contains
+children, the session worker also reads the latest 200 root sessions, including archives. Merge by ID before
+publishing one sorted snapshot. Swarm still needs recent children. A title search must never replace that list.
 
 Each connection owns its field and results. Start matching loaded titles on a worker immediately. After 150 ms without an edit,
 ask for the newest 50 matches across all folders. Keep the last server page visible until the next answer.

@@ -596,14 +596,33 @@ find_child :: proc(c: ^Chat, id: string) -> ^Session_Info {
 
 load_children :: proc(app: ^App, pane: ^Chat_Pane) {
 	if pane.chat.id == "" || !caps_has(app, .Children) { return }
-	request(app, .Children, "GET", (strings.concatenate({"/api/session?limit=" + SESSIONS_LIMIT + "&parentID=", pane.chat.id}, context.temp_allocator) or_else ""), tag = pane.chat.id, pane = pane)
+	request(app, .Children, "GET", fmt.temp("/api/session?limit={}&parentID={}", SESSIONS_LIMIT, pane.chat.id), tag = pane.chat.id, pane = pane)
 }
 
-sessions_prepare :: proc(v: json.Value) -> ^Prepared_Sessions {
+// The activity page also feeds Swarm. A full page of children must not evict their parents.
+sessions_add_roots :: proc(p: ^Prepared_Sessions, c: ^Conn) {
+	if c == nil || c.transport.fetch == nil || p.sessions.count < SESSIONS_LIMIT { return }
+	seen := collections.map_make(string, bool, p.sessions.count, context.allocator)
+	defer collections.destroy(&seen)
+	for s in to_slice(p.sessions) { if s.parent == "" { collections.set(&seen, s.id, true) } }
+	if seen.count == p.sessions.count { return }
+	path := fmt.temp("/api/session?limit={}&order=desc&parentID=null", SESSIONS_LIMIT)
+	status, body, ok := c.transport.fetch(c, "GET", path, "", context.allocator)
+	if !ok || status != 200 { return }
+	roots, err := json.parse(transmute([]u8)(body), allocator = context.allocator)
+	if err != nil { return }
+	for it in to_slice(json.array(roots, "data")) {
+		id := json.text(it, "id")
+		if id == "" || json.text(it, "parentID") != "" || (collections.get(&seen, id) or_else false) { continue }
+		collections.append(&p.sessions, session_from_json(it, arena_alloc(&p.arena)))
+	}
+}
+sessions_prepare :: proc(v: json.Value, c: ^Conn = nil) -> ^Prepared_Sessions {
 	p := sessions_new()
 	a := arena_alloc(&p.arena)
 	p.sessions = collections.array_make(Session_Info, allocator = a)
 	for it in to_slice(json.array(v, "data")) { collections.append(&p.sessions, session_from_json(it, a)) }
+	sessions_add_roots(p, c)
 	slice.sort_by(to_slice(p.sessions), proc(x, y: Session_Info) -> bool { return x.updated > y.updated })
 	sessions_index(p)
 	return p
