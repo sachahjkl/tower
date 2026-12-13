@@ -1,5 +1,11 @@
 # The swarm
 
+The graph and its detail pane meet at one rule. Flat toolbar rules keep the same weight as the
+splitter in both themes. The wider pointer target belongs to Trame and takes no layout space.
+
+The reading column owns both page margins for reports and activity. Its heading, empty state
+and live rows share one text origin. Conversations and terminals own their own layout.
+
 A session that launches sub-agents, which launch their own, which run shells and scripts in the background and ask
 for permissions, is a tree that the conversation shows one card at a time. The Swarm view shows that tree whole, as a
 live graph (`src/swarm.fm`, `src/swarm_view.fm`): what runs, what waits, what ended, and how it hangs together.
