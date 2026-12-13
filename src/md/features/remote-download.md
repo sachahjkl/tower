@@ -3,6 +3,11 @@
 A person downloads a file of the server's computer to this computer. The server can be another computer: the files the
 agents read and write are there, not here.
 
+## Links in replies
+
+Resolve Markdown file links on the connection of the pane that rendered them. Ask for the local destination
+before reading any bytes. A file URL never launches an application. Keep web and session links on their own routes.
+
 ## Where a person asks for it
 
 - **A tool call's file** (read, edit, write: `Part.file_path`): "Download…" in its context menu.

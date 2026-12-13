@@ -3,6 +3,7 @@
 
 #import "std:collections"
 #import "std:memory"
+#import "std:math"
 // The downloads of the server's files: a connection whose transport streams a file in chunks as
 // trame:http.receive gives them (a refusal gives no chunk), the downloads' real workers, and the hook that sees each file
 // operation on the thread that makes it.
@@ -23,6 +24,44 @@ tk_http :: #import "trame:http"
 i18n :: #import "trame:i18n"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
+
+@(test)
+markdown_remote_download_paths :: proc(t: ^testing.T) {
+	testing.expect_value(t, download_link_path("file:///C:/Documents/My%20file.pdf"), "C:/Documents/My file.pdf")
+	testing.expect_value(t, download_link_path("sandbox:/mnt/data/result.zip"), "/mnt/data/result.zip")
+	testing.expect_value(t, download_link_path("out/a%23b.pdf#page=3"), "out/a#b.pdf")
+	testing.expect_value(t, download_link_path("/tmp/100%2520.txt"), "/tmp/100%20.txt")
+	for url in ([]string{"https://example.org/a.pdf", "mailto:a@example.com", "opencode://session/ses_1", "file://host/a", "//host/a", "file:///tmp/bad%00.txt", "folder/", "#section"}) {
+		testing.expect_value(t, download_link_path(url), "")
+	}
+}
+
+@(test)
+markdown_table_and_remote_download :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		_, f := dl_fake_conn(app, "file contents")
+		defer { downloads_stop(app); app.conn = nil }
+		detail_load_page(t, app, s, `{"data":[{"id":"files","type":"assistant","content":[{"type":"text","text":"[Download](file:///srv/My%20report.pdf)\n\n| Stage | Time |\n| --- | --- |\n| Read | 2 ms |\n| Write | 5 ms |"}]}]}`)
+		frame := session.get(s, "files_0_b1")
+		testing.expect(t, frame.custom == nil && frame.radius == 0, "table has no raised or inset edges")
+		testing.expect(t, .Draw_Border in frame.flags && frame.border.a > 0, "a thin outline separates the table from the prose")
+		stripe := session.get(s, "tr2").rect
+		edge := max(1, math.round(ui.scale()))
+		testing.expect_value(t, stripe.min.x, frame.rect.min.x + edge)
+		testing.expect_value(t, stripe.max.x, frame.rect.max.x - edge)
+		session.save_png(s, "flat-table.png")
+		link := session.get(s, "files_0_b0")
+		session.click_at(s, {link.rect.min.x + 14, session.center(link).y})
+		session.frames(s, 4)
+		if !testing.expect(t, ui.file_dialog_shown(&app.state), "Download asks for a local destination") { return }
+		testing.expect(t, session.find_text(s, "Download My report.pdf") != nil, "decoded file name")
+		session.key(s, .Escape)
+		session.frames(s, 3)
+		testing.expect_value(t, f.paths.count, 0)
+	})
+}
 
 // The bytes of one chunk the fake server gives.
 @(private = "file") FAKE_CHUNK :: 4

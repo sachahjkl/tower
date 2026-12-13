@@ -20,6 +20,11 @@ Only a running local instance with serviceCapture gets a microphone. The control
 ten-second lease independently of frames. Levels and partial text use separate event streams so
 silence cannot block Finish. Cancel on shutdown and when the preference is turned off.
 
+## Conversation tables
+
+A thin square outline separates the table from the prose. The header rule and subtle stripes meet the outline without a gutter.
+A recessed frame belongs to code, not to rows. The table keeps its copy button and horizontal scroll.
+
 ## Composer and header
 
 Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is
