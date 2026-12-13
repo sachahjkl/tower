@@ -1,5 +1,8 @@
 # Diagrams
 
+An equation belongs to its sentence. Let Trame place it in the paragraph and keep its LaTeX for copy.
+Use the same renderer for answers and reports. The diagram viewer is for diagrams with their own controls.
+
 A ```mermaid block is drawn as its diagram (`src/diagrams.fm`) with the toolkit's `trame:mermaid` and `trame:svg` (their
 intent: the toolkit's `docs/diagrams.md`). A click opens it in the viewer, `DIAGRAM_VIEW`. This program decides when a
 layout runs, what the viewer offers and what it remembers.

@@ -27,6 +27,7 @@ time :: #import "std:temporal"
 tasks :: #import "trame:tasks"
 #import "trame:draw"
 #import "trame:font"
+#import "trame:markdown"
 mermaid :: #import "trame:mermaid"
 paint :: #import "trame:paint"
 #import "trame:platform"
@@ -384,6 +385,7 @@ bench_end :: proc(p: rawptr) {
 	defer memory.destroy(&end_temp)
 	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = memory.allocator(&end_temp); context = _ctx
 	session_drag_destroy(app)
+	markdown.diagrams_destroy(&app.equations)
 	ui.views_destroy(&app.program_views)
 	threads_stop(app)
 	updates_stop(app)
@@ -2279,6 +2281,57 @@ mermaid_page :: proc() -> string {
 	fmt.write(&b, `{{"data":[{},{},{},`, answer("mm_3", "Still writing:\n\n```mermaid\nflowchart LR\n  X --> Y\n", t + 30), answer("mm_2", "Not one:\n\n```mermaid\nthis is no diagram\n```\n", t + 20), answer("mm_1", "Here:\n\n```mermaid\nflowchart LR\n  A[Open the session] --> B{Busy?}\n  B -->|yes| C[Steer]\n  B -->|no| D[Send]\n```\n", t + 10))
 	fmt.write(&b, `{{"id":"mm_u","type":"user","text":"Draw it","time":{{"created":{:f}}}}}],"cursor":{{"next":""}}}}`, t)
 	return strings.to_string(&b)
+}
+
+@(test)
+bateman_equations_in_an_answer :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+		app, s := bench_app(t)
+		pane := main_pane(app)
+		formula :: `\[ \frac{dA_i}{dt} = -\lambda_i A_i + \lambda_i\sum_j b_{j\rightarrow i} A_j \]`
+		branch :: `\(b_{j\rightarrow i}\) représente le rapport d'embranchement.`
+		matrix :: `\[
+  \boxed{\mathbf A(t)=e^{\mathbf M t}\mathbf A(0)}
+\]`
+		source :: "Armand résout les équations de Bateman, exprimées directement en activités :\n\n" + formula +
+			"\n\nLe premier terme représente la disparition du radionucléide.\nLe second représente sa production par ses parents.\n" + branch +
+			"\n\nL'ensemble du problème devient une équation matricielle :\n\n" + matrix
+		page := fmt.temp(`{{"data":[{{"id":"eq","type":"assistant","agent":"build","model":{{"id":"m","providerID":"p"}},"finish":"stop","time":{{"created":1,"completed":2}},"content":[{{"type":"text","text":{}}}]}} ,{{"id":"question","type":"user","text":"Armand","time":{{"created":0}}}}],"cursor":{{"next":""}}}}`, json.quote(source, context.temp_allocator) or_else `""`)
+		v, err := json.parse(transmute([]u8)page, allocator = context.temp_allocator)
+		if !testing.expect(t, err == nil) { return }
+		chat_load(app, pane, v, false)
+		chat_scroll_event(pane, Scroll_Signal.Snap)
+		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			equations := &(^App)(s.user).equations
+			if equations.entries.count != 3 { return false }
+			for e in equations.entries.entries {
+				if e.state == .Occupied && e.value.pending { return false }
+			}
+			return true
+		}, "the two displays and the inline equation")
+		session.wait_idle(s)
+		session.save_png(s, "bateman.png")
+		for e in app.equations.entries.entries {
+			if e.state != .Occupied { continue }
+			testing.expectf(t, e.value.why == "" && e.value.doc.items.count > 0, "equation paths: {}", e.value.why)
+		}
+		copied := Copy_Text{whole = true, reveal = -1, b = strings.builder_make(allocator = context.temp_allocator)}
+		md_text(&copied, app, "eq", source)
+		for text in ([3]string{formula, branch, matrix}) {
+			testing.expectf(t, strings.contains(strings.to_string(&copied.b), text), "copy keeps {}", text)
+			found := false
+			for r in ui.box_rich_runs(session.find_text(s, text)) {
+				if r.object != nil && r.object.display == (text != branch) { found = true }
+			}
+			testing.expectf(t, found, "typeset {}", text)
+		}
+		b := session.find_text(s, formula)
+		if !testing.expect(t, b != nil, "the equation keeps its source") { return }
+		plain := session.find_text(s, "L'ensemble du problème devient une équation matricielle :")
+		if !testing.expect(t, plain != nil, "the preceding paragraph") { return }
+		testing.expect(t, b.rect.max.y - b.rect.min.y > plain.rect.max.y - plain.rect.min.y, "the fraction and sum need more than a line of prose")
+	})
 }
 
 @(test)
