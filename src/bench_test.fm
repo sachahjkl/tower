@@ -151,8 +151,9 @@ bench_sessions :: proc() -> string {
 
 // The App of main, on an offscreen window, with the made-up sessions and conversation loaded. It allocates as the program
 // does, on the heap (the test's allocator tracks each allocation: slower, and the App keeps what it made until it ends).
+// Layout-only tests keep the graphics device for texture uploads.
 @(private)
-bench_app :: proc(t: ^testing.T) -> (app: ^App, s: ^session.Session) {
+bench_app :: proc(t: ^testing.T, draw_frames := true) -> (app: ^App, s: ^session.Session) {
 	caller_temp := context.temp_allocator
 	setup_temp := memory.growing_arena_make(os.heap_allocator())
 	defer memory.destroy(&setup_temp)
@@ -172,6 +173,7 @@ bench_app :: proc(t: ^testing.T) -> (app: ^App, s: ^session.Session) {
 	testing.expect(t, render.init_offscreen(&app.r, app.win.size, software = !TOWER_BENCH))
 	app_init(app, "")
 	main_window_adopt(app)
+	app.window.no_picture = !draw_frames
 	app.opened_first = true
 	pane.chat.id = (strings.clone(BENCH_CHAT_ID, pane.chat.alloc) or_else "")
 	{
@@ -189,10 +191,21 @@ bench_app :: proc(t: ^testing.T) -> (app: ^App, s: ^session.Session) {
 	testing.cleanup(t, bench_end, app)
 	// Restore the caller's temp_allocator before session.attach snapshots s.test = context.
 	_ctx_restore := context; _ctx_restore.temp_allocator = caller_temp; context = _ctx_restore
-	s = session.attach(t, {win = app.win, state = &app.state, renderer = &app.r, user = app, frame = proc(user: rawptr) { frame((^App)(user)) }, allocator = context.allocator})
+	renderer := draw_frames ? &app.r : nil
+	s = session.attach(t, {win = app.win, state = &app.state, renderer = renderer, user = app, frame = proc(user: rawptr) { frame((^App)(user)) }, allocator = context.allocator})
 	// (the lazy column learns the heights of what it builds: the bottom settles in a few frames)
 	session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, fmt.to_string("msg_msg_{}_a", BENCH_TURNS - 1, allocator = s.ctx.temp_allocator)) != nil }, "the last answer built")
 	return
+}
+
+@(test)
+the_layout_fixture_builds_without_drawing :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		app, s := bench_app(t, draw_frames = false)
+		chat := session.get(s, "chat")
+		testing.expect(t, chat.rect.max.y > chat.rect.min.y, "the conversation is laid out")
+		testing.expect(t, app.r.present.drawn == 0, "the renderer did not draw a frame")
+	})
 }
 
 // A command's output, in the real interface: its grid, its bar, Close when it ended as one watched, and Escape closes it. (In the session of
@@ -462,7 +475,7 @@ bench_report :: proc(c: ^Bench_Case) {
 a_long_conversation_builds_what_is_seen :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator()   ; context = _ctx }// (what the App's procedures free here was made on the heap)
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = TOWER_BENCH)
 		pane := main_pane(app)
 		c := &pane.chat
 		testing.expect_value(t, c.messages.count, 3 * BENCH_TURNS)
@@ -1268,7 +1281,7 @@ the_full_diff_s_close_cross_is_clear_of_its_header :: proc(t: ^testing.T) {
 the_viewer_hugs_its_picture_and_keeps_its_size :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		// (wider than the bar needs: a narrower picture gets room on its sides, the_viewer_s_bar_fits_a_small_picture)
 		W, H :: 640, 320
 		pixels := (memory.make_slice(u8, int(W * H * 4), context.temp_allocator) or_else nil)
@@ -1456,7 +1469,7 @@ first_shown :: proc(t: ^testing.T, s: ^session.Session, id: string, still := tru
 the_viewer_shows_at_once_around_its_picture :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		W, H :: 400, 200
 		pixels := (memory.make_slice(u8, int(W * H * 4), context.temp_allocator) or_else nil)
 		for i in 0 ..< W * H { pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3] = u8(i % W), 120, u8(i / W), 255 }
@@ -1723,7 +1736,7 @@ long_parts_page :: proc() -> string {
 a_long_part_opens_below_its_header :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pane := main_pane(app)
 		v, err := json.parse(transmute([]u8)(long_parts_page()), allocator = context.temp_allocator)
 		testing.expect(t, err == nil)
@@ -1835,7 +1848,7 @@ read_stays :: proc(t: ^testing.T, app: ^App, s: ^session.Session, name: string, 
 what_is_read_stays_while_the_answer_streams :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pane := main_pane(app)
 		c := &pane.chat
 		c.busy = true
@@ -2022,7 +2035,7 @@ typing_with_nothing_focused_goes_to_the_composer :: proc(t: ^testing.T) {
 a_password_can_be_shown :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		server_edit_open(app, -1)
 		session.frames(s, 3)
 		ui.line_edit_set(&app.server_edit.password, "hunter2")
@@ -2400,7 +2413,7 @@ a_diagram_is_zoomed_moved_and_laid_out_in_the_viewer :: proc(t: ^testing.T) {
 a_diagram_opens_again_in_the_direction_chosen_for_it :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pane := main_pane(app)
 		defer diagrams_free(app)
 		v, err := json.parse(transmute([]u8)(mermaid_page()), allocator = context.temp_allocator)
@@ -2811,7 +2824,7 @@ the_header_shows_the_session_id_and_copies_it :: proc(t: ^testing.T) {
 the_header_s_session_id_holds_still_at_its_limit :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		_, s := bench_app(t)
+		_, s := bench_app(t, draw_frames = false)
 		flips := 0
 		for w := BENCH_SIZE.x; w >= BENCH_SIZE.x / 2; w -= 7 {
 			session.resize(s, {w, BENCH_SIZE.y})
@@ -3312,7 +3325,7 @@ a_finished_sub_agent_says_so_folded :: proc(t: ^testing.T) {
 the_bell_counts_what_was_missed_and_its_view_answers_the_keys :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pane := main_pane(app)
 		app.prefs.notices_badge = true
 		pref_set(app, "notices.view", "list")
@@ -3369,7 +3382,7 @@ the_bell_counts_what_was_missed_and_its_view_answers_the_keys :: proc(t: ^testin
 the_view_of_what_was_missed_builds_only_its_rows_in_view :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pref_set(app, "notices.view", "list")
 		log := missed_log(app)
 		for i in 0 ..< 300 {
@@ -3423,7 +3436,7 @@ card_count :: proc(s: ^session.Session) -> string { return ui.box_text(session.f
 what_was_missed_shows_one_card_at_a_time :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		ids := missed_three_ends(app, t)
 		session.frames(s, 2)
 		missed_reports_given(app, ids[:])
@@ -3474,7 +3487,7 @@ what_was_missed_shows_one_card_at_a_time :: proc(t: ^testing.T) {
 a_wait_is_answered_from_its_card :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pane := main_pane(app)
 		bench_event(app, `{"type":"permission.asked","data":{"request":{"id":"p1","sessionID":"ses_2","action":"bash","resources":["git push"]}}}`)
 		session.frames(s, 2)
@@ -3507,7 +3520,7 @@ a_wait_is_answered_from_its_card :: proc(t: ^testing.T) {
 what_was_missed_is_a_list_whose_rows_unfold :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		ids := missed_three_ends(app, t)
 		session.frames(s, 2)
 		missed_reports_given(app, ids[:])
@@ -3542,7 +3555,7 @@ what_was_missed_is_a_list_whose_rows_unfold :: proc(t: ^testing.T) {
 what_was_missed_acknowledges_every_row_selected :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pref_set(app, "notices.view", "list")
 		ids := missed_three_ends(app, t)
 		session.frames(s, 2)
@@ -3594,7 +3607,7 @@ what_was_missed_acknowledges_every_row_selected :: proc(t: ^testing.T) {
 the_prompt_rail_goes_to_a_prompt_at_once :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		pane := main_pane(app)
 		rail := &pane.conversation.prompt_rail.rail
 		sb := session.get(s, "chat")
@@ -3669,7 +3682,7 @@ an_edits_inline_diff_is_selectable :: proc(t: ^testing.T) {
 escape_in_a_font_picker_closes_the_picker_alone :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		settings_open_on(app, "appearance")
 		session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "fb_appearance.text.terminal_font") != nil }, "the terminal font's button")
 		session.wait_idle(s)
@@ -3773,7 +3786,7 @@ a_picture_held_as_text_is_decoded_by_the_cache :: proc(t: ^testing.T) {
 a_copy_across_messages_not_built_is_their_text :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		app.prefs.reasoning, app.prefs.expand_tools = "expanded", true
 		session.wait_idle(s)
 		// (up a few messages: the drag down has them to go through)
@@ -3956,7 +3969,7 @@ the_quote_chip_holds_to_its_selection :: proc(t: ^testing.T) {
 a_selection_dragged_to_the_edge_scrolls_the_conversation :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
+		app, s := bench_app(t, draw_frames = false)
 		session.wait_idle(s)
 		HOLD :: 150   // frames held at the edge: about 2.5 s
 		Hold :: struct {
