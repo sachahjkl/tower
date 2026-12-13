@@ -3,6 +3,7 @@
 ## Sidebar
 
 The sidebar uses the palette's commands. Keep New session first and fold Refresh list first.
+Both raised buttons share the width of the search field. The accent marks New session as the primary action.
 The window owns shortcuts even when the sidebar is hidden. A second key reader can bypass a dialog.
 Each command has one target, whether it came from the bar, More tools, the palette or a shortcut.
 `session.refresh_list` needs an online connection with Sessions. It leaves the visible conversations alone.
