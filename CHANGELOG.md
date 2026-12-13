@@ -4,6 +4,25 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.102.0] - 2026-12-13 14:24
+
+### Added
+- **Recognise the sending project.** Session mail shows the project icon next to the sender when available.
+- **See message dates beside durations.** On narrow rows, hover over the time or duration to see the date.
+- **Expand conversation events.** Click an event to read its full text. Session mail shows a green envelope, the sender and a preview. Search also finds folded text.
+
+### Changed
+- **Scroll through the full session history.** Recent and Archived load older conversations as you scroll. Search reaches older pages without a manual scroll.
+- **Sidebar status lamps.** Each lamp is centred on the top right corner of the session icon in both sidebar views. The title keeps its full width when the lamp lights.
+
+### Fixed
+- **More room around dropdown icons.** The Inbox icon and the arrow now have space on both sides.
+- **Tables and Swarm panes meet their borders.** The first and last table rows fill the frame. Swarm dividers stay thin when you drag them. The activity heading, list and reports share the same margins.
+- **Read event headers on hover.** One vertical line now spans the header and body. Text and dates stay legible in both themes.
+- **Keep reading in detached windows.** Media, Swarm, statistics and display settings now open beside the conversation. Drag the divider to resize the panel. Closing it keeps your reading position.
+- **Missing conversations.** Recent and archived conversations stay visible even when subagents fill the activity list.
+- **Sidebar buttons.** New session and Refresh list have visible raised faces again. New session uses the accent colour.
+
 ## [0.101.0] - 2026-12-13 11:50
 
 ### Changed
@@ -2310,6 +2329,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.102.0]: https://github.com/sachahjkl/tower/releases/tag/v0.102.0
 [0.101.0]: https://github.com/sachahjkl/tower/releases/tag/v0.101.0
 [0.100.0]: https://github.com/sachahjkl/tower/releases/tag/v0.100.0
 [0.99.0]: https://github.com/sachahjkl/tower/releases/tag/v%s
