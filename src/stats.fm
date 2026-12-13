@@ -131,6 +131,7 @@ Stats_Context :: struct {
 // The Statistics panel of the session shown: whether it is open, its width, the project's totals, the context, the figures of
 // the loaded messages, and their readings.
 Stats_View :: struct {
+	owner: ^Session_Window,
 	open:            bool,
 	width:           f32,             // the panel's width, at this build
 	project:         Project_Stats,
@@ -141,7 +142,13 @@ Stats_View :: struct {
 	input:           Input_History,
 }
 
+stats_pane :: proc(app: ^App) -> ^Chat_Pane {
+	if w := app.stats.owner; w != nil { return &app.panes[w.slot] }
+	return main_pane(app)
+}
+
 stats_open :: proc(app: ^App) {
+	if app.stats.owner != nil { stats_close(app) }
 	app.stats.open = true
 	ui.view_open(&app.program_views, STATS_VIEW, app, owner = &app.state)   // (one open comes forward: its tab in front)
 	stats_ask(app)
@@ -150,12 +157,17 @@ stats_open :: proc(app: ^App) {
 }
 
 stats_close :: proc(app: ^App) {
+	if w := app.stats.owner; w != nil {
+		session_window_body(w, STATS_VIEW)
+		return
+	}
 	app.stats.open = false
 	ui.view_close(&app.program_views, STATS_VIEW)
 	host.host_settle(&app.window)
 }
 
 stats_toggle :: proc(app: ^App) {
+	if app.stats.owner != nil { stats_open(app); return }
 	result := ui.view_toggle(&app.program_views, STATS_VIEW, app, owner = &app.state)
 	app.stats.open = result != .Closed
 	if result == .Opened {
@@ -174,7 +186,7 @@ stats_view :: proc(v: ^ui.View, app: ^App) {
 
 // The totals of the project of the session shown, nothing of the one before. (Also Try again.)
 stats_ask :: proc(app: ^App) {
-	p := (strings.clone(chat_project(app), context.temp_allocator) or_else "")   // (it may live in the arena that goes)
+	p := (strings.clone(pane_project(app, stats_pane(app)), context.temp_allocator) or_else "")   // (it may live in the arena that goes)
 	ps := &app.stats.project
 	mem.growing_arena_destroy(&ps.arena)
 	ps^ = {}
@@ -188,8 +200,8 @@ stats_ask :: proc(app: ^App) {
 
 // The panel stays on the session shown: its project comes after it opened (.Self), or the conversation changed under it.
 stats_follow :: proc(app: ^App) {
-	pane := main_pane(app)
-	if chat_project(app) != app.stats.project.project { stats_ask(app) }
+	pane := stats_pane(app)
+	if pane_project(app, pane) != app.stats.project.project { stats_ask(app) }
 	if app.stats.session_context.session != pane.chat.id { context_ask(app) }
 }
 
@@ -219,7 +231,7 @@ context_clear :: proc(app: ^App) {
 // What the model has in front of it. (A step ended, the stream came back, Try again.) What is shown stays until the answer, unless it
 // is of another session.
 context_ask :: proc(app: ^App) {
-	pane := main_pane(app)
+	pane := stats_pane(app)
 	x := &app.stats.session_context
 	id := pane.chat.id
 	if x.session != id {
@@ -410,6 +422,7 @@ Local_Stats :: struct {
 // The figures of the loaded messages, kept until they change (Chat.changes) or another conversation opens (Chat.gen): the panel went
 // through every message and part at every build while it was open.
 Local_Kept :: struct {
+	pane:     ^Chat_Pane,
 	arena:    mem.Growing_Arena,   // its lists
 	made:     bool,
 	gen:      u64,             // Chat.gen and Chat.changes it was made at
@@ -421,12 +434,13 @@ Local_Kept :: struct {
 }
 
 local_stats :: proc(app: ^App) -> ^Local_Stats {
-	pane := main_pane(app)
+	pane := stats_pane(app)
 	k := &app.stats.local
 	c := &pane.chat
-	if k.made && k.gen == c.gen && k.changes == c.changes { return &k.stats }
+	new_chat := !k.made || k.pane != pane || k.gen != c.gen
+	if !new_chat && k.changes == c.changes { return &k.stats }
 	next := local_stats_of(c, arena_renew(&k.arena))
-	new_chat := !k.made || k.gen != c.gen
+	k.pane = pane
 	if new_chat || next.steps != k.stats.steps || next.input_ring != k.stats.input_ring {
 		k.input_version += 1
 		if new_chat || next.steps < 2 { app.stats.input = {} }
@@ -610,7 +624,7 @@ heading :: proc(s: string, em: f32, hue: ui.Hue = .Blue, note := "") {
 
 // Opening the panel leaves focus in the composer.
 stats_panel :: proc(app: ^App, em: f32) {
-	pane := main_pane(app)
+	pane := stats_pane(app)
 	stats_follow(app)
 	c := &pane.chat
 	s := c.have_self ? &c.self : find_session(app, c.id)
@@ -639,14 +653,14 @@ stats_panel :: proc(app: ^App, em: f32) {
 
 @(private = "file")
 stats_body :: proc(app: ^App, s: ^Session_Info, em: f32) {
-	pane := main_pane(app)
+	pane := stats_pane(app)
 	c := &pane.chat
 	l := local_stats(app)
 	now := now_epoch_ms()
 	ui.space(ui.SPACE_4)
 	ui.next({width = ui.fill(), height = ui.px(em * 2.2), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###title") {
-		if logo_of(app, "###lg", project_logo(app, chat_project(app)), math.round(em * 1.8)) { ui.space(ui.SPACE_2) }
+		if logo_of(app, "###lg", project_logo(app, pane_project(app, pane)), math.round(em * 1.8)) { ui.space(ui.SPACE_2) }
 		text("t", s != nil && s.title != "" ? s.title : i18n.tr("Session"), ui.theme_color("bright text"), ui.Style_Mod{font_size = math.round(em * FS_TITLE)}, ui.fill())
 	}
 	totals := stats_totals(c, s)

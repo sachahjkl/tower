@@ -14,6 +14,9 @@ SESSION_LIST_BAR :: 0
 SESSION_TITLE_BAR :: 1
 
 Session_Window :: struct {
+	body: string,
+	swarm: Swarm_View,
+	media: Media_View,
 	app: ^App,
 	slot: int,
 	win: ^platform.Window,
@@ -21,6 +24,7 @@ Session_Window :: struct {
 }
 
 Session_Windows :: struct {
+	building: ^Session_Window,
 	slots: [PANES_MAX]Session_Window,
 	count: int,
 	list: ^platform.Window,
@@ -84,6 +88,7 @@ session_window_detach :: proc(app: ^App, id: string, at: Maybe([2]int)) {
 
 session_window_close :: proc(w: ^Session_Window) {
 	app := w.app
+	session_window_release(w)
 	if w.win != nil { ui.tab_out_window_gone(&app.session_windows.drag, w.win) }
 	ui.view_close(&app.program_views, SESSION_WINDOW_VIEW, app.panes[w.slot].chat.id)
 	app.session_windows.count -= 1
@@ -120,8 +125,18 @@ session_window_discard :: proc(w: ^Session_Window) {
 	pane_close(app, &app.panes[slot])
 }
 
+session_window_release :: proc(w: ^Session_Window) {
+	app := w.app
+	previous := app.session_windows.building
+	app.session_windows.building = w
+	defer app.session_windows.building = previous
+	swarm_free(app)
+	if app.stats.owner == w { app.stats.owner, app.stats.open = nil, false }
+}
+
 session_drag_destroy :: proc(app: ^App) {
 	ws := &app.session_windows
+	for &w in ws.slots { if w.app != nil { session_window_release(&w) } }
 	ui.tab_out_destroy(&ws.drag)
 	delete(ws.id)
 	ws.id = ""
@@ -147,23 +162,51 @@ session_window_moved :: proc(data: rawptr, win: ^platform.Window) {
 	}
 }
 
+session_window_body :: proc(w: ^Session_Window, body: string) {
+	app := w.app
+	if w.body == SWARM_VIEW { swarm_left(app) }
+	if w.body == STATS_VIEW { app.stats.owner, app.stats.open = nil, false }
+	w.body = w.body == body ? "" : body
+	if w.body == STATS_VIEW {
+		// One reader owns the project's totals and the session's context requests.
+		if app.stats.open { stats_close(app) }
+		app.stats.owner, app.stats.open = w, true
+		stats_ask(app)
+		context_ask(app)
+	}
+	w.swarm.open = w.body == SWARM_VIEW
+	w.swarm.focus_due = w.swarm.open
+	p := &w.app.panes[w.slot]
+	if w.body == "" { p.composer.focus_next = true }
+	session_window_scroll(p)
+	host.host_settle(&w.app.window)
+}
+
 session_window_view :: proc(v: ^ui.View, w: ^Session_Window) {
 	if v.presentation != .External || w.app == nil { return }
 	app := w.app
 	p := &app.panes[w.slot]
 	palette_choose(app)
 	chooser_build(app)
-	title := i18n.tr("Untitled")
-	if s := find_session(app, p.chat.id); s != nil && s.title != "" { title = s.title }
+	previous := app.session_windows.building
+	app.session_windows.building = w
+	defer app.session_windows.building = previous
+	s := find_session(app, p.chat.id)
+	if s == nil && p.chat.have_self { s = &p.chat.self }
+	title := s != nil && s.title != "" ? s.title : i18n.tr("Untitled")
 	ui.view_title(v, title)
 	if ui.view_header_tools(v) {
-		ui.next({width = ui.fill(), height = ui.pct(1), text_pad = ui.font_size()})
-		b := ui.build_box({.Clickable, .Draw_Text, .Clip}, fmt.temp("{}###session_handle", title))
-		session_drag_source(app, p.chat.id, SESSION_TITLE_BAR, ui.signal(b))
-		m := &app.session_windows.drag
-		before := m.place
-		ui.tab_out_bar(m, built_state(app).window, SESSION_TITLE_BAR, b.rect, nil)
-		if before != m.place { host.host_settle(&app.window) }
+		session_caption(app, p, title, s, ui.font_size())
+	}
+	if w.body != "" && w.body != SWARM_VIEW && ui.key_press(.Escape) { session_window_body(w, w.body) }
+	switch w.body {
+	case SWARM_VIEW: swarm_area(app, ui.font_size()); return
+	case MEDIA_VIEW: media_body(app, p, &w.media); return
+	case STATS_VIEW:
+		app.stats.width = ui.view_room(v).x
+		stats_panel(app, ui.font_size())
+		return
+	case BLOCK_VIEW: block_body(app, p); return
 	}
 	st := built_state(app)
 	if st.scroll_delta != {} { chat_scroll_event(p, Scroll_Signal.Restore_End) }
@@ -173,6 +216,14 @@ session_window_view :: proc(v: ^ui.View, w: ^Session_Window) {
 		load_older(app, p, b)
 	}
 	chat_scroll_event(p, Scroll_Signal.Frame_Done)
+}
+
+session_title_drag :: proc(app: ^App, p: ^Chat_Pane, b: ^ui.Box, sig: ui.Signal) {
+	session_drag_source(app, p.chat.id, SESSION_TITLE_BAR, sig)
+	m := &app.session_windows.drag
+	before := m.place
+	ui.tab_out_bar(m, built_state(app).window, SESSION_TITLE_BAR, b.rect, nil)
+	if before != m.place { host.host_settle(&app.window) }
 }
 
 session_list_moved :: proc(data: rawptr, win: ^platform.Window) {

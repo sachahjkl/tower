@@ -231,7 +231,6 @@ chat_header :: proc(app: ^App, em: f32) {
 			ui.space(ui.SPACE_3)
 		}
 		if logo_of(app, "###hlogo", project_logo(app, chat_project(app)), math.round(em * 2.3)) { ui.space(ui.SPACE_3) }
-		c := &pane.chat
 		// (its title edited: the line is the title's, the figures and the sub-agents wait)
 		editing := s != nil && renaming_at(app, s.id, .Header)
 		// (what the actions' bar had beyond what it showed in the last layout: the session's id may take it, nothing else)
@@ -294,31 +293,69 @@ chat_header :: proc(app: ^App, em: f32) {
 			text("dir", dir != "" ? dir : i18n.tr("default folder"), ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.2), flags = dir != "" ? {.Selectable} : {}}, ui.text_size(0, 0))
 			ui.spacer(ui.fill())
 		}
-		// the session's actions: what is urgent or running stays, the rest folds into "…" (features/bars.md)
-		ui.next({width = ui.fill_least(math.round(em * HEADER_MORE_ROOM_EM)), height = ui.px(math.round(em * 2.8))})
-		if ui.toolbar("hdr_tools") {
-			// (its items at its end, after the title)
-			if ui.toolbar_group("session", {title = i18n.tr("Session"), end = true}) {
-				if !editing {
-					detail_tool(app)
-					if caps_has(app, .Children) { subagents_tool(app, pane) }
-					swarm_tool(app, pane)
-					media_tool(app, pane)
-					if (c.tokens_in + c.tokens_out > 0 || c.cost > 0) && caps_has(app, .Statistics) {
-						figures := fmt.temp(i18n.tr("{} in · {} out"), kfmt(c.tokens_in + c.cache_read), kfmt(c.tokens_out))
-						if c.tokens_in + c.tokens_out == 0 { figures = dollars(c.cost) } else if c.cost > 0 { figures = fmt.temp("{} · {}", figures, dollars(c.cost)) }
-						_ = ui.toolbar_command(&app.palette.actions, "session.stats", {label = figures, icon = lucide.ZAP, words = true, tip = i18n.tr("Statistics")}, widget_id = "figures")
-					}
-				}
-				if c.busy {
-					if ui.toolbar_tool("stop", {label = i18n.tr("Stop"), icon = lucide.SQUARE, words = true, intent = .Danger, priority = 5, command = {id = "session.stop"}}) { stop_run(app, pane) }
-				}
-			}
-		}
-		if !editing { detail_menu(app); subagents_menu(app, pane, em) }
+		session_tools(app, pane, em, editing)
 		ui.space(ui.SPACE_4)
 	}
 	edge_line("###hdredge")
+}
+
+session_caption :: proc(app: ^App, pane: ^Chat_Pane, title: string, s: ^Session_Info, em: f32) {
+	ui.space(ui.SPACE_2)
+	size := math.round(em * 2.3)
+	if s == nil || !logo_of(app, "###hlogo", project_logo(app, s.project), size) { logo_box(app, "###hlogo", size) }
+	ui.space(ui.SPACE_3)
+	editing := s != nil && renaming_at(app, s.id, .Header)
+	if editing {
+		rename_in_place(app, em, math.round(em * FS_HEADING), em * 1.5, fit = true)
+	} else {
+		ui.next({width = ui.children_sum(0), height = ui.pct(1), axis = .Y, cursor = .Hand})
+		b := ui.build_box({.Clickable, .Clip}, "###session_handle")
+		sig := ui.signal(b)
+		if sig.double_clicked && s != nil && caps_has(app, .Rename) { rename_inline(app, s.id, .Header) }
+		session_title_drag(app, pane, b, sig)
+		if ui.parent(b) {
+			ui.spacer(ui.fill())
+			text("title", title, ui.theme_color("bright text"), ui.Style_Mod{font_size = math.round(em * FS_HEADING), height = ui.px(em * 1.5)}, ui.text_size(0, 0))
+			if s != nil && s.directory != "" {
+				text("dir", s.directory, ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.2)}, ui.text_size(0, 0))
+			}
+			ui.spacer(ui.fill())
+		}
+	}
+	session_tools(app, pane, em, editing)
+	ui.space(ui.SPACE_2)
+}
+
+session_tools :: proc(app: ^App, pane: ^Chat_Pane, em: f32, editing: bool) {
+	c := &pane.chat
+	// the session's actions: what is urgent or running stays, the rest folds into "…" (features/bars.md)
+	ui.next({width = ui.fill_least(math.round(em * HEADER_MORE_ROOM_EM)), height = ui.px(math.round(em * 2.8))})
+	if ui.toolbar("hdr_tools") {
+		// (its items at its end, after the title)
+		if ui.toolbar_group("session", {title = i18n.tr("Session"), end = true}) {
+			if !editing {
+				detail_tool(app, pane)
+				if caps_has(app, .Children) { subagents_tool(app, pane) }
+				swarm_tool(app, pane)
+				media_tool(app, pane)
+				if (c.tokens_in + c.tokens_out > 0 || c.cost > 0) && caps_has(app, .Statistics) {
+					figures := fmt.temp(i18n.tr("{} in · {} out"), kfmt(c.tokens_in + c.cache_read), kfmt(c.tokens_out))
+					if c.tokens_in + c.tokens_out == 0 { figures = dollars(c.cost) } else if c.cost > 0 { figures = fmt.temp("{} · {}", figures, dollars(c.cost)) }
+					if w := app.session_windows.building; w != nil {
+						if ui.toolbar_tool("figures", {label = figures, icon = lucide.ZAP, words = true, tip = i18n.tr("Statistics"), on = app.stats.owner == w}) {
+							session_window_body(w, STATS_VIEW)
+						}
+					} else {
+						_ = ui.toolbar_command(&app.palette.actions, "session.stats", {label = figures, icon = lucide.ZAP, words = true, tip = i18n.tr("Statistics")}, widget_id = "figures")
+					}
+				}
+			}
+			if c.busy {
+				if ui.toolbar_tool("stop", {label = i18n.tr("Stop"), icon = lucide.SQUARE, words = true, intent = .Danger, priority = 5, command = {id = "session.stop"}}) { stop_run(app, pane) }
+			}
+		}
+	}
+	if !editing { detail_menu(app, pane); subagents_menu(app, pane, em) }
 }
 
 // (every number a person reads with the language's decimal mark: "1,5k" in French; i18n.decimal, i18n.percent)

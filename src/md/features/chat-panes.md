@@ -13,6 +13,11 @@ slot invalidates those references. Instead, the connection remembers which slot 
 When that view leaves, a free slot shows Home. A session not yet open starts one read in a free slot.
 Keep two slots available for the aside and Swarm. Slot zero is valid for a session window.
 
+The native caption replaces the conversation header. Both use the same toolbar, but the detached
+caption addresses its own pane even when Home is active. Only the title starts a return drag.
+Each detached window keeps its own Swarm graph, selection and media filter. Switching the body
+does not navigate the main window. The statistics reader follows its requesting pane until closed.
+
 The window title is the return handle. During a return the list opens a gap at the session's sorted
 position. A drop never changes a project, pin, parent or order. Closing the window or choosing the
 session again also selects its existing pane. Preserve the previous main draft through the usual

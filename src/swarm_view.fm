@@ -221,15 +221,25 @@ Swarm_View :: struct {
 	corner_of: int,
 }
 
+swarm_state :: proc(app: ^App) -> ^Swarm_View {
+	if w := app.session_windows.building; w != nil { return &w.swarm }
+	return &app.swarm
+}
+
+swarm_source :: proc(app: ^App) -> ^Chat_Pane {
+	if w := app.session_windows.building; w != nil { return &app.panes[w.slot] }
+	return main_pane(app)
+}
+
 // In a panel (or where its view was put, but not the main zone): from the main zone it goes home.
 swarm_open :: proc(app: ^App) {
-	app.swarm.open = true
+	swarm_state(app).open = true
 	if swarm_in_main(app) { ui.view_reattach(&app.program_views, SWARM_VIEW) } else { ui.view_open(&app.program_views, SWARM_VIEW, app, owner = &app.state) }   // (one open comes forward: its tab in front)
 	host.host_settle(&app.window)
 }
 
 swarm_close :: proc(app: ^App) {
-	app.swarm.open = false
+	swarm_state(app).open = false
 	ui.view_close(&app.program_views, SWARM_VIEW)
 	swarm_left(app)
 	host.host_settle(&app.window)
@@ -237,13 +247,13 @@ swarm_close :: proc(app: ^App) {
 
 // A shared dock must not turn a change of conversation into a change of mode.
 swarm_session_key :: proc(app: ^App) -> u64 {
-	id := main_pane(app).chat.id
+	id := swarm_source(app).chat.id
 	if id == "" { return 0 }
 	return hash.fnv64a(transmute([]u8)fmt.temp("{} {}", pins_server(app), id))
 }
 
 swarm_follow_session :: proc(app: ^App) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	key := swarm_session_key(app)
 	if key == sv.current { return }
 	if sv.current != 0 {
@@ -257,6 +267,7 @@ swarm_follow_session :: proc(app: ^App) {
 
 // Whether the swarm's view is in the main zone (the toolkit's: in place of the conversation).
 swarm_in_main :: proc(app: ^App) -> bool {
+	if w := app.session_windows.building; w != nil { return w.body == SWARM_VIEW }
 	id, ok := main_view(app)
 	return ok && id == SWARM_VIEW
 }
@@ -264,7 +275,7 @@ swarm_in_main :: proc(app: ^App) -> bool {
 // The swarm takes the conversation's place (the session space's main zone: show_main), the keyboard on the graph. Its view is
 // one: from a panel it moves there.
 swarm_main_on :: proc(app: ^App) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	sv.current = swarm_session_key(app)
 	show_main(app, SWARM_VIEW, app)
 	sv.open, sv.focus_due = true, true
@@ -274,8 +285,9 @@ swarm_main_on :: proc(app: ^App) {
 // Back to the conversation, its composer with the keyboard: the view closes, the content comes back; the graph's pan, zoom
 // and selection stay for the next time.
 swarm_main_off :: proc(app: ^App) {
+	if w := app.session_windows.building; w != nil { session_window_body(w, SWARM_VIEW); return }
 	swarm_close(app)
-	main_pane(app).composer.focus_next = true
+	swarm_source(app).composer.focus_next = true
 }
 
 swarm_main_toggle :: proc(app: ^App) { if swarm_in_main(app) { swarm_main_off(app) } else { swarm_main_on(app) } }
@@ -287,8 +299,8 @@ swarm_left :: proc(app: ^App) {
 }
 
 swarm_toggle :: proc(app: ^App) {
-	app.swarm.open = ui.view_toggle(&app.program_views, SWARM_VIEW, app, owner = &app.state) != .Closed
-	if !app.swarm.open { swarm_left(app) }
+	swarm_state(app).open = ui.view_toggle(&app.program_views, SWARM_VIEW, app, owner = &app.state) != .Closed
+	if !swarm_state(app).open { swarm_left(app) }
 	host.host_settle(&app.window)
 }
 
@@ -301,9 +313,9 @@ SWARM_ROOM_DEFAULT :: [2]f32{1000, 600}
 // The model and the graph of the tree of the session shown, made again only when what they come from moved; `em` the
 // interface's em in graph units.
 swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	k := &sv.kept
-	c := &main_pane(app).chat
+	c := &swarm_source(app).chat
 	root := swarm_root(app)
 	room := sv.room.x > 0 && sv.room.y > 0 ? sv.room : SWARM_ROOM_DEFAULT
 	room = {math.round(room.x / 8) * 8, math.round(room.y / 8) * 8}
@@ -360,7 +372,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look{}) -> ^Swarm_Kept {
 
 swarm_free :: proc(app: ^App) {
 	swarm_left(app)
-	sv := &app.swarm
+	sv := swarm_state(app)
 	k := &sv.kept
 	mem.growing_arena_destroy(&k.arena)
 	delete(k.root)
@@ -401,7 +413,7 @@ swarm_manual_put :: proc(k: ^Swarm_Kept, id: string, pos: [2]f32) {
 // animation, and persists swarm.layout = "manual".
 @(private = "file")
 swarm_enter_manual :: proc(app: ^App) {
-	k := &app.swarm.kept
+	k := &swarm_state(app).kept
 	if k.layout != .Manual {
 		swarm_manual_clear(k)
 		if k.made {
@@ -420,7 +432,7 @@ swarm_enter_manual :: proc(app: ^App) {
 // Safe fallback em when called outside a UI build (e.g. MCP tool or unit test).
 @(private = "file")
 swarm_default_em :: proc(app: ^App) -> f32 {
-	if app.swarm.kept.em > 0 { return app.swarm.kept.em }
+	if swarm_state(app).kept.em > 0 { return swarm_state(app).kept.em }
 	if app.prefs.font_size > 0 { return app.prefs.font_size }
 	return 16
 }
@@ -433,7 +445,7 @@ swarm_set_layout :: proc(app: ^App, layout: Swarm_Layout, fit := false) {
 	} else {
 		pref_set(app, "swarm.layout", SWARM_LAYOUT_WORDS[layout])
 	}
-	if fit { app.swarm.fit_due = true }
+	if fit { swarm_state(app).fit_due = true }
 }
 
 // Places nodes at explicit graph coordinates, switching layout to Manual automatically. Rejects NaN/Inf coordinates.
@@ -447,7 +459,7 @@ swarm_move_nodes :: proc(app: ^App, moves: []Swarm_Node_Move, fit := false) -> (
 		}
 	}
 	if !valid { return 0 }
-	k := &app.swarm.kept
+	k := &swarm_state(app).kept
 	if !k.made { k = swarm_sync(app, swarm_default_em(app), k.look) }
 	swarm_enter_manual(app)
 	for m in moves {
@@ -463,7 +475,7 @@ swarm_move_nodes :: proc(app: ^App, moves: []Swarm_Node_Move, fit := false) -> (
 		applied += 1
 	}
 	swarm_bounds(k)
-	if fit { app.swarm.fit_due = true }
+	if fit { swarm_state(app).fit_due = true }
 	return applied
 }
 
@@ -474,7 +486,7 @@ swarm_set_pane_mode :: proc(app: ^App, mode: Swarm_Pane_Mode) {
 
 // A job's result was shown (selected in the swarm, opened in the activity tray): read (swarm.md, "Hide finished").
 swarm_mark_read :: proc(app: ^App, id: string) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	if id == "" || collections.has(&sv.read, id) { return }
 	collections.set(&sv.read, (strings.clone(id, context.allocator) or_else ""), true)
 	sv.read_ver += 1
@@ -485,7 +497,7 @@ swarm_mark_read :: proc(app: ^App, id: string) {
 // job selected and left out gives its selection to it.
 swarm_level_filter :: proc(app: ^App, full: ^Swarm, a: Allocator) -> (out: Swarm) {
 	if app.prefs.swarm_level == .Jobs { return full^ }
-	sv := &app.swarm
+	sv := swarm_state(app)
 	clear(&sv.level_parent)
 	n := full.nodes.count
 	at := (mem.make_slice(int, int(n), context.temp_allocator) or_else nil)
@@ -512,7 +524,7 @@ swarm_level_filter :: proc(app: ^App, full: ^Swarm, a: Allocator) -> (out: Swarm
 // node kept for its recent end passes its time (0: none).
 swarm_visible :: proc(app: ^App, full: ^Swarm, a: Allocator) -> (out: Swarm, hidden: int, next: f64) {
 	if !app.prefs.swarm_hide { return full^, 0, 0 }
-	sv := &app.swarm
+	sv := swarm_state(app)
 	n := full.nodes.count
 	selected := collections.map_make(string, bool, allocator = context.temp_allocator)
 	for _me in sv.kept.ids.entries { if _me.state != .Occupied { continue }; key, gid := _me.key, _me.value; for x in to_slice(sv.selected) { if x == gid { collections.set(&selected, key, true)} } }
@@ -682,7 +694,7 @@ SWARM_LINK_LOOKS := [Swarm_Edge_Kind]ui.Graph_Link_Look{
 // again only when the view or the graph moved.
 @(private = "file")
 swarm_minimap :: proc(app: ^App, k: ^Swarm_Kept) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	if sv.view.size.x <= 0 { return }
 	a, b := ui.graph_to_screen(&sv.view, k.lo), ui.graph_to_screen(&sv.view, k.hi)
 	o, e := sv.view.origin, sv.view.origin + sv.view.size
@@ -947,8 +959,14 @@ swarm_fit_view :: proc(view: ^ui.Graph_View, k: ^Swarm_Kept, room: [2]f32) {
 
 // The header's tool: the swarm as the main view, while the tree has more than the session (features/bars.md).
 swarm_tool :: proc(app: ^App, pane: ^Chat_Pane) {
-	if pane != main_pane(app) || pane.chat.id == "" { return }
-	k := &app.swarm.kept
+	if pane != swarm_source(app) || pane.chat.id == "" { return }
+	if w := app.session_windows.building; w != nil {
+		if ui.toolbar_tool("swarm", {label = i18n.tr("Swarm"), icon = lucide.NETWORK, priority = 1, on = w.body == SWARM_VIEW}) {
+			session_window_body(w, SWARM_VIEW)
+		}
+		return
+	}
+	k := &swarm_state(app).kept
 	k = swarm_sync(app, k.made ? k.em : ui.font_size() / max(ui.scale(), 0.01), swarm_look())
 	if k.model.nodes.count < 2 && k.hidden == 0 && !swarm_in_main(app) { return }
 	_ = ui.toolbar_command(&app.palette.actions, "swarm.open", {priority = 1}, widget_id = "swarm")
@@ -962,7 +980,7 @@ swarm_view :: proc(v: ^ui.View, app: ^App) {
 // The swarm where it is built, the panel or the main view (swarm.md, "The view: two places, one build"): the graph, the
 // toolkit's split, the pane of the node selected.
 swarm_area :: proc(app: ^App, em: f32) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	sc := max(ui.scale(), 0.01)
 	// (the place the layout fills: the graph's box as last laid out)
 	if sv.view.size.x > 0 && sv.view.size.y > 0 { sv.room = sv.view.size / sc }
@@ -1150,7 +1168,7 @@ swarm_box_within :: proc(box, ancestor: ^ui.Box) -> bool {
 // The keys of the swarm (swarm.md, "Keys"), taken before the widget's and the pane's own.
 @(private = "file")
 swarm_keys :: proc(app: ^App, k: ^Swarm_Kept) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	pane := swarm_pane(app)
 	mode := app.prefs.swarm_pane_mode
 	drawer_open := mode == .Overlap && swarm_selected(app) != nil
@@ -1190,7 +1208,7 @@ swarm_keys :: proc(app: ^App, k: ^Swarm_Kept) {
 @(private = "file")
 swarm_body :: proc(user: rawptr, node: u64, em: f32) {
 	app := (^App)(user)
-	k := &app.swarm.kept
+	k := &swarm_state(app).kept
 	i, ok := collections.get(&k.index, node)
 	if !ok { return }
 	n := &to_slice(k.model.nodes)[i]
@@ -1241,7 +1259,7 @@ swarm_lamp :: proc(n: ^Swarm_Node, size: f32) {
 // the side that covers the least of it).
 @(private = "file")
 swarm_hover :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	sv.hover = sv.view.gesture == nil && !ui.menu_is_open(SWARM_MENU) ? sv.view.hover_node : 0
 	if sv.hover == 0 { return }
 	i, ok := collections.get(&k.index, sv.hover)
@@ -1356,7 +1374,7 @@ swarm_pane_bar :: proc(app: ^App, n: ^Swarm_Node, em: f32) -> (closed: bool) {
 			if ui.button("swarm_extract_aside", icon = lucide.PANEL_RIGHT_OPEN, o = {face = .Ghost, tip = i18n.tr("Open in side panel")}).clicked {
 				btw_open(app, sid)
 			}
-			if sid != main_pane(app).chat.id {
+			if sid != swarm_source(app).chat.id {
 				ui.space(ui.SPACE_1)
 				ui.next({width = ui.px(btn), height = ui.px(btn)})
 				if ui.button("swarm_extract_main", icon = lucide.MAXIMIZE_2, o = {face = .Ghost, tip = i18n.tr("Open in the main view")}).clicked {
@@ -1375,7 +1393,7 @@ swarm_pane_bar :: proc(app: ^App, n: ^Swarm_Node, em: f32) -> (closed: bool) {
 			ui.next({width = ui.px(btn), height = ui.px(btn)})
 			if ui.button("swarm_drawer_close", icon = lucide.X, o = {face = .Ghost, tip = i18n.tr("Close")}).clicked {
 				swarm_select(app, 0)
-				if app.swarm.view.key != 0 { ui.set_focus(app.swarm.view.key) }
+				if swarm_state(app).view.key != 0 { ui.set_focus(swarm_state(app).view.key) }
 				closed = true
 			}
 		}
@@ -1459,7 +1477,7 @@ swarm_lower :: proc(app: ^App, k: ^Swarm_Kept, em: f32) {
 
 // The node selected alone (nil: none, or several).
 swarm_selected :: proc(app: ^App) -> ^Swarm_Node {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	k := &sv.kept
 	if sv.selected.count != 1 { return nil }
 	i, ok := collections.get(&k.index, to_slice(sv.selected)[0])
@@ -1468,7 +1486,7 @@ swarm_selected :: proc(app: ^App) -> ^Swarm_Node {
 
 // The one door of a selection made by Tower (the arrows, a row of the list): the graph shows it, the pane follows.
 swarm_select :: proc(app: ^App, node: u64) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	clear(&sv.selected)
 	if node != 0 { collections.append(&sv.selected, node) }
 	sv.sel_ver += 1
@@ -1477,7 +1495,7 @@ swarm_select :: proc(app: ^App, node: u64) {
 
 // The pane under the graph (nil: none).
 swarm_pane :: proc(app: ^App) -> ^Chat_Pane {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	if sv.pane == 0 || !app.panes[sv.pane].shown { return nil }
 	return &app.panes[sv.pane]
 }
@@ -1489,7 +1507,7 @@ swarm_pane_session :: proc(app: ^App) -> string {
 	if n == nil { return "" }
 	#partial switch n.kind {
 	case .Session, .Subagent: return n.id
-	case .Wait:               return to_slice(app.swarm.kept.model.nodes)[n.parent].id
+	case .Wait:               return to_slice(swarm_state(app).kept.model.nodes)[n.parent].id
 	}
 	return ""
 }
@@ -1497,7 +1515,7 @@ swarm_pane_session :: proc(app: ^App) -> string {
 // The pane and the output shown follow the selection: what is already shown stays (no reading again); asked at each build
 // of the swarm, it costs two lookups when nothing changed.
 swarm_pane_follow :: proc(app: ^App) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	sid := swarm_pane_session(app)
 	if sid == "" {
 		swarm_pane_close(app)
@@ -1525,7 +1543,7 @@ swarm_pane_follow :: proc(app: ^App) {
 
 // The pane closes (the swarm left, the selection is no session): its slot is free, its composer's text in its draft.
 swarm_pane_close :: proc(app: ^App) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	if pane := swarm_pane(app); pane != nil { pane_close(app, pane) }
 	sv.pane = 0
 }
@@ -1533,7 +1551,7 @@ swarm_pane_close :: proc(app: ^App) {
 // The output shown under the graph goes, unless its own view shows it too.
 @(private = "file")
 swarm_output_release :: proc(app: ^App) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	if sv.output == "" { return }
 	if v := output_view_find(app, sv.output); v != nil && !ui.view_is_open(&app.program_views, OUTPUT_VIEW, v.name) { output_view_close(app, v) }
 	delete(sv.output)
@@ -1545,11 +1563,11 @@ Swarm_Step :: enum u8 { Parent, Child, Before, After }
 
 // The selection moves along the tree: its parent, its first child, its sibling before or after. Nothing selected: the root.
 swarm_step :: proc(app: ^App, step: Swarm_Step) {
-	k := &app.swarm.kept
+	k := &swarm_state(app).kept
 	if k.nodes.count == 0 { return }
 	n := swarm_selected(app)
 	if n == nil { swarm_select(app, to_slice(k.nodes)[0].id); return }
-	i := (collections.get(&k.index, to_slice(app.swarm.selected)[0]) or_else {})
+	i := (collections.get(&k.index, to_slice(swarm_state(app).selected)[0]) or_else {})
 	to := -1
 	switch step {
 	case .Parent: to = n.parent
@@ -1568,7 +1586,7 @@ swarm_step :: proc(app: ^App, step: Swarm_Step) {
 
 // A double click or Enter: a session opens in the main view (Back returns), a shell's output opens, a wait opens its session.
 swarm_act_open :: proc(app: ^App, node: u64) {
-	k := &app.swarm.kept
+	k := &swarm_state(app).kept
 	i, ok := collections.get(&k.index, node)
 	if !ok { return }
 	n := &to_slice(k.model.nodes)[i]
@@ -1587,8 +1605,8 @@ swarm_menu :: proc(app: ^App, em: f32) {
 	if !ui.menu_is_open(SWARM_MENU) { return }
 	// (its rows in the block of ui.menu: its end is deferred to that block's)
 	if ui.menu(SWARM_MENU, em * 18) {
-		k := &app.swarm.kept
-		if i, ok := collections.get(&k.index, app.swarm.menu); ok {
+		k := &swarm_state(app).kept
+		if i, ok := collections.get(&k.index, swarm_state(app).menu); ok {
 			swarm_menu_items(app, &to_slice(k.model.nodes)[i], &k.model)
 		} else {
 			ui.menu_close()
@@ -1656,7 +1674,7 @@ swarm_mcp_move_nodes :: proc(app: ^App, ids: []string, coords: [][2]f32, fit: bo
 }
 
 swarm_mcp_fit :: proc(app: ^App) {
-	sv := &app.swarm
+	sv := swarm_state(app)
 	sv.fit_due = true
 	if sv.view.size.x > 0 && sv.view.size.y > 0 {
 		sc := max(ui.scale(), 0.01)
