@@ -3,6 +3,8 @@
 The design of Tower's parts, beside the code (https://srcmd.org). The code says how; these files say why: the
 purpose, the decisions, what was refused.
 
+- Before the first push, ship runs the full local check, including rendered tests and captures.
+  A green remote build cannot replace it. Push and tag only the commit that passed the local check.
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.

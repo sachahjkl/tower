@@ -170,7 +170,14 @@ run_ship :: proc(args: []string) -> cli.Exit {
 	_ = os.write_standard_output(fmt.temp("ship: {}, commit {}, on master {}\n", version, sha[:7], base[:7]))
 	if dry { _ = os.write_standard_output("ship: ready, nothing done\n"); return .Done }
 
-	if !run("git", "push", "-q", "-u", "origin", branch) { return stop("the branch was not pushed") }
+	if !tower_check(build_options()) { return stop("the full local check failed: nothing pushed") }
+	head, head_code := toolbox.capture({"git", "rev-parse", "HEAD"})
+	status, status_code := toolbox.capture({"git", "status", "--porcelain"})
+	if head_code != 0 || strings.trim_space(head) != sha || status_code != 0 || strings.trim_space(status) != "" {
+		return stop("the working tree or commit changed during the local check: nothing pushed")
+	}
+
+	if !run("git", "push", "-q", "origin", fmt.temp("{}:refs/heads/{}", sha, branch)) { return stop("the branch was not pushed") }
 	runs, _ := toolbox.capture({"gh", "run", "list", "--workflow", "ci.yml", "--commit", sha, "--json", "databaseId,headSha,conclusion"})
 	if green_run_of_sha(runs, sha) {
 		_ = os.write_standard_output(fmt.temp("ship: CI is already green for {}\n", sha[:7]))
@@ -183,7 +190,7 @@ run_ship :: proc(args: []string) -> cli.Exit {
 	if !run("git", "fetch", "-q", "origin") { return stop("no answer from origin") }
 	now, _ := toolbox.capture({"git", "rev-parse", "origin/master"})
 	if strings.trim_space(now) != base { return stop("origin/master moved during CI: no tag") }
-	if !run("git", "tag", "-a", tag, "-m", fmt.temp("Tower {}", version)) { return stop("no tag") }
+	if !run("git", "tag", "-a", tag, sha, "-m", fmt.temp("Tower {}", version)) { return stop("no tag") }
 	if !run("git", "push", "-q", "origin", tag) { return stop("the tag was not pushed") }
 	release := find_run("release.yml", sha)
 	if release == "" || !watch_release(release) { return stop("the release failed: master untouched") }
