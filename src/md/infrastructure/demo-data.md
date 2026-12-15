@@ -6,6 +6,8 @@ person, no model run. A picture is the same from one run to the next.
 
 ## Decisions
 
+- **Return the connected application.** Finish startup before returning the application by value.
+  An earlier copy lacks the DevTools connection and the process handle needed for cleanup.
 - **A build of its own: `-define:TOWER_DEMO=true`.** `towertool shots` builds `build/screenshots` with it. A release
   never carries the demo: the transport and the fixtures are compiled only when `TOWER_DEMO` or `ODIN_TEST` is set, so
   the tests check them and a release build has nothing of them.
