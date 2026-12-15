@@ -9,10 +9,13 @@
 #import "base:runtime"
 #import "std:encoding/json"
 fmt :: #import "std:format"
+#import "std:math"
 rand :: #import "std:random"
 #import "std:strings"
 #import "std:testing"
 #import "trame:platform"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
 #import "trame:ui"
 notices :: #import "trame:notices"
 
@@ -53,6 +56,43 @@ relisted :: proc(app: ^App, without := "") {
 @(private = "file")
 open_entry :: proc(app: ^App, kind: Missed_Kind, id: string, asker := "") -> ^notices.Entry {
 	return (collections.get(&missed_log(app).live, missed_key(app, kind, id, asker)) or_else {})
+}
+
+@(test)
+missed_card_controls_have_balanced_margins :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			app.prefs.notices_cards = true
+			missed_view_open(app)
+
+			for has_notices in ([2]bool { false, true }) {
+				if has_notices {
+					listed(app, MISSED_LIST)
+					missed_sync(app)
+				}
+				session.wait_idle(s)
+				foot := session.find(s, "card_foot")
+				rule := session.find(s, "mi_foot_rule")
+				if !testing.expect(t, foot != nil && rule != nil, "the card controls and the shortcut rule") { return }
+				card  := session.find(s, "card", within = foot.parent)
+				prev  := session.find(s, "card_prev", within = foot)
+				ack   := session.find(s, "card_settle", within = foot)
+				next  := session.find(s, "card_next", within = foot)
+				count := session.find(s, "card_count", within = foot)
+				if !testing.expect(t, card != nil && prev != nil && ack != nil && next != nil && count != nil, "the card and all four controls") { return }
+				testing.expect_value(t, count.text, has_notices ?"1 / 2": "0 / 0")
+
+				for control in ([3]^ui.Box { prev, next, count }) {
+					testing.expectf(t, abs(session.center(control).y - session.center(ack).y) <= 1, "{} stays aligned", control.name)
+				}
+
+				margin := math.round(foot.font_size * ui.SPACE_2)
+				above  := ack.rect.min.y - card.rect.max.y
+				below  := rule.rect.min.y - ack.rect.max.y
+				testing.expectf(t, abs(above - margin) <= 1 && abs(below - margin) <= 1,
+					"notices {}: expected {} px on each side of the controls, got {} above and {} below", has_notices, margin, above, below)
+			}
+		})
 }
 
 // For every session, at every step of a random sequence of what happens: an end not acknowledged in the log is a run that

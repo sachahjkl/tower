@@ -19,6 +19,8 @@ modifiers (`item_selection_click`); the list's keys are the toolkit's.
 - **Escape on several entries keeps the cursor's alone; on one, it closes the view**: the toolkit's rule, the list's
   own (its `cancelled` closes the view).
 - **The cards do not select.** They show one entry at a time; A acknowledges the card shown.
+- **The card controls share one row.** Use the same Trame spacing above and below it so the button clears the shortcut
+  rule. Keep the spacing when the stack is empty so the controls do not move when an entry appears.
 - **A wait is answered in its card.** While the server still asks it, a permission's or a question's card holds the
   conversation's own card (`permission_card`, `form_card`), so it is answered without going to its session. The answer
   acknowledges it, as any answer does (`missed_sync`: a wait gone from the server's lists). Answer, the card's act, still
