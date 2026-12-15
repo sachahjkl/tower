@@ -3,6 +3,12 @@
 A file link names a file on the conversation's server. Resolve it from the pane's folder and capture its connection
 when the person clicks. Never substitute the active server after the click, or read a remote path from the local disk.
 The menu copies the original target, including escapes. The read uses the decoded path.
+Trame parses Markdown images. Show the picture in the reply and its selectable caption below it.
+Resolve image paths on the same connection as file links. Load visible images on a worker with bounded reads.
+For automatic local reads, require the resolved file to stay inside the session folder.
+For automatic server reads, refuse redirects. An external image stays a link.
+A click opens the viewer for the source pane. The context menu keeps the original target.
+If the picture is unavailable, keep the caption and a usable link.
 
 A click opens a preview. Fetch bounded bytes on a worker and treat them as data. Use the image viewer for pictures
 and show text as selectable text, with no navigation or execution. If the file cannot be previewed, show why.

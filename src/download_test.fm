@@ -166,6 +166,45 @@ markdown_file_preview_geometry :: proc(t: ^testing.T) {
 }
 
 @(test)
+markdown_image_and_caption_open_the_original_file :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			pixels := thumb_png(320, 160)
+			defer delete(pixels)
+			_, f := dl_fake_conn(app, string(pixels))
+			detail_load_page(t, app, s, `{"data":[{"id":"picture","type":"assistant","content":[{"type":"text","text":"Avant\n\n![Notification sombre corrigée](/srv/notification%20sombre.png)\n\nAprès"}]}]}`)
+			body, _ := message_text(main_pane(app), 0, context.temp_allocator, false)
+			testing.expect_value(t, body, "Avant\n\nNotification sombre corrigée\n\nAprès")
+			image   := session.wait_box(s, "picture_0_b1_image_0")
+			caption := session.wait_text(s, "Notification sombre corrigée")
+			testing.expect(t, image.rect.max.y <= caption.rect.min.y && image.size.y > 0, "the image is above its caption")
+			testing.expect(t, abs(image.size.x - 2 * image.size.y) <= 2, "the image keeps its aspect ratio")
+			before := session.get(s, "picture_0_b0")
+			after  := session.get(s, "picture_0_b2")
+			session.drag(s, {before.rect.min.x + 1, session.center(before).y}, {after.rect.max.x - 1, session.center(after).y})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "Avant\n\nNotification sombre corrigée\n\nAprès")
+			session.click_at(s, session.center(session.get(s, "picture_0_b1_image_0")), .Right)
+			session.click_at(s, session.center(session.wait_text(s, "Copy original link")))
+			testing.expect_value(t, session.clipboard(s), "/srv/notification%20sombre.png")
+			session.click(s, "picture_0_b1_image_0")
+			wait_for_image_dialog(s)
+			session.click(s, "view_attach")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					return !image_view_shown(app) && !attaching(app, main_pane(app))
+				}, "the original picture reaches the draft")
+			files := to_slice(main_pane(app).composer.attachments)
+			if !testing.expect(t, len(files) == 1) { return }
+			testing.expect_value(t, files[0].name, "notification sombre.png")
+			testing.expect_value(t, files[0].uri, fmt.temp("data:image/png;base64,{}", base64_encode_alloc(pixels, context.temp_allocator)))
+			if !testing.expect(t, f.paths.count == 1, "the viewer reuses the loaded image") { return }
+			testing.expect_value(t, to_slice(f.paths)[0], "/api/fs/read/notification%20sombre.png?location[directory]=%2Fsrv")
+		})
+}
+
+@(test)
 markdown_file_link_local_preview :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }

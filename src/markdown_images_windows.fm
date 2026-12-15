@@ -1,0 +1,44 @@
+#module tower
+
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+win :: #import "std:sys/windows"
+#import "std:text/utf16"
+
+image_kernel :: #foreign "system:kernel32.lib"
+
+@(default_calling_convention = "win64", private = "file")
+#foreign image_kernel {
+	GetFinalPathNameByHandleW :: proc(handle: win.HANDLE, path: win.wstring, capacity, flags: u32) -> u32 ---
+}
+
+md_image_resolved_path :: proc(path: string) -> string {
+	if path == "" || strings.index_byte(path, 0) >= 0 { return "" }
+	scratch: utf16.Scratch
+	name := utf16.scratch_encode(&scratch, path, context.temp_allocator) or_else nil
+	defer utf16.scratch_release(&scratch)
+	if name == nil { return "" }
+
+	for &c in name { if c == '/' { c = '\\' } }
+
+	share := win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE
+	h, ok := win.file_open(win.wstring(raw_data(name)), 0, share, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS)
+	if !ok { return "" }
+	defer win.file_close(h)
+	return md_image_opened_path({handle = h, kind = .Handle})
+}
+
+md_image_opened_path :: proc(f: os.File) -> string {
+	h    := win.HANDLE(f.handle)
+	size := GetFinalPathNameByHandleW(h, nil, 0, 0)
+	if size <= 4 || size > 32768 { return "" }
+	buf, err := memory.make_slice(u16, int(size), context.temp_allocator)
+	if err != .None { return "" }
+	n := GetFinalPathNameByHandleW(h, win.wstring(raw_data(buf)), size, 0)
+	if n <= 6 || n >= size || buf[5] != ':' || buf[6] != '\\' { return "" }
+
+	for &c in buf[4:n] { if c == '\\' { c = '/' } }
+
+	return utf16.decode_alloc(buf[4:n], .Keep, context.temp_allocator) or_else ""
+}

@@ -1,0 +1,312 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+filepath :: #import "std:path"
+#import "std:strings"
+#import "base:target"
+#import "trame:markdown"
+time :: #import "std:temporal"
+img :: #import "trame:image"
+fsx :: #import "trame:fsx"
+tk_http :: #import "trame:http"
+tasks :: #import "trame:tasks"
+#import "trame:ui"
+
+MD_IMAGE_FILES :: 24
+MD_IMAGE_READERS :: 2
+MD_IMAGE_BYTES :: 2 * 1024 * 1024
+MD_IMAGE_PIXELS :: 16 * 1024 * 1024
+MD_IMAGE_PATH_BYTES :: 8192
+MD_IMAGE_DATA_BYTES :: (MD_IMAGE_BYTES + 2) / 3 * 4 + 128
+
+MD_IMAGE_FORMATS := [img.File_Format]struct { mime, name: string } {
+	.Png = {"image/png", "image.png"},
+	.Jpeg = {"image/jpeg", "image.jpg"},
+	.Webp = {"image/webp", "image.webp"},
+	.Bmp = {"image/bmp", "image.bmp"},
+	.Gif = {"image/gif", "image.gif"},
+}
+
+Markdown_Images :: struct {
+	files:   [MD_IMAGE_FILES]Markdown_Image_File,
+	pool:    tasks.Pool,
+	started: bool,
+	active:  int,
+	serial:  u64,
+}
+
+Markdown_Image_File :: struct {
+	source: Markdown_Image_Source,
+	job:    ^Markdown_Image_Job,
+	ref:    Image_Ref,
+	bytes:  collections.Array(u8),
+	used:   u64,
+}
+
+Markdown_Image_Source :: struct {
+	server: u64,
+	chat, dir, read: string,
+	local:        bool,
+	inline_doc:   ^markdown.Doc,
+	inline_parse: int,
+	inline_url:   rawptr,
+	inline_generation: u64,
+}
+
+Markdown_Image_Job :: struct {
+	app:      ^App,
+	file:     ^Markdown_Image_File,
+	read:     File_Link_Job,
+	dir:      string,
+	data_url: bool,
+	finished: Atomic(bool),
+}
+
+// Only file routes go through the authenticated transport. An external image stays a link.
+md_image_source :: proc(app: ^App, pane: ^Chat_Pane, url: string, doc: ^markdown.Doc = nil) -> (source: Markdown_Image_Source, link: File_Link_Target) {
+	if md_image_data_url(url) {
+		server := app.conn != nil ?app.conn.number: 0
+		source  = {server = server, chat = pane.chat.id, read = url}
+		if doc != nil {
+			source.inline_doc        = doc
+			source.inline_parse      = doc.parses
+			source.inline_url        = raw_data(transmute([]u8) url)
+			source.inline_generation = pane.chat.gen
+		}
+		return source, file_link_target(app, pane, url, "")
+	}
+	if len(url) > MD_IMAGE_PATH_BYTES { return }
+	path := download_link_path(url)
+	if path == "" || app.conn == nil || conn_stopped(app.conn) { return }
+	link = file_link_target(app, pane, url, path)
+	if len(link.dir) > MD_IMAGE_PATH_BYTES { return }
+	if !link.local && (.Files not_in app.conn.caps || app.conn.transport.receive == nil) { return }
+	// A local path needs a workspace, even if the Markdown gave an absolute path.
+	if link.local && link.dir == "" { return }
+	read := link.local ?file_link_read_path(link): md_image_remote_route(link)
+	if read == "" { return }
+	return {server = link.server, chat = pane.chat.id, dir = link.dir, read = read, local = link.local}, link
+}
+
+@(private = "file")
+md_image_same_source :: proc(a, b: Markdown_Image_Source) -> bool {
+	if a.server != b.server || a.chat != b.chat || a.dir != b.dir || a.local != b.local { return false }
+	// Use the link's position within the current parse to avoid scanning large data URLs in every frame.
+	if b.inline_doc != nil {
+		return a.inline_doc == b.inline_doc && a.inline_parse == b.inline_parse && a.inline_url == b.inline_url &&
+		a.inline_generation == b.inline_generation && len(a.read) == len(b.read)
+	}
+	return a.inline_doc == nil && a.read == b.read
+}
+
+@(private = "file")
+md_image_remote_route :: proc(link: File_Link_Target) -> string {
+	dir, path := server_folder_path(link.dir), path_clean(link.path)
+	if !filepath.is_absolute(path) {
+		if !filepath.is_absolute(dir) { return "" }
+		path = fsx.path_join(dir, path, sep = '/')
+	}
+	// Dot segments belong to the file path, not to the HTTP endpoint.
+	path = filepath.normalize(path, context.temp_allocator)
+	if !filepath.is_absolute(path) || strings.has_suffix(path, "/") { return "" }
+	return download_read_path(dir, path)
+}
+
+md_image_data_url :: proc(url: string) -> bool {
+	if len(url) > MD_IMAGE_DATA_BYTES || !strings.has_prefix(url, "data:image/") { return false }
+	comma := strings.index_byte(url[:min(128, len(url))], ',')
+	return comma > len("data:image/") && comma + 1 < len(url)
+}
+
+md_image_get :: proc(app: ^App, source: Markdown_Image_Source, load := true) -> Image_Ref {
+	if source.read == "" { return {} }
+	cache := &app.markdown_images
+	frame := app.pictures.frame_no + 1
+	slot: ^Markdown_Image_File
+
+	for &f in cache.files {
+		if md_image_same_source(f.source, source) {
+			f.used = frame
+			return f.ref
+		}
+		// Keep every image already used in this frame, even when the viewport exceeds the cache.
+		if f.job != nil || f.used == frame { continue }
+		if slot == nil || f.used < slot.used { slot = &f }
+	}
+
+	if !load || slot == nil { return {} }
+	if cache.active >= MD_IMAGE_READERS {
+		// The main window receives every completion. A detached window also needs a frame if it had to wait for a reader.
+		if state := built_state(app); state != &app.state { ui.wake_within(state, 100) }
+		return {}
+	}
+	data_url := md_image_data_url(source.read)
+	conn: ^Conn
+	if !source.local && !data_url {
+		conn = file_link_conn(app, {server = source.server})
+		if conn == nil { return {} }
+	}
+	md_image_clear(slot)
+	h := os.heap_allocator()
+	slot.source      = source
+	slot.source.chat = strings.clone(source.chat, h) or_else ""
+	slot.source.dir  = strings.clone(source.dir, h) or_else ""
+	slot.source.read = strings.clone(source.read, h) or_else ""
+	slot.used        = frame
+	j := memory.new(Markdown_Image_Job, h) or_else nil
+	j^ = {
+		app = app, file = slot, dir = slot.source.dir, data_url = data_url,
+		read = {conn = conn, read = slot.source.read, limit = MD_IMAGE_BYTES, data = collections.array_make(u8, 0, h)},
+	}
+	if conn != nil { conn_hold(conn) }
+	slot.job      = j
+	cache.active += 1
+	if !cache.started {
+		tasks.start(&cache.pool, {threads = MD_IMAGE_READERS})
+		cache.started = true
+	}
+	if !tasks.add(&cache.pool, md_image_work, j) { md_image_done(app, j) }
+	return {}
+}
+
+@(private = "file")
+md_image_clear :: proc(f: ^Markdown_Image_File) {
+	h := os.heap_allocator()
+	delete(f.source.chat, h)
+	delete(f.source.dir, h)
+	delete(f.source.read, h)
+	collections.destroy(&f.bytes)
+	f^ = {}
+}
+
+@(private = "file")
+md_image_work :: proc(data: rawptr) {
+	j := (^Markdown_Image_Job)(data)
+	defer memory.free_all(context.temp_allocator)
+	if !j.read.stop.asked.load(.Acquire) { md_image_read(j) }
+	app := j.app
+	j.finished.store(true, .Release)
+	_ = ui.post(&app.state, md_images_collect, app)
+}
+
+@(private = "file")
+md_image_read :: proc(j: ^Markdown_Image_Job) {
+	r := &j.read
+	if j.data_url {
+		comma := strings.index_byte(r.read, ',')
+		if comma < 0 { return }
+		data: []u8
+		if strings.has_suffix(r.read[:comma], ";base64") {
+			bytes, ok := image_bytes({data = r.read, encoding = .Data_Url}, context.temp_allocator)
+			if !ok { return }
+			data = bytes
+		} else {
+			text, ok := percent_decode_alloc(r.read[comma + 1:])
+			if !ok { return }
+			data = transmute([]u8) text
+		}
+		if len(data) > r.limit { return }
+		collections.append_slice(&r.data, data)
+	} else if r.conn != nil {
+		data, status       := server_file_read_buffer(r.conn, r.read, r.limit, os.heap_allocator(), &r.stop, inline_image = true)
+		r.data, r.truncated = data, status != .Complete
+	} else {
+		f, ok := md_image_open_local(j.dir, r.read)
+		if !ok { return }
+		defer os.close(f)
+		if !file_link_read_open(r, f) { return }
+	}
+	if r.truncated { return }
+	data     := to_slice(r.data)
+	size, ok := img.file_dimensions(data)
+	if ok && size.x > 0 && size.y > 0 && size.x <= MD_IMAGE_PIXELS / size.y {
+		format := MD_IMAGE_FORMATS[img.file_format(data)]
+		r.status, r.mime, r.name = .Image, format.mime, format.name
+	}
+}
+
+// Check the resolved path before opening it, and verify the opened file before reading any bytes.
+md_image_open_local :: proc(dir, read: string) -> (os.File, bool) {
+	root := md_image_resolved_path(dir)
+	if root == "" { return {}, false }
+	path := md_image_resolved_path(read)
+	if !md_image_inside(root, path) { return {}, false }
+	f, ok := file_link_open_regular(path)
+	if !ok { return {}, false }
+	if opened := md_image_opened_path(f); md_image_inside(root, opened) { return f, true }
+	_ = os.close(f)
+	return {}, false
+}
+
+@(private = "file")
+md_image_inside :: proc(dir, path: string) -> bool {
+	root := strings.trim_suffix(dir, "/")
+	if root == "" || strings.has_prefix(root, "//") || (len(root) == 2 && root[1] == ':') { return false }
+	#if target.OS == .Windows {
+		if len(path) < 3 || strings.contains(path[2:], ":") { return false }
+	}
+	return len(path) > len(root) && path[len(root)] == '/' && strings.has_prefix(path, root)
+}
+
+@(private = "file")
+md_images_collect :: proc(data: rawptr, _: u64) {
+	app := (^App)(data)
+
+	for &f in app.markdown_images.files {
+		if f.job != nil && f.job.finished.load(.Acquire) { md_image_done(app, f.job) }
+	}
+}
+
+@(private = "file")
+md_image_done :: proc(app: ^App, j: ^Markdown_Image_Job) {
+	cache := &app.markdown_images
+	slot  := j.file
+	conn  := j.read.conn
+	if j.read.status == .Image && !j.read.stop.asked.load(.Acquire) && (conn == nil || !conn_stopped(conn)) {
+		cache.serial += 1
+		slot.bytes, j.read.data = j.read.data, slot.bytes
+		slot.ref = image_ref(string(to_slice(slot.bytes)), .Bytes, j.read.mime, j.read.name)
+		// Each source version gets its own picture, even when two files have the same sampled bytes.
+		slot.ref.key = (slot.ref.key ~ cache.serial * HASH_MIX_B) | 1
+	}
+	slot.job      = nil
+	cache.active -= 1
+	if owner := ui.view_window_state(&app.program_views, SESSION_WINDOW_VIEW, slot.source.chat); owner != nil {
+		ui.wake_within(owner, 1)
+	}
+	conn_release(app, conn)
+	md_image_job_free(j)
+}
+
+@(private = "file")
+md_image_job_free :: proc(j: ^Markdown_Image_Job) {
+	collections.destroy(&j.read.data)
+	memory.free(j, os.heap_allocator())
+}
+
+md_images_cancel_connection :: proc(app: ^App, server: u64) {
+	for &f in app.markdown_images.files {
+		if f.job != nil && f.source.server == server { tk_http.stop_ask(&f.job.read.stop) }
+	}
+}
+
+md_images_stop :: proc(app: ^App, bound := 3 * time.Second) {
+	cache := &app.markdown_images
+	if !cache.started { return }
+
+	for &f in cache.files { if f.job != nil { tk_http.stop_ask(&f.job.read.stop) } }
+
+	if !tasks.stop(&cache.pool, bound = bound) { return }
+
+	for &f in cache.files {
+		if f.job != nil {
+			conn_release(app, f.job.read.conn)
+			md_image_job_free(f.job)
+		}
+		md_image_clear(&f)
+	}
+
+	cache.started, cache.active = false, 0
+}

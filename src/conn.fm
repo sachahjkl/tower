@@ -57,15 +57,22 @@ Transport :: struct {
 	ws_open: proc(h: ^Http, path: string) -> ^tk_http.Socket,
 	// A GET of `path` whose body goes to `on_part` chunk by chunk on the calling thread; `stop` ends it.
 	// nil: this transport downloads nothing.
-	receive: proc(c: ^Conn, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop) -> Receive_Answer,
-	close:   proc(c: ^Conn), // the connection is freed: what the transport holds goes
+	receive:        proc(c: ^Conn, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop) -> Receive_Answer,
+	receive_inline: proc(c: ^Conn, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop) -> Receive_Answer,
+	close: proc(c: ^Conn), // the connection is freed: what the transport holds goes
 }
 
-HTTP_TRANSPORT := Transport {call = http_call, fetch = http_fetch, ws_open = http_ws_open, receive = http_receive_call, close = http_close}
+HTTP_TRANSPORT := Transport {call = http_call, fetch = http_fetch, ws_open = http_ws_open, receive = http_receive_call, receive_inline = http_receive_inline, close = http_close}
 
 @(private = "file")
 http_receive_call :: proc(c: ^Conn, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop) -> Receive_Answer {
 	return http_receive(&c.http, path, on_part, user, stop)
+}
+
+@(private = "file")
+http_receive_inline :: proc(c: ^Conn, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop) -> Receive_Answer {
+	// Markdown can supply paths, but it cannot redirect an authenticated request to another origin.
+	return http_receive(&c.http, path, on_part, user, stop, no_redirects = true)
 }
 
 @(private = "file")
@@ -118,6 +125,7 @@ conn_release_post :: proc(c: ^Conn) {
 // Its threads are told to stop: a server left, the window closed.
 conn_stop :: proc(c: ^Conn) {
 	tk_http.stop_ask(&c.stop)
+	if c.app != nil { md_images_cancel_connection(c.app, c.number) }
 	_ = c.stop_wake.add(1, .Seq_Cst)
 	sync.futex_broadcast(&c.stop_wake)
 	if c.acp != nil { acp_stop(c.acp) }

@@ -1,0 +1,159 @@
+#module tower
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:sync"
+#import "std:testing"
+thread :: #import "std:threads"
+time :: #import "std:temporal"
+#import "base:target"
+#import "trame:fsx"
+#import "trame:png"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+markdown_image_loads_once_on_its_server :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			rgba   := [4]u8 {200, 30, 20, 255}
+			data   := png.encode(rgba[:], 1, 1, allocator = context.temp_allocator)
+			c, f   := dl_fake_conn(app, string(data))
+			to_slice(app.servers)[c.server].local = false
+			body := strings.concatenate({
+					`{"data":[{"id":"picture","type":"assistant","content":[{"type":"text","text":"![Chart](out/a%23b.png)\n\n![Again](out/a%23b.png)\n\n![External](https://example.com/image.png)\n\n![Embedded](data:image/png;base64,`,
+					base64_encode_alloc(data, context.temp_allocator), `)"}]}]}`,
+				}, context.temp_allocator) or_else ""
+			detail_load_page(t, app, s, body)
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, "/srv/project"
+			session.wait_box(s, "picture_0_b0_image_0", 5 * time.Second)
+			session.wait_box(s, "picture_0_b3_image_0", 5 * time.Second)
+			session.wait_idle(s)
+			sync.lock(&f.lock)
+			defer sync.unlock(&f.lock)
+			if !testing.expect_value(t, f.paths.count, 1) { return }
+			testing.expect_value(t, collections.to_slice(&f.paths)[0], "/api/fs/read/out/a%23b.png?location[directory]=%2Fsrv%2Fproject")
+		})
+}
+
+@(test)
+markdown_image_failure_is_cached_on_its_connection :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app := bench_new()
+	defer md_images_stop(app, bound = 0)
+	pane := main_pane(app)
+	pane.chat.have_self, pane.chat.self.directory = true, "/srv/project"
+	bad := memory.make_slice(u8, MD_IMAGE_BYTES + 1, context.temp_allocator) or_else nil
+	first, failed := dl_fake_conn(app, string(bad))
+	source, _     := md_image_source(app, pane, "out/a.png")
+	_     = md_image_get(app, source)
+	rgba := [4]u8 {200, 30, 20, 255}
+	data := png.encode(rgba[:], 1, 1, allocator = context.temp_allocator)
+	second, succeeded := dl_fake_conn(app, string(data))
+	other, _ := md_image_source(app, pane, "file:///srv/project/out/a.png")
+	_         = md_image_get(app, other)
+	if !testing.expect(t, md_image_wait(app)) { return }
+	testing.expect(t, first != second && source.read == other.read && source.server != other.server)
+	testing.expect_value(t, md_image_get(app, source).key, 0)
+	testing.expect_value(t, md_image_get(app, other).data, string(data))
+	testing.expect_value(t, app.markdown_images.active, 0)
+	testing.expect_value(t, failed.paths.count, 1)
+	testing.expect_value(t, failed.given.load(.Acquire), 1)
+	testing.expect_value(t, succeeded.paths.count, 1)
+}
+
+@(test)
+markdown_image_shutdown_discards_pending_posts :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app       := bench_new()
+	c, remote := dl_fake_conn(app, "not an image")
+	remote.hold_after = 0
+	holds := c.holders
+	pane  := main_pane(app)
+	pane.chat.have_self, pane.chat.self.directory = true, "/srv/project"
+	source, _ := md_image_source(app, pane, "a.png")
+	_ = md_image_get(app, source)
+	testing.expect_value(t, app.markdown_images.active, 1)
+	start := time.monotonic_now()
+
+	for remote.given.load(.Acquire) == 0 && time.monotonic_since(start) < 5 * time.Second { thread.yield() }
+
+	testing.expect(t, remote.given.load(.Acquire) > 0, "the reader is in the transport")
+	conn_stop(c)
+	sync.sema_post(&remote.gate)
+	start = time.monotonic_now()
+
+	for !ui.posts_pending(&app.state) && time.monotonic_since(start) < 5 * time.Second { thread.yield() }
+
+	testing.expect(t, ui.posts_pending(&app.state), "the worker posted before shutdown")
+	md_images_stop(app, bound = 0)
+	bench_drain(app)
+	testing.expect_value(t, app.markdown_images.active, 0)
+	testing.expect_value(t, c.holders, holds)
+}
+
+@(test)
+markdown_image_local_reads_only_inside_workspace :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			dir := fmt.temp("{}/tower_inline_{}", fsx.temp_dir(context.temp_allocator), os.current_thread_id())
+			if !testing.expect_value(t, os.make_directory(dir), os.Error.None) { return }
+			defer os.remove_all(dir)
+			root := fmt.temp("{}/project", dir)
+			if !testing.expect_value(t, os.make_directory(root), os.Error.None) { return }
+			inside, outside := fmt.temp("{}/chart.png", root), fmt.temp("{}/chart.png", dir)
+
+			for file in ([]string { inside, outside }) {
+				testing.expect_value(t, os.write_entire_file(file, transmute([]u8) "file"), os.Error.None)
+			}
+
+			f, ok := md_image_open_local(root, inside)
+			testing.expect(t, ok)
+			if ok { _ = os.close(f) }
+			_, escaped := md_image_open_local(root, fmt.temp("{}/../chart.png", root))
+			testing.expect(t, !escaped)
+			#if target.OS == .Linux {
+				link := fmt.temp("{}/link.png", root)
+				testing.expect_value(t, os.symlink(outside, link), os.Error.None)
+				_, escaped = md_image_open_local(root, link)
+				testing.expect(t, !escaped)
+			}
+		})
+}
+
+@(test)
+markdown_image_data_reads_without_connection :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app := bench_new()
+	defer md_images_stop(app, bound = 0)
+	app.conn   = nil
+	rgba      := [4]u8 {200, 30, 20, 255}
+	data      := png.encode(rgba[:], 1, 1, allocator = context.temp_allocator)
+	url       := fmt.temp("data:image/png;base64,{}", base64_encode_alloc(data, context.temp_allocator))
+	source, _ := md_image_source(app, main_pane(app), url)
+	_ = md_image_get(app, source)
+	if !testing.expect(t, md_image_wait(app)) { return }
+	ref := md_image_get(app, source)
+	testing.expect_value(t, ref.data, string(data))
+	testing.expect_value(t, ref.mime, "image/png")
+	testing.expect_value(t, ref.name, "image.png")
+}
+
+@(private = "file")
+md_image_wait :: proc(app: ^App) -> bool {
+	start := time.monotonic_now()
+
+	for app.markdown_images.active > 0 {
+		if time.monotonic_since(start) >= 5 * time.Second { return false }
+		ui.drain_posts(&app.state, max(int))
+		thread.yield()
+	}
+
+	return true
+}
