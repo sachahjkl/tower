@@ -32,6 +32,7 @@ Conversation :: struct {
 	tool_groups:  Tool_Groups_Cache, // cached per-message runs of routine tool calls
 	root:         ui.Key, // its column's box, at its last build (pane_at: what is under the pointer)
 	pointer_item: ui.Key, // the message's lazy item under the pointer in this build, 0: none (the quote chip's anchor)
+	loading:      Conversation_Loading,
 }
 
 ////////////////////////////////
@@ -97,6 +98,7 @@ conversation_body :: proc(app: ^App, pane: ^Chat_Pane, em, avail, zoom: f32) {
 	pane.conversation.column_w = col
 	main := ui.parent_box()
 	sb: ^ui.Box
+	bottom_room: f32
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
 	if ui.row(id = "###chat_row") {
 		sb = ui.prev_box("###chat")
@@ -122,6 +124,7 @@ conversation_body :: proc(app: ^App, pane: ^Chat_Pane, em, avail, zoom: f32) {
 		}
 		pane.conversation.scroll_box = ui.prev_box("###chat")
 		if b := pane.conversation.scroll_box; b != nil { pane.conversation.scroll_key = b.key }
+		bottom_room = conversation_loading(app, pane, em)
 	}
 	chat_scroll_settle(app, pane, sb)
 	if sb != nil && pane.chat.id != "" && is_main {
@@ -131,12 +134,12 @@ conversation_body :: proc(app: ^App, pane: ^Chat_Pane, em, avail, zoom: f32) {
 		}
 	}
 	dock(app, pane, em, side, col)
-	go_bottom_pill(app, pane, sb, main, avail, em)
+	go_bottom_pill(app, pane, sb, main, avail, em, bottom_room)
 }
 
 // Far from the end of the conversation: the way back to it, over its bottom. It comes after a screen and a bit: a small scroll
 // up to read something again needs no button.
-go_bottom_pill :: proc(app: ^App, pane: ^Chat_Pane, sb, main: ^ui.Box, avail, em: f32) {
+go_bottom_pill :: proc(app: ^App, pane: ^Chat_Pane, sb, main: ^ui.Box, avail, em, bottom_room: f32) {
 	if sb == nil || pane.chat.id == "" { return }
 	far := ui.view_limit(sb) - sb.view_off.y > sb.size.y * GO_BOTTOM_SCREENS
 	// (each pane's: one key for two would show the pill of one over the other)
@@ -144,7 +147,7 @@ go_bottom_pill :: proc(app: ^App, pane: ^Chat_Pane, sb, main: ^ui.Box, avail, em
 	if t < 0.02 { return }
 	h := math.round(em * BUTTON_COMPACT_H_EM)
 	w := math.round(em * GO_BOTTOM_W_EM)
-	y := sb.rect.max.y - main.rect.min.y - h - em * (0.2 + 0.6 * t)
+	y := sb.rect.max.y - main.rect.min.y - bottom_room - h - em * (0.2 + 0.6 * t)
 	ui.next({fixed_x = math.round((avail - w) * 0.5), fixed_y = math.round(y), width = ui.px(w), height = ui.px(h), axis = .X, cross = .Center, cursor = .Hand})
 	ui.a11y({role = .Button, name = i18n.tr("Go to the latest message")})
 	b := ui.build_box({.Clickable, .Focusable}, "###go_bottom")
@@ -218,14 +221,8 @@ messages :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		}
 		ui.space(ui.SPACE_2)
 	}
-	view := chat_view(app, pane)
-	// (a /btw's prompt on its way shows instead: the panel that waited for its fork does not blink to "Loading")
 	pending, _ := btw_pending(app, pane)
-	if view == .Loading && c.messages.count == 0 && pending == "" {
-		ui.next({width = ui.fill(), height = ui.px(em * 2), text_align = .Center})
-		if ui.tags("weak") { ui.label(fmt.temp("{}###loading", i18n.tr("Loading the conversation…"))) }
-	}
-	if view == .Failed { chat_failed(app, pane, em) }
+	conversation_initial_failed(app, pane)
 	// Only the messages near the view are built (the toolkit's lazy column): the others stand as a space of the height they
 	// had when last built. A long conversation, Markdown and all, made every frame slow. Everything is built while the
 	// conversation loads; the last message always (it grows while streaming).
@@ -293,7 +290,7 @@ messages :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	// the bottom does not move when a run starts or ends. (It came on top of that room, and took four lines for one word.)
 	goal_reason_line(app, pane, em)
 	foot := math.round(em * CHAT_FOOT_EM)
-	if c.busy {
+	if c.busy && (c.loaded || c.messages.count > 0 || pending != "") {
 		line := math.round(em * WORKING_LINE_EM)
 		ui.next({width = ui.fill(), height = ui.px(line), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###working") {
@@ -314,21 +311,6 @@ messages :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 message_lazy_id :: proc(c: ^Chat, i: int) -> string {
 	m := &to_slice(c.messages)[i]
 	return m.id != "" ?m.lazy_id: fmt.temp("###msg_end{}", c.messages.count - i)
-}
-
-// The first page was not read: why, and the way to try again.
-@(private = "file")
-chat_failed :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
-	r := &pane.read
-	ui.next({width = ui.fill(), flags = {.Text_Wrap}, text_align = .Center})
-	if ui.tags("weak") { ui.paragraph(fmt.temp("{}###read_failed", label_safe(fmt.temp(i18n.tr("The conversation could not be read: {}"), r.message != "" ?r.message: i18n.tr("no answer"))))) }
-	ui.space(ui.SPACE_3)
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-	if ui.row(.Center, id = "###read_retry") {
-		ui.spacer(ui.fill())
-		if ui.button("retry", i18n.tr("Try again"), lucide.REFRESH_CW, { disabled = !online(app) }).clicked { chat_read(app, pane) }
-		ui.spacer(ui.fill())
-	}
 }
 
 // One message of the conversation, in its lazy item.

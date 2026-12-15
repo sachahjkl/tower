@@ -1,0 +1,119 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:math"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:remote"
+#import "trame:ui"
+
+Conversation_Loading :: struct {
+	ticket:  u64,
+	show_at: f64,
+}
+
+READ_INDICATOR_DELAY_MS :: 180
+
+// The viewport owns the overlay, so the scroll content and its hit area keep their size.
+conversation_loading :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (bottom_room: f32) {
+	c := &pane.chat
+	r := &pane.read
+	if c.id == "" { return }
+	initial := !c.loaded && c.messages.count == 0
+	stale   := c.loaded && !c.loading && remote.failed(r)
+
+	if !stale {
+		if r.state != .Loading { return }
+		timing := &pane.conversation.loading
+		now    := ui.now_ms()
+		if timing.ticket != r.ticket {
+			timing^ = {r.ticket, now + READ_INDICATOR_DELAY_MS}
+		}
+		if !initial && (!c.loaded || c.loading || c.busy || c.loading_older) { return }
+		if pending, _ := btw_pending(app, pane); pending != "" { return }
+		if left := timing.show_at - now; left > 0 {
+			ui.wake_within(built_state(app), int(left) + 1)
+			return
+		}
+	}
+
+	ui.next({width = ui.fill(), height = ui.fill(), fixed_x = 0})
+	if ui.column(.Center, flags = { .Clip }, id = "###read_overlay") {
+		ui.spacer(ui.fill())
+		if initial {
+			conversation_initial(em)
+			ui.spacer(ui.fill())
+		} else {
+			height := math.round(em * 2.25)
+			gap    := math.round(em * 0.6)
+			conversation_sync(app, pane, em, height, stale)
+			ui.spacer(ui.px(gap), exact = true)
+			bottom_room = height + gap
+		}
+	}
+	return
+}
+
+@(private = "file")
+conversation_initial :: proc(em: f32) {
+	ui.next({
+			width = ui.children_sum(0), height = ui.px(math.round(em * 5.2)),
+			bg = ui.theme_color("card background"), radius = em * 0.65,
+		})
+	if ui.column(.Center, flags = { .Draw_Background, .Draw_Border, .Plate, .Clip }, id = "###read_initial") {
+		ui.spacer(ui.fill())
+		ui.spinner("###initial_spinner", math.round(em * 1.25))
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.children_sum(), height = ui.px(math.round(em * 1.4))})
+		if ui.row(.Center, id = "###initial_caption") {
+			ui.space(ui.SPACE_6)
+			text("initial_text", i18n.tr("Loading the conversation…"), ui.theme_color("soft text"))
+			ui.space(ui.SPACE_6)
+		}
+		ui.spacer(ui.fill())
+	}
+}
+
+@(private = "file")
+conversation_sync :: proc(app: ^App, pane: ^Chat_Pane, em, height: f32, stale: bool) {
+	ui.next({
+			width = ui.children_sum(0), height = ui.px(height),
+			bg = ui.theme_color("card background"), radius = height * 0.5,
+		})
+	if ui.row(.Center, flags = { .Draw_Background, .Draw_Border, .Plate, .Clip }, id = stale ?"###read_stale": "###read_sync") {
+		ui.space(ui.SPACE_3)
+		size := math.round(em * ICON_SMALL)
+		label: string
+		if stale {
+			label = i18n.tr("Messages are out of date")
+			glyph(lucide.ALERT_CIRCLE, ui.hue(.Yellow), size)
+		} else {
+			label = i18n.tr("Syncing messages…")
+			ui.spinner("###sync_spinner", size)
+		}
+		ui.space(ui.SPACE_2)
+		ui.a11y({role = .Status, name = label, live = .Polite})
+		text("sync_text", label, ui.theme_color("soft text"), {font_size = math.round(em * FS_NOTE)})
+		if stale {
+			ui.space(ui.SPACE_2)
+			if ui.button("read_sync_retry", i18n.tr("Try again"), o = { face = .Link, size = .Small, disabled = !online(app) }).clicked {
+				load_messages(app, pane, pane.chat.id)
+			}
+		}
+		ui.space(ui.SPACE_3)
+	}
+}
+
+conversation_initial_failed :: proc(app: ^App, pane: ^Chat_Pane) {
+	if pane.chat.loaded || (pane.chat.loading && !remote.failed(&pane.read)) { return }
+	r := &pane.read
+	ui.next({width = ui.fill(), flags = {.Text_Wrap}, text_align = .Center})
+	if ui.tags("weak") { ui.paragraph(fmt.temp("{}###read_failed", label_safe(fmt.temp(i18n.tr("The conversation could not be read: {}"), r.message != "" ?r.message: i18n.tr("no answer"))))) }
+	ui.space(ui.SPACE_3)
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.row(.Center, id = "###read_retry") {
+		ui.spacer(ui.fill())
+		if ui.button("retry", i18n.tr("Try again"), lucide.REFRESH_CW, { disabled = !online(app) }).clicked { chat_read(app, pane) }
+		ui.spacer(ui.fill())
+	}
+}

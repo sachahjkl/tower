@@ -1,0 +1,136 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+time :: #import "std:temporal"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+conversation_loading_first_read :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			pref_set(app, "appearance.animations", "off")
+			open_chat(app, "loader")
+			r := bench_take(t, .Messages)
+			session.frame(s)
+			testing.expect(t, session.find(s, "read_initial") == nil, "no flash on the first frame")
+			session.wait_box(s, "read_initial", bound = 3 * time.Second)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "read_sync") == nil, "one indicator")
+			bench_answer(app, r, 200, loading_test_page())
+			session.wait_box(s, "msg_loader_39")
+			session.wait_gone(s, "read_initial")
+			testing.expect(t, session.find(s, "read_sync") == nil, "no sync after the first reply")
+		})
+}
+
+@(test)
+conversation_loading_sync_and_retry :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			pane    := main_pane(app)
+			open_chat(app, "loader")
+			body := loading_test_page()
+			bench_answer(app, bench_take(t, .Messages), 200, body)
+			session.wait_idle(s)
+			bench_clear(app)
+
+			load_messages(app, pane, pane.chat.id)
+			r := bench_take(t, .Messages)
+			session.frame(s)
+			testing.expect(t, session.find(s, "read_sync") == nil, "no flash before a fast reply")
+			bench_answer(app, r, 200, body)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "read_sync") == nil)
+
+			chat := session.get(s, "chat")
+			session.wheel(s, session.center(chat), {0, -4})
+			session.wait_idle(s)
+			chat = session.get(s, "chat")
+			offset, limit, viewport := chat.view_off.y, ui.view_limit(chat), chat.rect
+			top := pane.chat.view_msg
+			testing.expect(t, offset > 0 && offset < limit, "the reader is between the top and the bottom")
+
+			load_messages(app, pane, pane.chat.id)
+			r     = bench_take(t, .Messages)
+			sync := session.wait_box(s, "read_sync", bound = 3 * time.Second)
+			chat  = session.get(s, "chat")
+			testing.expect_value(t, chat.rect, viewport)
+			testing.expect_value(t, chat.view_off.y, offset)
+			testing.expect_value(t, ui.view_limit(chat), limit)
+			testing.expect_value(t, pane.chat.view_msg, top)
+			testing.expectf(t, sync.rect.max.y <= chat.rect.max.y && chat.rect.max.y - sync.rect.max.y < sync.size.y,
+				"the status {} is at the bottom of the viewport {}", sync.rect, chat.rect)
+			testing.expect(t, sync.rect.max.y < session.get(s, "composer").rect.min.y, "above the composer")
+			testing.expect(t, session.find(s, "read_initial") == nil)
+			y := sync.rect.max.y
+			pane.chat.busy = true
+			session.frame(s)
+			testing.expect(t, session.find(s, "working") != nil && session.find(s, "read_sync") == nil, "the live run has one indicator")
+			pane.chat.busy = false
+			pane.chat.loading_older = true
+			session.frame(s)
+			testing.expect(t, session.find(s, "read_sync") == nil, "the earlier page has its own indicator")
+			pane.chat.loading_older = false
+			sync = session.wait_box(s, "read_sync", bound = 3 * time.Second)
+			session.wheel(s, session.center(sync), {0, -2})
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					chat := session.find(s, "chat")
+					return chat != nil && abs(chat.view_target.y - chat.view_off.y) < 0.1
+				}, "the wheel settles")
+			chat = session.get(s, "chat")
+			testing.expect(t, chat.view_off.y < offset, "the wheel over the indicator still scrolls the transcript")
+			testing.expect_value(t, session.get(s, "read_sync").rect.max.y, y)
+			offset, top = chat.view_off.y, pane.chat.view_msg
+			count      := pane.chat.messages.count
+
+			bench_answer(app, r, 503, `{"message":"Service unavailable"}`)
+			session.wait_gone(s, "read_sync")
+			session.wait_box(s, "read_stale")
+			session.wait_idle(s)
+
+			for notice in app.state.toasts { testing.expect(t, !notice.alive, "the retry has no duplicate toast") }
+
+			testing.expect_value(t, pane.chat.messages.count, count)
+			testing.expect_value(t, pane.chat.view_msg, top)
+			testing.expect_value(t, session.get(s, "chat").view_off.y, offset)
+
+			session.click(s, "read_sync_retry")
+			retry := bench_take(t, .Messages)
+			session.wait_gone(s, "read_stale", bound = 3 * time.Second)
+			session.wait_box(s, "read_sync", bound = 3 * time.Second)
+			bench_answer(app, retry, 200, body)
+			session.wait_gone(s, "read_sync")
+			testing.expect_value(t, pane.chat.messages.count, count)
+			testing.expect_value(t, pane.chat.view_msg, top)
+			testing.expect_value(t, session.get(s, "chat").view_off.y, offset)
+
+			chat_scroll_event(pane, Scroll_Restore {top, pane.chat.view_dy})
+			load_messages(app, pane, pane.chat.id)
+			bench_lost(app, bench_take(t, .Messages))
+			_, restoring := pane.view.chat_scroll.(Scroll_Restoring)
+			testing.expect(t, restoring, "a failed read does not cancel the pending restore of a loaded transcript")
+		})
+}
+
+@(private = "file")
+loading_test_page :: proc() -> string {
+	body := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&body, `{"data":[`)
+
+	for i := 39; i >= 0; i -= 1 {
+		fmt.write(&body, `{{"id":"loader_{}","type":"user","text":"Review the conversation without losing the reading position.","time":{{"created":{}}}}}`, i, 1700000000000 + i)
+		if i > 0 { strings.builder_write_byte(&body, ',') }
+	}
+
+	strings.builder_write_string(&body, `],"cursor":{"next":""}}`)
+	return strings.to_string(&body)
+}
