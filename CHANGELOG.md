@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.109.0] - 2026-12-15 14:54
+
+### Added
+- **Moshi visuals.** Open a visual by its title in a reply. Tower reads the HTML file from the session’s computer and opens it in the built-in browser or the default browser.
+
 ## [0.108.0] - 2026-12-15 13:45
 
 ### Added
@@ -2398,6 +2403,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.109.0]: https://github.com/sachahjkl/tower/releases/tag/v0.109.0
 [0.108.0]: https://github.com/sachahjkl/tower/releases/tag/v0.108.0
 [0.107.0]: https://github.com/sachahjkl/tower/releases/tag/v0.107.0
 [0.106.0]: https://github.com/sachahjkl/tower/releases/tag/v0.106.0
