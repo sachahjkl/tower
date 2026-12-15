@@ -1,0 +1,21 @@
+# Files opened from two sources
+
+The paperclip, project icon picker and session import start on this computer. When the connected server runs elsewhere
+and supports file reads, these dialogs can also browse its files. The remote folder history belongs to the server and
+the action. The local folder history stays independent.
+A loopback URL alone does not identify this computer: a tunnel can serve a remote project through localhost.
+Only the built-in server and local agents can open their file links directly from disk.
+The two-source dialog uses the toolkit because the system dialog only browses this computer.
+
+The dialog reports the source with its paths. A server path goes through the authenticated download transport, including
+when a local file has the same path. A worker limits the bytes it keeps and discards an incomplete response. Attachments
+use the file's name and MIME type with the data URL. If Tower cannot attach a server file, it reports the failure.
+It does not replace the attachment with a path mention.
+
+The file picker and read belong to the connection shown when the action began. A server switch or disconnect invalidates
+the result. The composer also checks its pane's session generation so a late attachment cannot reach a different draft.
+Session import checks the original view before sending the existing import request. The project icon belongs to the
+selected project on the original connection.
+
+Folder selection, path mentions, downloads and save dialogs each have a single source. The two-source picker applies
+only when the action opens a file and can consume its bytes from either computer.

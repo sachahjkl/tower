@@ -1,0 +1,198 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:collections"
+#import "std:os"
+#import "std:testing"
+thread :: #import "std:threads"
+time :: #import "std:temporal"
+#import "trame:fsx"
+#import "trame:png"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+file_source_attachment_reads_server_on_path_collision :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app       := bench_new()
+	_, server := dl_fake_conn(app, "remote")
+	path      := fmt.temp("{}/tower_source_collision_{}.txt", fsx.temp_dir(context.temp_allocator), os.current_thread_id())
+	defer os.remove(path)
+	if !testing.expect(t, os.write_entire_file(path, transmute([]u8) "local") == .None) { return }
+	pane := main_pane(app)
+	attach_picked_file(app, pane, path, "", true)
+	if !testing.expect(t, file_source_wait(app), "attachment worker answered") { return }
+	bench_drain(app)
+	files := to_slice(pane.composer.attachments)
+	if !testing.expect_value(t, len(files), 1) { return }
+	testing.expect_value(t, files[0].name, download_name(path))
+	testing.expect_value(t, files[0].uri, "data:text/plain;base64,cmVtb3Rl")
+	testing.expect_value(t, files[0].size, 6)
+	if !testing.expect_value(t, server.paths.count, 1) { return }
+	testing.expect_value(t, to_slice(server.paths)[0], download_read_path("", path))
+}
+
+@(test)
+file_source_attachment_drops_result_when_session_changes :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app  := bench_new()
+	_, _  = dl_fake_conn(app, "remote")
+	pane := main_pane(app)
+	attach_picked_file(app, pane, "/workspace/notes.txt", "/workspace", true)
+	pane.chat.gen += 1
+	if !testing.expect(t, file_source_wait(app), "attachment worker answered") { return }
+	bench_drain(app)
+	testing.expect_value(t, pane.composer.attachments.count, 0)
+	testing.expect_value(t, pane.composer.attaching.count, 0)
+}
+
+@(test)
+file_source_read_bounds_and_rejects_short_responses :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app       := bench_new()
+	c, server := dl_fake_conn(app, "abcdefgh")
+	route     := download_read_path("/workspace", "notes.txt")
+	bytes, status := server_file_read_bounded(c, route, 5, context.temp_allocator)
+	testing.expect_value(t, status, .Truncated)
+	testing.expect_value(t, string(bytes), "abcde")
+	bytes, status = server_file_read_bounded(c, route, 8, context.temp_allocator)
+	testing.expect_value(t, status, .Complete)
+	testing.expect_value(t, string(bytes), "abcdefgh")
+	server.short  = 2
+	bytes, status = server_file_read_bounded(c, route, 8, context.temp_allocator)
+	testing.expect_value(t, status, .Failed)
+	testing.expect_value(t, len(bytes), 0)
+}
+
+@(test)
+file_source_icon_drops_result_when_server_changes :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app  := bench_new()
+	path := fmt.temp("{}/tower_source_icon_{}.png", fsx.temp_dir(context.temp_allocator), os.current_thread_id())
+	defer os.remove(path)
+	rgba := [4]u8 {200, 30, 20, 255}
+	if !testing.expect(t, os.write_entire_file(path, png.encode(rgba[:], 1, 1, allocator = context.temp_allocator)) == .None) { return }
+	original := app.conn
+	project_icon_set_file(app, "p1", path)
+	replacement := conn_make(app, {}, original.transport, 0, &bench_pool_ms)
+	app.conn     = replacement
+	if !testing.expect(t, file_source_wait(app), "icon worker answered") { return }
+	bench_drain(app)
+	n := bench_count(.Project_Icon)
+	if n > 0 { _ = bench_take(t, .Project_Icon) }
+	testing.expect_value(t, n, 0)
+}
+
+@(test)
+file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			capture    := (os.lookup_env("TOWER_FILE_SOURCE_CAPTURE", context.temp_allocator) or_else "") == "1"
+			app, s     := bench_app(t, draw_frames = capture)
+			pane       := main_pane(app)
+			c, server  := dl_fake_conn(app, "remote")
+			c.http.base = "http://127.0.0.1:4096"
+			testing.expect(t, !file_pick_remote(app), "the built-in server reads from this computer")
+			to_slice(app.servers)[c.server].local = false
+			testing.expect(t, file_pick_remote(app), "a configured server can use a loopback tunnel")
+			defer { bench_clear(app); app.conn = nil }
+			if capture {
+				app.scale = 5
+				session.resize(s, {5600, 3600})
+			}
+			attach_pick(app, pane)
+			session.wait_box(s, "file_source_switch")
+			testing.expect_value(t, bench_count(.Server_Files_List), 0)
+			if capture {
+				dir := fmt.temp("{}/tower_picker_capture_{}", fsx.temp_dir(context.temp_allocator), os.current_thread_id())
+				if !testing.expect(t, fsx.make_dirs(dir), dir) { return }
+				defer fsx.remove_tree(dir)
+				_ = os.write_entire_file(fmt.temp("{}/local-notes.txt", dir), transmute([]u8) "local")
+				session.key(s, .L, {.Ctrl})
+				session.key(s, .A, {.Ctrl})
+				session.type_text(s, fmt.temp("{}/", dir))
+				session.key(s, .Return)
+				session.wait_text(s, "local-notes.txt")
+				session.wait_idle(s)
+				session.save_png(s, "attach-this-computer-500.png")
+			}
+			file_source_click_server(s)
+			file_source_answer_listing(t, s, app, `{"data":[{"path":"notes.txt","type":"file"},{"path":"plan.txt","type":"file"}]}`)
+			session.wait_text(s, "notes.txt")
+			if capture {
+				session.wait_idle(s)
+				session.save_png(s, "attach-server-500.png")
+			}
+			session.click_at(s, session.center(session.find_text(s, "notes.txt")))
+			session.key(s, .A, {.Ctrl})
+			session.click(s, "fb_act")
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).composer.attachments.count == 2 }, "both remote attachments")
+			files := to_slice(pane.composer.attachments)
+
+			for file in files { testing.expect_value(t, file.uri, "data:text/plain;base64,cmVtb3Rl") }
+
+			rgba        := [4]u8 {200, 30, 20, 255}
+			server.bytes = png.encode(rgba[:], 1, 1, allocator = context.allocator)
+			collections.set(&app.projects, "p1", Project_Logo {worktree = "/project"})
+			project_icon_pick(app, "p1")
+			session.wait_box(s, "file_source_switch")
+			file_source_click_server(s)
+			file_source_answer_listing(t, s, app, `{"data":[{"path":"icon.png","type":"file"},{"path":"not-an-icon.txt","type":"file"}]}`)
+			session.wait_text(s, "icon.png")
+			testing.expect(t, session.find_text(s, "not-an-icon.txt") == nil, "icon filter excludes text files")
+			if capture {
+				session.wait_idle(s)
+				session.save_png(s, "project-icon-server-500.png")
+			}
+			session.click_at(s, session.center(session.find_text(s, "icon.png")))
+			session.click(s, "fb_act")
+			session.wait_until(s, proc(_: ^session.Session) -> bool { return bench_count(.Project_Icon) == 1 }, "remote icon PATCH")
+			req := bench_take(t, .Project_Icon)
+			testing.expect_value(t, req.conn, c)
+			testing.expect_value(t, req.path, "/api/project/p1")
+			testing.expect_value(t, req.body, project_icon_body(fmt.temp("data:image/png;base64,{}", base64_encode_alloc(server.bytes, context.temp_allocator))))
+			bench_lost(app, req)
+
+			EXPORTED :: `{"info":{"id":"ses_imported"},"messages":[]}`
+			server.bytes = transmute([]u8) EXPORTED
+			session_import_pick(app)
+			session.wait_box(s, "file_source_switch")
+			file_source_click_server(s)
+			file_source_answer_listing(t, s, app, `{"data":[{"path":"session.json","type":"file"}]}`)
+			entry := session.wait_text(s, "session.json")
+			session.click_at(s, session.center(entry))
+			session.click(s, "fb_act")
+			session.wait_until(s, proc(_: ^session.Session) -> bool { return bench_count(.Session_Import) == 1 }, "remote session import")
+			req = bench_take(t, .Session_Import)
+			testing.expect_value(t, req.conn, c)
+			testing.expect_value(t, req.body, EXPORTED)
+			bench_lost(app, req)
+		})
+}
+
+@(private = "file")
+file_source_click_server :: proc(s: ^session.Session) {
+	switcher := session.get(s, "file_source_switch")
+	at       := session.center(switcher)
+	at.x      = (at.x + switcher.rect.max.x) * 0.5
+	session.click_at(s, at)
+}
+
+@(private = "file")
+file_source_answer_listing :: proc(t: ^testing.T, s: ^session.Session, app: ^App, body: string) {
+	session.wait_until(s, proc(_: ^session.Session) -> bool { return bench_count(.Server_Files_List) == 1 }, "remote file listing")
+	bench_answer(app, bench_take(t, .Server_Files_List), 200, body)
+}
+
+@(private = "file")
+file_source_wait :: proc(app: ^App) -> bool {
+	start := time.monotonic_now()
+
+	for !ui.posts_pending(&app.state) {
+		if time.monotonic_since(start) > 5 * time.Second { return false }
+		thread.yield()
+	}
+
+	return true
+}

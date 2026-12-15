@@ -34,6 +34,17 @@ i18n :: #import "trame:i18n"
 Session_File :: struct { app: ^App, id, body, path: string, ok: bool }
 
 @(private = "file")
+Session_Import_File :: struct {
+	app:    ^App,
+	origin: File_Pick_Origin,
+	conn:   ^Conn,
+	pane:   int,
+	gen:    u64,
+	dir, path, route, id, body: string,
+	read: Server_File_Read_Status,
+}
+
+@(private = "file")
 session_file_new :: proc(app: ^App, id := "", body := "") -> ^Session_File {
 	a := os.heap_allocator()
 	f := (mem.new(Session_File, a) or_else nil)
@@ -88,36 +99,73 @@ export_body :: proc(raw: string) -> string {
 export_name :: proc(title: string) -> string { return fmt.temp("{}.json", fsx.safe_file_name(title, "session")) }
 
 session_import_pick :: proc(app: ^App) {
+	pane    := main_pane(app)
+	h       := os.heap_allocator()
+	f       := (mem.new(Session_Import_File, h) or_else nil)
+	dir     := file_pick_pane_dir(app, pane)
+	f^       = {app = app, origin = file_pick_origin(app), pane = pane_index(app, pane), gen = pane.chat.gen, dir = (strings.clone(dir, h) or_else "")}
 	filters := []platform.File_Filter {{name = i18n.tr("Session"), patterns = {"*.json"}}}
 	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("Import a session"), filters = filters, all_files = true, remember_id = "session_export" }, proc(r: platform.Dialog_Result, user: rawptr) {
-			if r.status != .Chosen || len(r.paths) == 0 { return }
-			session_import_file((^App)(user), r.paths[0])
-		}, app)
+			f := (^Session_Import_File)(user)
+			if r.status != .Chosen || len(r.paths) == 0 || !session_import_current(f) { session_import_free(f); return }
+			h     := os.heap_allocator()
+			f.path = (strings.clone(r.paths[0], h) or_else "")
+			if r.source == .Remote {
+				if !file_pick_remote(f.app) { session_import_free(f); return }
+				f.route = (strings.clone(download_read_path(f.dir, f.path), h) or_else "")
+				if f.route == "" { session_import_free(f); return }
+				f.conn = f.app.conn
+				conn_hold(f.conn)
+			}
+			session_import_start(f)
+		}, f, sources = file_pick_sources(app, dir, "session_import"))
 }
 
-// The file is read by a task; what it holds is sent at the next build.
-session_import_file :: proc(app: ^App, path: string) {
-	f     := session_file_new(app)
-	f.path = (strings.clone(path, os.heap_allocator()) or_else "")
-	ui.task(&app.state, proc(data: rawptr) {
-			f := (^Session_File)(data)
-			bytes, err := read_file_bytes(os.heap_allocator(), f.path)
-			f.ok        = err == nil
-			if f.ok { f.body = string(bytes) }
+@(private = "file")
+session_import_current :: proc(f: ^Session_Import_File) -> bool {
+	return file_pick_current(f.app, f.origin) && f.app.panes[f.pane].chat.gen == f.gen
+}
+
+@(private = "file")
+session_import_free :: proc(f: ^Session_Import_File) {
+	h := os.heap_allocator()
+	delete(f.dir, h); delete(f.path, h); delete(f.route, h); delete(f.id, h); delete(f.body, h)
+	mem.free(f, h)
+}
+
+@(private = "file")
+session_import_start :: proc(file: ^Session_Import_File) {
+	ui.task(&file.app.state, proc(data: rawptr) {
+			f := (^Session_Import_File)(data)
+			h := os.heap_allocator()
+			defer mem.free_all(context.temp_allocator)
+			bytes, state := picked_file_read(f.conn, f.path, f.route, REQUEST_MAX_BYTES, h)
+			f.read        = state
+			f.body        = string(bytes)
+			if state != .Complete { return }
+			v, bad := json.parse(bytes, allocator = context.temp_allocator)
+			if bad == nil { f.id = (strings.clone(json.text(v, "info", "id"), h) or_else "") }
 		}, proc(data: rawptr, _: u64) {
-			f := (^Session_File)(data)
-			defer session_file_free(f)
-			if !f.ok { ui.announce(&f.app.announcer, .Bad, i18n.tr("The file could not be read")); return }
-			v, bad := json.parse(transmute([]u8) f.body, allocator = context.temp_allocator)
-			id     := json.text(v, "info", "id")
-			if bad != nil || id == "" { ui.announce(&f.app.announcer, .Bad, i18n.tr("This file is not an exported session")); return }
-			request(f.app, .Session_Import, "POST", "/api/experimental/session/import", f.body, id)
-		}, f, session_file_free)
+			f := (^Session_Import_File)(data)
+			defer session_import_free(f)
+			conn_release(f.app, f.conn)
+			if !session_import_current(f) { return }
+			switch {
+			case f.read == .Truncated: ui.announce(&f.app.announcer, .Bad, i18n.tr("The session file is too large to import"))
+			case f.read == .Failed: ui.announce(&f.app.announcer, .Bad, i18n.tr("The file could not be read"))
+			case f.id == "": ui.announce(&f.app.announcer, .Bad, i18n.tr("This file is not an exported session"))
+			case: request(f.app, .Session_Import, "POST", "/api/experimental/session/import", f.body, f.id, pane = &f.app.panes[f.pane])
+			}
+		}, file, proc(data: rawptr) {
+			f := (^Session_Import_File)(data)
+			if f.conn != nil { conn_release_post(f.conn) }
+			session_import_free(f)
+		})
 }
 
 // The server refuses a session it has already: that one is opened.
-session_import_conflict :: proc(app: ^App, id: string) {
-	open_root(app, id)
+session_import_conflict :: proc(app: ^App, r: ^Request) {
+	if req_pane(app, r).chat.gen == r.gen { open_root(app, r.tag) }
 	ui.announce(&app.announcer, .Warn, i18n.tr("This session is already here"))
 }
 
@@ -559,7 +607,7 @@ session_import_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 }
 
 session_import_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
-	if r.status == 409 { session_import_conflict(app, r.tag); return true }
+	if r.status == 409 { session_import_conflict(app, r); return true }
 	return false
 }
 

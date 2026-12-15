@@ -31,9 +31,7 @@ File_Link_Target :: struct {
 
 file_link_target :: proc(app: ^App, pane: ^Chat_Pane, original, path: string) -> File_Link_Target {
 	server := app.conn != nil ?app.conn.number: 0
-	local := app.conn != nil && (app.conn.acp != nil ||
-		(app.conn.server >= 0 && app.conn.server < app.servers.count &&
-			to_slice(app.servers)[app.conn.server].local && folders_are_here(app)))
+	local  := file_source_local(app)
 	return {original, path, pane_dir(app, pane), server, pane.chat.gen, pane_index(app, pane), local}
 }
 
@@ -191,8 +189,9 @@ file_link_work :: proc(data: rawptr) {
 	if j.local {
 		ok = file_link_read_local(j)
 	} else {
-		a := j.conn.transport.receive(j.conn, j.read, file_link_read_part, j, &j.stop)
-		ok = a.status >= 200 && a.status < 300 && (a.err == .None || (j.truncated && a.err == .Stopped))
+		data, status       := server_file_read_buffer(j.conn, j.read, j.limit, os.heap_allocator(), &j.stop)
+		j.data, j.truncated = data, status == .Truncated
+		ok = status != .Failed
 	}
 	if !ok { j.status = .Unread; return }
 	contents := to_slice(j.data)
@@ -260,12 +259,6 @@ file_link_read_local :: proc(j: ^File_Link_Job) -> bool {
 	}
 
 	return false
-}
-
-@(private = "file")
-file_link_read_part :: proc(user: rawptr, part: tk_http.Body_Part) -> tk_http.Keep_Going {
-	j := (^File_Link_Job)(user)
-	return file_link_append(j, part.bytes) ? .Continue: .Stop
 }
 
 @(private = "file")

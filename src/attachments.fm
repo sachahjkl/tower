@@ -37,18 +37,22 @@ Attachment :: struct {
 // A file on its way to a composer: read, typed and encoded on a thread of its own, its attachment posted back (attach_done).
 // A file of megabytes takes longer to read and encode than a frame lasts. Its memory is the heap's on both sides.
 Attach_Job :: struct {
-	app:    ^App,
-	pane:   int, // the slot of the pane whose composer it was asked from (the panes never move: chat pane module)
-	chat:   string, // the session whose composer it goes to ("": the home page's) (owned)
-	path:   string, // the file to read ("": `data` or `image` is given) (owned)
-	name:   string, // (owned)
-	mime:   string, // of `data` (a literal); a file's: by its extension and its bytes (attach_mime)
-	data:   []u8, // (owned)
-	image:  platform.Clipboard_Image, // pasted: encoded as PNG first (owned)
-	decode: string, // `data` is a clipboard's image of this type (BMP, a DIB): decoded, then encoded as PNG (owned)
-	source: Image_Ref, // the image viewer's original file (owned)
-	conn:   ^Conn, // the viewer's server, held until the job finishes
-	checks: collections.Array(Attach_Check),
+	app:       ^App,
+	selection: bool,
+	origin:    File_Pick_Origin,
+	gen:       u64,
+	route:     string, // server read route (owned); empty for a local file
+	pane:      int, // the slot of the pane whose composer it was asked from (the panes never move: chat pane module)
+	chat:      string, // the session whose composer it goes to ("": the home page's) (owned)
+	path:      string, // the file to read ("": `data` or `image` is given) (owned)
+	name:      string, // (owned)
+	mime:      string, // of `data` (a literal); a file's: by its extension and its bytes (attach_mime)
+	data:      []u8, // (owned)
+	image:     platform.Clipboard_Image, // pasted: encoded as PNG first (owned)
+	decode:    string, // `data` is a clipboard's image of this type (BMP, a DIB): decoded, then encoded as PNG (owned)
+	source:    Image_Ref, // the image viewer's original file (owned)
+	conn:      ^Conn, // the source composer's connection, held until the job finishes
+	checks:    collections.Array(Attach_Check),
 	// what came of it
 	outcome: Attach_Outcome,
 	uri:     string, // the data URL (owned)
@@ -86,7 +90,10 @@ attach_start :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job) {
 	job.chat = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
 	collections.append(&pane.composer.attaching, job)
 	intrinsics.atomic_add(&app.pending, 1)
-	tasks.add(ui.chores(), attach_run, job)
+	if !tasks.add(ui.chores(), attach_run, job) {
+		job.outcome = .Failed
+		attach_done(job, 0)
+	}
 }
 
 // The bytes `data` (copied: the caller keeps them) as a file `name` of type `mime`.
@@ -136,6 +143,16 @@ attach_run :: proc(data: rawptr) {
 		case .Gif: job.mime = "image/gif"
 		case .Unknown: job.outcome = .Bad_Image
 		}
+	case job.route != "":
+		bytes, state := server_file_read_bounded(job.conn, job.route, ATTACH_MAX_BYTES, h)
+		job.data      = bytes
+		switch state {
+		case .Failed: job.outcome = .Unread
+		case .Truncated: job.outcome = .Too_Large
+		case .Complete:
+			job.mime = attach_mime(job.name, bytes)
+			if job.mime == "" { job.outcome = .Not_Attachable }
+		}
 	case job.path != "":
 		if os.is_dir(job.path) { job.outcome = .Unread; break }
 		data, err := read_file_bytes(h, job.path)
@@ -159,7 +176,7 @@ attach_run :: proc(data: rawptr) {
 	if job.outcome == .Attached {
 		if len(job.data) > ATTACH_MAX_BYTES {
 			job.outcome = .Too_Large
-		} else if b64 := base64_encode_alloc(job.data, h); b64 == "" {
+		} else if b64 := base64_encode_alloc(job.data, h); b64 == "" && len(job.data) != 0 {
 			job.outcome = .Failed
 		} else {
 			job.uri  = (strings.concatenate({"data:", job.mime, ";base64,", b64}, h) or_else "")
@@ -189,6 +206,7 @@ attach_job_free :: proc(job: ^Attach_Job) {
 	delete(job.data, h)
 	delete(job.uri, h)
 	delete(job.decode, h)
+	delete(job.route, h)
 	image_ref_delete(&job.source, h)
 
 	for &check in to_slice(job.checks) { image_ref_delete(&check.ref, h) }
@@ -201,13 +219,14 @@ attach_job_free :: proc(job: ^Attach_Job) {
 // On the interface's thread: the attachment goes to the composer of its session, or what is said of the file.
 @(private = "file")
 attach_done :: proc(data: rawptr, word: u64) {
-	job := (^Attach_Job)(data)
-	app := job.app
-	if job.source.key != 0 && !world_enter(app, job.conn) {
+	job     := (^Attach_Job)(data)
+	app     := job.app
+	current := !job.selection || file_pick_current(app, job.origin)
+	conn    := job.conn
+	if (job.selection || job.source.key != 0) && !world_enter(app, conn) {
 		attach_finish(job)
 		return
 	}
-	conn     := job.conn
 	finished := true
 	defer {
 		if conn != nil { world_leave(app, conn) }
@@ -228,6 +247,8 @@ attach_done :: proc(data: rawptr, word: u64) {
 
 	for j, i in to_slice(pane.composer.attaching) { if j == job { collections.ordered_remove(&pane.composer.attaching, i); break } }
 
+	if !current || (job.selection && (pane.chat.gen != job.gen || pane.chat.id != job.chat)) { return }
+
 	if duplicate { return }
 
 	switch job.outcome {
@@ -239,9 +260,17 @@ attach_done :: proc(data: rawptr, word: u64) {
 	case .Too_Large:
 		ui.announce(&app.announcer, .Warn, fmt.temp(i18n.tr("{} is too large to attach"), job.name))
 	case .Not_Attachable:
+		if job.route != "" {
+			ui.announce(&app.announcer, .Warn, fmt.temp(i18n.tr("{} is not an image, a PDF or text"), job.name))
+			return
+		}
 		ui.announce(&app.announcer, .Warn, fmt.temp(i18n.tr("{} is not an image, a PDF or text: its path goes in the prompt"), job.name))
 		composer_take(app, pane, job.chat, nil, fmt.temp("{} ", job.path))
 	case .Unread:
+		if job.route != "" {
+			ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("{} cannot be read"), job.name))
+			return
+		}
 		composer_take(app, pane, job.chat, nil, fmt.temp("{} ", job.path))
 	case .Bad_Image:
 		ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be read"))
@@ -335,16 +364,49 @@ attach_path :: proc(app: ^App, pane: ^Chat_Pane, path: string) {
 	attach_start(app, pane, job)
 }
 
-// The paperclip: the system's dialog, several files at once.
+@(private = "file")
+Attach_Pick :: struct {
+	app:    ^App,
+	origin: File_Pick_Origin,
+	pane:   int,
+	gen:    u64,
+	dir:    string,
+}
+
+// The paperclip takes several files from the chosen source.
 attach_pick :: proc(app: ^App, pane: ^Chat_Pane) {
-	// (the answer comes on the interface's thread, at a next build: the app; the pane never moves: chat pane module)
+	h    := os.heap_allocator()
+	pick := (memory.new(Attach_Pick, h) or_else nil)
+	pick^ = {app, file_pick_origin(app), pane_index(app, pane), pane.chat.gen, (strings.clone(file_pick_pane_dir(app, pane), h) or_else "")}
 	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("Attach files"), all_files = true, multiple = true, remember_id = "attach" }, proc(r: platform.Dialog_Result, user: rawptr) {
-			app := the_app
+			pick := (^Attach_Pick)(user)
+			defer { delete(pick.dir, os.heap_allocator()); memory.free(pick, os.heap_allocator()) }
+			app := pick.app
+			if !file_pick_current(app, pick.origin) { return }
 			if r.status == .Unsupported { ui.announce(&app.announcer, .Bad, i18n.tr("This system has no file dialog")); return }
 			if r.status != .Chosen { return }
+			pane := &app.panes[pick.pane]
+			if pane.chat.gen != pick.gen { return }
+			if r.source == .Remote && !file_pick_remote(app) { return }
 
-			for p in r.paths { attach_path(app, (^Chat_Pane)(user), p) }
-		}, pane)
+			for path in r.paths { attach_picked_file(app, pane, path, pick.dir, r.source == .Remote) }
+		}, pick, sources = file_pick_sources(app, pick.dir, "attach"))
+}
+
+attach_picked_file :: proc(app: ^App, pane: ^Chat_Pane, path, dir: string, remote: bool) {
+	h     := os.heap_allocator()
+	job   := (memory.new(Attach_Job, h) or_else nil)
+	name  := remote ?download_name(path): base_name(path)
+	route := remote ?download_read_path(dir, path): ""
+	job^ = {
+		name  = (strings.clone(name, h) or_else ""),
+		path  = (strings.clone(path, h) or_else ""),
+		route = (strings.clone(route, h) or_else ""),
+		selection = true, origin = file_pick_origin(app), gen = pane.chat.gen, conn = app.conn,
+	}
+	if remote && job.route == "" { attach_job_free(job); return }
+	if job.conn != nil { conn_hold(job.conn) }
+	attach_start(app, pane, job)
 }
 
 // A drag over the window from another program: files, an image or text it carries go to the composer of the pane under the

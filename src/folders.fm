@@ -24,6 +24,7 @@ Folder_Purpose :: enum u8 { New_Session, Move_Session }
 // are asked several at a time: server thumbnails module.
 Server_Files :: struct {
 	source:   ui.File_Source,
+	origin:   File_Pick_Origin,
 	location: string, // the session's folder, with '/' ("": none: no preview, no search) (owned)
 	list:     Server_Files_Wait,
 	read:     Server_Files_Wait,
@@ -93,7 +94,8 @@ folder_chosen :: proc(app: ^App, purpose: Folder_Purpose, session, path: string)
 
 // The source of the server connected now; `location`: a session's folder, where it reads and searches.
 server_files :: proc(app: ^App, location := "") -> ^ui.File_Source {
-	f := &app.server_files
+	f       := &app.server_files
+	f.origin = file_pick_origin(app)
 	delete(f.location)
 	f.location = (strings.clone(path_clean(location), context.allocator) or_else "")
 	// (the browser calls with its copy of the source: `user` is what finds the App)
@@ -119,9 +121,17 @@ server_files_end :: proc(app: ^App) {
 
 @(private = "file")
 server_files_list :: proc(src: ^ui.File_Source, path: string, reply: ui.File_Reply) {
-	app := (^App)(src.user)
+	app := server_files_current(src, reply)
+	if app == nil { return }
 	tag := server_files_wait(&app.server_files.list, reply)
 	request(app, .Server_Files_List, "GET", path != "" ?fmt.temp("/api/fs/list?path={}", tk_http.component_encode(path, context.temp_allocator)): "/api/fs/list", tag = tag)
+}
+
+server_files_current :: proc(src: ^ui.File_Source, reply: ui.File_Reply) -> ^App {
+	app := (^App)(src.user)
+	if file_pick_current(app, app.server_files.origin) { return app }
+	ui.file_reply_failed(reply, i18n.tr("The server changed."))
+	return nil
 }
 
 // `path` from the location ("": the location itself), false when it is not in it.
@@ -134,7 +144,8 @@ server_files_within :: proc(f: ^Server_Files, path: string) -> (rel: string, ok:
 
 @(private = "file")
 server_files_read :: proc(src: ^ui.File_Source, path: string, max: int, reply: ui.File_Reply) {
-	app     := (^App)(src.user)
+	app := server_files_current(src, reply)
+	if app == nil { return }
 	f       := &app.server_files
 	rel, ok := server_files_within(f, path)
 	if !ok || rel == "" {
@@ -148,7 +159,8 @@ server_files_read :: proc(src: ^ui.File_Source, path: string, max: int, reply: u
 
 @(private = "file")
 server_files_find :: proc(src: ^ui.File_Source, folder, query: string, limit: int, reply: ui.File_Reply) {
-	app     := (^App)(src.user)
+	app := server_files_current(src, reply)
+	if app == nil { return }
 	f       := &app.server_files
 	rel, ok := server_files_within(f, folder)
 	if !ok {

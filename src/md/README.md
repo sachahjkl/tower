@@ -141,6 +141,7 @@ purpose, the decisions, what was refused.
 - [features/remote-download.md](features/remote-download.md): a file of the server's computer downloaded here: in
   one streamed request on a worker, through a temp that takes the target's name at the end; its progress in a
   notification of the system, else the status bar's pill; the file browser's row action.
+- [features/file-source.md](features/file-source.md): local and server file pickers for attachments, project icons and session import.
 - [features/server-thumbnails.md](features/server-thumbnails.md): the cards of the file browser show the server's
   pictures: fetched and reduced on two workers of their own, bounded in bytes; the toolkit's cache keyed by the server.
 - [features/debug-panels.md](features/debug-panels.md): Ctrl+Alt+Shift+D: the toolkit's debug window on the main window,
