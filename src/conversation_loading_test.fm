@@ -5,6 +5,8 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
 time :: #import "std:temporal"
+#import "trame:platform"
+#import "trame:render"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 #import "trame:ui"
@@ -119,6 +121,91 @@ conversation_loading_sync_and_retry :: proc(t: ^testing.T) {
 			_, restoring := pane.view.chat_scroll.(Scroll_Restoring)
 			testing.expect(t, restoring, "a failed read does not cancel the pending restore of a loaded transcript")
 		})
+}
+
+@(test)
+conversation_loading_viewport_center :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			capture := (os.lookup_env("TOWER_LOADING_CAPTURE", context.temp_allocator) or_else "") == "1"
+			app, s  := bench_app(t, draw_frames = capture)
+			app.conn = bench_conn(app)
+			pref_set(app, "appearance.animations", "off")
+			pref_set(app, "appearance.mode", "light")
+			pref_set(app, "appearance.font_size", "18")
+			pane := main_pane(app)
+
+			for dpi in ([3]f32 { 1, 1.25, 5 }) {
+				// A smaller starting window avoids allocating an oversized frame during a DPI change.
+				session.resize(s, {1000, 720})
+				session.set_dpi(s, dpi)
+				testing.expect_value(t, s.win.dpi_scale, dpi)
+				wide   := [2]int {int(1852 * dpi), int(1080 * dpi)}
+				narrow := [2]int {int(1000 * dpi), int(720 * dpi)}
+				session.resize(s, wide)
+				app.prefs.column_w = 880
+				open_chat(app, fmt.temp("center_{}", dpi))
+				request := bench_take(t, .Messages)
+				session.wait_box(s, "read_initial", bound = 3 * time.Second)
+				loading_expect_center(t, s, "read_initial", "first")
+				session.wait_idle(s)
+				loading_expect_center(t, s, "read_initial", "settled")
+				if capture && dpi == 5 { session.save_png(s, "loading-initial-light-500.png") }
+				loading_resize(t, s, "read_initial", narrow)
+				bench_answer(app, request, 200, loading_test_page())
+				session.wait_box(s, "msg_loader_39")
+				session.wait_gone(s, "read_initial")
+
+				loading_resize(t, s, "", wide)
+				load_messages(app, pane, pane.chat.id)
+				request = bench_take(t, .Messages)
+				session.wait_box(s, "read_sync", bound = 3 * time.Second)
+				loading_expect_center(t, s, "read_sync", "first")
+				session.wait_idle(s)
+				loading_expect_center(t, s, "read_sync", "settled")
+				if capture && dpi == 5 { session.save_png(s, "loading-sync-light-500.png") }
+				loading_resize(t, s, "read_sync", narrow)
+				app.prefs.column_w = COLUMN_W_MAX
+				loading_resize(t, s, "read_sync", wide)
+				bench_answer(app, request, 503, `{"message":"Service unavailable"}`)
+				session.wait_box(s, "read_stale")
+				loading_expect_center(t, s, "read_stale", "first")
+				session.wait_idle(s)
+				loading_expect_center(t, s, "read_stale", "settled")
+				loading_resize(t, s, "read_stale", narrow)
+				bench_clear(app)
+			}
+		})
+}
+
+@(private = "file")
+loading_resize :: proc(t: ^testing.T, s: ^session.Session, id: string, size: [2]int) {
+	platform.set_size(s.win, size)
+	if s.renderer != nil { render.resize(s.renderer, s.win.size) }
+	session.frame(s)
+	if id != "" { loading_expect_center(t, s, id, "first after resize") }
+	session.wait_idle(s)
+	if id != "" { loading_expect_center(t, s, id, "settled after resize") }
+}
+
+@(private = "file")
+loading_expect_center :: proc(t: ^testing.T, s: ^session.Session, id, phase: string) {
+	viewport         := session.get(s, "chat").rect
+	indicator        := session.get(s, id).rect
+	viewport_center  := (viewport.min.x + viewport.max.x) * 0.5
+	indicator_center := (indicator.min.x + indicator.max.x) * 0.5
+	testing.expectf(t, abs(indicator_center - viewport_center) <= 1,
+		"{} {} at {}: centre {} (edges {}–{}), viewport centre {} (edges {}–{})",
+		id, phase, s.win.size, indicator_center, indicator.min.x, indicator.max.x,
+		viewport_center, viewport.min.x, viewport.max.x)
+	if id == "read_initial" {
+		testing.expectf(t, abs(indicator.min.y + indicator.max.y - viewport.min.y - viewport.max.y) <= 2,
+			"{} {} is centred vertically: {} in {}", id, phase, indicator, viewport)
+	} else {
+		gap := viewport.max.y - indicator.max.y
+		testing.expectf(t, gap >= 0 && gap < indicator.max.y - indicator.min.y,
+			"{} {} is above the viewport bottom: {} in {}", id, phase, indicator, viewport)
+	}
 }
 
 @(private = "file")
