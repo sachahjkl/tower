@@ -96,6 +96,9 @@ again before running it: an earlier action can remove the session. A palette for
     next, as a page of photos.
   - **Shift+wheel steps once per notch** (`Preview_Options.shift_wheel_free`, then `ui.wheel_free`): the wheel down is
     the next, as Shift+wheel scrolls a page to the right. Over the viewer only: the pointer in its body.
+- **Side buttons**: the whole column beside the picture takes the click. Only the centred chevron needs a round background.
+  The pointer can stay near either edge as the picture changes shape. Keep both columns outside the picture so they
+  never take a pan gesture or change the fit. Use the same targets on video and error cards.
 - **The ends stop.** No wrap: in a conversation the first and the last are its start and its end, and a wrap reads as a
   jump in time. The button at an end is disabled.
 - **The counter** ("3 / 12") is in the bar, once; the header keeps the name.

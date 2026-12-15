@@ -17,6 +17,7 @@ filepath :: #import "std:path"
 #import "std:strings"
 #import "trame:config"
 #import "trame:draw"
+#import "trame:font"
 #import "trame:platform"
 #import "trame:render"
 #import "trame:ui"
@@ -459,18 +460,52 @@ viewer_ahead :: proc(app: ^App, l: ^Media_List) {
 	}
 }
 
-// A button at the picture's side that steps to `k` (disabled past an end).
+// The column owns input and focus; its face stays round as the viewer changes height.
 @(private = "file")
-viewer_side :: proc(app: ^App, l: ^Media_List, id, icon, name: string, k: int, side: f32) {
-	em := ui.font_size()
-	ui.next({width = ui.px(side), height = ui.fill()})
-	if ui.column(.Center, { .Clip }, id = fmt.temp("###{}_col", id)) {
-		ui.spacer(ui.fill())
-		ui.a11y({role = .Button, name = name})
-		ui.next({width = ui.pct(1), height = ui.px(math.round(em * 2.4), 0)})
-		if ui.button(id, "", icon, { disabled = k < 0 || k >= l.walk.count }).clicked { viewer_step(app, l, k) }
-		ui.spacer(ui.fill())
-	}
+viewer_side :: proc(app: ^App, l: ^Media_List, k: int, side: f32) -> ^ui.Box {
+	previous := k < app.viewer.walk_at
+	disabled := k < 0 || k >= l.walk.count
+	id       := previous ?"###view_prev": "###view_next"
+	name     := previous ?i18n.tr("Previous"): i18n.tr("Next")
+	icon     := previous ?lucide.CHEVRON_LEFT: lucide.CHEVRON_RIGHT
+	flags    := ui.Box_Flags {.Clickable, .Focusable, .Clip, .Custom_Ground}
+	if disabled { flags += { .Disabled } }
+	ui.push_tags("button")
+	defer ui.pop_tags()
+	ui.next({width = ui.px(side), height = ui.fill(), font = app.icons, cursor = disabled ? .Arrow: .Hand})
+	ui.a11y({role = .Button, name = name})
+	b        := ui.custom(fmt.temp("{}{}", icon, id), viewer_side_draw, nil, flags)
+	b.ring_at = viewer_side_face
+	b.squish  = ui.press_squish(b)
+	if ui.signal(b).clicked { viewer_step(app, l, k) }
+	return b
+}
+
+@(private = "file")
+viewer_side_face :: proc(b: ^ui.Box) -> (ring: draw.Rect, radii: [4]f32) {
+	size   := b.rect.max - b.rect.min
+	center := draw.rect_center(b.rect)
+	radius := max(0, min(math.round(b.font_size * 2.4) * 0.5, size.x * 0.45, size.y * 0.42))
+	return {center - radius, center + radius}, radii4(radius)
+}
+
+@(private = "file")
+viewer_side_draw :: proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
+	face, radii := viewer_side_face(b)
+	radius      := radii[0]
+	if radius <= 0 { return }
+	step := ui.face_step(ui.face_state(b), 0.14, 0.23)
+	draw.rect(dc, face, ui.srgb_step(b.bg, ui.state_tint(), step), radius)
+	// Centre the visible outline: the font's advance and line metrics include empty space.
+	size := radius * 1.72
+	run  := font.shape(dc.fonts, b.font, size, b.text, {}, context.temp_allocator)
+	if len(run.glyphs) == 0 { return }
+	g := run.glyphs[0]
+	left, right, _ := font.glyph_ink_extent(dc.fonts, g.face, g.id, -1, 1)
+	bottom, top, _ := font.glyph_ink_extent(dc.fonts, g.face, g.id, -1, 1, across = true)
+	center         := draw.rect_center(face)
+	offset         := draw.Vec2 {g.x, g.y} + draw.Vec2 {left + right, -bottom - top} * (size * 0.5)
+	draw.glyph_run(dc, size, center - offset, b.text_color, run.glyphs)
 }
 
 // "3 / 12": where the walk is, once, at the bar's start.
@@ -506,7 +541,7 @@ viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why
 		viewer_step_gestures(app, l, ui.parent_box().rect)
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
 		if ui.row(id = "###view_card_row") {
-			viewer_side(app, l, "view_prev", lucide.CHEVRON_LEFT, i18n.tr("Previous"), app.viewer.walk_at - 1, side)
+			viewer_side(app, l, app.viewer.walk_at - 1, side)
 			ui.next({width = ui.fill(), height = ui.fill()})
 			if ui.column(.Center, id = "###view_card") {
 				ui.spacer(ui.fill())
@@ -520,7 +555,7 @@ viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why
 				}
 				ui.spacer(ui.fill())
 			}
-			viewer_side(app, l, "view_next", lucide.CHEVRON_RIGHT, i18n.tr("Next"), app.viewer.walk_at + 1, side)
+			viewer_side(app, l, app.viewer.walk_at + 1, side)
 		}
 		ui.next({width = ui.fill(), height = ui.px(bar), axis = .X, cross = .Center})
 		if ui.row(.Center, { .Clip }, "###view_bar") {
@@ -749,7 +784,7 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 		// a press around the picture closes the viewer, as one outside the dialog does (the buttons and the grips are over it)
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
 		around := ui.build_box({.Clickable, .Clip, .Fits_Width}, "###view_around")
-		if ui.signal(around).pressed { closing = true }
+		background_pressed := ui.signal(around).pressed
 		if ui.parent(around) {
 			ui.spacer(ui.px(pad))
 			// (the picture's area is all the body leaves above the bar, whatever size the dialog has: a box of the
@@ -761,7 +796,9 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 					// (before the picture reads its keys: at its fit, the arrows step; zoomed in, they move it)
 					z := app.viewer.view.zoom
 					viewer_step_keys(app, l, z <= 0 || z <= 1.0001)
-					viewer_side(app, l, "view_prev", lucide.CHEVRON_LEFT, i18n.tr("Previous"), app.viewer.walk_at - 1, side)
+					prev := viewer_side(app, l, app.viewer.walk_at - 1, side)
+					// A disabled button lets the press reach the background but must keep the viewer open.
+					if background_pressed && ui.pointer_on(prev) { background_pressed = false }
 				} else {
 					ui.spacer(ui.px(pad))
 				}
@@ -786,7 +823,8 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 					if ui.key_press(.C, { .Ctrl }) { image_copy(app, app.viewer.ref) }
 				}
 				if cur != nil {
-					viewer_side(app, l, "view_next", lucide.CHEVRON_RIGHT, i18n.tr("Next"), app.viewer.walk_at + 1, side)
+					next := viewer_side(app, l, app.viewer.walk_at + 1, side)
+					if background_pressed && ui.pointer_on(next) { background_pressed = false }
 					viewer_step_gestures(app, l, around.rect)
 				} else {
 					ui.spacer(ui.px(pad))
@@ -846,6 +884,7 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 				}
 			}
 		}
+		closing = closing || background_pressed
 	}
 	// (a press that closes the menu over the viewer is the menu's)
 	if closing && !ui.menu_any_open() { ui.view_end(v, ui.VIEW_CANCELLED) }
