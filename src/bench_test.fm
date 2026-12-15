@@ -4138,20 +4138,56 @@ an_edits_inline_diff_is_selectable :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 			app, s := bench_app(t)
-			pane   := main_pane(app)
-			page   := `{"data":[{"id":"msg_e_a","type":"assistant","finish":"stop","time":{"created":1,"completed":2},"content":[{"type":"tool","id":"call_e","name":"edit","state":{"status":"completed","input":{"filePath":"src/a.odin","oldString":"the old line","newString":"the fresh line"}},"time":{"created":1,"completed":2}}]}],"cursor":{"next":""}}`
+			pref_set(app, "appearance.theme", "OpenCode")
+			pref_set(app, "appearance.mode", "dark")
+			defer pref_set(app, "appearance.mode", "system")
+			pane := main_pane(app)
+			page := `{"data":[{"id":"msg_e_a","type":"assistant","finish":"stop","time":{"created":1,"completed":2},"content":[{"type":"tool","id":"call_e","name":"edit","state":{"status":"completed","input":{"filePath":"src/a.odin"},"metadata":{"files":[{"patch":"@@ -1,2 +1,2 @@\n-the old line\n context line\n+the fresh line\n"}]}},"time":{"created":1,"completed":2}}]}],"cursor":{"next":""}}`
+			check_corners :: proc(t: ^testing.T, img: session.Image, first, last: ^ui.Box, state: string) {
+				for row, i in ([2]^ui.Box { first, last }) {
+					y    := i == 0 ?int(row.rect.min.y): int(row.rect.max.y) - 1
+					fill := session.pixel(img, int(session.center(row).x), y)
+
+					for x in ([2]int { int(row.rect.min.x), int(row.rect.max.x) - 1 }) {
+						got := session.pixel(img, x, y)
+						testing.expectf(t, session.near(got, fill, 1), "{} diff corner ({}, {}): {}, same row {}", state, x, y, got, fill)
+					}
+				}
+			}
 			v, err := json.parse(transmute([]u8)(page), allocator = context.temp_allocator)
 			testing.expect(t, err == nil)
 			chat_load(app, pane, v, false)
 			chat_scroll_event(pane, Scroll_Signal.Snap)
 			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "lines") != nil }, "the diff, folded")
+			session.leave(s)
+			session.wait_idle(s)
 			lines := session.find(s, "lines")
 			if lines == nil { return }
 			preview := lines.parent
 			testing.expect(t, preview.radius == 0 && lines.radius == 0, "the preview and its row container have square corners")
 			testing.expect(t, preview.flags & {.Draw_Border, .Sunken, .Draw_Shadow} == {}, "the preview has no outline or relief")
-			added := session.find(s, "t", 1, within = lines) // (its second line: what the edit wrote)
-			if !testing.expect(t, added != nil, "its lines' text") { return }
+			first, same, last := session.get(s, "l0", lines), session.get(s, "l1", lines), session.get(s, "l2", lines)
+			link := session.get(s, "more", preview.parent)
+			testing.expect_value(t, preview.rect.min.y, first.rect.min.y)
+			testing.expect_value(t, preview.rect.max.y, last.rect.max.y)
+			testing.expect_value(t, link.rect.min.y, last.rect.max.y)
+			testing.expect_value(t, link.rect.min.x, preview.rect.min.x)
+			testing.expect_value(t, link.rect.max.x, preview.rect.max.x)
+
+			// Sample away from text and gutters to check the surface that each row actually shows.
+			img := session.capture(s)
+			check_corners(t, img, first, last, "folded")
+			x      := int(preview.rect.max.x) - 4
+			mid_y  := int(session.center(same).y)
+			ground := session.pixel(img, int(preview.rect.max.x) + 1, mid_y)
+			well   := theme_colors().steps[0]
+			want   := session.Color {u8(well >> 24), u8(well >> 16 & 255), u8(well >> 8 & 255), 255}
+			testing.expect(t, session.near(session.pixel(img, x, mid_y), want, 1), "the context row keeps its well background")
+			testing.expect(t, session.near(session.pixel(img, x, int(first.rect.min.y) - 1), ground, 1), "the parent background reaches the first row")
+			testing.expect(t, session.near(session.pixel(img, x, int(link.rect.min.y)), ground, 1), "the link starts on the parent background")
+			testing.expect(t, session.near(session.pixel(img, x, int(link.rect.max.y) - 1), ground, 1), "the link ends on the parent background")
+
+			added := session.get(s, "t", last)
 			testing.expect(t, .Selectable in added.flags, "selectable")
 			mid := (added.rect.min.y + added.rect.max.y) * 0.5
 			session.drag(s, {added.rect.min.x + 1, mid}, {added.rect.max.x - 1, mid})
@@ -4159,6 +4195,23 @@ an_edits_inline_diff_is_selectable :: proc(t: ^testing.T) {
 			session.frames(s, 2)
 			testing.expectf(t, strings.contains(session.clipboard(s), "the fresh line"), "copied: {:q}", session.clipboard(s))
 			testing.expect(t, !part_open(app, "call_e", false), "a drag is no click: the call stays folded")
+			session.click_at(s, {f32(x), session.center(session.get(s, "more", session.get(s, "bodyrow"))).y})
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "df_list") != nil }, "the full-width link opens the full diff")
+			testing.expect(t, !part_open(app, "call_e", false), "the link leaves the call folded")
+			full := session.get(s, "df_list")
+			_     = session.get(s, "l0", full)
+			_     = session.get(s, "l2", full)
+			ui.view_close(&app.program_views, DIFF_VIEW)
+			session.wait_idle(s)
+
+			tool := session.get(s, "bodyrow").parent
+			session.click_at(s, session.center(session.get(s, "head", tool)))
+			session.leave(s)
+			session.wait_idle(s)
+			testing.expect(t, part_open(app, "call_e", false), "the tool opens from its header")
+			lines       = session.get(s, "lines", session.get(s, "bodyrow"))
+			first, last = session.get(s, "l0", lines), session.get(s, "l2", lines)
+			check_corners(t, session.capture(s), first, last, "open")
 		})
 }
 

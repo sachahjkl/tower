@@ -15,7 +15,9 @@ program keeps no spacing constant of its own for these.
   no inset of its own. Inside, they use `ICON_GAP`, `CONTROL_GAP` and `LINE_GAP`; `ITEM_GAP` follows a dock's card.
 - **A list is one card.** The MCP servers of the settings are a `list_card` with a row each, split by hairlines, not a
   plate per server with gaps between.
-- **An inline diff has a flat surface.** The coloured rows and the Full view link share a square background without an outline or inset shading.
+- **The inline diff background ends at the rows.** The square well fills the space from the first row to the last.
+  The tool body shares the well's top edge, so its layout box must also have square corners.
+  Context rows show the well colour. The Full view link follows the last row on the parent background.
 - **Dialogs and panels** (servers, schedules, artifacts, session tools, statistics) use `PAGE_MARGIN` at their sides;
   the tray under the composer uses `CARD_PAD`; a sub-agent's card uses `ICON_GAP` on its first line.
 

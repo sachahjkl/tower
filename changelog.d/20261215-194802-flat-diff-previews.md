@@ -1,3 +1,3 @@
 type: Fixed
 
-**Flat diff previews.** Inline diffs use square corners and no outline in the conversation and the changes dialog.
+**Flat diff previews.** In conversations and the changes dialog, the background starts and ends with the code. The preview has square corners and no outline.
