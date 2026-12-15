@@ -180,64 +180,68 @@ the_sidebar_lamp_overlays_the_avatar_without_moving_the_title :: proc(t: ^testin
 @(test)
 the_sidebar_project_logo_keeps_its_square_corners :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
-		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
-		vs := &app.program_views
-		if !ui.view_is_open(vs, SIDEBAR_VIEW) { ui.view_open(vs, SIDEBAR_VIEW, app) }
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s := bench_app(t)
+			vs     := &app.program_views
+			if !ui.view_is_open(vs, SIDEBAR_VIEW) { ui.view_open(vs, SIDEBAR_VIEW, app) }
 
-		SIZE :: 32
-		color := session.Color{240, 32, 192, 255}
-		pixels: [SIZE * SIZE * 4]u8
-		for i in 0 ..< SIZE * SIZE {
-			pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3] = color[0], color[1], color[2], color[3]
-		}
-		file := png.encode(pixels[:], SIZE, SIZE, .Fast, context.allocator)
-		defer delete(file)
-		find_session(app, "ses_3").project = "square-logo"
-		logo := image_ref(string(file), .Bytes, "image/png", "Square logo")
-		collections.set(&app.projects, "square-logo", Project_Logo{ref = logo, has_ref = true})
-		session.wait_idle(s)
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar_rail")
-		session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
-		session.wait_until(s, proc(s: ^session.Session) -> bool {
+			SIZE :: 32
+			color := session.Color {240, 32, 192, 255}
+			pixels: [SIZE * SIZE * 4]u8
+
+			for i in 0..<SIZE * SIZE {
+				pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3] = color[0], color[1], color[2], color[3]
+			}
+
+			file := png.encode(pixels[:], SIZE, SIZE, .Fast, context.allocator)
+			defer delete(file)
+			find_session(app, "ses_3").project = "square-logo"
+			logo := image_ref(string(file), .Bytes, "image/png", "Square logo")
+			collections.set(&app.projects, "square-logo", Project_Logo {ref = logo, has_ref = true})
+			session.wait_idle(s)
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar_rail")
+			session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					mark := rail_mark_of(s, bench_title(3))
+					return mark != nil && session.find(s, "badge_logo", within = mark) != nil
+				}, "the project logo is ready")
+			session.wait_idle(s)
+
+			logo_pixels :: proc(s: ^session.Session, mark: ^ui.Box) -> (corners: [4]session.Color, inside: session.Color) {
+				badge         := session.get(s, "badge_logo", within = mark)
+				center        := session.center(badge)
+				left, top     := int(badge.rect.min.x + 0.5), int(badge.rect.min.y + 0.5)
+				right, bottom := int(badge.rect.max.x - 0.5), int(badge.rect.max.y - 0.5)
+				frame         := session.capture(s)
+				corners = {session.pixel(frame, left, top), session.pixel(frame, left, bottom),
+					session.pixel(frame, right, bottom), session.pixel(frame, right, top)}
+				inside = session.pixel(frame, int(center.x), int(center.y))
+				return
+			}
+
 			mark := rail_mark_of(s, bench_title(3))
-			return mark != nil && session.find(s, "badge_logo", within = mark) != nil
-		}, "the project logo is ready")
-		session.wait_idle(s)
+			testing.expect(t, session.find(s, "light", within = mark) == nil, "no lamp at rest")
+			corners, inside := logo_pixels(s, mark)
+			testing.expectf(t, session.near(inside, color), "the logo displays its color: {}", inside)
+			names := [4]string {"upper left", "lower left", "lower right", "upper right"}
 
-		logo_pixels :: proc(s: ^session.Session, mark: ^ui.Box) -> (corners: [4]session.Color, inside: session.Color) {
-			badge := session.get(s, "badge_logo", within = mark)
-			center := session.center(badge)
-			left, top := int(badge.rect.min.x + 0.5), int(badge.rect.min.y + 0.5)
-			right, bottom := int(badge.rect.max.x - 0.5), int(badge.rect.max.y - 0.5)
-			frame := session.capture(s)
-			corners = {session.pixel(frame, left, top), session.pixel(frame, left, bottom),
-				session.pixel(frame, right, bottom), session.pixel(frame, right, top)}
-			inside = session.pixel(frame, int(center.x), int(center.y))
-			return
-		}
+			for pixel, i in corners {
+				testing.expectf(t, pixel == inside, "unlit {} corner: {} vs interior {}", names[i], pixel, inside)
+			}
 
-		mark := rail_mark_of(s, bench_title(3))
-		testing.expect(t, session.find(s, "light", within = mark) == nil, "no lamp at rest")
-		corners, inside := logo_pixels(s, mark)
-		testing.expectf(t, session.near(inside, color), "the logo displays its color: {}", inside)
-		names := [4]string{"upper left", "lower left", "lower right", "upper right"}
-		for pixel, i in corners {
-			testing.expectf(t, pixel == inside, "unlit {} corner: {} vs interior {}", names[i], pixel, inside)
-		}
+			collections.set(&app.busy, "ses_3", true)
+			marks_changed(app)
+			session.wait_idle(s)
+			mark = rail_mark_of(s, bench_title(3))
+			testing.expect(t, session.find(s, "busy", within = mark) != nil, "the running lamp is visible")
+			lit, _ := logo_pixels(s, mark)
+			testing.expect(t, lit[3] != inside, "the lamp covers the upper right corner")
 
-		collections.set(&app.busy, "ses_3", true)
-		marks_changed(app)
-		session.wait_idle(s)
-		mark = rail_mark_of(s, bench_title(3))
-		testing.expect(t, session.find(s, "busy", within = mark) != nil, "the running lamp is visible")
-		lit, _ := logo_pixels(s, mark)
-		testing.expect(t, lit[3] != inside, "the lamp covers the upper right corner")
-		for pixel, i in lit[:3] {
-			testing.expectf(t, pixel == inside, "lit {} corner: {} vs interior {}", names[i], pixel, inside)
-		}
-	})
+			for pixel, i in lit[:3] {
+				testing.expectf(t, pixel == inside, "lit {} corner: {} vs interior {}", names[i], pixel, inside)
+			}
+		})
 }
 
 // The sidebar's zone minimised builds the sidebar as its rail (src/md/features/sidebar-rail.md): New session, Search, the
