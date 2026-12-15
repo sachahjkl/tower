@@ -4,6 +4,23 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.107.0] - 2026-12-15 11:33
+
+### Added
+- **Dismiss a notification.** Click the top-right close button to hide an in-app notification without opening the session or marking it as read.
+- **Open files from the server.** Switch between this computer and the server when attaching files, choosing a project icon, or importing a session.
+- **Attach the original from the image viewer.** Use the paperclip beside Draw to add the image to its source draft and return to the composer.
+- **Recent conversations reopen immediately.** Tower keeps the messages and reading positions of recently viewed conversations in memory while it refreshes them from the server.
+- **Conversation loading indicators.** Tower shows when it opens or syncs a conversation. If a sync fails, the messages stay visible and you can retry.
+
+### Changed
+- **View published artifacts with one click**: open a page from its conversation card or folder list. Use the context menu to download its files to a folder you choose or copy its published link.
+- **Preview files from replies**: Click a file link to preview it in Tower. Right-click to view the file, download a copy, or copy the original link.
+
+### Fixed
+- **Notification card controls.** Even vertical spacing separates the Acknowledge button from the shortcut divider, including when there are no notifications.
+- **Image viewer in small windows.** Keep the picture and controls inside the dialog when you resize it. Use a compact toolbar when the window is too narrow for the full toolbar.
+
 ## [0.106.0] - 2026-12-15 09:11
 
 ### Added
@@ -2368,6 +2385,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.107.0]: https://github.com/sachahjkl/tower/releases/tag/v0.107.0
 [0.106.0]: https://github.com/sachahjkl/tower/releases/tag/v0.106.0
 [0.105.0]: https://github.com/sachahjkl/tower/releases/tag/v0.105.0
 [0.104.0]: https://github.com/sachahjkl/tower/releases/tag/v0.104.0
