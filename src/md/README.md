@@ -14,6 +14,8 @@ purpose, the decisions, what was refused.
   and its Git note travel in one push. Verify the note again on the tag so a direct tag cannot bypass it.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
+- Each test app starts with empty transport lists. The test runner can reuse a thread while an earlier app
+  still has unanswered requests.
 - Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while
   Git flake inputs use LF. Including that file gives the same revision two different cache paths.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can
