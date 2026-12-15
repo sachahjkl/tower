@@ -20,18 +20,21 @@ session_detach_caption_and_corners :: proc(t: ^testing.T) {
 
 			for finish in ([]string { "machined", "flat" }) {
 				pref_set(app, "appearance.finish", finish)
+				dpi := finish == "machined" ?2: 1
+				session.set_dpi(s, f32(dpi))
 				session.wait_idle(s)
 				header  := session.get(s, "hdr").rect
-				rules   := [2]Rect {session.get(s, "tbedge").rect, session.get(s, "hdredge").rect}
+				above   := session.get(s, "tbedge").rect
+				below   := session.get(s, "hdredge").rect
 				main    := session.capture(s)
-				offsets := [3]int {2, int((header.max.y - header.min.y) * 0.5), int(header.max.y - header.min.y) - 3}
-				want: [3]session.Color
+				offsets := [4]int {0, 2, int((header.max.y - header.min.y) * 0.5), int(header.max.y - header.min.y) - 3}
+				want: [4]session.Color
 
 				for dy, i in offsets {
 					want[i] = session.pixel(main, int(header.min.x) + 1, int(header.min.y) + dy)
 				}
 
-				testing.expectf(t, session.near(want[0], want[2], 2) == (finish == "flat"), "{}: the integrated header has the expected finish", finish)
+				testing.expectf(t, session.near(want[0], want[3], 2) == (finish == "flat"), "{}: the integrated header has the expected finish", finish)
 
 				session_window_detach(app, BENCH_CHAT_ID, nil)
 				session.wait_until(s, proc(s: ^session.Session) -> bool {
@@ -47,33 +50,41 @@ session_detach_caption_and_corners :: proc(t: ^testing.T) {
 				bottom  := int(caption.max.y)
 				join    := int(session.get(win, "session_content").rect.min.y)
 				img     := session_window_pixels(app, s, win)
-				upper, lower := int(rules[0].max.y - rules[0].min.y), int(rules[1].max.y - rules[1].min.y)
-				testing.expectf(t, top == upper && join - bottom == lower, "{}: the separators reserve {} and {} pixels; got {} and {}", finish, upper, lower, top, join - bottom)
+				lower   := int(below.max.y - below.min.y)
+				stroke  := max(1, int(win.state.scale + 0.5))
+				lit_y   := finish == "flat" ?0: stroke
+				frame   := session.pixel(main, int(above.min.x) + 1, int(above.min.y) + lit_y)
+				testing.expect_value(t, stroke, dpi)
+				testing.expectf(t, top == stroke, "{}: the top stroke reserves {} pixels; got {}", finish, stroke, top)
+				testing.expectf(t, join - bottom == lower, "{}: the lower separator reserves {} pixels; got {}", finish, lower, join - bottom)
 				testing.expectf(t, caption.max.y - caption.min.y == header.max.y - header.min.y, "{}: the caption keeps its height", finish)
 				testing.expectf(t, close.rect.min.y >= caption.min.y && close.rect.max.y <= caption.max.y, "{}: the window controls stay inside the caption", finish)
+				if finish == "machined" {
+					testing.expectf(t, session.near(frame, {65, 65, 65, 255}, 1), "{}: the outline uses OpenCode's grey: {}", finish, frame)
+				}
+				session_window_outline(t, img, frame, stroke, finish, "conversation")
 
 				session.move(win, session.center(close))
 				session.wait_idle(win)
 				hovered := session_window_pixels(app, s, win)
+				hover_x := int(close.rect.max.x) - stroke - 2
+				hover_y := int(session.center(close).y)
+				testing.expectf(t, !session.near(session.pixel(img, hover_x, hover_y), session.pixel(hovered, hover_x, hover_y), 2), "{}: Close shows its hover color", finish)
+				session_window_outline(t, hovered, frame, stroke, finish, "Close hovered")
 
-				for rule, i in rules {
-					y := i == 0 ?0: bottom
-					x := int(rule.min.x) + 1
+				for dy in 0..<lower {
+					want := session.pixel(main, int(below.min.x) + 1, int(below.min.y) + dy)
 
-					for dy in 0..<int(rule.max.y - rule.min.y) {
-						want := session.pixel(main, x, int(rule.min.y) + dy)
-
-						for at in ([3]int { 0, int(session.center(close).x), img.width - 1 }) {
-							got := session.pixel(hovered, at, y + dy)
-							testing.expectf(t, session.near(got, want, 2), "{}: separator {} at ({}, {}) matches the integrated window: {} vs {}", finish, i, at, y + dy, got, want)
-						}
+					for x in ([3]int { stroke, int(session.center(close).x), img.width - 1 - stroke }) {
+						got := session.pixel(hovered, x, bottom + dy)
+						testing.expectf(t, session.near(got, want, 2), "{}: lower separator at ({}, {}) matches the integrated window: {} vs {}", finish, x, bottom + dy, got, want)
 					}
 				}
 
-				for edge in ([2]int { 0, img.width - 1 }) {
-					inside := edge == 0 ?12: img.width - 13
+				for edge in ([2]int { stroke, img.width - 1 - stroke }) {
+					inside := edge == stroke ?edge + 12: edge - 12
 
-					for y in ([3]int { 0, join, img.height - 1 }) {
+					for y in ([3]int { top, join, img.height - 1 - stroke }) {
 						corner, fill := session.pixel(img, edge, y), session.pixel(img, inside, y)
 						testing.expectf(t, session.near(corner, fill, 2), "{}: square corner or join at ({}, {}): {} vs {}", finish, edge, y, corner, fill)
 					}
@@ -84,10 +95,40 @@ session_detach_caption_and_corners :: proc(t: ^testing.T) {
 					}
 				}
 
+				session.click(win, "media")
+				session.wait_box(win, "session_panel")
+				session.wait_idle(win)
+				panel := session_window_pixels(app, s, win)
+				session_window_outline(t, panel, frame, stroke, finish, "tool panel")
+
 				session.key(win, .W, {.Ctrl})
 				session.wait_box(s, "hdr")
 			}
 		})
+}
+
+@(private = "file")
+session_window_outline :: proc(t: ^testing.T, img: session.Image, frame: session.Color, stroke: int, finish, view: string) {
+	for i in 0..<stroke {
+		for y in 0..<img.height {
+			for x in ([2]int { i, img.width - 1 - i }) {
+				got := session.pixel(img, x, y)
+				if !testing.expectf(t, session.near(got, frame, 2), "{} / {}: side at ({}, {}): {} vs {}", finish, view, x, y, got, frame) { return }
+			}
+		}
+
+		for x in 0..<img.width {
+			for y in ([2]int { i, img.height - 1 - i }) {
+				got := session.pixel(img, x, y)
+				if !testing.expectf(t, session.near(got, frame, 2), "{} / {}: horizontal edge at ({}, {}): {} vs {}", finish, view, x, y, got, frame) { return }
+			}
+		}
+	}
+
+	for x in ([2]int { stroke + 12, img.width - 13 - stroke }) {
+		inside := session.pixel(img, x, img.height - 1 - stroke)
+		testing.expectf(t, !session.near(inside, frame, 2), "{} / {}: the bottom stroke ends before ({}, {})", finish, view, x, img.height - 1 - stroke)
+	}
 }
 
 @(private = "file")

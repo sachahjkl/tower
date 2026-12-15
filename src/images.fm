@@ -16,10 +16,14 @@ fmt :: #import "std:format"
 filepath :: #import "std:path"
 #import "std:strings"
 #import "trame:config"
+#import "trame:desktop"
 #import "trame:draw"
 #import "trame:font"
+#import "trame:paint"
 #import "trame:platform"
+#import "trame:png"
 #import "trame:render"
+#import "trame:svg"
 #import "trame:ui"
 pictures :: #import "trame:pictures"
 lucide :: #import "trame:lucide"
@@ -261,7 +265,13 @@ image_tile :: proc(app: ^App, id: string, ref: Image_Ref, side: f32) -> ui.Signa
 // A small square logo (a project's), drawn from its texture; nothing while it decodes.
 logo_of :: proc(app: ^App, id: string, ref: ^Image_Ref, size: f32) -> bool {
 	if ref == nil { return false }
-	p := picture(app, ref^, size)
+	p: ^pictures.Picture
+	if ref.encoding == .Data_Url && strings.has_prefix(ref.data, "data:image/svg+xml;") {
+		// The same URL can have a failed entry from a surface that only accepts raster images.
+		p = pictures.get(&app.pictures, ref.key ~ (1 << 63), transmute([]u8) ref.data, size, project_svg_file)
+	} else {
+		p = picture(app, ref^, size)
+	}
 	if p == nil || p.state != .Ready { return false }
 	ui.next({width = ui.px(size), height = ui.px(size)})
 	b       := ui.build_box({}, id)
@@ -270,6 +280,32 @@ logo_of :: proc(app: ^App, id: string, ref: ^Image_Ref, size: f32) -> bool {
 	b.custom = image_draw
 	b.custom_user = d
 	return true
+}
+
+// Keep the vector renderer on the cache worker and give the cache an ordinary raster file.
+@(private = "file")
+project_svg_file :: proc(data: []u8, allocator: Allocator) -> (file: []u8, ok: bool) {
+	bytes, decoded := image_file_of_data_url(data, allocator)
+	if !decoded { return }
+	defer delete(bytes, allocator)
+	// The cache uses this PNG to make each requested logo size.
+	RASTER_SIDE :: 256
+	if icon, rendered := desktop.svg_render(bytes, RASTER_SIDE, allocator); rendered {
+		defer desktop.file_icon_destroy(&icon, allocator)
+		file = png.encode(icon.rgba, icon.size[0], icon.size[1], .Fast, allocator)
+		return file, len(file) > 0
+	}
+
+	doc := svg.parse(string(bytes)) or { return }
+	defer svg.destroy(&doc)
+	w, h := doc.view[2], doc.view[3]
+	if !(w > 0 && h > 0) || math.is_inf(w, 0) || math.is_inf(h, 0) || doc.items.count == 0 { return }
+	scale := f32(RASTER_SIDE) / max(w, h)
+	if math.is_inf(scale, 0) { return }
+	canvas := svg.raster(&doc, scale, nil, {}, allocator = allocator)
+	defer paint.canvas_destroy(&canvas)
+	file = png.encode(paint.to_rgba8(canvas, context.temp_allocator), canvas.width, canvas.height, .Fast, allocator)
+	return file, len(file) > 0
 }
 
 ////////////////////////////////

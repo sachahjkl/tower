@@ -179,7 +179,7 @@ Chat :: struct {
 	have_self:    bool,
 	parent_title: string,
 	children:     collections.Array(Session_Info), // sessions whose parent is this one (newest first)
-	child_ids:    collections.Map(string, bool), // their IDs, for is_child
+	child_at:     collections.Map(string, int), // index into children by session ID
 	children_ver: u64, // a new list of children (children_load): what sub_running keeps is made again
 	live:         collections.Map(string, Sub_Live), // keyed by child session id (keys and strings in the arena)
 	live_ver:     u64, // an activity line or a count of `live` changed (not a delta of text: swarm.md)
@@ -659,19 +659,20 @@ children_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value) {
 	a         := arena_renew(&c.memory.children)
 	list      := json.array(v, "data")
 	c.children = collections.array_make(Session_Info, list.items.count, a)
-	c.child_ids = collections.map_make(string, bool, list.items.count, a)
+	c.child_at = collections.map_make(string, int, list.items.count, a)
 
 	for it in to_slice(list) {
 		collections.append(&c.children, session_from_json(it, a))
-		collections.set(&c.child_ids, to_slice(c.children)[c.children.count - 1].id, true)
+		i  := c.children.count - 1
+		id := to_slice(c.children)[i].id
+		if !collections.has(&c.child_at, id) { collections.set(&c.child_at, id, i) }
 	}
 
 	c.children_ver += 1
 }
 
 find_child :: proc(c: ^Chat, id: string) -> ^Session_Info {
-	for &s in to_slice(c.children) { if s.id == id { return &s } }
-
+	if i, ok := collections.get(&c.child_at, id); ok { return &to_slice(c.children)[i] }
 	return nil
 }
 
@@ -2068,7 +2069,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 // again only when a page or a call names another: subs_changed). Two lookups: every event of another session asks it.
 is_child :: proc(c: ^Chat, sid: string) -> bool {
 	if sid == "" { return false }
-	return collections.has(&c.child_ids, sid) || collections.has(&sub_index(c).claimed, sid)
+	return collections.has(&c.child_at, sid) || collections.has(&sub_index(c).claimed, sid)
 }
 
 // An event of a sub-agent of the session shown: what it is doing now, what it has cost. (false: not one it shows)

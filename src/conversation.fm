@@ -537,11 +537,46 @@ event_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 	ui.space(ui.SPACE_2)
 }
 
+// An alias belongs to the envelope. Only a sender that names its own session takes the session title.
+@(private = "file")
+mail_sender :: proc(app: ^App, sender, id: string) -> (name, project: string) {
+	name = sender
+	if id == "" { return }
+	if source := find_session(app, id); source != nil {
+		if name == id && source.title != "" { name = source.title }
+		project = source.project
+	}
+	if project != "" && name != id { return }
+
+	// A parent's child list can know a session that the server's recent list missed.
+	for &pane, i in app.panes {
+		if !pane_is_shown(app, i) { continue }
+		c      := &pane.chat
+		source := find_child(c, id)
+		if source == nil && c.have_self && c.self.id == id { source = &c.self }
+		if source == nil { continue }
+		if name == id && source.title != "" { name = source.title }
+		if project == "" { project = source.project }
+		if project != "" && name != id { break }
+	}
+
+	return
+}
+
 event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bool, accent: Color) {
-	preview := first_line(m.event_body)
-	mail    := m.event_sender != ""
+	preview    := first_line(m.event_body)
+	mail       := m.event_sender != ""
+	accessible := preview
+	sender, project, recipient: string
+	if mail {
+		sender, project = mail_sender(app, m.event_sender, m.event_session)
+		recipient       = session_title_of(app, pane.chat.id)
+		if recipient == pane.chat.id && pane.chat.have_self && pane.chat.self.title != "" { recipient = pane.chat.self.title }
+		if recipient == pane.chat.id { recipient = i18n.tr("This session") }
+		accessible = fmt.temp("{} → {} · {}", sender, recipient, preview)
+	}
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center, cursor = .Hand, radius = 0})
-	ui.a11y({role = .Button, name = mail ?fmt.temp("{} · {}", m.event_sender, preview): preview})
+	ui.a11y({role = .Button, name = accessible})
 	head := ui.build_box({.Clickable, .Focusable, .Hot_Within, .Draw_Background}, fmt.temp("###n_{}", m.id))
 	if ui.signal(head).clicked { part_toggle(app, pane, m.id, head) }
 	head.bg = ui.srgb_step(ui.theme_color("background"), accent, (open ?0.045: 0) + head.hot_t * 0.09)
@@ -550,21 +585,20 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 	if ui.parent(head) {
 		ui.space(ui.SPACE_3)
 		if mail {
-			small  := math.round(em * FS_SMALL)
-			sender := ui.elide(app.mono_bold, small, m.event_sender, min(12 * em, head.size.x * 0.25), .Middle)
+			small := math.round(em * FS_SMALL)
+			shown := ui.elide(app.mono_bold, small, sender, min(20 * em, head.size.x * 0.32))
 			glyph(lucide.MAIL, mark, math.round(em * ICON_REGULAR))
 			ui.space(ui.SPACE_2)
-			if source := find_session(app, m.event_session); source != nil {
-				if logo_of(app, "###sender_logo", project_logo(app, source.project), math.round(em * 1.15)) { ui.space(ui.SPACE_1) }
+			if logo_of(app, "###sender_logo", project_logo(app, project), math.round(em * 1.15)) { ui.space(ui.SPACE_1) }
+			text("sender", shown, mark, ui.Style_Mod {font = app.mono_bold, font_size = small})
+			if shown != sender && ui.hovered_box_for(ui.parent_box().last) {
+				if ui.tooltip() { ui.tooltip_text(sender) }
 			}
-			text("sender", sender, mark, ui.Style_Mod {font = app.mono_bold, font_size = small})
 			if head.size.x >= 28 * em {
 				ui.space(ui.SPACE_2)
 				glyph(lucide.ARROW_RIGHT, ink, math.round(em * ICON_TINY))
 				ui.space(ui.SPACE_2)
-				target := session_title_of(app, pane.chat.id)
-				if target == pane.chat.id { target = i18n.tr("This session") }
-				text("recipient", ui.elide(app.mono, small, target, min(15 * em, head.size.x * 0.24)), ink, ui.Style_Mod {font = app.mono, font_size = small})
+				text("recipient", ui.elide(app.mono, small, recipient, min(15 * em, head.size.x * 0.24)), ink, ui.Style_Mod {font = app.mono, font_size = small})
 			}
 		} else {
 			glyph(lucide.ZAP, ink, math.round(em * ICON_SMALL))
@@ -572,6 +606,7 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 		ui.space(ui.SPACE_3)
 		if open { ui.spacer(ui.fill()) } else {
 			text("preview", preview, ink, ui.Style_Mod {font_size = math.round(em * FS_NOTE)}, ui.fill())
+			if mail && m.created > 0 { ui.space(ui.SPACE_3) }
 		}
 		message_when(app, m, em, 12, ink = ink)
 		ui.space(ui.SPACE_2)

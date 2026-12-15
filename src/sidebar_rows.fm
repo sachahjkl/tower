@@ -430,7 +430,7 @@ sidebar_surface :: proc(row: ^ui.Box, selected: bool) -> Color {
 }
 
 @(private = "file")
-session_details :: proc(app: ^App, s: ^Session_Info, kids: []int, em: f32, now: f64, quiet, surface: Color) -> bool {
+session_details :: proc(app: ^App, s: ^Session_Info, kids: []int, em: f32, now: f64, quiet, surface: Color, ghost: bool) -> bool {
 	open := false
 	ui.space(ui.SPACE_2)
 	if len(kids) > 0 {
@@ -438,7 +438,7 @@ session_details :: proc(app: ^App, s: ^Session_Info, kids: []int, em: f32, now: 
 
 		for k in kids { if collections.get(&app.busy, to_slice(app.sessions)[k].id) or_else false { running += 1 } }
 
-		open = sub_toggle(app, s.id, len(kids), running, em, quiet, surface)
+		open = sub_toggle(app, s.id, len(kids), running, em, quiet, surface, ghost)
 		ui.space(ui.SPACE_2)
 	}
 	text("a", age_text(now, s.updated), quiet, ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
@@ -446,35 +446,46 @@ session_details :: proc(app: ^App, s: ^Session_Info, kids: []int, em: f32, now: 
 }
 
 // Depth 1 is a sub-agent listed under its parent. Project adds the folder on a second line.
-session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0, kids: []int = nil, project := false) {
-	pane     := main_pane(app)
-	selected := s.id == pane.chat.id
+session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0, kids: []int = nil, project := false, ghost_key := "") {
+	key := ghost_key
+	if key == "" && session_window_for(app, s.id) != nil {
+		if !session_list_ghost(app, s.id) { return }
+		key = "###session_gap"
+	}
+	ghost := key != ""
+	if !ghost { key = fmt.temp("###r_{}", s.id) }
+	selected := !ghost && s.id == main_pane(app).chat.id
 	sub_list := false
 	height   := session_item_height(em, project, depth)
-	if session_window_gap(app, s.id, height) { return }
 	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
-	if ui.row(.Center, id = fmt.temp("###r_{}", s.id)) {
+	if ui.row(.Center, id = key) {
+		if ghost {
+			row := ui.parent_box()
+			row.transparency = SESSION_GHOST_TRANSPARENCY
+			session_list_ghost_box(app, row)
+		}
 		ui.spacer(ui.px(em * (ui.SPACE_2 + 1.1 * f32(depth)))) // (1.1: a level of the tree, under its parent's badge)
 		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center, bg = selected ?session_ground(): nil})
-		b         := chosen_box({.Clickable, .Focusable}, "###item", selected, .Nav)
-		d         := ui.frame_new(Item_Draw)
-		d.selected = selected
-		b.custom   = item_draw
-		b.custom_user = d
-		sig      := ui.signal(b)
-		dragging := session_drag_source(app, s.id, SESSION_LIST_BAR, sig)
-		if sig.clicked && !dragging {
-			if depth > 0 && s.parent != "" {
-				// a sub-agent: Back returns to its parent
-				open_root(app, s.parent)
-				drill_down(app, s.id)
-			} else { open_root(app, s.id) }
-		}
-		if sig.double_clicked && !dragging { rename_inline(app, s.id, .Side) }
-		if sig.right_clicked {
-			ui.menu_open("session_menu", b.rect.min + sig.mouse)
-			delete(app.sidebar.menu_session)
-			app.sidebar.menu_session = (strings.clone(s.id, context.allocator) or_else "")
+		b := chosen_box(ghost ? {}: {.Clickable, .Focusable}, "###item", selected, .Nav)
+		if !ghost {
+			d         := ui.frame_new(Item_Draw)
+			d.selected = selected
+			b.custom, b.custom_user = item_draw, d
+			sig      := ui.signal(b)
+			dragging := session_drag_source(app, s.id, SESSION_LIST_BAR, sig)
+			if sig.clicked && !dragging {
+				if depth > 0 && s.parent != "" {
+					// a sub-agent: Back returns to its parent
+					open_root(app, s.parent)
+					drill_down(app, s.id)
+				} else { open_root(app, s.id) }
+			}
+			if sig.double_clicked && !dragging { rename_inline(app, s.id, .Side) }
+			if sig.right_clicked {
+				ui.menu_open("session_menu", b.rect.min + sig.mouse)
+				delete(app.sidebar.menu_session)
+				app.sidebar.menu_session = (strings.clone(s.id, context.allocator) or_else "")
+			}
 		}
 		if ui.parent(b) {
 			ui.spacer(ui.px(em * (s.parent != "" && depth == 0 ?1.6: ui.SPACE_4))) // (1.6: a sub-agent's row lines up under its parent's title)
@@ -506,27 +517,27 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 				if ui.column(id = "###words") {
 					ui.spacer(ui.fill())
 					title_style.height = ui.px(math.round(em * 1.3))
-					if renaming_at(app, s.id, .Side) { rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.3)) } else { text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill()) }
+					if !ghost && renaming_at(app, s.id, .Side) { rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.3)) } else { text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill()) }
 					where_ := s.directory != "" ?base_name(s.directory): i18n.tr("(no folder)")
 					if session_unseen(app, s) && s.outcome != "succeeded" && s.outcome != "" { where_ = fmt.temp("{} · {}", where_, s.outcome) }
 					ui.next({width = ui.fill(), height = ui.px(math.round(em * PILL_H_EM)), axis = .X, cross = .Center})
 					if ui.row(.Center, id = "###details") {
 						text("p", ellipsize(where_, SIDE_PROJECT_CHARS), quiet, ui.Style_Mod {font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
-						sub_list = session_details(app, s, kids, em, now, quiet, surface)
+						sub_list = session_details(app, s, kids, em, now, quiet, surface, ghost)
 					}
 					ui.spacer(ui.fill())
 				}
-			} else if renaming_at(app, s.id, .Side) {
+			} else if !ghost && renaming_at(app, s.id, .Side) {
 				rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.6))
 			} else {
 				text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill())
 			}
-			if !project { sub_list = session_details(app, s, kids, em, now, quiet, surface) }
+			if !project { sub_list = session_details(app, s, kids, em, now, quiet, surface, ghost) }
 			ui.space(ui.SPACE_3)
 		}
 		ui.space(ui.SPACE_2)
 	}
-	if sub_list {
+	if sub_list && !ghost {
 		LIMIT :: 30
 		// the running ones first, then the finished ones (newest first)
 		order := collections.array_make(int, len(kids), context.temp_allocator)

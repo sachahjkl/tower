@@ -8,7 +8,12 @@ timeline row. The code is `src/detail_levels.fm`, wired into `conversation.fm`, 
 
 Synthetic events without a dedicated card use the same anchored fold as tool calls. Session mail
 shows a green envelope, sender, destination and preview instead of the transport header.
-Resolve the sender's project icon by session ID, never by display name. Use the sidebar image cache.
+Keep an explicit sender alias. If the sender name is the source session ID, use the known title.
+Resolve the title and project by ID from the session index and the child indexes of open conversations.
+Build each child index when its parent receives the list. The header does not request session data.
+If no title is available, show the ID. Keep the project icon from the sidebar image cache.
+Elide sender titles at the end. Keep the full name on hover and in the accessible name.
+Keep a visible gap between the preview and the timestamp.
 When open, one rail spans the header and body. Keep the hover fill square against the rail.
 Choose the text colours against the actual fill, including on hover.
 Keep the original payload in the message. Find can reveal the body while folded. Selection copies the visible body only.

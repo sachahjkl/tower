@@ -52,7 +52,7 @@ sidebar_rail :: proc(app: ^App, v: ^ui.View, em: f32) {
 		groove("###rail_groove")
 		ui.next({width = ui.fill(), height = ui.fill()})
 		if ui.scroll_y("###rail_marks") { rail_marks(app, rail, keys_card, em) }
-		session_list_end(app, em)
+		session_list_end(app, em, rail = true)
 	}
 	session_menu(app, em)
 	server_menu(app, SERVER_MENU_KEY, em)
@@ -145,7 +145,13 @@ rail_marks :: proc(app: ^App, rail: ^ui.Box, keys_card: bool, em: f32) {
 				keep := s.id == pane.chat.id || s.id == r.focused || s.id == r.near[0] || s.id == r.near[1] || s.id == r.want
 				built: ^ui.Box
 				if ui.lazy_item(lz, s.lazy_id, always = keep) {
-					if session_window_gap(app, s.id, math.round(em * RAIL_MARK_EM)) { continue }
+					if session_window_for(app, s.id) != nil {
+						if session_list_ghost(app, s.id) {
+							b, _ := rail_mark(app, s, kids, em, ghost = true, key = "###session_gap")
+							session_list_ghost_box(app, b)
+						}
+						continue
+					}
 					b, sig := rail_mark(app, s, kids, em)
 					built   = b
 					if step || s.id == r.want {
@@ -199,23 +205,26 @@ rail_set :: proc(dst: ^string, s: string) {
 
 // A session's mark: its avatar, its lamp over the avatar's corner, the ground of the one shown. A click opens it, as its
 // row's does; a right click opens the row's menu.
-@(private = "file")
-rail_mark :: proc(app: ^App, s: ^Session_Info, kids: collections.Map(string, collections.Array(int)), em: f32) -> (^ui.Box, ui.Signal) {
-	pane     := main_pane(app)
-	selected := s.id == pane.chat.id
+rail_mark :: proc(app: ^App, s: ^Session_Info, kids: collections.Map(string, collections.Array(int)), em: f32, ghost := false, key := "###rail_mark") -> (^ui.Box, ui.Signal) {
+	selected := !ghost && s.id == main_pane(app).chat.id
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * RAIL_MARK_EM)), axis = .X, cross = .Center, bg = selected ?session_ground(): nil})
-	b         := chosen_box({.Clickable, .Focusable}, "###rail_mark", selected, .Nav)
-	d         := ui.frame_new(Item_Draw)
-	d.selected = selected
-	b.custom, b.custom_user = item_draw, d
-	sig   := ui.signal(b)
-	title := s.title != "" ?s.title: i18n.tr("Untitled")
-	ui.a11y_default(b, {role = .Button, name = title, selected = selected})
-	if !session_drag_source(app, s.id, SESSION_LIST_BAR, sig) && sig.clicked { open_root(app, s.id) }
-	if sig.right_clicked {
-		ui.menu_open("session_menu", b.rect.min + sig.mouse)
-		delete(app.sidebar.menu_session)
-		app.sidebar.menu_session = (strings.clone(s.id, context.allocator) or_else "")
+	b := chosen_box(ghost ? {}: {.Clickable, .Focusable}, key, selected, .Nav)
+	sig: ui.Signal
+	if ghost {
+		b.transparency = SESSION_GHOST_TRANSPARENCY
+	} else {
+		d         := ui.frame_new(Item_Draw)
+		d.selected = selected
+		b.custom, b.custom_user = item_draw, d
+		sig    = ui.signal(b)
+		title := s.title != "" ?s.title: i18n.tr("Untitled")
+		ui.a11y_default(b, {role = .Button, name = title, selected = selected})
+		if !session_drag_source(app, s.id, SESSION_LIST_BAR, sig) && sig.clicked { open_root(app, s.id) }
+		if sig.right_clicked {
+			ui.menu_open("session_menu", b.rect.min + sig.mouse)
+			delete(app.sidebar.menu_session)
+			app.sidebar.menu_session = (strings.clone(s.id, context.allocator) or_else "")
+		}
 	}
 	light := session_light(app, s)
 	if light < .Running && rail_kids_running(app, kids, s.id) > 0 { light = .Running }

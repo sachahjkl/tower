@@ -1,10 +1,14 @@
 #module tower
 
 #import "std:collections"
+#import "std:encoding/json"
 #import "std:os"
 #import "base:runtime"
+#import "base:target"
 fmt :: #import "std:format"
 #import "std:testing"
+time :: #import "std:temporal"
+#import "trame:desktop"
 #import "trame:png"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
@@ -174,6 +178,56 @@ the_sidebar_lamp_overlays_the_avatar_without_moving_the_title :: proc(t: ^testin
 			check_details(t, s)
 			session.save_png(s, "sidebar-lamp-expanded-dark.png")
 			check_toggle(t, s, app)
+		})
+}
+
+@(test)
+svg_project_logo_is_rendered :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s := bench_app(t)
+			find_session(app, BENCH_CHAT_ID).project = "test-logo"
+			DRAWING :: `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+				<defs>
+					<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#f020c0"/><stop offset="1" stop-color="#2070e0"/></linearGradient>
+					<clipPath id="window"><path d="M192 64H448V448H64V192Z"/></clipPath>
+				</defs>
+				<rect x="64" y="64" width="384" height="384" fill="url(#glass)" clip-path="url(#window)"/>
+			</svg>`
+			data := base64_encode_alloc(transmute([]u8) DRAWING, context.temp_allocator)
+			body := fmt.temp(`[{{"id":"test-logo","icon":{{"url":"data:image/svg+xml;base64,{}"}}}}]`, data)
+			projects, err := json.parse(transmute([]u8) body, allocator = context.temp_allocator)
+			if !testing.expect(t, err.kind == .None) { return }
+			projects_load(app, projects)
+			if !testing.expect(t, project_logo(app, "test-logo") != nil, "the project response supplies the logo") { return }
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					row := session.find(s, "r_" + BENCH_CHAT_ID)
+					return row != nil && session.find(s, "badge_logo", within = row) != nil &&
+					session.find(s, "tproj") != nil && session.find(s, "hlogo") != nil
+				}, "the SVG project logo is ready in the sidebar, title and header", bound = 8 * time.Second)
+			logo  := session.get(s, "hlogo")
+			frame := session.capture(s)
+			sample :: proc(frame: session.Image, logo: ^ui.Box, x, y: f32) -> session.Color {
+				at := logo.rect.min + logo.size * {x, y}
+				return session.pixel(frame, int(at.x), int(at.y))
+			}
+			native := false
+			#if target.OS == .Linux { native = desktop.svg_available() }
+			if native {
+				top, bottom := sample(frame, logo, 0.65, 0.24), sample(frame, logo, 0.65, 0.76)
+				testing.expectf(t, int(top[0]) > int(bottom[0]) + 60 && int(bottom[2]) > int(top[2]) + 8, "the native logo keeps its gradient: {} to {}", top, bottom)
+				corner, outside := sample(frame, logo, 0.19, 0.19), sample(frame, logo, 0.04, 0.19)
+				testing.expectf(t, session.near(corner, outside, 4), "the clipped corner shows the background: {} vs {}", corner, outside)
+			} else {
+				pixel := sample(frame, logo, 0.5, 0.5)
+				testing.expectf(t, session.near(pixel, {240, 32, 192, 255}), "the portable logo displays the drawing: {}", pixel)
+			}
+
+			session.click(s, "home_link")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					row := session.find(s, "hs_" + BENCH_CHAT_ID)
+					return row != nil && session.find(s, "lg", within = row) != nil
+				}, "the SVG project logo is ready on Home", bound = 8 * time.Second)
 		})
 }
 

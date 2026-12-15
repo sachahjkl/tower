@@ -1,0 +1,187 @@
+#module tower
+
+#import "std:os"
+#import "std:testing"
+#import "trame:host"
+#import "trame:platform"
+#import "trame:ui"
+
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+session_grip_card_cancel_and_sorted_return :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			vs     := &app.program_views
+			m      := &app.session_windows.drag
+			p      := main_pane(app)
+			vs.windows.no_positions = true
+			m.transport_set         = .Icon
+
+			row  := session.get(s, "r_ses_bench")
+			drop := Session_Grip_Drop {t = t, session = s, row = row.rect}
+
+			for id, i in SESSION_GRIP_ROW_PARTS {
+				part := session.get(s, id, within = row)
+				if part == nil { return }
+				drop.parts[i] = part.rect
+			}
+
+			session_window_detach(app, "ses_2", nil)
+			session_window_detach(app, BENCH_CHAT_ID, nil)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					vs    := &(^App)(s.user).program_views
+					win   := session.view_window(s, vs, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+					other := session.view_window(s, vs, SESSION_WINDOW_VIEW, "ses_2")
+					return win != nil && win.win.active && session.find(win, "view_drag_grip") != nil &&
+					other != nil && session.find(other, "session_handle") != nil
+				}, "both detached sessions have captions")
+			win    := session.view_window(s, vs, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+			other  := session.view_window(s, vs, SESSION_WINDOW_VIEW, "ses_2").win
+			grip   := session.get(win, "view_drag_grip")
+			grab   := grip.rect.min + grip.size * {0.25, 0.75}
+			at     := Vec2 {400, 220}
+			normal := s.app_frame
+			// Keep the normal window frames but stop before handing the pointer to the compositor.
+			s.app_frame = proc(user: rawptr) { host.host_frame(&(^App)(user).window) }
+			defer s.app_frame = normal
+
+			ui.views_lock_drag(vs, true)
+			session.press(win, grab)
+			session.move(win, at)
+			testing.expect(t, m.phase == .Idle && vs.panel_drag.source == nil, "the locked grip cannot start either drag")
+			session.release(win, at)
+			ui.views_lock_drag(vs, false)
+
+			for returning in ([2]bool { false, true }) {
+				session.press(win, grab)
+				if !testing.expect(t, m.phase == .Held && m.from.window == win.win && m.from.bar == SESSION_TITLE_BAR,
+					"the six-dot grip starts the session drag") {return}
+				testing.expect_value(t, m.bars.count, 3)
+				testing.expect_value(t, m.tab_rect, grip.rect)
+				testing.expect_value(t, m.grab, grab - grip.rect.min)
+				session.move(win, at)
+				if !testing.expect(t, m.phase == .Lifted && m.transport == .Icon && m.out, "the grip lifts the session card") { return }
+				card := session.get(win, "tab_out_card")
+				testing.expect(t, ui.box_find(win.state, "drag_title", "Session 0", within = card) != nil &&
+					session.find(win, "badge", within = card) != nil, "the card shows the lifted session's title and avatar")
+				testing.expect(t, abs(at.x - card.rect.min.x - card.size.x * 0.25) <= 1 &&
+					abs(at.y - card.rect.min.y - card.size.y * 0.75) <= 1, "the card keeps the grab relative to the grip")
+				testing.expect(t, vs.panel_drag.source == nil, "the generic panel drag never starts")
+
+				if !returning {
+					session.key(win, .Escape)
+					session.release(win, at)
+					testing.expect(t, m.phase == .Idle && session.find(win, "tab_out_card") == nil, "Escape cancels the drag")
+					testing.expect(t, ui.view_presentation(vs, SESSION_WINDOW_VIEW, BENCH_CHAT_ID) == .External &&
+						app.session_windows.count == 2 && session.find(s, "r_ses_bench") == nil)
+					session_windows_finish(app)
+					continue
+				}
+
+				program        := m.program
+				m.program.user  = &drop
+				m.program.frame = session_grip_drop
+				m.program.card = proc(user: rawptr, _: u64) {
+					session_drag_card((^App)((^Session_Grip_Drop)(user).session.user))
+				}
+				m.program.ended = proc(user: rawptr, end: ui.Tab_Out_End) {
+					session_drag_end((^App)((^Session_Grip_Drop)(user).session.user), end)
+				}
+				ui.tab_out_run(m)
+				m.program = program
+				testing.expect(t, session.find(win, "tab_out_card") == nil && vs.panel_drag.source == nil)
+				s.app_frame = normal
+				session.wait_until(s, proc(s: ^session.Session) -> bool {
+						return session.find(s, "r_ses_bench") != nil && session.find(s, "session_gap") == nil
+					}, "the sorted row returns")
+			}
+
+			returned := session.get(s, "r_ses_bench")
+			testing.expect_value(t, returned.rect, drop.row)
+			testing.expect_value(t, returned.transparency, 0)
+			session_grip_row_parts(&drop, returned)
+			testing.expect(t, main_pane(app) == p && app.session_windows.count == 1)
+			testing.expect(t, !ui.view_is_open(vs, SESSION_WINDOW_VIEW, BENCH_CHAT_ID) && vs.panel_drag.source == nil)
+			testing.expect(t, session.view_window(s, vs, SESSION_WINDOW_VIEW, "ses_2").win == other && session.find(s, "r_ses_2") == nil)
+		})
+}
+
+@(private = "file")
+SESSION_GRIP_ROW_PARTS :: [5]string {"item", "face", "t", "p", "a"}
+
+@(private = "file")
+Session_Grip_Drop :: struct {
+	t:       ^testing.T,
+	session: ^session.Session,
+	row:     ui.Rect,
+	parts:   [5]ui.Rect,
+}
+
+@(private = "file")
+session_grip_row_parts :: proc(drop: ^Session_Grip_Drop, row: ^ui.Box) {
+	for id, i in SESSION_GRIP_ROW_PARTS {
+		b := session.find(drop.session, id, within = row)
+		if testing.expectf(drop.t, b != nil, "the row has its {} box", id) {
+			testing.expectf(drop.t, b.rect == drop.parts[i], "{} geometry: {} (expected {})", id, b.rect, drop.parts[i])
+		}
+	}
+}
+
+@(private = "file")
+session_grip_drop :: proc(user: rawptr) {
+	drop := (^Session_Grip_Drop)(user)
+	s    := drop.session
+	app  := (^App)(s.user)
+	list := app.session_windows.list
+	if !testing.expect(drop.t, list != nil, "the list is a drop target") { return }
+	sync, data := platform.drop_sync_get(list)
+	if !testing.expect(drop.t, sync != nil, "Tab_Out installed the drop callback") { return }
+	// Deliver compositor events in the target window's coordinates.
+	at := session.center(session.get(s, "r_ses_1"))
+
+	for kind in ([3]platform.Event_Kind { .Drop_Over, .Drop_Leave, .Drop_Over }) {
+		sync(data, list, {kind = kind, pos = at})
+		session_drag_frame(app)
+		session_drag_frame(app)
+		// Wayland hides the pointer card only when the drop target sets preview_drawn.
+		testing.expectf(drop.t, !app.session_windows.drag.preview_drawn, "{} keeps the pointer card visible", kind)
+		testing.expect(drop.t, session.find(s, "r_ses_bench") == nil && session.find(s, "session_return") == nil,
+			"the detached row and fallback are absent before drop")
+		gap := session.find(s, "session_gap")
+		if kind == .Drop_Leave {
+			testing.expect(drop.t, gap == nil, "the ghost disappears on leave")
+			continue
+		}
+		if !testing.expect(drop.t, gap != nil, "the ghost appears on hover before drop") { return }
+		testing.expect(drop.t, gap.rect == drop.row && gap.rect.max.y <= session.get(s, "r_ses_1").rect.min.y,
+			"the ghost uses the sorted row above the pointer")
+		session_grip_row_parts(drop, gap)
+		testing.expect(drop.t, gap.transparency >= 0.35 && gap.transparency <= 0.45, "the row is about 60% opaque")
+		testing.expect(drop.t, gap.flags & {.Draw_Background, .Draw_Border} == {} && gap.custom == nil,
+			"the preview has no full-width fill or frame")
+		item := session.find(s, "item", within = gap)
+		if item != nil {
+			testing.expect(drop.t, item.flags & {.Draw_Background, .Draw_Border, .Clickable, .Focusable, .Chosen} == {} && item.custom == nil,
+				"the preview has no selection fill or interaction")
+		}
+		testing.expect(drop.t, session.find(s, "drag_title", within = gap) == nil &&
+			session.find(s, "badge", within = gap) != nil, "the preview uses the row's badge instead of the drag card")
+	}
+
+	ui.line_edit_set(&app.sidebar.search, "no matching session")
+	session_drag_frame(app)
+	session_drag_frame(app)
+	fallback := session.find(s, "session_return")
+	if testing.expect(drop.t, fallback != nil && session.find(s, "session_gap") == nil, "the filtered list shows one preview") {
+		testing.expect(drop.t, session.find(s, "p", within = fallback) != nil && session.find(s, "a", within = fallback) != nil,
+			"the filtered preview keeps the project and time")
+	}
+	testing.expect(drop.t, !app.session_windows.drag.preview_drawn, "the fallback keeps the pointer card visible")
+	ui.line_edit_set(&app.sidebar.search, "")
+	session_drag_frame(app)
+	session_drag_frame(app)
+	sync(data, list, {kind = .Drop, pos = at})
+}

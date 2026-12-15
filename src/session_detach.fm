@@ -32,8 +32,9 @@ Session_Windows :: struct {
 	count:     int,
 	list:      ^platform.Window,
 	list_rect: ui.Rect,
-	drag:      ui.Tab_Out,
-	id:        string, // owned across list refreshes and nested native drag frames
+	list_ghost_visible: bool,
+	drag: ui.Tab_Out,
+	id:   string, // owned across list refreshes and nested native drag frames
 }
 
 session_window_for :: proc(app: ^App, id: string) -> ^Session_Window {
@@ -195,9 +196,13 @@ session_window_body :: proc(w: ^Session_Window, body: string) {
 
 session_window_backdrop :: proc(v: ^ui.View, _: rawptr) {
 	if v.presentation != .External { return }
-	ui.parent_box().radius = 0
-	// The groove blends with the page color, even over the floating frame.
-	edge_line("###tbedge", background = ui.theme_color("background"))
+	frame       := ui.parent_box()
+	background  := ui.theme_color("background")
+	frame.radius = 0
+	// Reserve the top stroke before the caption. Paint the outline over the frame's contents.
+	frame.flags += {.Draw_Side_Top, .Draw_Side_Left, .Draw_Side_Right, .Draw_Side_Bottom}
+	frame.border = ui.machined_groove_edge(background)
+	ui.spacer(ui.px(px1()), exact = true)
 }
 
 session_window_view :: proc(v: ^ui.View, w: ^Session_Window) {
@@ -217,8 +222,10 @@ session_window_view :: proc(v: ^ui.View, w: ^Session_Window) {
 	ui.view_title(v, title)
 	if ui.view_header_tools(v) {
 		// The full header also contains the grip and the window controls.
-		chat_header_background(ui.parent_box().parent)
+		header := ui.parent_box().parent
+		chat_header_background(header)
 		session_caption(app, p, title, s, ui.font_size())
+		session_title_bar(app, header.rect)
 	}
 	if w.body != "" && w.body != SWARM_VIEW && ui.key_press(.Escape) { session_window_body(w, w.body) }
 	em    := ui.font_size()
@@ -269,11 +276,18 @@ session_window_chat :: proc(app: ^App, p: ^Chat_Pane, em, width: f32) {
 	chat_scroll_event(p, Scroll_Signal.Frame_Done)
 }
 
-session_title_drag :: proc(app: ^App, p: ^Chat_Pane, b: ^ui.Box, sig: ui.Signal) {
-	session_drag_source(app, p.chat.id, SESSION_TITLE_BAR, sig)
+@(private)
+session_grip_drag :: proc(v: ^ui.View, data: rawptr, sig: ui.Signal) {
+	w := (^Session_Window)(data)
+	if w.app == nil { return }
+	session_drag_source(w.app, v.instance, SESSION_TITLE_BAR, sig)
+}
+
+@(private = "file")
+session_title_bar :: proc(app: ^App, rect: ui.Rect) {
 	m      := &app.session_windows.drag
 	before := m.place
-	ui.tab_out_bar(m, built_state(app).window, SESSION_TITLE_BAR, b.rect, nil)
+	ui.tab_out_bar(m, built_state(app).window, SESSION_TITLE_BAR, rect, nil)
 	if before != m.place { host.host_settle(&app.window) }
 }
 
@@ -290,7 +304,7 @@ session_list_bar :: proc(app: ^App) {
 	session_list_moved(app, win)
 	ws := &app.session_windows
 	ws.list_rect = ui.parent_box().rect
-	ws.drag.preview_drawn = false
+	ws.list_ghost_visible = false
 	ui.tab_out_bar(&ws.drag, win, SESSION_LIST_BAR, ws.list_rect, nil, vertical = true)
 }
 
@@ -301,7 +315,7 @@ session_drag_source :: proc(app: ^App, id: string, bar: u64, sig: ui.Signal) -> 
 	if win == nil || sig.box == nil { return false }
 	if sig.pointer_pressed && !app.program_views.drag_locked && m.ended == nil &&
 	(bar != SESSION_LIST_BAR || ws.count < SESSION_WINDOWS_MAX) &&
-	ui.tab_out_press(m, win, bar, 0, 1, sig.box.rect, ui.mouse_pos()) {
+	ui.tab_out_press(m, win, bar, 0, 1, sig.box.rect, ui.mouse_pos() - sig.drag_delta) {
 		delete(ws.id)
 		ws.id = strings.clone(id, context.allocator) or_else ""
 	}
@@ -319,31 +333,41 @@ session_return_target :: proc(ws: ^Session_Windows) -> bool {
 	m.place.window == ws.list && m.place.bar == SESSION_LIST_BAR
 }
 
-session_gap_box :: proc(app: ^App, height: f32, key: string) -> ^ui.Box {
-	accent := ui.theme_color("accent")
-	title  := app.session_windows.id
-	if s := find_session(app, title); s != nil && s.title != "" { title = s.title }
-	ui.next({width = ui.fill(), height = ui.px(height), bg = accent * {1, 1, 1, 0.2}, border = accent, text_pad = ui.font_size() * 0.5})
-	return ui.build_box({.Draw_Background, .Draw_Border, .Draw_Text, .Clip}, fmt.temp("{}###{}", title, key))
+// Reserve exactly the sorted row while returning. Never turn a pointer position into a new project or pin.
+session_list_ghost :: proc(app: ^App, id: string) -> bool {
+	ws := &app.session_windows
+	return ws.id == id && session_return_target(ws) && session_window_for(app, id) != nil
 }
 
-// Reserve exactly the sorted row while returning. Never turn a pointer position into a new project or pin.
-session_window_gap :: proc(app: ^App, id: string, height: f32) -> bool {
+SESSION_GHOST_TRANSPARENCY :: f32(0.4)
+
+session_list_ghost_box :: proc(app: ^App, box: ^ui.Box) {
 	ws := &app.session_windows
-	if session_window_for(app, id) == nil { return false }
-	if ws.id == id && session_return_target(ws) {
-		b := session_gap_box(app, height, "session_gap")
-		ws.drag.preview_drawn = b.rect.max.y > ws.list_rect.min.y && b.rect.min.y < ws.list_rect.max.y
+	if box.rect.min.y == box.rect.max.y {
+		// Wait for layout before deciding whether the sorted row needs a fallback.
+		ws.list_ghost_visible = true
+		animate(app)
+		return
 	}
-	return true
+	ws.list_ghost_visible = box.rect.max.y > ws.list_rect.min.y && box.rect.min.y < ws.list_rect.max.y
 }
 
 // A filter, a folded group or the scroll position can hide the sorted row.
-session_list_end :: proc(app: ^App, em: f32) {
+session_list_end :: proc(app: ^App, em: f32, rail := false) {
 	ws := &app.session_windows
-	if !session_return_target(ws) || ws.drag.preview_drawn { return }
-	_ = session_gap_box(app, em * 2.3, "session_return")
-	ws.drag.preview_drawn = true
+	if !session_return_target(ws) || ws.list_ghost_visible { return }
+	s := find_session(app, ws.id)
+	if s == nil {
+		if w := session_window_for(app, ws.id); w != nil && app.panes[w.slot].chat.have_self { s = &app.panes[w.slot].chat.self }
+	}
+	if s == nil { return }
+	if rail {
+		rail_mark(app, s, app.sidebar.kept.kids, em, ghost = true, key = "###session_return")
+	} else {
+		kids := app.prefs.subagents == "nested" ?children_of(app, s.id, app.sidebar.kept.kids): nil
+		session_item(app, s, em, now_epoch_ms(), kids = kids, project = app.prefs.sidebar_mode != .Projects,
+			ghost_key = "###session_return")
+	}
 }
 
 session_drag_frame :: proc(user: rawptr) {
@@ -373,10 +397,9 @@ session_drag_end :: proc(user: rawptr, e: ui.Tab_Out_End) {
 	}
 }
 
-session_drag_card :: proc(user: rawptr, _: u64) {
-	app := (^App)(user)
-	id  := app.session_windows.id
-	s   := find_session(app, id)
+session_drag_card :: proc(app: ^App) {
+	id := app.session_windows.id
+	s  := find_session(app, id)
 	if s == nil {
 		if w := session_window_for(app, id); w != nil && app.panes[w.slot].chat.have_self { s = &app.panes[w.slot].chat.self }
 	}
@@ -394,7 +417,8 @@ session_windows_finish :: proc(app: ^App) {
 	ws, vs := &app.session_windows, &app.program_views
 	if ws.list != nil && !ui.view_is_open(vs, SIDEBAR_VIEW) { session_list_moved(app, nil) }
 	ws.drag.renderer = &app.r
-	ws.drag.program  = {user = app, card = session_drag_card, card_surface = drag_card_surface, frame = session_drag_frame, ended = session_drag_end}
+	ws.drag.program = { user = app, card = proc(user: rawptr, _: u64) { session_drag_card((^App)(user)) },
+		card_surface = drag_card_surface, frame = session_drag_frame, ended = session_drag_end}
 	ui.tab_out_run(&ws.drag)
 
 	for &w, i in ws.slots {

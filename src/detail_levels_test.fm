@@ -9,6 +9,7 @@ fmt :: #import "std:format"
 #import "std:testing"
 #import "trame:config"
 i18n :: #import "trame:i18n"
+#import "trame:platform"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
@@ -106,6 +107,56 @@ detail_event_and_message_dates :: proc(t: ^testing.T) {
 			session.frames(s, 3)
 			visible, _ = message_text(pane, 0, context.temp_allocator, false)
 			testing.expect_value(t, visible, "Build event\nThe log is available.")
+		})
+}
+
+@(test)
+detail_mail_subagent_sender :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			pane   := main_pane(app)
+			pref_set(app, "appearance.mode", "dark")
+			session.resize(s, {1360, 620})
+			ui.a11y_capture(&app.state, true)
+			detail_load_page(t, app, s, `{"data":[
+				{"id":"untitled","type":"synthetic","time":{"created":1797163210000},"text":"<session-mail from=\"ses_sample_untitled\" session=\"ses_sample_untitled\" id=\"03\" kind=\"message\">\nThe draft is ready.\n</session-mail>"},
+				{"id":"alias","type":"synthetic","time":{"created":1797163209000},"text":"<session-mail from=\"chart-editor\" session=\"ses_sample_chart_export\" id=\"02\" kind=\"message\">\nThe legend is ready.\n</session-mail>"},
+				{"id":"mail","type":"synthetic","time":{"created":1797163205000},"text":"<session-mail from=\"ses_sample_chart_export\" session=\"ses_sample_chart_export\" id=\"01\" kind=\"message\">\nThe export passed its checks. The new chart includes the tide range.\n</session-mail>"},
+				{"id":"ask","type":"user","time":{"created":1797163200000},"text":"Prepare the tide chart for the field guide."}
+			]}`)
+			pane.chat.have_self, pane.chat.self.title = true, "Tide atlas"
+			title :: "Export the tide chart for the coastal field guide"
+			source :: "ses_sample_chart_export"
+			untitled :: "ses_sample_untitled"
+			testing.expect(t, find_session(app, source) == nil, "the sender is absent from the session index")
+			children, _ := json.parse(transmute([]u8) fmt.temp(`{{"data":[{{"id":"{}","parentID":"ses_detail","title":"{}","projectID":"sample"}},{{"id":"{}","parentID":"ses_detail","projectID":"sample"}}]}}`, source, title, untitled), allocator = context.temp_allocator)
+			children_load(app, pane, children)
+			projects, _ := json.parse(transmute([]u8) fmt.temp(`[{{"id":"sample","icon":{{"override":"data:image/png;base64,{}"}}}}]`, base64_encode_alloc(LOGO_PNG, context.temp_allocator)), allocator = context.temp_allocator)
+			projects_load(app, projects)
+			session.wait_idle(s)
+
+			head    := session.get(s, "n_mail")
+			sender  := session.get(s, "sender", within = head)
+			preview := session.get(s, "preview", within = head)
+			at      := session.get(s, "at", within = head)
+			alias   := session.get(s, "n_alias")
+			unnamed := session.get(s, "n_untitled")
+			tree    := ui.a11y_tree(&app.state)
+			testing.expect(t, strings.has_prefix(sender.text, "Export the tide chart") && strings.has_suffix(sender.text, "…"), "keep the start of the title and elide its end")
+			testing.expect_value(t, session.get(s, "recipient", within = head).text, "Tide atlas")
+			testing.expect(t, at.rect.min.x - preview.rect.max.x >= 8, "give the timestamp its own space")
+			testing.expect_value(t, session.get(s, "sender", within = alias).text, "chart-editor")
+			testing.expect_value(t, platform.a11y_node_string(tree, ui.a11y_find(&app.state, head.key), .Label), fmt.temp("{} → Tide atlas · {}", title, preview.text))
+			testing.expect_value(t, platform.a11y_node_string(tree, ui.a11y_find(&app.state, alias.key), .Label), "chart-editor → Tide atlas · The legend is ready.")
+			testing.expect_value(t, platform.a11y_node_string(tree, ui.a11y_find(&app.state, unnamed.key), .Label), "ses_sample_untitled → Tide atlas · The draft is ready.")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					head := session.find(s, "n_mail")
+					return head != nil && session.find(s, "sender_logo", within = head) != nil
+				}, "the child session's project icon")
+			session.save_png(s, "mail-subagent-sender.png")
+			session.move(s, session.center(session.get(s, "sender", within = session.get(s, "n_mail"))))
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find_text(s, title) != nil }, "the full title on hover")
 		})
 }
 

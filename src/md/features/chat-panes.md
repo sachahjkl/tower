@@ -14,21 +14,26 @@ When that view leaves, a free slot shows Home. A session not yet open starts one
 Keep two slots available for the aside and Swarm. Slot zero is valid for a session window.
 
 The native caption replaces the conversation header. Both use the same toolbar, but the detached
-caption addresses its own pane even when Home is active. Only the title starts a return drag.
+caption addresses its own pane even when Home is active. Both the title and the six-dot grip
+start the same session drag. A generic panel drag cannot identify a session or its sorted return slot.
 Use the same background across both headers, including the drag grip and window controls.
-Frame the detached header with the same two horizontal separators as the integrated header.
-Give each separator its own space so neither the caption buttons nor the conversation cover its lighter edge.
-The detached session fills a rectangular window. Keep its outer corners and the join below the
-caption square so the floating panel behind the conversation never shows through.
-The list and caption share a compact drag card with the session avatar and title. Trame maps the grip
+Keep the same separator below both headers. Give it its own space so the conversation never
+covers its lighter edge. The detached session fills a rectangular window with square corners.
+Use one opaque outline, one logical pixel wide on all four sides, including around any tool pane.
+Use the lighter tone of the integrated header's upper separator. Reserve one pixel row at the
+top at 100% scale so the outline does not cover the caption gradient or its controls.
+The list, grip and caption share a compact drag card with the session avatar and title. Trame maps the grip
 from the source row or caption onto the card. The landing slot stays in the sorted list.
 Each detached window keeps its own Swarm graph, selection and media filter. A tool shares the window
 with the conversation, initially in equal columns. Keep the same chat and composer boxes while the
 right panel opens, changes or closes. Reflow around the reading position. Only a reader already at
 the bottom follows new messages. The statistics reader follows its requesting pane until closed.
 
-The window title is the return handle. During a return the list opens a gap at the session's sorted
-position. A drop never changes a project, pin, parent or order. Closing the window or choosing the
+On hover, preview the actual session row at reduced opacity in its sorted slot. Keep its margins,
+avatar, title and details aligned with its neighbours. A framed card obscures the row layout.
+Keep the drag card under the pointer because the sorted slot can be far from it.
+Remove the preview when the pointer leaves.
+A drop never changes a project, pin, parent or order. Closing the window or choosing the
 session again also selects its existing pane. Preserve the previous main draft through the usual
 pane close. Restore the top message and offset or follow the bottom in the new window's boxes.
 On a server switch, retire the windows with the other views of that connection and save their drafts.
