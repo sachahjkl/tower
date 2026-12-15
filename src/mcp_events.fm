@@ -3,7 +3,6 @@
 // (src/md/features/mcp-events.md).
 #module tower
 
-
 #import "std:collections"
 #import "std:encoding/json"
 fmt :: #import "std:format"
@@ -15,26 +14,28 @@ i18n :: #import "trame:i18n"
 
 // An event of the stream, as the page shows it: read once, when it comes. (Its strings are owned.)
 Mcp_Event :: struct {
-	sub, server, name, event_id: string,   // its subscription, its server, its type, the MCP server's id of it
-	data:      string,   // its data on one line, cut ("": none)
-	at:        f64,      // when it came (epoch ms)
-	truncated: bool,     // events before it were skipped
+	sub, server, name, event_id: string, // its subscription, its server, its type, the MCP server's id of it
+	data:      string, // its data on one line, cut ("": none)
+	at:        f64, // when it came (epoch ms)
+	truncated: bool, // events before it were skipped
 }
 
 // The stream's event `d`, which came at `at`. Delivery is at least once: one already kept (same subscription, same id) is dropped.
 mcp_event_add :: proc(app: ^App, d: json.Value, at: f64) {
 	sub, id := json.text(d, "id"), json.text(d, "eventId")
+
 	for e in to_slice(app.mcp_events) { if e.sub == sub && e.event_id == id { return } }
+
 	if app.mcp_events.count >= MCP_EVENTS_KEPT {
 		mcp_event_free(to_slice(app.mcp_events)[0])
 		collections.ordered_remove(&app.mcp_events, 0)
 	}
 	data := ""
-	if v := (json.path(d, "data") or_else nil); v != nil { data = ellipsize((json.marshal_string(v, {sort_keys = true}, context.temp_allocator) or_else ""), MCP_EVENT_DATA_CHARS) }
-	collections.append(&app.mcp_events, Mcp_Event{
-		sub = (strings.clone(sub, context.allocator) or_else ""), server = (strings.clone(json.text(d, "server"), context.allocator) or_else ""), name = (strings.clone(json.text(d, "name"), context.allocator) or_else ""),
-		event_id = (strings.clone(id, context.allocator) or_else ""), data = (strings.clone(data, context.allocator) or_else ""), at = at, truncated = json.boolean(d, "truncated"),
-	})
+	if v := (json.path(d, "data") or_else nil); v != nil { data = ellipsize((json.marshal_string(v, { sort_keys = true }, context.temp_allocator) or_else ""), MCP_EVENT_DATA_CHARS) }
+	collections.append(&app.mcp_events, Mcp_Event {
+			sub = (strings.clone(sub, context.allocator) or_else ""), server = (strings.clone(json.text(d, "server"), context.allocator) or_else ""), name = (strings.clone(json.text(d, "name"), context.allocator) or_else ""),
+			event_id = (strings.clone(id, context.allocator) or_else ""), data = (strings.clone(data, context.allocator) or_else ""), at = at, truncated = json.boolean(d, "truncated"),
+		})
 }
 
 @(private = "file")
@@ -45,29 +46,31 @@ mcp_event_free :: proc(e: Mcp_Event) {
 // They were the server's left.
 mcp_events_forget :: proc(app: ^App) {
 	for e in to_slice(app.mcp_events) { mcp_event_free(e) }
+
 	clear(&app.mcp_events)
 }
 
 // Under a server's row of the MCP servers page: its last events, the newest first. (At most MCP_EVENTS_KEPT to look through.)
 mcp_server_events :: proc(app: ^App, server: string, em: f32) {
-	now := now_epoch_ms()
+	now   := now_epoch_ms()
 	shown := 0
+
 	for k := app.mcp_events.count - 1; k >= 0 && shown < MCP_EVENTS_SHOWN; k -= 1 {
 		e := &to_slice(app.mcp_events)[k]
 		if e.server != server { continue }
 		if shown == 0 { ui.space(ui.LINE_GAP) }
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.4)), axis = .X, cross = .Center})
 		if ui.row(.Center, id = fmt.temp("###ev{}", k)) {
-			ui.spacer(ui.px(math.round(em * (0.9 + ui.ICON_GAP))))   // (under the name: the lamp and its gap)
-			text("n", e.name, ui.theme_color("soft text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
+			ui.spacer(ui.px(math.round(em * (0.9 + ui.ICON_GAP)))) // (under the name: the lamp and its gap)
+			text("n", e.name, ui.theme_color("soft text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
 			ui.space(ui.ICON_GAP)
 			if e.truncated {
-				text("k", i18n.tr("earlier events skipped"), ui.hue(.Yellow), ui.Style_Mod{font_size = math.round(em * FS_CAPTION)})
+				text("k", i18n.tr("earlier events skipped"), ui.hue(.Yellow), ui.Style_Mod {font_size = math.round(em * FS_CAPTION)})
 				ui.space(ui.ICON_GAP)
 			}
-			text("d", e.data, ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
+			text("d", e.data, ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
 			ui.space(ui.ICON_GAP)
-			text("a", fmt.temp(i18n.tr("{} ago"), duration_text(e.at, now)), ui.theme_color("faint text"), ui.Style_Mod{font_size = math.round(em * FS_CAPTION)})
+			text("a", fmt.temp(i18n.tr("{} ago"), duration_text(e.at, now)), ui.theme_color("faint text"), ui.Style_Mod {font_size = math.round(em * FS_CAPTION)})
 		}
 		shown += 1
 	}
@@ -78,10 +81,10 @@ mcp_server_events :: proc(app: ^App, server: string, em: f32) {
 // has no eventID: it keeps its plain line.)
 mcp_wake_set :: proc(m: ^Message, it: json.Value, a := context.allocator) {
 	if json.text(it, "metadata", "eventID") == "" { return }
-	m.mcp_server = (strings.clone(json.text(it, "metadata", "server"), a) or_else "")
-	m.mcp_event = (strings.clone(json.text(it, "metadata", "event"), a) or_else "")
+	m.mcp_server  = (strings.clone(json.text(it, "metadata", "server"), a) or_else "")
+	m.mcp_event   = (strings.clone(json.text(it, "metadata", "event"), a) or_else "")
 	m.mcp_skipped = strings.contains(m.text, "Some events before it were skipped")
-	data := fenced_last(m.text)
+	data         := fenced_last(m.text)
 	if v, err := json.parse(transmute([]u8)(data), allocator = context.temp_allocator); err == nil {
 		data = (json.marshal_string(v, {pretty = true, indent = 2, sort_keys = true}, context.temp_allocator) or_else "")
 		if _, is_null := v.(json.Null); is_null { data = "" }
@@ -93,7 +96,7 @@ mcp_wake_set :: proc(m: ^Message, it: json.Value, a := context.allocator) {
 // longer than any inside the body (the server makes it so), and the lines before it have no line break inside a field: its first
 // opening is the fence's. ("": none.)
 fenced_last :: proc(s: string) -> string {
-	t := strings.trim_right_space(s)
+	t  := strings.trim_right_space(s)
 	nl := strings.last_index_byte(t, '\n')
 	if nl < 0 { return "" }
 	close := t[nl + 1:]

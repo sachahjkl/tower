@@ -1,6 +1,5 @@
 #module towertool
 
-
 #import "std:collections"
 #import "std:memory"
 #import "std:net/socket"
@@ -52,18 +51,19 @@ proxy_accept :: proc(p: ^Proxy) {
 	for {
 		client, _, err := socket.tcp_accept(p.listener)
 		if err != .None { return }
-		server, dial_err := socket.tcp_connect(net.Socket_Address{address = p.target.address, port = u16(p.target.port)})
+		server, dial_err := socket.tcp_connect(net.Socket_Address {address = p.target.address, port = u16(p.target.port)})
 		if dial_err != .None { socket.close(&client); continue }
-		pair, _ := memory.new(Pair)
+		pair, _       := memory.new(Pair)
 		pair.a, pair.b = client, server
 		pair.left.store(2, .Relaxed)
 		sync.lock(&p.lock)
 		collections.append(&p.pairs, pair)
 		sync.unlock(&p.lock)
 		_ = p.opened.add(1, .Acq_Rel)
-		for way in ([2][2]socket.Tcp_Stream{{client, server}, {server, client}}) {
+
+		for way in ([2][2]socket.Tcp_Stream { { client, server }, { server, client } }) {
 			r, _ := memory.new(Relay)
-			r^ = {p, pair, way[0], way[1]}
+			r^    = {p, pair, way[0], way[1]}
 			thread.create_and_start_with_poly_data(r, relay_run, self_cleanup = true)
 		}
 	}
@@ -74,19 +74,23 @@ relay_run :: proc(r: ^Relay) {
 	defer memory.free(r)
 	buf, _ := memory.make_slice(byte, int(PROXY_CHUNK))
 	defer memory.free(buf)
+
 	for {
 		n, err := socket.tcp_read(r.from, buf)
 		if err != .None || n == 0 { break }
 		if r.pair.mute.load(.Acquire) { continue }
 		if _, e := socket.tcp_write(r.to, buf[:n]); e != .None { break }
 	}
+
 	_ = socket.shutdown(r.pair.a, .Both)
 	_ = socket.shutdown(r.pair.b, .Both)
 	if r.pair.left.sub(1, .Acq_Rel) != 1 { return }
 	sync.lock(&r.p.lock)
+
 	for q, i in collections.to_slice(&r.p.pairs) {
 		if q == r.pair { collections.unordered_remove(&r.p.pairs, i); break }
 	}
+
 	sync.unlock(&r.p.lock)
 	socket.close(&r.pair.a)
 	socket.close(&r.pair.b)
@@ -99,6 +103,7 @@ proxy_opened :: proc(p: ^Proxy) -> int { return p.opened.load(.Acquire) }
 proxy_mute :: proc(p: ^Proxy) {
 	sync.lock(&p.lock)
 	defer sync.unlock(&p.lock)
+
 	for q in collections.to_slice(&p.pairs) { q.mute.store(true, .Release) }
 }
 
@@ -106,6 +111,7 @@ proxy_mute :: proc(p: ^Proxy) {
 proxy_drop :: proc(p: ^Proxy) {
 	sync.lock(&p.lock)
 	defer sync.unlock(&p.lock)
+
 	for q in collections.to_slice(&p.pairs) {
 		_ = socket.shutdown(q.a, .Both)
 		_ = socket.shutdown(q.b, .Both)

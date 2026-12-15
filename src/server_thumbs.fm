@@ -3,7 +3,6 @@
 // says why it is made this way.
 #module tower
 
-
 #import "std:collections"
 #import "std:memory"
 #import "std:os"
@@ -26,21 +25,21 @@ SERVER_THUMB_STOP_BOUND :: 3 * time.Second
 Server_Thumbs :: struct {
 	pool:    tasks.Pool,
 	started: bool,
-	jobs:    collections.Array(^Server_Thumb),   // asked and not answered (the interface's)
+	jobs:    collections.Array(^Server_Thumb), // asked and not answered (the interface's)
 }
 
 // One ask, from the interface to a worker and back.
 Server_Thumb :: struct {
-	app:     ^App,
-	conn:    ^Conn,           // held until its answer
-	reply:   ui.File_Reply,
-	read:    string,          // the GET's path and query (heap)
-	side:    int,
-	stop:    tk_http.Stop,    // asked by a server switch, or the program's end
+	app:   ^App,
+	conn:  ^Conn, // held until its answer
+	reply: ui.File_Reply,
+	read:  string, // the GET's path and query (heap)
+	side:  int,
+	stop:  tk_http.Stop, // asked by a server switch, or the program's end
 	// written by its worker before it posts its answer
-	bytes:   collections.Array(u8),     // (heap) what came, until the decode
+	bytes:   collections.Array(u8), // (heap) what came, until the decode
 	too_big: bool,
-	rgba:    []u8,            // (heap) nil: answered failed
+	rgba:    []u8, // (heap) nil: answered failed
 	width:   int,
 	height:  int,
 }
@@ -56,7 +55,7 @@ server_thumb_hook: proc(step: Server_Thumb_Step)
 // other file is answered at once (its card keeps its kind's icon).
 server_thumbnail :: proc(src: ^ui.File_Source, path: string, px: int, reply: ui.File_Reply) {
 	app := (^App)(src.user)
-	f := &app.server_files
+	f   := &app.server_files
 	rel, inside := server_files_within(f, path)
 	c := app.conn
 	if !inside || rel == "" || !ui.file_thumbnail_decodes(path) || c == nil || c.transport.receive == nil {
@@ -99,7 +98,7 @@ server_thumb_work :: proc(data: rawptr) {
 	// (the pool's context is the one it started in, a test's tracker maybe: what this thread allocates is the heap's)
 	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
 	if server_thumb_hook != nil { server_thumb_hook(.Fetch) }
-	a := j.conn.transport.receive(j.conn, j.read, server_thumb_part, j, &j.stop)
+	a     := j.conn.transport.receive(j.conn, j.read, server_thumb_part, j, &j.stop)
 	whole := a.err == .None && a.status >= 200 && a.status <= 299 && !j.too_big && !j.stop.asked.load(.Acquire)
 	if whole && j.bytes.count > 0 {
 		if server_thumb_hook != nil { server_thumb_hook(.Decode) }
@@ -107,7 +106,7 @@ server_thumb_work :: proc(data: rawptr) {
 	}
 	delete(j.bytes)
 	j.bytes = nil
-	_ = ui.post(&j.app.state, server_thumb_done, j)
+	_       = ui.post(&j.app.state, server_thumb_done, j)
 }
 
 // One chunk kept; a body over the bound stops the request (its announced length at the first chunk).
@@ -132,7 +131,7 @@ server_thumb_make :: proc(bytes: []u8, side: int) -> (rgba: []u8, width, height:
 	w, ht := pic.width, pic.height
 	if max(w, ht) <= side { return pic.pixels, w, ht }
 	defer delete(pic.pixels, h)
-	k := f32(side) / f32(max(w, ht))
+	k    := f32(side) / f32(max(w, ht))
 	w, ht = max(1, int(f32(w) * k + 0.5)), max(1, int(f32(ht) * k + 0.5))
 	// (a box filter, as the local source's: the fastest reduction, and good enough at a card's size)
 	small := img.resize(pic, w, ht, .Box, h)
@@ -145,10 +144,12 @@ server_thumb_make :: proc(bytes: []u8, side: int) -> (rgba: []u8, width, height:
 // Its one answer: the pixels, or a failure.
 @(private = "file")
 server_thumb_done :: proc(data: rawptr, _: u64) {
-	j := (^Server_Thumb)(data)
+	j   := (^Server_Thumb)(data)
 	app := j.app
-	ts := &app.server_files.thumbs
+	ts  := &app.server_files.thumbs
+
 	for x, i in to_slice(ts.jobs) { if x == j { collections.unordered_remove(&ts.jobs, i); break } }
+
 	server_thumb_answer(j.reply, j.rgba, j.width, j.height)
 	conn_release(app, j.conn)
 	h := os.heap_allocator()

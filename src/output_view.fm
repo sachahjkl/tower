@@ -1,6 +1,5 @@
 #module tower
 
-
 #import "std:collections"
 #import "std:memory"
 // A command's output as a terminal shows it, with nothing to type into: colours, what a progress bar redraws, the scrollback, a selection. A
@@ -24,44 +23,46 @@ lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
 
 Output_View :: struct {
-	term:     ^Term,           // (not in the terminal's list: no shell, no socket)
-	name:     string,          // its view's instance (owned)
-	shell:    string,          // the server's command ("": what a call handed back, in its text) (owned)
-	tool:     string,          // the call it came from, "": none (owned)
-	command:  string,          // (owned)
-	dir:      string,          // the folder the server has that command in (owned)
-	fallback: string,          // what the call handed back, if the server no longer has the command (owned)
-	raw:      collections.Array(u8),     // what came, for Copy: its end, past OUTPUT_KEEP_BYTES
-	last:     u8,              // the last byte that came: a line's end may fall between two reads
-	cursor:   int,             // of the output read so far
+	term:     ^Term, // (not in the terminal's list: no shell, no socket)
+	name:     string, // its view's instance (owned)
+	shell:    string, // the server's command ("": what a call handed back, in its text) (owned)
+	tool:     string, // the call it came from, "": none (owned)
+	command:  string, // (owned)
+	dir:      string, // the folder the server has that command in (owned)
+	fallback: string, // what the call handed back, if the server no longer has the command (owned)
+	raw:      collections.Array(u8), // what came, for Copy: its end, past OUTPUT_KEEP_BYTES
+	last:     u8, // the last byte that came: a line's end may fall between two reads
+	cursor:   int, // of the output read so far
 	status:   Job_Status,
 	exit:     int,
 	has_exit: bool,
 	started, ended: f64,
-	watched:  bool,            // it was seen running
-	over:     bool,            // it ended, and all it printed is here
-	seen_end: bool,            // ... while it was being looked at: the view says so
-	draining: bool,            // it ended, what it printed last is still to be read
-	lost:     bool,            // the server no longer has it, and it ended who knows how
-	dropped:  bool,            // the server kept only the end of what it printed
-	gone:     bool,            // closed: it goes after the frame, what was built for it is still to be drawn
-	focused_once: bool,        // its grid took the keyboard, as its view showed (output_view_view); again at each showing
+	watched:        bool, // it was seen running
+	over:         bool, // it ended, and all it printed is here
+	seen_end:     bool, // ... while it was being looked at: the view says so
+	draining:     bool, // it ended, what it printed last is still to be read
+	lost:         bool, // the server no longer has it, and it ended who knows how
+	dropped:      bool, // the server kept only the end of what it printed
+	gone:         bool, // closed: it goes after the frame, what was built for it is still to be drawn
+	focused_once: bool, // its grid took the keyboard, as its view showed (output_view_view); again at each showing
 }
 
 Output_Views :: struct {
-	list:   collections.Array(^Output_View),
-	next:   u32,
+	list: collections.Array(^Output_View),
+	next: u32,
 }
 
 // The view whose grid `t` is (nil: a shell of the tabs).
 output_view_of_term :: proc(app: ^App, t: ^Term) -> ^Output_View {
 	for v in to_slice(app.cx.outputs.list) { if v.term == t { return v } }
+
 	return nil
 }
 
 @(private = "file")
 output_view_of_shell :: proc(app: ^App, id: string) -> ^Output_View {
 	for v in to_slice(app.cx.outputs.list) { if v.shell == id && !v.gone { return v } }
+
 	return nil
 }
 
@@ -89,16 +90,16 @@ output_view_body :: proc(app: ^App, v: ^Output_View, em: f32, shown := true, foc
 
 @(private = "file")
 output_view_new :: proc(app: ^App, shell, tool, command, dir: string) -> ^Output_View {
-	o := &app.cx.outputs
-	v := (memory.new(Output_View, context.allocator) or_else nil)
+	o      := &app.cx.outputs
+	v      := (memory.new(Output_View, context.allocator) or_else nil)
 	o.next += 1
-	v.name = fmt.to_string("{}", o.next, allocator = context.allocator)
+	v.name  = fmt.to_string("{}", o.next, allocator = context.allocator)
 	v.shell, v.tool, v.command, v.dir = (strings.clone(shell, context.allocator) or_else ""), (strings.clone(tool, context.allocator) or_else ""), (strings.clone(command, context.allocator) or_else ""), (strings.clone(dir, context.allocator) or_else "")
 	v.status = .Running
-	v.term = term_new(shell != "" ? shell : tool, command, dir)
+	v.term   = term_new(shell != "" ?shell: tool, command, dir)
 	v.term.view.read_only = true
 	if v.term.emulation != nil { term.group_add(term_group(app), &v.term.view) }
-	term_feed(v.term, "\x1b[?25l")   // (nothing is typed here: no cursor)
+	term_feed(v.term, "\x1b[?25l") // (nothing is typed here: no cursor)
 	output_view_echo(v)
 	collections.append(&o.list, v)
 	return v
@@ -132,15 +133,17 @@ output_view_open_part :: proc(app: ^App, p: ^Part) {
 		output_view_open_shell(app, p.shell_id, command, chat_dir(app), p.tool_id, p.output)
 		return
 	}
+
 	for x in to_slice(app.cx.outputs.list) {
 		if x.tool == p.tool_id && !x.gone { output_view_show(app, x); return }
 	}
+
 	x := output_view_new(app, "", p.tool_id, command, chat_dir(app))
 	defer output_view_show(app, x)
 	// (at work, and silent so far or the server's command not named yet: it waits for either, output_view_part_changed)
 	if p.status == .Running || p.status == .Pending { x.started = p.started_ms; return }
 	output_view_feed(x, p.output)
-	x.status, x.over = .Exited, true
+	x.status, x.over   = .Exited, true
 	x.has_exit, x.exit = p.status == .Error, 1
 	x.started, x.ended = p.started_ms, p.ended_ms
 }
@@ -161,7 +164,7 @@ output_view_part_changed :: proc(app: ^App, p: ^Part) {
 			output_view_ask_state(app, v)
 		} else if p.status == .Done || p.status == .Error {
 			output_view_feed(v, p.output)
-			v.status, v.over = .Exited, true
+			v.status, v.over   = .Exited, true
 			v.has_exit, v.exit = p.status == .Error, 1
 			v.ended = p.ended_ms
 		}
@@ -174,12 +177,14 @@ output_view_part_changed :: proc(app: ^App, p: ^Part) {
 output_view_echo :: proc(v: ^Output_View) {
 	if strings.trim_space(v.command) == "" { return }
 	b := strings.builder_make(allocator = context.temp_allocator)
+
 	for line, i in (strings.split_lines(strings.trim_right_space(v.command), context.temp_allocator) or_else nil) {
-		strings.builder_write_string(&b, i == 0 ? OUTPUT_PROMPT : OUTPUT_PROMPT_MORE)
+		strings.builder_write_string(&b, i == 0 ?OUTPUT_PROMPT: OUTPUT_PROMPT_MORE)
 		strings.builder_write_string(&b, OUTPUT_ECHO_ON)
 		strings.builder_write_string(&b, strings.trim_right(line, "\r"))
 		strings.builder_write_string(&b, "\x1b[0m\r\n")
 	}
+
 	term_feed(v.term, strings.to_string(&b))
 }
 
@@ -189,11 +194,13 @@ output_view_feed :: proc(v: ^Output_View, s: string) {
 	collections.append_slice(&v.raw, transmute([]u8)(s))
 	if over := v.raw.count - OUTPUT_KEEP_BYTES; over > 0 { collections.remove_range(&v.raw, 0, over) }
 	b := strings.builder_make(len(s) + len(s) / 16, context.temp_allocator)
-	for c in transmute([]u8)s {
+
+	for c in transmute([]u8) s {
 		if c == '\n' && v.last != '\r' { strings.builder_write_byte(&b, '\r') }
 		strings.builder_write_byte(&b, c)
 		v.last = c
 	}
+
 	term_feed(v.term, strings.to_string(&b))
 }
 
@@ -204,13 +211,13 @@ output_view_query :: proc(v: ^Output_View) -> string { return location_query(v.d
 @(private = "file")
 output_view_read :: proc(app: ^App, v: ^Output_View, wait := 0) {
 	q := output_view_query(v)
-	request_later(app, .Output_Read, fmt.temp("/api/shell/{}/output?cursor={}&limit={}{}{}", v.shell, v.cursor, ACT_OUTPUT_CHUNK, q != "" ? "&" : "", q), wait, v.shell)
+	request_later(app, .Output_Read, fmt.temp("/api/shell/{}/output?cursor={}&limit={}{}{}", v.shell, v.cursor, ACT_OUTPUT_CHUNK, q != "" ?"&": "", q), wait, v.shell)
 }
 
 @(private = "file")
 output_view_ask_state :: proc(app: ^App, v: ^Output_View) {
 	q := output_view_query(v)
-	request(app, .Output_State, "GET", fmt.temp("/api/shell/{}{}{}", v.shell, q != "" ? "?" : "", q), tag = v.shell)
+	request(app, .Output_State, "GET", fmt.temp("/api/shell/{}{}{}", v.shell, q != "" ?"?": "", q), tag = v.shell)
 }
 
 // All it printed is here, and how it ended. Seen as it happened, it is said; a command that had ended before it opened has nothing to announce.
@@ -232,9 +239,9 @@ output_view_output_load :: proc(app: ^App, data: json.Value, id: string) {
 	if out != "" { host.host_settle(&app.window) }
 	switch {
 	case v.cursor < int(json.number(data, "data", "size")): output_view_read(app, v)
-	case v.draining:                                 output_view_ends(app, v, v.watched)
-	case out != "":                                  output_view_read(app, v, OUTPUT_POLL_MS)
-	case:                                            output_view_ask_state(app, v)
+	case v.draining: output_view_ends(app, v, v.watched)
+	case out != "": output_view_read(app, v, OUTPUT_POLL_MS)
+	case: output_view_ask_state(app, v)
 	}
 }
 
@@ -246,12 +253,12 @@ output_view_state_load :: proc(app: ^App, data: json.Value, id: string) {
 	job_fill(&job, (json.path(data, "data") or_else nil))
 	v.status, v.exit, v.has_exit, v.started, v.ended = job.status, job.exit, job.has_exit, job.started, job.ended
 	if job.status == .Running {
-		output_view_read(app, v, v.watched ? OUTPUT_POLL_MS : 0)
+		output_view_read(app, v, v.watched ?OUTPUT_POLL_MS: 0)
 		v.watched = true
 		return
 	}
 	v.draining = true
-	output_view_read(app, v)   // (what it printed as it ended)
+	output_view_read(app, v) // (what it printed as it ended)
 }
 
 // The server no longer has it: what the call handed back is what there is. Not reached says nothing: asked again, at the pace of the rest.
@@ -259,7 +266,7 @@ output_view_failed :: proc(app: ^App, r: ^Request) {
 	v := output_view_of_shell(app, r.tag)
 	if v == nil { return }
 	if r.ok && r.status >= 400 {
-		v.lost = !v.draining
+		v.lost   = !v.draining
 		v.status = .Exited
 		output_view_ends(app, v, v.watched)
 		return
@@ -279,9 +286,11 @@ output_view_close :: proc(app: ^App, v: ^Output_View) {
 @(private = "file")
 output_view_free :: proc(app: ^App, v: ^Output_View) {
 	o := &app.cx.outputs
+
 	for x, i in to_slice(o.list) {
 		if x == v { collections.ordered_remove(&o.list, i); break }
 	}
+
 	term_free(v.term)
 	delete(v.shell); delete(v.tool); delete(v.command); delete(v.dir); delete(v.fallback); delete(v.raw); delete(v.name)
 	memory.free(v, context.allocator)
@@ -291,6 +300,7 @@ output_view_free :: proc(app: ^App, v: ^Output_View) {
 // window's after_frame, in the same frame: a view closed in the frame is not built there.)
 output_views_tick :: proc(app: ^App) {
 	o := &app.cx.outputs
+
 	#reverse for v in to_slice(o.list) {
 		if v.gone { output_view_free(app, v) }
 	}
@@ -304,8 +314,8 @@ output_views_forget :: proc(app: ^App) {
 // How it stands, as a sub-agent's state (its mark: state_mark), as a command of the activity does (job_state).
 output_view_state :: proc(v: ^Output_View) -> Sub_State {
 	switch {
-	case v.lost:                    return .Unknown
-	case !v.over:                   return .Running
+	case v.lost: return .Unknown
+	case !v.over: return .Running
 	case v.status == .Killed, v.status == .Timeout: return .Cancelled
 	case v.has_exit && v.exit != 0: return .Failed
 	}
@@ -315,12 +325,12 @@ output_view_state :: proc(v: ^Output_View) -> Sub_State {
 // What it says of how it stands, in a word. (Its colour is the build's, output_view_word_color: an end's ink reads the page.)
 output_view_word :: proc(v: ^Output_View) -> (word: string) {
 	switch {
-	case v.lost:                 word = i18n.tr("ended")
-	case !v.over:                word = i18n.tr("running")
-	case v.status == .Killed:    word = i18n.tr("killed")
-	case v.status == .Timeout:   word = i18n.tr("timed out")
-	case v.has_exit:             word = fmt.temp(i18n.tr("exit {}"), v.exit)
-	case:                        word = i18n.tr("ended")
+	case v.lost: word = i18n.tr("ended")
+	case !v.over: word = i18n.tr("running")
+	case v.status == .Killed: word = i18n.tr("killed")
+	case v.status == .Timeout: word = i18n.tr("timed out")
+	case v.has_exit: word = fmt.temp(i18n.tr("exit {}"), v.exit)
+	case: word = i18n.tr("ended")
 	}
 	return
 }
@@ -328,7 +338,7 @@ output_view_word :: proc(v: ^Output_View) -> (word: string) {
 // The colour of that word: an end's, the ink of its state (read from the page: in a build).
 output_view_word_color :: proc(v: ^Output_View) -> Color {
 	st := output_view_state(v)
-	return st == .Running ? ui.hue(.Yellow) : st == .Unknown ? ui.theme_color("weak text") : sub_state_ink(st)
+	return st == .Running ?ui.hue(.Yellow): st == .Unknown ?ui.theme_color("weak text"): sub_state_ink(st)
 }
 
 // A line along its top: the grid above is the view, this is only what goes with it.
@@ -341,36 +351,36 @@ output_bar_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 // text in its middle. Ended as one watched, that text says so, and Close is what stands out.
 @(private = "file")
 output_view_bar :: proc(app: ^App, v: ^Output_View, em: f32) {
-	running := !v.over
+	running     := !v.over
 	word, color := output_view_word(v), output_view_word_color(v)
-	note := ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}
+	note        := ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * OUTPUT_BAR_H_EM)), axis = .X, cross = .Center})
-	bar := ui.build_box({}, "###out_bar")
+	bar       := ui.build_box({}, "###out_bar")
 	bar.custom = output_bar_draw
 	if ui.parent(bar) {
 		ui.space(ui.SPACE_3)
 		state_mark("###st", output_view_state(v), size = em * 0.7)
 		ui.space(ui.ICON_GAP)
 		text("s", word, color, note)
-		if dur := duration_text(v.started, v.ended > 0 ? v.ended : (running ? now_epoch_ms() : 0)); dur != "" {
+		if dur := duration_text(v.started, v.ended > 0 ?v.ended: (running ?now_epoch_ms(): 0)); dur != "" {
 			ui.space(ui.SPACE_2)
 			text("e", dur, ui.theme_color("faint text"), note)
 		}
 		ui.space(ui.SPACE_4)
 		switch {
-		case v.lost:     text("m", i18n.tr("The server no longer has this command."), ui.theme_color("weak text"), note, ui.fill())
+		case v.lost: text("m", i18n.tr("The server no longer has this command."), ui.theme_color("weak text"), note, ui.fill())
 		case v.seen_end: text("m", i18n.tr("Finished: nothing more will come."), ui.theme_color("soft text"), note, ui.fill())
-		case v.dropped:  text("m", i18n.tr("The server kept the end of it."), ui.theme_color("faint text"), note, ui.fill())
-		case:            ui.spacer(ui.fill())   // (the command is at the head of the grid)
+		case v.dropped: text("m", i18n.tr("The server kept the end of it."), ui.theme_color("faint text"), note, ui.fill())
+		case: ui.spacer(ui.fill()) // (the command is at the head of the grid)
 		}
 		ui.space(ui.SPACE_3)
 		h := math.round(em * BUTTON_SMALL_H_EM)
-		if ui.button("out_copy", i18n.tr("Copy"), lucide.COPY, {face = .Ghost, height = h, quiet = true, disabled = v.raw.count == 0}).clicked {
+		if ui.button("out_copy", i18n.tr("Copy"), lucide.COPY, { face = .Ghost, height = h, quiet = true, disabled = v.raw.count == 0 }).clicked {
 			clip_set(plain_output(string(to_slice(v.raw))))
 			ui.announce(&app.announcer, .Good, i18n.tr("Output copied"))
 		}
 		ui.space(ui.SPACE_1)
-		if ui.button("out_close", i18n.tr("Close"), o = {face = v.seen_end ? .Raised : .Ghost, height = h, quiet = !v.seen_end}).clicked { output_view_close(app, v) }
+		if ui.button("out_close", i18n.tr("Close"), o = { face = v.seen_end ? .Raised: .Ghost, height = h, quiet = !v.seen_end }).clicked { output_view_close(app, v) }
 		ui.space(ui.CONTROL_GAP)
 	}
 }
@@ -379,10 +389,10 @@ output_view_bar :: proc(app: ^App, v: ^Output_View, em: f32) {
 // the grid's are not; docked or in a window of its own, the grid goes to the edges.)
 output_view_view :: proc(view: ^ui.View, v: ^Output_View) {
 	app := the_app
-	em := ui.font_size()
+	em  := ui.font_size()
 	ui.view_title(view, ellipsize(first_line(v.command), OUTPUT_TITLE_CHARS))
 	if !v.over { animate(app) }
-	inset := view.presentation == .Dialog || view.presentation == .Internal ? math.round(em * ui.SPACE_2) : 0
+	inset := view.presentation == .Dialog || view.presentation == .Internal ?math.round(em * ui.SPACE_2): 0
 	ui.spacer(ui.px(inset))
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .X})
 	if ui.row(id = "###out_body") {
@@ -407,5 +417,5 @@ output_state_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { output_view_
 
 output_view_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
 	output_view_failed(app, r)
-	return true   // (the view says it)
+	return true // (the view says it)
 }

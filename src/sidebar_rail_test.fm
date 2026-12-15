@@ -1,6 +1,5 @@
 #module tower
 
-
 #import "std:collections"
 #import "std:os"
 #import "base:runtime"
@@ -14,11 +13,13 @@ session :: #import "trame:testkit/session"
 @(private = "file")
 rail_marks_built :: proc(s: ^session.Session) -> collections.Array(^ui.Box) {
 	marks := collections.array_make(^ui.Box, allocator = context.temp_allocator)
-	for i := 0; ; i += 1 {
+
+	for i := 0;; i += 1 {
 		b := session.find(s, "rail_mark", i)
 		if b == nil { break }
 		collections.append(&marks, b)
 	}
+
 	return marks
 }
 
@@ -26,6 +27,7 @@ rail_marks_built :: proc(s: ^session.Session) -> collections.Array(^ui.Box) {
 @(private = "file")
 rail_mark_of :: proc(s: ^session.Session, title: string) -> ^ui.Box {
 	for b in to_slice(rail_marks_built(s)) { if b.a11y != nil && b.a11y.name == title { return b } }
+
 	return nil
 }
 
@@ -35,139 +37,143 @@ bench_title :: proc(i: int) -> string { return fmt.temp("Session {} about the pr
 @(test)
 sidebar_history_skips_offscreen_rows :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
-		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
-		session.wait_idle(s)
-		before := app.state.lazy_heights.count
-		p := sessions_new()
-		a := arena_alloc(&p.arena)
-		p.sessions = collections.array_make(Session_Info, allocator = a)
-		for i in 0 ..< 2_000 {
-			collections.append(&p.sessions, Session_Info{id = fmt.to_string("history{}", i, allocator = a), title = "Archive test"})
-		}
-		sessions_index(p)
-		sessions_publish(app, p)
-		session.wait_idle(s)
-		list := session.get(s, "sessions")
-		ui.view_jump(list, ui.view_limit(list))
-		session.frames(s, 4)
-		testing.expect(t, session.find(s, "r_history1999") != nil, "the last root is visible after a jump")
-		testing.expect(t, session.find(s, "r_history1000") == nil, "skip the middle")
-		testing.expect(t, app.state.lazy_heights.count < before + 150, "skipped rows do not each allocate a layout record")
-	})
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s := bench_app(t)
+			session.wait_idle(s)
+			before    := app.state.lazy_heights.count
+			p         := sessions_new()
+			a         := arena_alloc(&p.arena)
+			p.sessions = collections.array_make(Session_Info, allocator = a)
+
+			for i in 0..<2_000 {
+				collections.append(&p.sessions, Session_Info {id = fmt.to_string("history{}", i, allocator = a), title = "Archive test"})
+			}
+
+			sessions_index(p)
+			sessions_publish(app, p)
+			session.wait_idle(s)
+			list := session.get(s, "sessions")
+			ui.view_jump(list, ui.view_limit(list))
+			session.frames(s, 4)
+			testing.expect(t, session.find(s, "r_history1999") != nil, "the last root is visible after a jump")
+			testing.expect(t, session.find(s, "r_history1000") == nil, "skip the middle")
+			testing.expect(t, app.state.lazy_heights.count < before + 150, "skipped rows do not each allocate a layout record")
+		})
 }
 
 @(test)
 the_sidebar_lamp_overlays_the_avatar_without_moving_the_title :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
-		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
-		pref_set(app, "appearance.mode", "light")
-		vs := &app.program_views
-		if !ui.view_is_open(vs, SIDEBAR_VIEW) { ui.view_open(vs, SIDEBAR_VIEW, app) }
-		find_session(app, "ses_3").project = "tower"
-		logo := image_ref(string(LOGO_PNG), .Bytes, "image/png", "Tower")
-		collections.set(&app.projects, "tower", Project_Logo{ref = logo, has_ref = true})
-		session.wait_until(s, proc(s: ^session.Session) -> bool {
-			row := session.find(s, "r_ses_3")
-			return row != nil && session.find(s, "badge_logo", within = row) != nil
-		}, "the project logo is ready")
-		session.wait_idle(s)
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s := bench_app(t)
+			pref_set(app, "appearance.mode", "light")
+			vs := &app.program_views
+			if !ui.view_is_open(vs, SIDEBAR_VIEW) { ui.view_open(vs, SIDEBAR_VIEW, app) }
+			find_session(app, "ses_3").project = "tower"
+			logo := image_ref(string(LOGO_PNG), .Bytes, "image/png", "Tower")
+			collections.set(&app.projects, "tower", Project_Logo {ref = logo, has_ref = true})
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					row := session.find(s, "r_ses_3")
+					return row != nil && session.find(s, "badge_logo", within = row) != nil
+				}, "the project logo is ready")
+			session.wait_idle(s)
 
-		check_corner :: proc(t: ^testing.T, s: ^session.Session, row: ^ui.Box, avatar, state: string) {
-			if !testing.expect(t, row != nil, "the session is visible") { return }
-			badge := session.get(s, avatar, within = row).rect
-			box := session.get(s, state, within = row)
-			lamp, center := box.rect, session.center(box)
-			testing.expectf(t, abs(center.x - badge.max.x) <= 1 && abs(center.y - badge.min.y) <= 1 &&
-				lamp.min.x < badge.max.x && lamp.max.x > badge.max.x && lamp.min.y < badge.min.y && lamp.max.y > badge.min.y,
-				"the lamp overlays the avatar's upper right: {} on {}", fmt_rect(lamp), fmt_rect(badge))
-		}
-
-		row := session.get(s, "r_ses_3")
-		rest := session.get(s, "t", within = row).rect
-		testing.expect(t, session.find(s, "busy", within = row) == nil, "no lamp at rest")
-		collections.set(&app.busy, "ses_3", true)
-		collections.append(&app.permissions, Permission{id = "per_1", session = "ses_6", action = "edit"})
-		marks_changed(app)
-		session.wait_idle(s)
-		row = session.get(s, "r_ses_3")
-		running := session.get(s, "t", within = row).rect
-		testing.expectf(t, running.min.x == rest.min.x && running.max.x == rest.max.x,
-			"the title has the same position and width when lit: {} and {}", fmt_rect(rest), fmt_rect(running))
-		check_corner(t, s, row, "badge_logo", "busy")
-		check_corner(t, s, session.get(s, "r_ses_6"), "badge", "waits")
-		check_details :: proc(t: ^testing.T, s: ^session.Session) {
-			row := session.get(s, "r_ses_3")
-			ground := session.get(s, "sidebar").bg
-			title := session.get(s, "t", within = row)
-			toggle := session.get(s, "subt", within = row)
-			age := session.get(s, "a", within = row)
-			testing.expect(t, title.rect.max.x >= age.rect.max.x - 1 && title.rect.max.y <= toggle.rect.min.y, "the title has a full line above the details")
-			for id in ([]string{"p", "n", "a"}) {
-				label := session.get(s, id, within = row)
-				ratio := ui.contrast(label.text_color, ground)
-				fmt.println("Sidebar {}: {:.2f}", id, ratio)
-				testing.expectf(t, ratio >= 4.5, "{} contrast: {:.2f}", id, ratio)
+			check_corner :: proc(t: ^testing.T, s: ^session.Session, row: ^ui.Box, avatar, state: string) {
+				if !testing.expect(t, row != nil, "the session is visible") { return }
+				badge := session.get(s, avatar, within = row).rect
+				box   := session.get(s, state, within = row)
+				lamp, center := box.rect, session.center(box)
+				testing.expectf(t, abs(center.x - badge.max.x) <= 1 && abs(center.y - badge.min.y) <= 1 &&
+					lamp.min.x < badge.max.x && lamp.max.x > badge.max.x && lamp.min.y < badge.min.y && lamp.max.y > badge.min.y,
+					"the lamp overlays the avatar's upper right: {} on {}", fmt_rect(lamp), fmt_rect(badge))
 			}
-			center := session.center(session.get(s, "busy", within = row))
-			image := session.capture(s)
-			x, y := int(center.x), int(center.y)
-			top := session.pixel(image, x - 1, y - 2)
-			middle := session.pixel(image, x, y)
-			bottom := session.pixel(image, x, y + 1)
-			testing.expectf(t, int(top[1]) > int(middle[1]) + 4 && int(middle[1]) > int(bottom[1]) + 5,
-				"the lamp shades gradually from top to bottom: {} {} {}", top, middle, bottom)
-			testing.expect(t, int(top[1]) > int(top[0]) + 45 && session.near(top, session.pixel(image, x, y - 2), 18), "the reflection stays green and spans the crown")
-			testing.expectf(t, int(top[0]) > int(middle[0]) + 60, "the crown catches a distinct reflection: {} over {}", top, middle)
-			testing.expect(t, top[0] > session.pixel(image, x, y - 2)[0] + 8, "the reflection is brighter on the left")
-			// Across the notch the same halo falls on the same surface on both sides.
-			testing.expect(t, session.near(session.pixel(image, x - 4, y + 3), session.pixel(image, x + 3, y - 4), 4), "the avatar clears the halo inside the circular notch")
-			if the_app.prefs.glow {
-				halo := session.pixel(image, x + 5, y - 1)
-				base := session.pixel(image, x + 12, y - 3)
-				edge := session.pixel(image, x + 3, y - 1)
-				testing.expectf(t, int(edge[1]) - int(edge[0]) > int(halo[1]) - int(halo[0]) + 3, "the halo starts at the lens: {} to {}", edge, halo)
-				testing.expectf(t, int(halo[1]) - int(halo[0]) > int(base[1]) - int(base[0]) + 2, "a faint green halo surrounds an active lamp: {} over {}", halo, base)
+
+			row  := session.get(s, "r_ses_3")
+			rest := session.get(s, "t", within = row).rect
+			testing.expect(t, session.find(s, "busy", within = row) == nil, "no lamp at rest")
+			collections.set(&app.busy, "ses_3", true)
+			collections.append(&app.permissions, Permission {id = "per_1", session = "ses_6", action = "edit"})
+			marks_changed(app)
+			session.wait_idle(s)
+			row      = session.get(s, "r_ses_3")
+			running := session.get(s, "t", within = row).rect
+			testing.expectf(t, running.min.x == rest.min.x && running.max.x == rest.max.x,
+				"the title has the same position and width when lit: {} and {}", fmt_rect(rest), fmt_rect(running))
+			check_corner(t, s, row, "badge_logo", "busy")
+			check_corner(t, s, session.get(s, "r_ses_6"), "badge", "waits")
+			check_details :: proc(t: ^testing.T, s: ^session.Session) {
+				row    := session.get(s, "r_ses_3")
+				ground := session.get(s, "sidebar").bg
+				title  := session.get(s, "t", within = row)
+				toggle := session.get(s, "subt", within = row)
+				age    := session.get(s, "a", within = row)
+				testing.expect(t, title.rect.max.x >= age.rect.max.x - 1 && title.rect.max.y <= toggle.rect.min.y, "the title has a full line above the details")
+
+				for id in ([]string { "p", "n", "a" }) {
+					label := session.get(s, id, within = row)
+					ratio := ui.contrast(label.text_color, ground)
+					fmt.println("Sidebar {}: {:.2f}", id, ratio)
+					testing.expectf(t, ratio >= 4.5, "{} contrast: {:.2f}", id, ratio)
+				}
+
+				center := session.center(session.get(s, "busy", within = row))
+				image  := session.capture(s)
+				x, y   := int(center.x), int(center.y)
+				top    := session.pixel(image, x - 1, y - 2)
+				middle := session.pixel(image, x, y)
+				bottom := session.pixel(image, x, y + 1)
+				testing.expectf(t, int(top[1]) > int(middle[1]) + 4 && int(middle[1]) > int(bottom[1]) + 5,
+					"the lamp shades gradually from top to bottom: {} {} {}", top, middle, bottom)
+				testing.expect(t, int(top[1]) > int(top[0]) + 45 && session.near(top, session.pixel(image, x, y - 2), 18), "the reflection stays green and spans the crown")
+				testing.expectf(t, int(top[0]) > int(middle[0]) + 60, "the crown catches a distinct reflection: {} over {}", top, middle)
+				testing.expect(t, top[0] > session.pixel(image, x, y - 2)[0] + 8, "the reflection is brighter on the left")
+				// Across the notch the same halo falls on the same surface on both sides.
+				testing.expect(t, session.near(session.pixel(image, x - 4, y + 3), session.pixel(image, x + 3, y - 4), 4), "the avatar clears the halo inside the circular notch")
+				if the_app.prefs.glow {
+					halo := session.pixel(image, x + 5, y - 1)
+					base := session.pixel(image, x + 12, y - 3)
+					edge := session.pixel(image, x + 3, y - 1)
+					testing.expectf(t, int(edge[1]) - int(edge[0]) > int(halo[1]) - int(halo[0]) + 3, "the halo starts at the lens: {} to {}", edge, halo)
+					testing.expectf(t, int(halo[1]) - int(halo[0]) > int(base[1]) - int(base[0]) + 2, "a faint green halo surrounds an active lamp: {} over {}", halo, base)
+				}
 			}
-		}
-		check_details(t, s)
-		session.save_png(s, "sidebar-lamp-expanded.png")
-		check_toggle :: proc(t: ^testing.T, s: ^session.Session, app: ^App) {
-			point := session.center(session.get(s, "subt", within = session.get(s, "r_ses_3")))
-			session.move(s, point)
-			session.wait_idle(s)
-			counter := session.get(s, "subt", within = session.get(s, "r_ses_3"))
-			label := session.get(s, "n", within = counter)
-			testing.expect(t, counter.hot_t > 0 && ui.contrast(label.text_color, counter.bg) >= 4.5, "the count stays readable on hover")
-			session.click_at(s, point)
-			session.wait_idle(s)
-			testing.expect(t, session.find(s, "r_ses_4") != nil && main_pane(app).chat.id == BENCH_CHAT_ID, "the count expands the child without switching sessions")
-			session.click_at(s, point)
-			session.wait_idle(s)
-			testing.expect(t, session.find(s, "r_ses_4") == nil, "the count folds the child")
-		}
-		check_toggle(t, s, app)
+			check_details(t, s)
+			session.save_png(s, "sidebar-lamp-expanded.png")
+			check_toggle :: proc(t: ^testing.T, s: ^session.Session, app: ^App) {
+				point := session.center(session.get(s, "subt", within = session.get(s, "r_ses_3")))
+				session.move(s, point)
+				session.wait_idle(s)
+				counter := session.get(s, "subt", within = session.get(s, "r_ses_3"))
+				label   := session.get(s, "n", within = counter)
+				testing.expect(t, counter.hot_t > 0 && ui.contrast(label.text_color, counter.bg) >= 4.5, "the count stays readable on hover")
+				session.click_at(s, point)
+				session.wait_idle(s)
+				testing.expect(t, session.find(s, "r_ses_4") != nil && main_pane(app).chat.id == BENCH_CHAT_ID, "the count expands the child without switching sessions")
+				session.click_at(s, point)
+				session.wait_idle(s)
+				testing.expect(t, session.find(s, "r_ses_4") == nil, "the count folds the child")
+			}
+			check_toggle(t, s, app)
 
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar_rail")
-		session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
-		session.wait_idle(s)
-		check_corner(t, s, rail_mark_of(s, bench_title(3)), "badge_logo", "busy")
-		check_corner(t, s, rail_mark_of(s, bench_title(6)), "badge", "waits")
-		session.save_png(s, "sidebar-lamp-rail.png")
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar_rail")
+			session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
+			session.wait_idle(s)
+			check_corner(t, s, rail_mark_of(s, bench_title(3)), "badge_logo", "busy")
+			check_corner(t, s, rail_mark_of(s, bench_title(6)), "badge", "waits")
+			session.save_png(s, "sidebar-lamp-rail.png")
 
-		pref_set(app, "appearance.mode", "dark")
-		session.wait_idle(s)
-		session.save_png(s, "sidebar-lamp-rail-dark.png")
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar")
-		session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
-		session.wait_idle(s)
-		check_details(t, s)
-		session.save_png(s, "sidebar-lamp-expanded-dark.png")
-		check_toggle(t, s, app)
-	})
+			pref_set(app, "appearance.mode", "dark")
+			session.wait_idle(s)
+			session.save_png(s, "sidebar-lamp-rail-dark.png")
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar")
+			session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
+			session.wait_idle(s)
+			check_details(t, s)
+			session.save_png(s, "sidebar-lamp-expanded-dark.png")
+			check_toggle(t, s, app)
+		})
 }
 
 // The sidebar's zone minimised builds the sidebar as its rail (src/md/features/sidebar-rail.md): New session, Search, the
@@ -180,172 +186,181 @@ the_sidebar_lamp_overlays_the_avatar_without_moving_the_title :: proc(t: ^testin
 @(test)
 the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
-		if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
-		app, s := bench_app(t)
-		vs := &app.program_views
-		if !ui.view_is_open(vs, SIDEBAR_VIEW) { ui.view_open(vs, SIDEBAR_VIEW, app) }
-		// one waits (a permission), one runs, one runs only through its sub-agent (ses_9's parent is ses_8)
-		collections.append(&app.permissions, Permission{id = "per_1", session = "ses_6", action = "edit", message = "Edit src/main.odin"})
-		collections.set(&app.busy, "ses_3", true)
-		collections.set(&app.busy, "ses_9", true)
-		marks_changed(app)
-		session.wait_idle(s)
-		testing.expect(t, session.find(s, "sidebar") != nil && session.find(s, "sidebar_rail") == nil, "the list at first")
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s := bench_app(t)
+			vs     := &app.program_views
+			if !ui.view_is_open(vs, SIDEBAR_VIEW) { ui.view_open(vs, SIDEBAR_VIEW, app) }
+			// one waits (a permission), one runs, one runs only through its sub-agent (ses_9's parent is ses_8)
+			collections.append(&app.permissions, Permission {id = "per_1", session = "ses_6", action = "edit", message = "Edit src/main.odin"})
+			collections.set(&app.busy, "ses_3", true)
+			collections.set(&app.busy, "ses_9", true)
+			marks_changed(app)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "sidebar") != nil && session.find(s, "sidebar_rail") == nil, "the list at first")
 
-		// the list's Minimise is the first box of the servers' row, before the server's tab, at rest (no hover); no row
-		// of its own above it: the sidebar starts at its zone's top
-		em := ui.font_size()
-		tabs := session.get(s, "srv_tabs")
-		fold := session.find(s, "view_fold", within = tabs)
-		if !testing.expect(t, fold != nil, "the fold button in the servers' row") { return }
-		first: ^ui.Box
-		for c := tabs.first; c != nil; c = c.next { if c.name != "fold_lead" && c.name != "" { first = c; break } }
-		testing.expectf(t, first == fold, "the fold button first in the servers' row: {:q}", first != nil ? first.name : "")
-		testing.expectf(t, fold.rect.max.x <= session.get(s, "srv_tab_0").rect.min.x, "left of the server's tab: {}", fmt_rect(fold.rect))
-		zone := session.get(s, "view_zone_Left")
-		side := session.get(s, "sidebar")
-		testing.expectf(t, abs(side.rect.min.y - zone.rect.min.y) <= 0.5, "no row above the sidebar: {} in {}", fmt_rect(side.rect), fmt_rect(zone.rect))
-		testing.expect(t, session.find(s, "view_rail_min") == nil, "no toolkit head row")
-		if line, docked := ui.view_dock_line(vs, .Left); testing.expect(t, docked, "the sidebar's edge line") {
-			tg := session.get(s, "tg").rect
-			testing.expectf(t, abs(tg.min.x - line.min.x) <= 0.5, "the title bar's line on the sidebar's: {}, {}", int(tg), int(line))
-		}
-		minimise := fold.rect
-		session.save_png(s, "fold-B-expanded.png")
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar_rail")
-		session.wait_idle(s)   // (the lazy column learns the marks' heights)
-		testing.expect(t, session.find(s, "sidebar") == nil, "minimised: no list")
-		zone = session.get(s, "view_zone_Left")
-		// the rail's Restore is the same button at the same pixel: it stays under the pointer
-		restore := session.get(s, "view_fold", within = session.get(s, "sidebar_rail")).rect
-		testing.expectf(t, abs(restore.min.x - minimise.min.x) <= 1 && abs(restore.min.y - minimise.min.y) <= 1 &&
-			abs(restore.max.x - minimise.max.x) <= 1 && abs(restore.max.y - minimise.max.y) <= 1, "Restore where Minimise was: {}, {}", int(restore), int(minimise))
-		mid := (zone.rect.min.x + zone.rect.max.x) * 0.5
-		testing.expectf(t, abs((restore.min.x + restore.max.x) * 0.5 - mid) <= 1, "Restore on the rail's centre: {}, the rail {}", fmt_rect(restore), fmt_rect(zone.rect))
-		testing.expectf(t, abs((zone.rect.max.x - zone.rect.min.x) - SIDEBAR_RAIL_EM * em) <= 1.5, "the rail's width: {}", fmt_rect(zone.rect))
-		testing.expect(t, session.find(s, "rail_new") != nil && session.find(s, "rail_search") != nil && session.find(s, "rail_server") != nil, "New session, Search, the server")
-		testing.expect(t, session.find(s, "view_rail_restore") == nil, "no Restore of the toolkit's: the view's own")
-		session.save_png(s, "fold-B-rail.png")
+			// the list's Minimise is the first box of the servers' row, before the server's tab, at rest (no hover); no row
+			// of its own above it: the sidebar starts at its zone's top
+			em   := ui.font_size()
+			tabs := session.get(s, "srv_tabs")
+			fold := session.find(s, "view_fold", within = tabs)
+			if !testing.expect(t, fold != nil, "the fold button in the servers' row") { return }
+			first: ^ui.Box
 
-		// the list's order, sub-agents left out
-		want := collections.array_make(string, allocator = context.temp_allocator)
-		for &sec in app.sidebar.kept.sections {
-			if collections.get(&app.sidebar.folded, sec.key) or_else sec.shut { continue }
-			for i in to_slice(sec.items) { if to_slice(app.sessions)[i].parent == "" { collections.append(&want, to_slice(app.sessions)[i].title) } }
-		}
-		marks := rail_marks_built(s)
-		testing.expectf(t, marks.count > 5 && marks.count < want.count, "the marks in view built, not all: {} of {}", marks.count, want.count)
-		for b, i in to_slice(marks) {
-			if i >= want.count { break }
-			testing.expectf(t, b.a11y != nil && b.a11y.name == to_slice(want)[i], "mark {}: {:q}, want {:q}", i, b.a11y != nil ? b.a11y.name : "", to_slice(want)[i])
-		}
-		testing.expect(t, marks.count > 1 && to_slice(marks)[0].a11y.name == bench_title(6) && to_slice(marks)[1].a11y.name == bench_title(3), "what waits first, then what runs")
-		testing.expect(t, rail_mark_of(s, bench_title(9)) == nil, "no mark for a sub-agent")
-		lit :: proc(s: ^session.Session, title, lamp: string) -> bool {
-			b := rail_mark_of(s, title)
-			return b != nil && session.find(s, lamp, 0, b) != nil
-		}
-		testing.expect(t, lit(s, bench_title(6), "waits"), "the one that waits: its lamp")
-		testing.expect(t, lit(s, bench_title(3), "busy"), "the one that runs: its lamp")
-		testing.expect(t, lit(s, bench_title(8), "busy"), "the parent of a sub-agent that runs: lit")
-		testing.expect(t, !lit(s, bench_title(1), "busy") && !lit(s, bench_title(1), "waits"), "one at rest: no lamp")
-		session.save_png(s, "rail.png")
+			for c := tabs.first; c != nil; c = c.next { if c.name != "fold_lead" && c.name != "" { first = c; break } }
 
-		// a hover: the card at once, not after Feel.tooltip_delay_ms (a move is INPUT_FRAMES frames: 33 ms of the clock)
-		in_card :: proc(s: ^session.Session, text: string) -> bool {
+			testing.expectf(t, first == fold, "the fold button first in the servers' row: {:q}", first != nil ?first.name: "")
+			testing.expectf(t, fold.rect.max.x <= session.get(s, "srv_tab_0").rect.min.x, "left of the server's tab: {}", fmt_rect(fold.rect))
+			zone := session.get(s, "view_zone_Left")
+			side := session.get(s, "sidebar")
+			testing.expectf(t, abs(side.rect.min.y - zone.rect.min.y) <= 0.5, "no row above the sidebar: {} in {}", fmt_rect(side.rect), fmt_rect(zone.rect))
+			testing.expect(t, session.find(s, "view_rail_min") == nil, "no toolkit head row")
+			if line, docked := ui.view_dock_line(vs, .Left); testing.expect(t, docked, "the sidebar's edge line") {
+				tg := session.get(s, "tg").rect
+				testing.expectf(t, abs(tg.min.x - line.min.x) <= 0.5, "the title bar's line on the sidebar's: {}, {}", int(tg), int(line))
+			}
+			minimise := fold.rect
+			session.save_png(s, "fold-B-expanded.png")
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar_rail")
+			session.wait_idle(s) // (the lazy column learns the marks' heights)
+			testing.expect(t, session.find(s, "sidebar") == nil, "minimised: no list")
+			zone = session.get(s, "view_zone_Left")
+			// the rail's Restore is the same button at the same pixel: it stays under the pointer
+			restore := session.get(s, "view_fold", within = session.get(s, "sidebar_rail")).rect
+			testing.expectf(t, abs(restore.min.x - minimise.min.x) <= 1 && abs(restore.min.y - minimise.min.y) <= 1 &&
+				abs(restore.max.x - minimise.max.x) <= 1 && abs(restore.max.y - minimise.max.y) <= 1, "Restore where Minimise was: {}, {}", int(restore), int(minimise))
+			mid := (zone.rect.min.x + zone.rect.max.x) * 0.5
+			testing.expectf(t, abs((restore.min.x + restore.max.x) * 0.5 - mid) <= 1, "Restore on the rail's centre: {}, the rail {}", fmt_rect(restore), fmt_rect(zone.rect))
+			testing.expectf(t, abs((zone.rect.max.x - zone.rect.min.x) - SIDEBAR_RAIL_EM * em) <= 1.5, "the rail's width: {}", fmt_rect(zone.rect))
+			testing.expect(t, session.find(s, "rail_new") != nil && session.find(s, "rail_search") != nil && session.find(s, "rail_server") != nil, "New session, Search, the server")
+			testing.expect(t, session.find(s, "view_rail_restore") == nil, "no Restore of the toolkit's: the view's own")
+			session.save_png(s, "fold-B-rail.png")
+
+			// the list's order, sub-agents left out
+			want := collections.array_make(string, allocator = context.temp_allocator)
+
+			for &sec in app.sidebar.kept.sections {
+				if collections.get(&app.sidebar.folded, sec.key) or_else sec.shut { continue }
+
+				for i in to_slice(sec.items) { if to_slice(app.sessions)[i].parent == "" { collections.append(&want, to_slice(app.sessions)[i].title) } }
+			}
+
+			marks := rail_marks_built(s)
+			testing.expectf(t, marks.count > 5 && marks.count < want.count, "the marks in view built, not all: {} of {}", marks.count, want.count)
+
+			for b, i in to_slice(marks) {
+				if i >= want.count { break }
+				testing.expectf(t, b.a11y != nil && b.a11y.name == to_slice(want)[i], "mark {}: {:q}, want {:q}", i, b.a11y != nil ?b.a11y.name: "", to_slice(want)[i])
+			}
+
+			testing.expect(t, marks.count > 1 && to_slice(marks)[0].a11y.name == bench_title(6) && to_slice(marks)[1].a11y.name == bench_title(3), "what waits first, then what runs")
+			testing.expect(t, rail_mark_of(s, bench_title(9)) == nil, "no mark for a sub-agent")
+			lit :: proc(s: ^session.Session, title, lamp: string) -> bool {
+				b := rail_mark_of(s, title)
+				return b != nil && session.find(s, lamp, 0, b) != nil
+			}
+			testing.expect(t, lit(s, bench_title(6), "waits"), "the one that waits: its lamp")
+			testing.expect(t, lit(s, bench_title(3), "busy"), "the one that runs: its lamp")
+			testing.expect(t, lit(s, bench_title(8), "busy"), "the parent of a sub-agent that runs: lit")
+			testing.expect(t, !lit(s, bench_title(1), "busy") && !lit(s, bench_title(1), "waits"), "one at rest: no lamp")
+			session.save_png(s, "rail.png")
+
+			// a hover: the card at once, not after Feel.tooltip_delay_ms (a move is INPUT_FRAMES frames: 33 ms of the clock)
+			in_card :: proc(s: ^session.Session, text: string) -> bool {
+				tip := session.find(s, "tooltip")
+				return tip != nil && tip.transparency < 1 && ui.box_find(s.state, "", text, 0, tip) != nil
+			}
+			session.move(s, session.center(to_slice(marks)[0]))
+			testing.expect(t, in_card(s, bench_title(6)), "the card at once: its title")
+			testing.expect(t, in_card(s, "project_6 · C:/code"), "its project and the folder that holds it, on one line")
+			testing.expect(t, in_card(s, "Waits for you · "), "its state in words, then its last activity")
+			testing.expect(t, in_card(s, "Edit src/main.odin"), "what waits")
+			testing.expect(t, !in_card(s, "Last active"), "the time says itself: no label")
 			tip := session.find(s, "tooltip")
-			return tip != nil && tip.transparency < 1 && ui.box_find(s.state, "", text, 0, tip) != nil
-		}
-		session.move(s, session.center(to_slice(marks)[0]))
-		testing.expect(t, in_card(s, bench_title(6)), "the card at once: its title")
-		testing.expect(t, in_card(s, "project_6 · C:/code"), "its project and the folder that holds it, on one line")
-		testing.expect(t, in_card(s, "Waits for you · "), "its state in words, then its last activity")
-		testing.expect(t, in_card(s, "Edit src/main.odin"), "what waits")
-		testing.expect(t, !in_card(s, "Last active"), "the time says itself: no label")
-		tip := session.find(s, "tooltip")
-		testing.expectf(t, tip != nil && tip.rect.min.x >= zone.rect.max.x, "the card past the rail's edge: {}, the rail {}", fmt_rect(tip != nil ? tip.rect : ui.Rect{}), fmt_rect(zone.rect))
-		testing.expectf(t, tip != nil && tip.rect.max.x - tip.rect.min.x <= RAIL_CARD_EM * em + 1, "the card at most RAIL_CARD_EM wide: {}", fmt_rect(tip != nil ? tip.rect : ui.Rect{}))
-		session.save_png(s, "rail-card.png")
-		// the pointer down the rail: the next mark's card at once
-		session.move(s, session.center(to_slice(marks)[1]))
-		testing.expect(t, in_card(s, bench_title(3)) && !in_card(s, bench_title(6)), "the next mark: its card at once")
-		testing.expect(t, in_card(s, "Running · "), "it runs")
-		session.save_png(s, "rail-card-running.png")
+			testing.expectf(t, tip != nil && tip.rect.min.x >= zone.rect.max.x, "the card past the rail's edge: {}, the rail {}", fmt_rect(tip != nil ?tip.rect: ui.Rect {}), fmt_rect(zone.rect))
+			testing.expectf(t, tip != nil && tip.rect.max.x - tip.rect.min.x <= RAIL_CARD_EM * em + 1, "the card at most RAIL_CARD_EM wide: {}", fmt_rect(tip != nil ?tip.rect: ui.Rect {}))
+			session.save_png(s, "rail-card.png")
+			// the pointer down the rail: the next mark's card at once
+			session.move(s, session.center(to_slice(marks)[1]))
+			testing.expect(t, in_card(s, bench_title(3)) && !in_card(s, bench_title(6)), "the next mark: its card at once")
+			testing.expect(t, in_card(s, "Running · "), "it runs")
+			session.save_png(s, "rail-card-running.png")
 
-		// a click opens the session; Down moves the keyboard to the next mark, its card beside it
-		other := rail_mark_of(s, bench_title(2))
-		if !testing.expect(t, other != nil, "the mark of session 2") { return }
-		session.click_at(s, session.center(other))
-		session.frames(s, 2)
-		testing.expect_value(t, main_pane(app).chat.id, "ses_2")
-		session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
-		session.key(s, .Down)
-		session.frames(s, 2)
-		next := ""
-		for b, i in to_slice(rail_marks_built(s)) { if b.a11y.name == bench_title(2) && i + 1 < want.count { next = to_slice(want)[i + 1] } }
-		testing.expectf(t, next != "" && session.find_text(s, next) != nil, "Down: the card of the next mark, {:q}", next)
-		testing.expect_value(t, session.focused_name(s), "rail_mark")
-		session.key(s, .Up)
-		session.frames(s, 2)
-		testing.expect(t, session.find_text(s, bench_title(2)) != nil, "Up: back, its card")
+			// a click opens the session; Down moves the keyboard to the next mark, its card beside it
+			other := rail_mark_of(s, bench_title(2))
+			if !testing.expect(t, other != nil, "the mark of session 2") { return }
+			session.click_at(s, session.center(other))
+			session.frames(s, 2)
+			testing.expect_value(t, main_pane(app).chat.id, "ses_2")
+			session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
+			session.key(s, .Down)
+			session.frames(s, 2)
+			next := ""
 
-		// Restore: the list
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar")
-		testing.expect(t, session.find(s, "sidebar_rail") == nil, "restored: no rail")
+			for b, i in to_slice(rail_marks_built(s)) { if b.a11y.name == bench_title(2) && i + 1 < want.count { next = to_slice(want)[i + 1] } }
 
-		// the rail's edge pulled outward: the list, at the pointer; the title bar's line on the rail's edge line
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar_rail")
-		line, docked := ui.view_dock_line(vs, .Left)
-		handle := session.get(s, "view_handle_Left")
-		rail_zone := session.get(s, "view_zone_Left").rect
-		testing.expectf(t, docked && line.min.x >= handle.rect.min.x && line.max.x <= handle.rect.max.x && abs(handle.rect.min.x - rail_zone.max.x) <= 1, "the rail's edge line, its handle against the rail: {}, {}, {}", fmt_rect(line), fmt_rect(handle.rect), fmt_rect(rail_zone))
-		// (the title bar's words wider than the rail push its line on, never before the rail's)
-		title_line := session.get(s, "tg").rect
-		testing.expectf(t, title_line.min.x >= line.min.x - 0.5, "the title bar's line not before the rail's: {}, {}", int(title_line), int(line))
-		to := session.center(handle) + {SIDEBAR_EM * em * 0.8, 0}
-		session.drag(s, session.center(handle), to)
-		session.wait_box(s, "sidebar")
-		testing.expect(t, session.find(s, "sidebar_rail") == nil, "pulled: the list")
-		line, docked = ui.view_dock_line(vs, .Left)
-		testing.expectf(t, docked && abs((line.min.x + line.max.x) * 0.5 - to.x) <= 2, "the list's edge at the pointer: {}, {}", int(line), int(to))
-		session.save_png(s, "fold-B-pulled.png")
+			testing.expectf(t, next != "" && session.find_text(s, next) != nil, "Down: the card of the next mark, {:q}", next)
+			testing.expect_value(t, session.focused_name(s), "rail_mark")
+			session.key(s, .Up)
+			session.frames(s, 2)
+			testing.expect(t, session.find_text(s, bench_title(2)) != nil, "Up: back, its card")
 
-		// a window too narrow for the sidebar at its least and the conversation folds it to the rail (it narrows to its
-		// least first); wide again, the list
-		narrow := [2]int{int((SIDEBAR_MIN_EM + ui.DOCK_MIN_EM * 0.5) * em), BENCH_SIZE.y}
-		session.resize(s, narrow)
-		session.wait_box(s, "sidebar_rail")
-		testing.expect(t, rail_mark_of(s, bench_title(6)) != nil, "folded: the marks")
-		session.resize(s, BENCH_SIZE)
-		session.wait_box(s, "sidebar")
+			// Restore: the list
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar")
+			testing.expect(t, session.find(s, "sidebar_rail") == nil, "restored: no rail")
 
-		// a choice by hand holds until the width next crosses the threshold (side-panels.md): a Restore while narrow keeps
-		// the list at another narrow width, and a crossing ends it
-		session.resize(s, narrow)
-		session.wait_box(s, "sidebar_rail")
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar")
-		session.resize(s, {int((SIDEBAR_MIN_EM + ui.DOCK_MIN_EM * 0.75) * em), BENCH_SIZE.y})
-		session.wait_idle(s)
-		testing.expect(t, session.find(s, "sidebar") != nil && session.find(s, "sidebar_rail") == nil, "restored while narrow: the list holds, still narrow")
-		session.resize(s, BENCH_SIZE)
-		session.wait_idle(s)
-		testing.expect(t, session.find(s, "sidebar") != nil, "wide: the list")
-		// a Minimise while wide holds while wide, and the next crossing gives the automatic state back: narrow the rail,
-		// wide again the list, not the rail asked before
-		session.click(s, "view_fold")
-		session.wait_box(s, "sidebar_rail")
-		session.resize(s, {BENCH_SIZE.x - 40, BENCH_SIZE.y})
-		session.wait_idle(s)
-		testing.expect(t, session.find(s, "sidebar_rail") != nil, "minimised while wide: the rail holds at another wide width")
-		session.resize(s, narrow)
-		session.wait_idle(s)
-		testing.expect(t, session.find(s, "sidebar_rail") != nil, "narrow: the rail")
-		session.resize(s, BENCH_SIZE)
-		session.wait_box(s, "sidebar")
-		testing.expect(t, session.find(s, "sidebar_rail") == nil, "wide again: the list, the Minimise gone with the crossing")
-	})
+			// the rail's edge pulled outward: the list, at the pointer; the title bar's line on the rail's edge line
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar_rail")
+			line, docked := ui.view_dock_line(vs, .Left)
+			handle       := session.get(s, "view_handle_Left")
+			rail_zone    := session.get(s, "view_zone_Left").rect
+			testing.expectf(t, docked && line.min.x >= handle.rect.min.x && line.max.x <= handle.rect.max.x && abs(handle.rect.min.x - rail_zone.max.x) <= 1, "the rail's edge line, its handle against the rail: {}, {}, {}", fmt_rect(line), fmt_rect(handle.rect), fmt_rect(rail_zone))
+			// (the title bar's words wider than the rail push its line on, never before the rail's)
+			title_line := session.get(s, "tg").rect
+			testing.expectf(t, title_line.min.x >= line.min.x - 0.5, "the title bar's line not before the rail's: {}, {}", int(title_line), int(line))
+			to := session.center(handle) + {SIDEBAR_EM * em * 0.8, 0}
+			session.drag(s, session.center(handle), to)
+			session.wait_box(s, "sidebar")
+			testing.expect(t, session.find(s, "sidebar_rail") == nil, "pulled: the list")
+			line, docked = ui.view_dock_line(vs, .Left)
+			testing.expectf(t, docked && abs((line.min.x + line.max.x) * 0.5 - to.x) <= 2, "the list's edge at the pointer: {}, {}", int(line), int(to))
+			session.save_png(s, "fold-B-pulled.png")
+
+			// a window too narrow for the sidebar at its least and the conversation folds it to the rail (it narrows to its
+			// least first); wide again, the list
+			narrow := [2]int {int((SIDEBAR_MIN_EM + ui.DOCK_MIN_EM * 0.5) * em), BENCH_SIZE.y}
+			session.resize(s, narrow)
+			session.wait_box(s, "sidebar_rail")
+			testing.expect(t, rail_mark_of(s, bench_title(6)) != nil, "folded: the marks")
+			session.resize(s, BENCH_SIZE)
+			session.wait_box(s, "sidebar")
+
+			// a choice by hand holds until the width next crosses the threshold (side-panels.md): a Restore while narrow keeps
+			// the list at another narrow width, and a crossing ends it
+			session.resize(s, narrow)
+			session.wait_box(s, "sidebar_rail")
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar")
+			session.resize(s, {int((SIDEBAR_MIN_EM + ui.DOCK_MIN_EM * 0.75) * em), BENCH_SIZE.y})
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "sidebar") != nil && session.find(s, "sidebar_rail") == nil, "restored while narrow: the list holds, still narrow")
+			session.resize(s, BENCH_SIZE)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "sidebar") != nil, "wide: the list")
+			// a Minimise while wide holds while wide, and the next crossing gives the automatic state back: narrow the rail,
+			// wide again the list, not the rail asked before
+			session.click(s, "view_fold")
+			session.wait_box(s, "sidebar_rail")
+			session.resize(s, {BENCH_SIZE.x - 40, BENCH_SIZE.y})
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "sidebar_rail") != nil, "minimised while wide: the rail holds at another wide width")
+			session.resize(s, narrow)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "sidebar_rail") != nil, "narrow: the rail")
+			session.resize(s, BENCH_SIZE)
+			session.wait_box(s, "sidebar")
+			testing.expect(t, session.find(s, "sidebar_rail") == nil, "wide again: the list, the Minimise gone with the crossing")
+		})
 }

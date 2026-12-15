@@ -12,18 +12,18 @@ i18n :: #import "trame:i18n"
 #import "trame:ui"
 
 Home_Search :: struct {
-	field: ui.Line_Edit,
-	query: string,
+	field:      ui.Line_Edit,
+	query:      string,
 	request_id: u64,
-	due: ui.Deferred,
+	due:        ui.Deferred,
 	pending, failed: bool,
-	slot: ui.Task_Slot,
-	revision: Home_Revision,
+	slot:      ui.Task_Slot,
+	revision:  Home_Revision,
 	filtering: bool,
-	result: ^Home_Filter,
-	local: []int,
-	page: collections.Array(Session_Info),
-	arena: ^mem.Growing_Arena,
+	result:    ^Home_Filter,
+	local:     []int,
+	page:      collections.Array(Session_Info),
+	arena:     ^mem.Growing_Arena,
 }
 
 Home_Title :: struct {
@@ -40,16 +40,16 @@ Home_Revision :: struct {
 }
 
 home_revision :: proc(app: ^App) -> Home_Revision {
-	return {app.conn != nil ? app.conn.number : 0, app.cx.sessions_ver, app.cx.marks_ver}
+	return {app.conn != nil ?app.conn.number: 0, app.cx.sessions_ver, app.cx.marks_ver}
 }
 
 Home_Filter :: struct {
-	refs: int,
+	refs:     int,
 	revision: Home_Revision,
 	prepared: ^Prepared_Sessions,
-	changes: ^Session_Change,
-	query: string,
-	indices: collections.Array(int),
+	changes:  ^Session_Change,
+	query:    string,
+	indices:  collections.Array(int),
 }
 
 home_filter_free :: proc(data: rawptr) {
@@ -64,17 +64,20 @@ home_filter_free :: proc(data: rawptr) {
 // Newest first: each row's first change supersedes all earlier ones.
 session_edits :: proc(first: ^Session_Change, stop: ^Session_Change = nil, read: ^ui.Shared_Read = nil) -> collections.Map(int, ^Session_Change) {
 	changes := collections.map_make(int, ^Session_Change, allocator = context.temp_allocator)
+
 	for c := first; c != nil && c != stop; c = c.previous {
 		if read != nil && ui.read_cancelled(read) { break }
 		if _, found := collections.get(&changes, c.index); !found { collections.set(&changes, c.index, c) }
 	}
+
 	return changes
 }
 
 home_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
-	job := (^Home_Filter)(data)
-	needle := strings.to_lower(job.query, context.temp_allocator) or_else ""
+	job     := (^Home_Filter)(data)
+	needle  := strings.to_lower(job.query, context.temp_allocator) or_else ""
 	changes := session_edits(job.changes, read = read)
+
 	for original, i in job.prepared.titles {
 		if ui.read_cancelled(read) { return }
 		row := original
@@ -88,19 +91,19 @@ home_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
 
 home_filter_done :: proc(user, result: rawptr) {
 	app, job := (^App)(user), (^Home_Filter)(result)
-	h := &app.home_search
+	h        := &app.home_search
 	if job.revision != home_revision(app) || h.query != job.query { return }
 	intrinsics.atomic_add(&job.refs, 1)
 	home_filter_free(h.result)
 	h.result, h.local = job, to_slice(job.indices)
-	h.filtering = false
+	h.filtering       = false
 }
 
 home_filter_start :: proc(app: ^App) {
 	h := &app.home_search
 	home_filter_free(h.result)
 	h.result, h.local = nil, nil
-	h.revision = home_revision(app)
+	h.revision        = home_revision(app)
 	if app.prepared == nil || len(app.prepared.titles) == 0 {
 		ui.task_cancel(&h.slot)
 		h.filtering = false
@@ -108,7 +111,7 @@ home_filter_start :: proc(app: ^App) {
 	}
 	a := os.heap_allocator()
 	h.filtering = true
-	job := mem.new(Home_Filter, a) or_else nil
+	job        := mem.new(Home_Filter, a) or_else nil
 	job^ = {refs = 1, revision = h.revision, prepared = app.prepared, changes = app.session_changes,
 		query = strings.clone(h.query, a) or_else "", indices = collections.array_make(int, allocator = a)}
 	intrinsics.atomic_add(&job.prepared.refs, 1)
@@ -126,7 +129,7 @@ home_search_retry :: proc(h: ^Home_Search) {
 home_filter_cancel :: proc(h: ^Home_Search) {
 	ui.task_cancel(&h.slot)
 	home_filter_free(h.result)
-	h.result, h.local = nil, nil
+	h.result, h.local       = nil, nil
 	h.revision, h.filtering = {}, false
 }
 
@@ -154,7 +157,7 @@ home_search_destroy :: proc(h: ^Home_Search) {
 
 // Invalidate the previous request on the edit, before the next request leaves.
 home_search_update :: proc(app: ^App, query: string) {
-	h := &app.home_search
+	h       := &app.home_search
 	changed := query != h.query
 	if changed {
 		h.request_id = 0
@@ -185,21 +188,25 @@ home_search_update :: proc(app: ^App, query: string) {
 home_search_remove :: proc(app: ^App, id: string) {
 	h := &app.home_search
 	if h.query == "" { return }
+
 	for &s, i in to_slice(h.page) {
 		if s.id == id { collections.ordered_remove(&h.page, i); break }
 	}
+
 	home_search_retry(h)
 }
 
 // The worker owns the page until the interface accepts the answer.
 home_search_read :: proc(v: json.Value, a: Allocator) -> collections.Array(Session_Info) {
 	page := collections.array_make(Session_Info, allocator = a)
+
 	for it in to_slice(json.array(v, "data")) {
 		s := session_from_json(it, a)
 		if s.id == "" || s.parent != "" || s.archived > 0 { continue }
 		s.lazy_id = fmt.to_string("###ls_{}", s.id, allocator = a)
 		collections.append(&page, s)
 	}
+
 	return page
 }
 
@@ -215,7 +222,7 @@ home_search_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 home_search_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> bool {
 	h := &app.home_search
 	if r.conn == app.conn && h.request_id != 0 && r.out == h.request_id {
-		h.request_id = 0
+		h.request_id        = 0
 		h.pending, h.failed = false, true
 		home_search_clear_page(h)
 	}
@@ -226,21 +233,23 @@ Home_Row_Band :: struct { first, after: int }
 
 // Half-open bands keep a row that crosses an edge, but exclude one that starts at the bottom.
 home_row_bands :: proc(lz: ^ui.Lazy, count: int, height: f32) -> [2]Home_Row_Band {
-	if !lz.on { return {{0, count}, {}} }
-	bounds := [2][2]f32{{lz.lo, lz.hi}, {lz.tlo, lz.thi}}
+	if !lz.on { return { { 0, count }, {} } }
+	bounds := [2][2]f32 {{lz.lo, lz.hi}, {lz.tlo, lz.thi}}
 	if lz.tlo < lz.lo { bounds[0], bounds[1] = bounds[1], bounds[0] }
 	bands: [2]Home_Row_Band
 	cursor: int
+
 	for b, i in bounds {
 		if b[1] <= b[0] { continue }
-		first := int(clamp((b[0] - lz.y) / height, 0, f32(count)))
+		first  := int(clamp((b[0] - lz.y) / height, 0, f32(count)))
 		bottom := clamp((b[1] - lz.y) / height, 0, f32(count))
-		after := int(bottom)
+		after  := int(bottom)
 		if f32(after) < bottom { after += 1 }
 		if after <= cursor { continue }
 		bands[i] = {max(first, cursor), after}
-		cursor = after
+		cursor   = after
 	}
+
 	return bands
 }
 
@@ -252,19 +261,23 @@ home_search_local :: proc(app: ^App, em: f32, now: f64) {
 	defer home_filter_free(job)
 	ui.next({width = ui.fill(), height = ui.children_sum()})
 	if ui.column(id = "###home_local") {
-		lz := ui.lazy_begin()
+		lz     := ui.lazy_begin()
 		height := home_row_height(em)
-		rows := to_slice(job.indices)
+		rows   := to_slice(job.indices)
 		cursor: int
+
 		for band in home_row_bands(lz, len(rows), height) {
 			if band.first >= band.after { continue }
 			if band.first > cursor { ui.spacer(ui.px(f32(band.first - cursor) * height)) }
+
 			for i in rows[band.first:band.after] {
 				s := &to_slice(app.sessions)[i]
 				home_session(app, s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
 			}
+
 			cursor = band.after
 		}
+
 		if cursor < len(rows) { ui.spacer(ui.px(f32(len(rows) - cursor) * height)) }
 	}
 }
@@ -278,9 +291,9 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 	home_search_update(app, strings.trim_space(ui.line_edit_string(&h.field)))
 	if h.query == "" { return false }
 	sessions_more(app, all = true)
-	p := app.prepared
+	p       := app.prepared
 	pending := h.pending || (p != nil && p.next != "" && !app.sessions_history_failed) || (p == nil && app.sessions_load != .Idle)
-	failed := h.failed || app.sessions_history_failed
+	failed  := h.failed || app.sessions_history_failed
 	if pending { info_line(app, "###home_pending", i18n.tr("Loading…"), em, ui.theme_color("weak text")) }
 	if failed { info_line(app, "###home_failed", i18n.tr("Server search failed"), em, ui.hue(.Red)) }
 	count := len(h.local)
@@ -289,6 +302,7 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 		ui.next({width = ui.fill(), height = ui.children_sum()})
 		if ui.column(id = "###home_remote") {
 			lz := ui.lazy_begin()
+
 			for &s in to_slice(h.page) {
 				if find_session(app, s.id) != nil { continue }
 				if ui.lazy_item(lz, s.lazy_id) {

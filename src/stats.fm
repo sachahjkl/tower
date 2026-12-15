@@ -5,7 +5,6 @@
 // sub-agents; and the project's totals from the server (GET /api/experimental/session/stats?project=..&tools=detail).
 #module tower
 
-
 #import "std:collections"
 host :: #import "trame:host"
 #import "std:encoding/json"
@@ -35,15 +34,15 @@ Model_Count :: struct { name: string, steps: int, tokens_in, tokens_out, cost: f
 step_speed_set :: proc(m: ^Message) {
 	m.latency_ms, m.write_rate, m.write_floor = 0, 0, false
 	if m.first_token <= 0 || m.created <= 0 || m.first_token < m.created { return }
-	end := m.streamed > 0 ? m.streamed : m.completed
-	if end <= 0 {   // (still writing: only the first token is known)
+	end := m.streamed > 0 ?m.streamed: m.completed
+	if end <= 0 { // (still writing: only the first token is known)
 		m.latency_ms = m.first_token - m.created
 		return
 	}
 	writing, whole := end - m.first_token, end - m.created
-	m.write_floor = writing < STEP_BURST_SHARE * whole
+	m.write_floor   = writing < STEP_BURST_SHARE * whole
 	if !m.write_floor { m.latency_ms = m.first_token - m.created }
-	span := m.write_floor ? whole : writing
+	span := m.write_floor ?whole: writing
 	if written := step_written(m); span >= STEP_WRITE_MIN_MS && written > 0 {
 		m.write_rate = written / (span / MS_PER_S)
 	}
@@ -57,27 +56,31 @@ step_written :: proc(m: ^Message) -> f64 { return m.tokens_out + m.reasoning }
 // stream counts no token before a step ends. Made when the step starts (step-speed.md), not at each frame.
 run_speed_set :: proc(c: ^Chat, m: ^Message) {
 	at := -1
-	#reverse for &o, i in to_slice(c.messages) { if &o == m { at = i; break } }   // (the last one, as a rule)
+
+	#reverse for &o, i in to_slice(c.messages) { if &o == m { at = i; break } } // (the last one, as a rule)
+
 	if at < 0 { return }
 	written, ms := 0.0, 0.0
-	floor := false
+	floor       := false
+
 	#reverse for &o in to_slice(c.messages)[:at] {
 		if o.kind != .Assistant { break }
 		if o.write_rate <= 0 { continue }
-		w := step_written(&o)
+		w       := step_written(&o)
 		written += w
-		ms += w / o.write_rate * MS_PER_S
-		floor ||= o.write_floor
+		ms      += w / o.write_rate * MS_PER_S
+		floor  ||= o.write_floor
 	}
-	m.run_rate, m.run_floor = ms > 0 ? written / (ms / MS_PER_S) : 0, floor
+
+	m.run_rate, m.run_floor = ms > 0 ?written / (ms / MS_PER_S): 0, floor
 }
 
 // "0.8 s first token · 92 tokens/s", or what of it is known ("": nothing). `floor`: the speed is at least that.
 speed_text :: proc(latency_ms, rate: f64, floor := false) -> string {
-	lat := latency_ms > 0 ? fmt.temp(i18n.tr("{} first token"), seconds_text(latency_ms)) : ""
-	speed := rate <= 0 ? "" : floor ? fmt.temp(i18n.tr("≥ {:.0f} tokens/s"), rate) : fmt.temp(i18n.tr("{:.0f} tokens/s"), rate)
+	lat   := latency_ms > 0 ?fmt.temp(i18n.tr("{} first token"), seconds_text(latency_ms)): ""
+	speed := rate <= 0 ?"": floor ?fmt.temp(i18n.tr("≥ {:.0f} tokens/s"), rate): fmt.temp(i18n.tr("{:.0f} tokens/s"), rate)
 	if lat != "" && speed != "" { return fmt.temp("{} · {}", lat, speed) }
-	return lat != "" ? lat : speed
+	return lat != "" ?lat: speed
 }
 
 // A model's mean latency and its writing speed over the steps that say them (0: not known), and whether that speed is a floor.
@@ -91,55 +94,55 @@ model_speed :: proc(m: Model_Count) -> (latency_ms, rate: f64, floor: bool) {
 @(private = "file")
 seconds_text :: proc(ms: f64) -> string {
 	s := ms / MS_PER_S
-	return s < 10 ? fmt.temp("{:.1f} s", s) : fmt.temp("{:.0f} s", s)
+	return s < 10 ?fmt.temp("{:.1f} s", s): fmt.temp("{:.0f} s", s)
 }
 
 Project_Stats :: struct {
-	arena:      mem.Growing_Arena,
-	project:    string,   // what they are of ("": not known yet, or none); Stats_View.read says how far that is
+	arena:   mem.Growing_Arena,
+	project: string, // what they are of ("": not known yet, or none); Stats_View.read says how far that is
 	sessions, subagents, prompts, steps: int,
 	tokens_in, tokens_out, reasoning, cache_read, cache_write, cost: f64,
-	active_days, streak: int,
+	active_days, streak:      int,
 	calls, succeeded, failed: int,
-	tools:      collections.Array(Tool_Count),
-	models:     collections.Array(Model_Count),
-	from, to:   f64,
+	tools:    collections.Array(Tool_Count),
+	models:   collections.Array(Model_Count),
+	from, to: f64,
 }
 
 // A part of the context: the tool calls of one tool, the answers, the prompts. Everything in it lives in Stats_Context's arena.
 Ctx_Item :: struct {
 	key, name: string,
-	text:      string,   // what can be read of it ("": nothing, an image)
+	text:      string, // what can be read of it ("": nothing, an image)
 	tokens:    f64,
 }
 
 Ctx_Group :: struct {
 	name:   string,
 	tokens: f64,
-	items:  collections.Array(Ctx_Item),   // the largest first
+	items:  collections.Array(Ctx_Item), // the largest first
 }
 
 Stats_Context :: struct {
 	arena:    mem.Growing_Arena,
-	session:  string,   // whose it is (owned)
-	groups:   collections.Array(Ctx_Group),   // the largest first
-	total:    f64,      // what the last step sent the model (0: no step yet)
-	unlisted: f64,      // ... of which no message says: the instructions, the tools' descriptions
-	model:    string,   // what that step ran on
+	session:  string, // whose it is (owned)
+	groups:   collections.Array(Ctx_Group), // the largest first
+	total:    f64, // what the last step sent the model (0: no step yet)
+	unlisted: f64, // ... of which no message says: the instructions, the tools' descriptions
+	model:    string, // what that step ran on
 }
 
 // The Statistics panel of the session shown: whether it is open, its width, the project's totals, the context, the figures of
 // the loaded messages, and their readings.
 Stats_View :: struct {
-	owner: ^Session_Window,
-	open:            bool,
-	width:           f32,             // the panel's width, at this build
-	project:         Project_Stats,
-	read:            remote.Remote,          // the project's totals
-	session_context: Stats_Context,   // what fills the context of the session shown
-	context_read:    remote.Remote,          // ... its reading
-	local:           Local_Kept,      // the figures of the loaded messages
-	input:           Input_History,
+	owner:   ^Session_Window,
+	open:    bool,
+	width:   f32, // the panel's width, at this build
+	project: Project_Stats,
+	read:    remote.Remote, // the project's totals
+	session_context: Stats_Context, // what fills the context of the session shown
+	context_read:    remote.Remote, // ... its reading
+	local: Local_Kept, // the figures of the loaded messages
+	input: Input_History,
 }
 
 stats_pane :: proc(app: ^App) -> ^Chat_Pane {
@@ -150,7 +153,7 @@ stats_pane :: proc(app: ^App) -> ^Chat_Pane {
 stats_open :: proc(app: ^App) {
 	if app.stats.owner != nil { stats_close(app) }
 	app.stats.open = true
-	ui.view_open(&app.program_views, STATS_VIEW, app, owner = &app.state)   // (one open comes forward: its tab in front)
+	ui.view_open(&app.program_views, STATS_VIEW, app, owner = &app.state) // (one open comes forward: its tab in front)
 	stats_ask(app)
 	context_ask(app)
 	host.host_settle(&app.window)
@@ -168,7 +171,7 @@ stats_close :: proc(app: ^App) {
 
 stats_toggle :: proc(app: ^App) {
 	if app.stats.owner != nil { stats_open(app); return }
-	result := ui.view_toggle(&app.program_views, STATS_VIEW, app, owner = &app.state)
+	result        := ui.view_toggle(&app.program_views, STATS_VIEW, app, owner = &app.state)
 	app.stats.open = result != .Closed
 	if result == .Opened {
 		stats_ask(app)
@@ -179,18 +182,18 @@ stats_toggle :: proc(app: ^App) {
 
 // The panel's view: it follows the session shown, at the width it is given.
 stats_view :: proc(v: ^ui.View, app: ^App) {
-	dialog_reads(app, v)   // (put in a dialog: it opens with the totals; docked, nothing waits)
+	dialog_reads(app, v) // (put in a dialog: it opens with the totals; docked, nothing waits)
 	app.stats.width = ui.view_room(v).x
 	stats_panel(app, ui.font_size())
 }
 
 // The totals of the project of the session shown, nothing of the one before. (Also Try again.)
 stats_ask :: proc(app: ^App) {
-	p := (strings.clone(pane_project(app, stats_pane(app)), context.temp_allocator) or_else "")   // (it may live in the arena that goes)
+	p  := (strings.clone(pane_project(app, stats_pane(app)), context.temp_allocator) or_else "") // (it may live in the arena that goes)
 	ps := &app.stats.project
 	mem.growing_arena_destroy(&ps.arena)
 	ps^ = {}
-	_ = arena_init_growing(&ps.arena)
+	_   = arena_init_growing(&ps.arena)
 	remote.reset(&app.stats.read)
 	if p == "" { return }
 	ps.project = (strings.clone(p, arena_alloc(&ps.arena)) or_else "")
@@ -209,7 +212,7 @@ stats_follow :: proc(app: ^App) {
 stats_hide :: proc(app: ^App) { if app.stats.open { stats_close(app) } }
 
 stats_forget :: proc(app: ^App) {
-	app.stats.input = {}
+	app.stats.input      = {}
 	app.stats.local.made = false
 	if app.stats.open { stats_close(app) }
 	ps := &app.stats.project
@@ -232,8 +235,8 @@ context_clear :: proc(app: ^App) {
 // is of another session.
 context_ask :: proc(app: ^App) {
 	pane := stats_pane(app)
-	x := &app.stats.session_context
-	id := pane.chat.id
+	x    := &app.stats.session_context
+	id   := pane.chat.id
 	if x.session != id {
 		context_clear(app)
 		x.session = (strings.clone(id, context.allocator) or_else "")
@@ -253,13 +256,15 @@ stats_context_soon :: proc(app: ^App) {
 context_add :: proc(x: ^Stats_Context, group, name, text, key: string, tokens: f64) {
 	a := arena_alloc(&x.arena)
 	g: ^Ctx_Group
+
 	for &o in to_slice(x.groups) { if o.name == group { g = &o; break } }
+
 	if g == nil {
-		collections.append(&x.groups, Ctx_Group{name = (strings.clone(group, a) or_else ""), items = collections.array_make(Ctx_Item, allocator = a)})
+		collections.append(&x.groups, Ctx_Group {name = (strings.clone(group, a) or_else ""), items = collections.array_make(Ctx_Item, allocator = a)})
 		g = &to_slice(x.groups)[x.groups.count - 1]
 	}
 	g.tokens += tokens
-	collections.append(&g.items, Ctx_Item{(strings.clone(key, a) or_else ""), (strings.clone(ellipsize(name, CTX_ITEM_CHARS), a) or_else ""), (strings.clone(text, a) or_else ""), tokens})
+	collections.append(&g.items, Ctx_Item {(strings.clone(key, a) or_else ""), (strings.clone(ellipsize(name, CTX_ITEM_CHARS), a) or_else ""), (strings.clone(text, a) or_else ""), tokens})
 }
 
 // A text's size, estimated.
@@ -275,11 +280,12 @@ context_message :: proc(x: ^Stats_Context, m: json.Value) {
 	switch json.text(m, "type") {
 	case "user":
 		text_part(x, i18n.tr("Your prompts"), json.text(m, "text"), id)
+
 		for f, i in to_slice(json.array(m, "files")) {
-			key := fmt.temp("{}_f{}", id, i)
-			name := json.text(f, "name") != "" ? json.text(f, "name") : "attachment"
+			key   := fmt.temp("{}_f{}", id, i)
+			name  := json.text(f, "name") != "" ?json.text(f, "name"): "attachment"
 			image := strings.has_prefix(json.text(f, "mime"), "image/")
-			context_add(x, i18n.tr("Attached files"), name, "", key, image ? CTX_IMAGE_TOKENS : f64(len(json.text(f, "data"))) * 0.75 / CTX_BYTES_PER_TOKEN)
+			context_add(x, i18n.tr("Attached files"), name, "", key, image ?CTX_IMAGE_TOKENS: f64(len(json.text(f, "data"))) * 0.75 / CTX_BYTES_PER_TOKEN)
 		}
 	case "synthetic", "system":
 		text_part(x, i18n.tr("Notes to the model"), json.text(m, "text"), id)
@@ -294,19 +300,20 @@ context_message :: proc(x: ^Stats_Context, m: json.Value) {
 		for p, i in to_slice(json.array(m, "content")) {
 			key := fmt.temp("{}_{}", id, i)
 			switch json.text(p, "type") {
-			case "text":      text_part(x, i18n.tr("Answers"), json.text(p, "text"), key)
+			case "text": text_part(x, i18n.tr("Answers"), json.text(p, "text"), key)
 			case "reasoning": text_part(x, i18n.tr("Reasoning"), json.text(p, "text"), key)
 			case "tool":
-				st := (json.path(p, "state") or_else nil)
+				st   := (json.path(p, "state") or_else nil)
 				name := json.text(p, "name")
 				call: Part
 				call.tool_name = name
 				tool_set_input(&call, (json.path(st, "input") or_else nil), context.temp_allocator)
-				out := json.text(st, "status") == "error" ? error_text((json.path(st, "error") or_else nil)) : content_text(json.array(st, "content"))
-				t := fmt.temp("{}\n\n{}", call.input, out)
-				context_add(x, fmt.temp(i18n.tr("Tool: {}"), name), call.subject != "" ? call.subject : name, t, key, tokens_of(t))
+				out := json.text(st, "status") == "error" ?error_text((json.path(st, "error") or_else nil)): content_text(json.array(st, "content"))
+				t   := fmt.temp("{}\n\n{}", call.input, out)
+				context_add(x, fmt.temp(i18n.tr("Tool: {}"), name), call.subject != "" ?call.subject: name, t, key, tokens_of(t))
 			}
 		}
+
 		used := json.number(m, "tokens", "input") + json.number(m, "tokens", "cache", "read")
 		if used > 0 {
 			x.total = used
@@ -320,45 +327,57 @@ context_load :: proc(app: ^App, session: string, v: json.Value) {
 	x := &app.stats.session_context
 	mem.growing_arena_destroy(&x.arena)
 	delete(x.session)
-	x^ = {session = (strings.clone(session, context.allocator) or_else "")}
-	_ = arena_init_growing(&x.arena)
+	x^       = {session = (strings.clone(session, context.allocator) or_else "")}
+	_        = arena_init_growing(&x.arena)
 	x.groups = collections.array_make(Ctx_Group, allocator = arena_alloc(&x.arena))
+
 	for m in to_slice(json.array(v, "data")) { context_message(x, m) }
+
 	sum := 0.0
+
 	for g in to_slice(x.groups) { sum += g.tokens }
+
 	if x.total > 0 && sum > x.total {
 		k := x.total / sum
+
 		for &g in to_slice(x.groups) {
 			g.tokens *= k
+
 			for &it in to_slice(g.items) { it.tokens *= k }
 		}
+
 		sum = x.total
 	}
 	x.unlisted = max(x.total - sum, 0)
+
 	for &g in to_slice(x.groups) { slice.sort_by(to_slice(g.items), proc(a, b: Ctx_Item) -> bool { return a.tokens > b.tokens }) }
+
 	slice.sort_by(to_slice(x.groups), proc(a, b: Ctx_Group) -> bool { return a.tokens > b.tokens })
 }
 
 stats_load :: proc(app: ^App, v: json.Value) {
 	ps := &app.stats.project
-	a := arena_alloc(&ps.arena)
-	d := (json.path(v, "data") or_else nil)
+	a  := arena_alloc(&ps.arena)
+	d  := (json.path(v, "data") or_else nil)
 	ps.sessions, ps.subagents = int(json.number(d, "sessions")), int(json.number(d, "subagents"))
-	ps.prompts, ps.steps = int(json.number(d, "prompts")), int(json.number(d, "steps"))
+	ps.prompts, ps.steps      = int(json.number(d, "prompts")), int(json.number(d, "steps"))
 	ps.tokens_in, ps.tokens_out, ps.reasoning = json.number(d, "tokens", "input"), json.number(d, "tokens", "output"), json.number(d, "tokens", "reasoning")
-	ps.cache_read, ps.cache_write, ps.cost = json.number(d, "tokens", "cache", "read"), json.number(d, "tokens", "cache", "write"), json.number(d, "cost")
+	ps.cache_read, ps.cache_write, ps.cost    = json.number(d, "tokens", "cache", "read"), json.number(d, "tokens", "cache", "write"), json.number(d, "cost")
 	ps.active_days, ps.streak = int(json.number(d, "activeDays")), int(json.number(d, "streak"))
 	ps.from, ps.to = json.number(d, "range", "from"), json.number(d, "range", "to")
-	ps.calls = int(json.number(d, "tools", "totals", "calls"))
-	ps.succeeded = int(json.number(d, "tools", "totals", "succeeded"))
-	ps.failed = int(json.number(d, "tools", "totals", "failed"))
-	ps.tools = collections.array_make(Tool_Count, allocator = a)
+	ps.calls       = int(json.number(d, "tools", "totals", "calls"))
+	ps.succeeded   = int(json.number(d, "tools", "totals", "succeeded"))
+	ps.failed      = int(json.number(d, "tools", "totals", "failed"))
+	ps.tools       = collections.array_make(Tool_Count, allocator = a)
+
 	for t in to_slice(json.array(d, "tools", "usage")) {
-		collections.append(&ps.tools, Tool_Count{(strings.clone(json.text(t, "name"), a) or_else ""), int(json.number(t, "calls")), int(json.number(t, "failed")), json.number(t, "durationP50")})
+		collections.append(&ps.tools, Tool_Count {(strings.clone(json.text(t, "name"), a) or_else ""), int(json.number(t, "calls")), int(json.number(t, "failed")), json.number(t, "durationP50")})
 	}
+
 	ps.models = collections.array_make(Model_Count, allocator = a)
+
 	for m in to_slice(json.array(d, "models")) {
-		collections.append(&ps.models, Model_Count{name = (strings.clone(json.text(m, "model", "id"), a) or_else ""), steps = int(json.number(m, "steps")), tokens_in = json.number(m, "tokens", "input") + json.number(m, "tokens", "cache", "read"), tokens_out = json.number(m, "tokens", "output"), cost = json.number(m, "cost")})
+		collections.append(&ps.models, Model_Count {name = (strings.clone(json.text(m, "model", "id"), a) or_else ""), steps = int(json.number(m, "steps")), tokens_in = json.number(m, "tokens", "input") + json.number(m, "tokens", "cache", "read"), tokens_out = json.number(m, "tokens", "output"), cost = json.number(m, "cost")})
 	}
 }
 
@@ -366,18 +385,18 @@ INPUT_STEPS :: 128
 
 // Keep the worker independent of the chat and its renewable arena.
 Input_History :: struct {
-	samples: [INPUT_STEPS]ui.Chart_Sample,
-	columns: [INPUT_STEPS]ui.Chart_Column,
+	samples:   [INPUT_STEPS]ui.Chart_Sample,
+	columns:   [INPUT_STEPS]ui.Chart_Column,
 	low, high: f64,
 	offset, count, cursor: int,
 }
 
 Input_Job :: struct {
-	owner: ^Stats_View,
+	owner:   ^Stats_View,
 	version: int,
-	steps: int,
-	ring: [INPUT_STEPS]ui.Chart_Sample,
-	result: Input_History,
+	steps:   int,
+	ring:    [INPUT_STEPS]ui.Chart_Sample,
+	result:  Input_History,
 }
 
 @(private = "file")
@@ -385,12 +404,14 @@ input_release :: proc(data: rawptr) { mem.free((^Input_Job)(data), context.alloc
 
 @(private = "file")
 input_prepare :: proc(data: rawptr) {
-	job := (^Input_Job)(data)
-	h := &job.result
-	h.count = min(job.steps, INPUT_STEPS)
+	job     := (^Input_Job)(data)
+	h       := &job.result
+	h.count  = min(job.steps, INPUT_STEPS)
 	h.offset = job.steps - h.count
+
 	for &sample, i in h.samples[:h.count] { sample = job.ring[(h.offset + i) % INPUT_STEPS] }
-	chart := ui.chart_prepare(h.samples[:h.count], h.columns[:])
+
+	chart        := ui.chart_prepare(h.samples[:h.count], h.columns[:])
 	h.low, h.high = chart.low, chart.high
 	if h.high <= 0 { h.count = 0 }
 }
@@ -401,45 +422,45 @@ input_publish :: proc(data: rawptr, _: u64) {
 	defer input_release(data)
 	if job.owner.local.input_version != job.version || !job.owner.local.made { return }
 	h := &job.owner.input
-	job.result.cursor = h.count == 0 || h.cursor == h.count - 1 ? max(job.result.count - 1, 0) : max(0, h.offset + h.cursor - job.result.offset)
+	job.result.cursor = h.count == 0 || h.cursor == h.count - 1 ?max(job.result.count - 1, 0): max(0, h.offset + h.cursor - job.result.offset)
 	h^ = job.result
 }
 
 // What the loaded messages of the session did.
 Local_Stats :: struct {
-	input_ring:           [INPUT_STEPS]ui.Chart_Sample,
+	input_ring: [INPUT_STEPS]ui.Chart_Sample,
 	prompts, steps, msgs: int,
 	calls, failed:        int,
-	tools:                collections.Array(Tool_Count),
-	models:               collections.Array(Model_Count),
-	active_ms:            f64,   // sum of the steps' durations
-	out_tokens:           f64,
-	last_context:         f64,   // the input of the last step (its prompt, cache included): the context it filled
-	last_model:           string,
-	first, last:          f64,
+	tools:        collections.Array(Tool_Count),
+	models:       collections.Array(Model_Count),
+	active_ms:    f64, // sum of the steps' durations
+	out_tokens:   f64,
+	last_context: f64, // the input of the last step (its prompt, cache included): the context it filled
+	last_model:   string,
+	first, last:  f64,
 }
 
 // The figures of the loaded messages, kept until they change (Chat.changes) or another conversation opens (Chat.gen): the panel went
 // through every message and part at every build while it was open.
 Local_Kept :: struct {
 	pane:     ^Chat_Pane,
-	arena:    mem.Growing_Arena,   // its lists
+	arena:    mem.Growing_Arena, // its lists
 	made:     bool,
-	gen:      u64,             // Chat.gen and Chat.changes it was made at
+	gen:      u64, // Chat.gen and Chat.changes it was made at
 	changes:  u64,
-	stats:    Local_Stats,     // (its names are the conversation's: read only while gen is the chat's)
-	computed: int,             // times it was made (tests)
+	stats:    Local_Stats, // (its names are the conversation's: read only while gen is the chat's)
+	computed: int, // times it was made (tests)
 	input_version: int,
-	input_needed: bool,
+	input_needed:  bool,
 }
 
 local_stats :: proc(app: ^App) -> ^Local_Stats {
-	pane := stats_pane(app)
-	k := &app.stats.local
-	c := &pane.chat
+	pane     := stats_pane(app)
+	k        := &app.stats.local
+	c        := &pane.chat
 	new_chat := !k.made || k.pane != pane || k.gen != c.gen
 	if !new_chat && k.changes == c.changes { return &k.stats }
-	next := local_stats_of(c, arena_renew(&k.arena))
+	next  := local_stats_of(c, arena_renew(&k.arena))
 	k.pane = pane
 	if new_chat || next.steps != k.stats.steps || next.input_ring != k.stats.input_ring {
 		k.input_version += 1
@@ -454,8 +475,9 @@ local_stats :: proc(app: ^App) -> ^Local_Stats {
 
 @(private = "file")
 local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
-	l.tools = collections.array_make(Tool_Count, allocator = a)
+	l.tools  = collections.array_make(Tool_Count, allocator = a)
 	l.models = collections.array_make(Model_Count, allocator = a)
+
 	for &m in to_slice(c.messages) {
 		l.msgs += 1
 		if m.created > 0 && (l.first == 0 || m.created < l.first) { l.first = m.created }
@@ -469,30 +491,36 @@ local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
 			if m.completed > m.created && m.created > 0 { l.active_ms += m.completed - m.created }
 			l.out_tokens += m.tokens_out
 			if m.tokens_in + m.cache_read > 0 { l.last_context = m.tokens_in + m.cache_read; l.last_model = m.model }
-			name := m.model != "" ? m.model : "?"
+			name := m.model != "" ?m.model: "?"
 			mc: ^Model_Count
+
 			for &o in to_slice(l.models) { if o.name == name { mc = &o; break } }
+
 			if mc == nil {
-				collections.append(&l.models, Model_Count{name = name})
+				collections.append(&l.models, Model_Count {name = name})
 				mc = &to_slice(l.models)[l.models.count - 1]
 			}
 			mc.steps += 1; mc.tokens_in += m.tokens_in + m.cache_read; mc.tokens_out += m.tokens_out; mc.cost += m.cost
 			if m.latency_ms > 0 { mc.timed += 1; mc.latency_ms += m.latency_ms }
 			// (the speed is the whole's: tokens over time summed, so a long step weighs as much as it wrote)
 			if m.write_rate > 0 { w := step_written(&m); mc.written += w; mc.write_ms += w / m.write_rate * MS_PER_S; mc.floor ||= m.write_floor }
+
 			for &p in to_slice(m.parts) {
 				if p.kind != .Tool { continue }
 				l.calls += 1
 				if p.status == .Error { l.failed += 1 }
-				tn := p.tool_name != "" ? p.tool_name : "?"
+				tn := p.tool_name != "" ?p.tool_name: "?"
 				tf := false
+
 				for &tc in to_slice(l.tools) {
 					if tc.name == tn { tc.calls += 1; if p.status == .Error { tc.failed += 1 }; tf = true; break }
 				}
-				if !tf { collections.append(&l.tools, Tool_Count{tn, 1, p.status == .Error ? 1 : 0, 0}) }
+
+				if !tf { collections.append(&l.tools, Tool_Count { tn, 1, p.status == .Error ?1: 0, 0 }) }
 			}
 		}
 	}
+
 	slice.sort_by(to_slice(l.tools), proc(a, b: Tool_Count) -> bool { return a.calls > b.calls })
 	slice.sort_by(to_slice(l.models), proc(a, b: Model_Count) -> bool { return a.steps > b.steps })
 	return
@@ -501,13 +529,12 @@ local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
 ////////////////////////////////
 // The panel
 
-CONTEXT_FULL_SHARE  :: 0.85    // of the model's window
-CONTEXT_WARN_SHARE  :: 0.6
-TOOLS_SHOWN         :: 14
+CONTEXT_FULL_SHARE :: 0.85 // of the model's window
+CONTEXT_WARN_SHARE :: 0.6
+TOOLS_SHOWN :: 14
 PROJECT_TOOLS_SHOWN :: 12
-RANK_NAME_CHARS     :: 28
-DURATION_ORIGIN_MS  :: 0.001   // duration_text() takes a start of 0 as unknown; a sum of steps starts there
-
+RANK_NAME_CHARS :: 28
+DURATION_ORIGIN_MS :: 0.001 // duration_text() takes a start of 0 as unknown; a sum of steps starts there
 
 @(private = "file")
 Bar :: struct { t: f32, color: Color }
@@ -521,7 +548,7 @@ bar_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 	draw_well(dc, r, h * 0.5, ui.theme_color("well"))
 	w := (r.max.x - r.min.x - 2 * s) * clamp(d.t, 0, 1)
 	if w > 1 {
-		fr := Rect{{r.min.x + s, r.min.y + s}, {r.min.x + s + max(w, h - 2 * s), r.max.y - s}}
+		fr := Rect {{r.min.x + s, r.min.y + s}, {r.min.x + s + max(w, h - 2 * s), r.max.y - s}}
 		draw.rect_corners(dc, fr, {ui.lighten(d.color, 0.2), ui.darken(d.color, 0.15), ui.lighten(d.color, 0.2), ui.darken(d.color, 0.15)}, radii4((h - 2 * s) * 0.5))
 	}
 }
@@ -529,9 +556,9 @@ bar_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 // A sunken bar filled to `t` (0..1).
 meter :: proc(id: string, t: f32, color: Color, em: f32, width: Maybe(ui.Size) = nil) {
 	ui.next({width = width.? or_else ui.fill(), height = ui.px(math.round(em * 0.75))})
-	b := ui.build_box({}, id)
-	d := ui.frame_new(Bar)
-	d^ = {t, color}
+	b       := ui.build_box({}, id)
+	d       := ui.frame_new(Bar)
+	d^       = {t, color}
 	b.custom = bar_draw
 	b.custom_user = d
 }
@@ -558,15 +585,15 @@ wrapped :: proc(id, v: string, color: Color, em: f32) {
 
 // A key and its value, which wraps; very narrow, it goes under its key.
 @(private = "file")
-kv :: proc(id, k, v: string, em: f32, col := Color{}) {
-	w := the_app.stats.width
-	color := col.a > 0 ? col : ui.theme_color("text")
-	key := ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(math.round(em * 1.45))}
+kv :: proc(id, k, v: string, em: f32, col := Color {}) {
+	w       := the_app.stats.width
+	color   := col.a > 0 ?col: ui.theme_color("text")
+	key     := ui.Style_Mod {font = the_app.mono, font_size = math.round(em * FS_SMALL), height = ui.px(math.round(em * 1.45))}
 	stacked := w <= em * STATS_STACK_EM
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = stacked ? .Y : .X})
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = stacked ? .Y: .X})
 	b := ui.build_box({}, id)
 	if ui.parent(b) {
-		text("k", k, ui.theme_color("faint text"), key, stacked ? ui.fill() : ui.px(min(em * STATS_KEY_W_EM, w * STATS_KEY_SHARE)))
+		text("k", k, ui.theme_color("faint text"), key, stacked ?ui.fill(): ui.px(min(em * STATS_KEY_W_EM, w * STATS_KEY_SHARE)))
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column(id = "###c") {
 			if !stacked { ui.space(ui.SPACE_1) }
@@ -579,15 +606,15 @@ kv :: proc(id, k, v: string, em: f32, col := Color{}) {
 // A row of a ranking: name, a bar of its share, its count (and failures). Narrow, the numbers keep what they need and the name gives way.
 @(private = "file")
 rank_row :: proc(id, name: string, n, max_n, failed: int, extra: string, em: f32, color: Color) {
-	mono := ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_SMALL)}
-	note := ui.Style_Mod{font = the_app.mono, font_size = math.round(em * FS_CAPTION)}
-	bold := ui.Style_Mod{font = the_app.mono_bold, font_size = math.round(em * FS_SMALL)}
-	failures := failed > 0 ? fmt.temp(i18n.tr("{} failed"), failed) : ""
+	mono     := ui.Style_Mod {font = the_app.mono, font_size = math.round(em * FS_SMALL)}
+	note     := ui.Style_Mod {font = the_app.mono, font_size = math.round(em * FS_CAPTION)}
+	bold     := ui.Style_Mod {font = the_app.mono_bold, font_size = math.round(em * FS_SMALL)}
+	failures := failed > 0 ?fmt.temp(i18n.tr("{} failed"), failed): ""
 	ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center})
 	if ui.row(.Center, id = id) {
 		if the_app.stats.width > em * STATS_WIDE_EM {
 			text("n", ellipsize(name, RANK_NAME_CHARS), ui.theme_color("text"), mono, ui.px(em * 11))
-			meter("###m", max_n > 0 ? f32(n) / f32(max_n) : 0, color, em)
+			meter("###m", max_n > 0 ?f32(n) / f32(max_n): 0, color, em)
 			ui.space(ui.SPACE_2)
 			text("c", fmt.temp("{}", n), ui.theme_color("text"), bold, ui.px(em * 3))
 			text("f", failures, ui.hue(.Red), note, ui.px(em * 5))
@@ -597,7 +624,7 @@ rank_row :: proc(id, name: string, n, max_n, failed: int, extra: string, em: f32
 		text("n", ellipsize(name, RANK_NAME_CHARS), ui.theme_color("text"), mono, ui.fill())
 		ui.space(ui.SPACE_2)
 		if the_app.stats.width > em * STATS_METER_EM {
-			meter("###m", max_n > 0 ? f32(n) / f32(max_n) : 0, color, em, ui.px(em * STATS_METER_W_EM))
+			meter("###m", max_n > 0 ?f32(n) / f32(max_n): 0, color, em, ui.px(em * STATS_METER_W_EM))
 			ui.space(ui.SPACE_2)
 		}
 		if failures != "" {
@@ -616,7 +643,7 @@ rank_row :: proc(id, name: string, n, max_n, failed: int, extra: string, em: f32
 // A section of the panel: a stripe and its title in a hue of the theme shown, a weak note.
 heading :: proc(s: string, em: f32, hue: ui.Hue = .Blue, note := "") {
 	ui.space(ui.SPACE_4)
-	if ui.style({font = the_app.mono, font_size = em}) {
+	if ui.style({ font = the_app.mono, font_size = em }) {
 		ui.section_header(fmt.temp("###st_{}", s), s, ui.hue(hue), note)
 	}
 	ui.space(ui.SPACE_1)
@@ -627,12 +654,12 @@ stats_panel :: proc(app: ^App, em: f32) {
 	pane := stats_pane(app)
 	stats_follow(app)
 	c := &pane.chat
-	s := c.have_self ? &c.self : find_session(app, c.id)
+	s := c.have_self ? & c.self: find_session(app, c.id)
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y, bg = ui.theme_color("background"), radius = 0})
-	if ui.column(flags = {.Draw_Background}, id = "###st") {
+	if ui.column(flags = { .Draw_Background }, id = "###st") {
 		ui.next({width = ui.fill(), height = ui.fill()})
 		if ui.scroll_y("###stats_scroll") {
-			pad := math.round(em * (app.stats.width > em * STATS_STACK_EM ? ui.PAGE_MARGIN : ui.SPACE_3))
+			pad := math.round(em * (app.stats.width > em * STATS_STACK_EM ?ui.PAGE_MARGIN: ui.SPACE_3))
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 			if ui.row() {
 				ui.spacer(ui.px(pad))
@@ -654,16 +681,16 @@ stats_panel :: proc(app: ^App, em: f32) {
 @(private = "file")
 stats_body :: proc(app: ^App, s: ^Session_Info, em: f32) {
 	pane := stats_pane(app)
-	c := &pane.chat
-	l := local_stats(app)
-	now := now_epoch_ms()
+	c    := &pane.chat
+	l    := local_stats(app)
+	now  := now_epoch_ms()
 	ui.space(ui.SPACE_4)
 	ui.next({width = ui.fill(), height = ui.px(em * 2.2), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###title") {
 		if logo_of(app, "###lg", project_logo(app, pane_project(app, pane)), math.round(em * 1.8)) { ui.space(ui.SPACE_2) }
-		text("t", s != nil && s.title != "" ? s.title : i18n.tr("Session"), ui.theme_color("bright text"), ui.Style_Mod{font_size = math.round(em * FS_TITLE)}, ui.fill())
+		text("t", s != nil && s.title != "" ?s.title: i18n.tr("Session"), ui.theme_color("bright text"), ui.Style_Mod {font_size = math.round(em * FS_TITLE)}, ui.fill())
 	}
-	totals := stats_totals(c, s)
+	totals       := stats_totals(c, s)
 	used, window := context_used(app, c, l)
 	stats_figures(totals, used, window, em)
 	stats_context(app, used, window, em)
@@ -692,17 +719,19 @@ stats_totals :: proc(c: ^Chat, s: ^Session_Info) -> (t: Totals) {
 // The context filled, and the model's window (0: not known). The server's word for it first, what the loaded messages say else.
 @(private = "file")
 context_used :: proc(app: ^App, c: ^Chat, l: ^Local_Stats) -> (used, window: f64) {
-	x := &app.stats.session_context
-	used = x.total > 0 ? x.total : l.last_context
-	model := x.model != "" ? x.model : l.last_model != "" ? l.last_model : c.model
+	x     := &app.stats.session_context
+	used   = x.total > 0 ?x.total: l.last_context
+	model := x.model != "" ?x.model: l.last_model != "" ?l.last_model: c.model
+
 	for m in to_slice(app.models) { if m.id == model { window = m.ctx_len; break } }
+
 	return
 }
 
 // Near full is the one thing here that a colour has to say.
 @(private = "file")
 context_color :: proc(t: f32) -> Color {
-	return t > CONTEXT_FULL_SHARE ? ui.hue(.Red) : t > CONTEXT_WARN_SHARE ? ui.hue(.Yellow) : ui.theme_color("text")
+	return t > CONTEXT_FULL_SHARE ?ui.hue(.Red): t > CONTEXT_WARN_SHARE ?ui.hue(.Yellow): ui.theme_color("text")
 }
 
 @(private = "file")
@@ -711,7 +740,7 @@ stats_figures :: proc(t: Totals, used, window: f64, em: f32) {
 	plain := ui.theme_color("text")
 	ui.space(ui.SPACE_3)
 	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_2, em * ui.SPACE_3}})
-	if ui.flow({em * ui.SPACE_2, em * ui.SPACE_3}, "###figures") {
+	if ui.flow({ em * ui.SPACE_2, em * ui.SPACE_3 }, "###figures") {
 		if used > 0 && window > 0 {
 			share := f32(used / window)
 			figure("###f0", i18n.percent(f64(share)), i18n.tr("context"), context_color(share), em)
@@ -719,8 +748,8 @@ stats_figures :: proc(t: Totals, used, window: f64, em: f32) {
 		figure("###f1", kfmt(tin + cread), i18n.tr("tokens in"), plain, em)
 		figure("###f2", kfmt(tout), i18n.tr("tokens out"), plain, em)
 		figure("###f3", kfmt(reas), i18n.tr("reasoning"), plain, em)
-		figure("###f4", cost > 0 ? dollars(cost) : "$0", i18n.tr("cost"), plain, em)
-		hit := tin + cread > 0 ? cread / (tin + cread) : 0
+		figure("###f4", cost > 0 ?dollars(cost): "$0", i18n.tr("cost"), plain, em)
+		hit := tin + cread > 0 ?cread / (tin + cread): 0
 		figure("###f5", i18n.percent(f64(hit)), i18n.tr("cache hits"), plain, em)
 	}
 }
@@ -745,7 +774,8 @@ stacked_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 	h := r.max.y - r.min.y
 	draw_well(dc, r, h * 0.5, ui.theme_color("well"))
 	room := r.max.x - r.min.x - 2 * s
-	x := r.min.x + s
+	x    := r.min.x + s
+
 	for p in d.parts {
 		w := room * clamp(p.share, 0, 1)
 		if w < 1 { continue }
@@ -757,20 +787,22 @@ stacked_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 // What fills the context as parts of a bar as long as the model's window.
 @(private = "file")
 context_bar :: proc(app: ^App, used, window: f64, em: f32) {
-	x := &app.stats.session_context
-	whole := window > 0 ? window : used
+	x     := &app.stats.session_context
+	whole := window > 0 ?window: used
 	parts := collections.array_make(Bar_Part, allocator = context.temp_allocator)
-	rest := 0.0
+	rest  := 0.0
+
 	for g, i in to_slice(x.groups) {
-		if i < CTX_BAR_PARTS { collections.append(&parts, Bar_Part{f32(g.tokens / whole), context_shade(i)}) } else { rest += g.tokens }
+		if i < CTX_BAR_PARTS { collections.append(&parts, Bar_Part { f32(g.tokens / whole), context_shade(i) }) } else { rest += g.tokens }
 	}
-	if rest > 0 { collections.append(&parts, Bar_Part{f32(rest / whole), context_shade(CTX_BAR_PARTS)}) }
-	if x.unlisted > 0 { collections.append(&parts, Bar_Part{f32(x.unlisted / whole), ui.theme_color("faint text")}) }
-	if x.groups.count == 0 && x.unlisted == 0 { collections.append(&parts, Bar_Part{f32(used / whole), ui.theme_color("weak text")}) }   // (only its total is known)
+
+	if rest > 0 { collections.append(&parts, Bar_Part { f32(rest / whole), context_shade(CTX_BAR_PARTS) }) }
+	if x.unlisted > 0 { collections.append(&parts, Bar_Part { f32(x.unlisted / whole), ui.theme_color("faint text") }) }
+	if x.groups.count == 0 && x.unlisted == 0 { collections.append(&parts, Bar_Part { f32(used / whole), ui.theme_color("weak text") }) } // (only its total is known)
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 0.75))})
-	b := ui.build_box({}, "###ctx_bar")
-	d := ui.frame_new(Stacked_Bar)
-	d.parts = to_slice(parts)
+	b       := ui.build_box({}, "###ctx_bar")
+	d       := ui.frame_new(Stacked_Bar)
+	d.parts  = to_slice(parts)
 	b.custom = stacked_draw
 	b.custom_user = d
 }
@@ -780,9 +812,9 @@ context_bar :: proc(app: ^App, used, window: f64, em: f32) {
 swatch :: proc(color: Color, em: f32) {
 	side := math.round(em * 0.6)
 	ui.next({width = ui.px(side), height = ui.px(side)})
-	b := ui.build_box({}, "###sw")
-	d := ui.frame_new(Color)
-	d^ = color
+	b       := ui.build_box({}, "###sw")
+	d       := ui.frame_new(Color)
+	d^       = color
 	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) { draw.rect(dc, b.rect, (^Color)(user)^, 2 * ui.scale()) }
 	b.custom_user = d
 }
@@ -791,16 +823,16 @@ swatch :: proc(color: Color, em: f32) {
 @(private = "file")
 context_line :: proc(app: ^App, id, name, size, key: string, indent: f32, shade: Maybe(Color), em: f32) -> bool {
 	opens := key != ""
-	ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center, cursor = opens ? .Hand : .Arrow})
-	b := ui.build_box(opens ? {.Clickable} : {}, id)
+	ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center, cursor = opens ? .Hand: .Arrow})
+	b := ui.build_box(opens ? {.Clickable}: {}, id)
 	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-		if b.hot_t > FADE_VISIBLE { draw.rect(dc, b.rect, {1, 1, 1, 0.035 * b.hot_t}) }   // (square: a row)
+		if b.hot_t > FADE_VISIBLE { draw.rect(dc, b.rect, { 1, 1, 1, 0.035 * b.hot_t }) } // (square: a row)
 	}
 	sig := ui.signal(b)
 	if ui.parent(b) {
 		ui.spacer(ui.px(em * (ui.SPACE_1 + indent)))
 		if opens {
-			glyph(context_open(app, key) ? lucide.CHEVRON_DOWN : lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em)
+			glyph(context_open(app, key) ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em)
 		} else {
 			ui.space(ui.SPACE_4)
 		}
@@ -808,43 +840,45 @@ context_line :: proc(app: ^App, id, name, size, key: string, indent: f32, shade:
 			swatch(c, em)
 			ui.space(ui.SPACE_2)
 		}
-		text("n", name, ui.theme_color("text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
+		text("n", name, ui.theme_color("text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
 		ui.space(ui.SPACE_2)
-		text("s", size, ui.theme_color("text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_SMALL)})
+		text("s", size, ui.theme_color("text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
 		ui.space(ui.SPACE_1)
 	}
 	return sig.clicked
 }
 
 @(private = "file")
-context_open :: proc(app: ^App, key: string) -> bool { return collections.get(&app.expanded, hash.fnv64a(transmute([]u8)key)) or_else false }
+context_open :: proc(app: ^App, key: string) -> bool { return collections.get(&app.expanded, hash.fnv64a(transmute([]u8) key)) or_else false }
 
 @(private = "file")
 context_flip :: proc(app: ^App, key: string) {
-	k := hash.fnv64a(transmute([]u8)key)
+	k := hash.fnv64a(transmute([]u8) key)
 	collections.set(&app.expanded, k, !(collections.get(&app.expanded, k) or_else false))
 }
 
 // The parts, the largest first, each opened in place on what it holds, each of those on its text.
 @(private = "file")
 context_list :: proc(app: ^App, used: f64, em: f32) {
-	x := &app.stats.session_context
+	x     := &app.stats.session_context
 	whole := max(used, 1)
 	token_size :: proc(tokens, whole: f64) -> string {
-		if the_app.stats.width <= ui.font_size() * STATS_STACK_EM { return fmt.temp("~{}", kfmt(tokens)) }   // (the name needs the room)
+		if the_app.stats.width <= ui.font_size() * STATS_STACK_EM { return fmt.temp("~{}", kfmt(tokens)) } // (the name needs the room)
 		return fmt.temp("~{}  {}", kfmt(tokens), i18n.percent(f64(tokens / whole)))
 	}
+
 	for &g, i in to_slice(x.groups) {
-		key := fmt.temp("ctxg_{}", g.name)
-		name := g.items.count > 1 ? fmt.temp("{}  ({})", g.name, g.items.count) : g.name
+		key  := fmt.temp("ctxg_{}", g.name)
+		name := g.items.count > 1 ?fmt.temp("{}  ({})", g.name, g.items.count): g.name
 		if context_line(app, fmt.temp("###cg{}", i), name, token_size(g.tokens, whole), key, 0, context_shade(min(i, CTX_BAR_PARTS)), em) { context_flip(app, key) }
 		if !context_open(app, key) { continue }
+
 		for &it, k in to_slice(g.items) {
 			if k == CTX_ITEMS_SHOWN {
 				info_line(app, fmt.temp("###cm{}", i), fmt.temp(i18n.tr(g.items.count - CTX_ITEMS_SHOWN, "… and {} more", "… and {} more"), g.items.count - CTX_ITEMS_SHOWN), em, ui.theme_color("faint text"))
 				break
 			}
-			item_key := it.text != "" ? fmt.temp("ctxi_{}", it.key) : ""
+			item_key := it.text != "" ?fmt.temp("ctxi_{}", it.key): ""
 			if context_line(app, fmt.temp("###ci{}_{}", i, k), it.name, fmt.temp("~{}", kfmt(it.tokens)), item_key, 1, nil, em) { context_flip(app, item_key) }
 			if item_key != "" && context_open(app, item_key) {
 				mono_well(fmt.temp("###cw{}_{}", i, k), it.text, em, CTX_OPEN_LINES)
@@ -852,6 +886,7 @@ context_list :: proc(app: ^App, used: f64, em: f32) {
 			}
 		}
 	}
+
 	if x.unlisted > 0 {
 		context_line(app, "###cu", i18n.tr("Instructions and tool definitions"), token_size(x.unlisted, whole), "", 0, ui.theme_color("faint text"), em)
 	}
@@ -862,8 +897,8 @@ context_list :: proc(app: ^App, used: f64, em: f32) {
 stats_context :: proc(app: ^App, used, window: f64, em: f32) {
 	heading(i18n.tr("Context"), em, .Cyan)
 	if used > 0 {
-		t := f32(window > 0 ? used / window : 0)
-		wrapped("###ctx", window > 0 ? fmt.temp("{}  ·  {} / {}", i18n.percent(f64(t)), kfmt(used), kfmt(window)) : fmt.temp(i18n.tr("{}  (the model's window is not listed)"), kfmt(used)), context_color(t), em)
+		t := f32(window > 0 ?used / window: 0)
+		wrapped("###ctx", window > 0 ?fmt.temp("{}  ·  {} / {}", i18n.percent(f64(t)), kfmt(used), kfmt(window)): fmt.temp(i18n.tr("{}  (the model's window is not listed)"), kfmt(used)), context_color(t), em)
 		ui.space(ui.SPACE_1)
 		context_bar(app, used, window, em)
 		ui.space(ui.SPACE_2)
@@ -890,10 +925,10 @@ input_chart :: proc(app: ^App, em: f32) {
 	h := &app.stats.input
 	if h.count < 2 { return }
 	describe :: proc(r: ui.Chart_Reading) -> string {
-		value := r.sample.missing ? "—" : fmt.temp("{:.0f}", r.sample.value)
+		value := r.sample.missing ?"—": fmt.temp("{:.0f}", r.sample.value)
 		return fmt.temp(i18n.tr("Step {} · {} tokens in"), the_app.stats.input.offset + r.index + 1, value)
 	}
-	data := ui.Chart{samples = h.samples[:h.count], columns = h.columns[:h.count], low = h.low, high = h.high}
+	data := ui.Chart {samples = h.samples[:h.count], columns = h.columns[:h.count], low = h.low, high = h.high}
 	ui.next({width = ui.fill(), height = ui.px(em * 5)})
 	r := ui.chart(fmt.temp("{}###step_input", i18n.tr("tokens in")), data, &h.cursor, describe)
 	wrapped("###step_reading", describe(r), ui.theme_color("text"), em)
@@ -907,12 +942,12 @@ stats_tokens :: proc(t: Totals, em: f32) {
 	if total := tin + cread + cwrite + tout + reas; total > 0 {
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5))})
 		ui.stacked_bar("###kbar", {
-			{f32(tin), ui.hue(.Blue), kfmt(tin)}, {f32(cread), ui.hue(.Cyan), kfmt(cread)}, {f32(cwrite), ui.hue(.Purple), kfmt(cwrite)},
-			{f32(tout), ui.hue(.Green), kfmt(tout)}, {f32(reas), ui.hue(.Yellow), kfmt(reas)},
-		})
+				{f32(tin), ui.hue(.Blue), kfmt(tin)}, {f32(cread), ui.hue(.Cyan), kfmt(cread)}, {f32(cwrite), ui.hue(.Purple), kfmt(cwrite)},
+				{f32(tout), ui.hue(.Green), kfmt(tout)}, {f32(reas), ui.hue(.Yellow), kfmt(reas)},
+			})
 		ui.space(ui.SPACE_2)
 	}
-	kv("###k1", i18n.tr("input"), fmt.temp(i18n.tr("{}  (uncached)"), kfmt(tin)), em, ui.hue(.Blue))   // (the colour of its part of the bar)
+	kv("###k1", i18n.tr("input"), fmt.temp(i18n.tr("{}  (uncached)"), kfmt(tin)), em, ui.hue(.Blue)) // (the colour of its part of the bar)
 	kv("###k2", i18n.tr("cache read"), kfmt(cread), em, ui.hue(.Cyan))
 	kv("###k3", i18n.tr("cache write"), kfmt(cwrite), em, ui.hue(.Purple))
 	kv("###k4", "output", kfmt(tout), em, ui.hue(.Green))
@@ -930,23 +965,26 @@ stats_time :: proc(c: ^Chat, s: ^Session_Info, l: ^Local_Stats, now: f64, clock2
 	if l.active_ms > 0 {
 		kv("###d3", i18n.tr("model at work"), fmt.temp(i18n.tr("{} over {} steps ({} a step)"), duration_text(DURATION_ORIGIN_MS, l.active_ms), l.steps, duration_text(DURATION_ORIGIN_MS, l.active_ms / f64(max(l.steps, 1)))), em)
 	}
-	kv("###d5", i18n.tr("loaded"), c.older != "" ? fmt.temp(i18n.tr("{} messages · {} prompts · {} steps (earlier ones not loaded)"), l.msgs, l.prompts, l.steps) : fmt.temp(i18n.tr("{} messages · {} prompts · {} steps"), l.msgs, l.prompts, l.steps), em)
+	kv("###d5", i18n.tr("loaded"), c.older != "" ?fmt.temp(i18n.tr("{} messages · {} prompts · {} steps (earlier ones not loaded)"), l.msgs, l.prompts, l.steps): fmt.temp(i18n.tr("{} messages · {} prompts · {} steps"), l.msgs, l.prompts, l.steps), em)
 }
 
 // What the loaded messages called, and which models answered.
 @(private = "file")
 stats_rankings :: proc(app: ^App, l: ^Local_Stats, em: f32) {
 	heading(i18n.tr("Tools"), em, .Green, fmt.temp(i18n.tr("{} calls, {} failed"), l.calls, l.failed))
-	max_t := l.tools.count > 0 ? to_slice(l.tools)[0].calls : 0
+	max_t := l.tools.count > 0 ?to_slice(l.tools)[0].calls: 0
+
 	for t, i in to_slice(l.tools) {
 		if i == TOOLS_SHOWN { info_line(app, "###tm", fmt.temp(i18n.tr(l.tools.count - TOOLS_SHOWN, "… and {} more tools", "… and {} more tools"), l.tools.count - TOOLS_SHOWN), em, ui.theme_color("faint text")); break }
 		rank_row(fmt.temp("###tl{}", i), t.name, t.calls, max_t, t.failed, "", em, ui.hue(.Accent))
 	}
+
 	if l.tools.count == 0 { info_line(app, "###tn", i18n.tr("No tool call in the loaded messages."), em, ui.theme_color("faint text")) }
 
 	if l.models.count > 0 {
 		heading(i18n.tr("Models"), em, .Accent)
 		max_m := to_slice(l.models)[0].steps
+
 		for m, i in to_slice(l.models) {
 			rank_row(fmt.temp("###ml{}", i), m.name, m.steps, max_m, 0, fmt.temp(i18n.tr("{} out"), kfmt(m.tokens_out)), em, ui.theme_color("weak text"))
 			if s := speed_text(model_speed(m)); s != "" {
@@ -954,7 +992,7 @@ stats_rankings :: proc(app: ^App, l: ^Local_Stats, em: f32) {
 				ui.next({width = ui.fill(), height = ui.px(em * 1.25), axis = .X, cross = .Center})
 				if ui.row(.Center, id = fmt.temp("###ms{}", i)) {
 					ui.space(ui.SPACE_2)
-					text("s", s, ui.theme_color("faint text"), ui.Style_Mod{font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
+					text("s", s, ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
 				}
 			}
 		}
@@ -966,11 +1004,13 @@ stats_children :: proc(app: ^App, c: ^Chat, em: f32) {
 	if c.children.count > 0 {
 		heading(i18n.tr("Sub-agents"), em, .Rose)
 		running, scost, sin, sout := 0, 0.0, 0.0, 0.0
+
 		for k in to_slice(c.children) {
 			if collections.get(&app.busy, k.id) or_else false { running += 1 }
 			scost += k.cost; sin += k.tokens_in + k.cache_read; sout += k.tokens_out
 		}
-		kv("###s1", i18n.tr("launched"), fmt.temp(i18n.tr("{}  ({} running)"), c.children.count, running), em, running > 0 ? ui.hue(.Yellow) : {})
+
+		kv("###s1", i18n.tr("launched"), fmt.temp(i18n.tr("{}  ({} running)"), c.children.count, running), em, running > 0 ?ui.hue(.Yellow): {})
 		kv("###s2", i18n.tr("their tokens"), fmt.temp(i18n.tr("{} in · {} out"), kfmt(sin), kfmt(sout)), em)
 		if scost > 0 { kv("###s3", i18n.tr("their cost"), dollars(scost), em) }
 	}
@@ -989,22 +1029,26 @@ stats_project :: proc(app: ^App, now: f64, em: f32) {
 			if ps.cost > 0 { kv("###p4", "cost", dollars(ps.cost), em) }
 			kv("###p5", i18n.tr("active days"), fmt.temp(i18n.tr("{}  (streak {})"), ps.active_days, ps.streak), em)
 			if ps.from > 0 { kv("###p6", i18n.tr("since"), fmt.temp(i18n.tr("{} ago"), duration_text(ps.from, now)), em) }
-			kv("###p7", i18n.tr("tool calls"), fmt.temp(i18n.tr("{}  ({} failed)"), ps.calls, ps.failed), em, ps.failed > 0 ? ui.theme_color("bad text") : {})
+			kv("###p7", i18n.tr("tool calls"), fmt.temp(i18n.tr("{}  ({} failed)"), ps.calls, ps.failed), em, ps.failed > 0 ?ui.theme_color("bad text"): {})
 			if ps.tools.count > 0 {
 				ui.space(ui.SPACE_2)
 				max_p := 0
+
 				for t in to_slice(ps.tools) { max_p = max(max_p, t.calls) }
+
 				for t, i in to_slice(ps.tools) {
 					if i == PROJECT_TOOLS_SHOWN { break }
-					rank_row(fmt.temp("###pt{}", i), t.name, t.calls, max_p, t.failed, t.p50 > 0 ? fmt.temp("p50 {}", ms_text(t.p50)) : "", em, ui.hue(.Accent))
+					rank_row(fmt.temp("###pt{}", i), t.name, t.calls, max_p, t.failed, t.p50 > 0 ?fmt.temp("p50 {}", ms_text(t.p50)): "", em, ui.hue(.Accent))
 				}
 			}
 			if ps.models.count > 0 {
 				ui.space(ui.SPACE_2)
 				max_s := 0
+
 				for m in to_slice(ps.models) { max_s = max(max_s, m.steps) }
+
 				for m, i in to_slice(ps.models) {
-					rank_row(fmt.temp("###pm{}", i), m.name, m.steps, max_s, 0, m.cost > 0 ? dollars(m.cost) : fmt.temp(i18n.tr("{} out"), kfmt(m.tokens_out)), em, ui.theme_color("weak text"))
+					rank_row(fmt.temp("###pm{}", i), m.name, m.steps, max_s, 0, m.cost > 0 ?dollars(m.cost): fmt.temp(i18n.tr("{} out"), kfmt(m.tokens_out)), em, ui.theme_color("weak text"))
 				}
 			}
 		}

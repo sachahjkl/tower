@@ -1,6 +1,5 @@
 #module tower
 
-
 #import "std:collections"
 #import "std:os"
 // A sampling profiler for the bench (-define:TOWER_PROFILE=true, Windows, with -debug for the names): a thread that stops the
@@ -17,10 +16,10 @@ win :: #import "std:sys/windows"
 
 TOWER_PROFILE :: #config(TOWER_PROFILE, false)
 
-CONTEXT_WANTED :: 0x00100003   // CONTEXT_AMD64 | CONTROL | INTEGER
+CONTEXT_WANTED :: 0x00100003 // CONTEXT_AMD64 | CONTROL | INTEGER
 PROFILE_DEPTH :: 48
-PROFILE_TOP   :: 26
-PROFILE_CHAIN :: 5     // frames of a stack, from where the sample fell
+PROFILE_TOP :: 26
+PROFILE_CHAIN :: 5 // frames of a stack, from where the sample fell
 PROFILE_CHAINS_TOP :: 24
 
 @(private = "file")
@@ -37,11 +36,11 @@ Profile :: struct {
 @(private = "file") profile: Profile
 
 @(private = "file")
-_uses :: proc() {   // (-vet: what only the sampler uses, when it is left out)
+_uses :: proc() { // (-vet: what only the sampler uses, when it is left out)
 	_ = fmt.temp
 	none: []int
 	slice.reverse(none)
-	_ = sync.Mutex{}
+	_ = sync.Mutex {}
 	_ = time.Millisecond
 	_ = strings.contains
 }
@@ -53,10 +52,10 @@ ntdll_lib :: #foreign "system:ntdll.lib"
 	@(private = "file")
 	Symbol_Info :: struct {
 		size_of_struct, type_index: u32,
-		reserved: [2]u64,
+		reserved:    [2]u64,
 		index, size: u32,
-		mod_base: u64,
-		flags: u32,
+		mod_base:    u64,
+		flags:       u32,
 		value, address: u64,
 		register, scope, tag, name_len, max_name_len: u32,
 		name: [256]u8,
@@ -83,9 +82,10 @@ ntdll_lib :: #foreign "system:ntdll.lib"
 		if !win.GetThreadContext(p.target, &ctx) { win.ResumeThread(p.target); return }
 		stack: [PROFILE_DEPTH]uintptr
 		n := 0
+
 		for n < PROFILE_DEPTH && ctx.Rip != 0 {
 			stack[n] = uintptr(ctx.Rip)
-			n += 1
+			n       += 1
 			base: u64
 			entry := RtlLookupFunctionEntry(ctx.Rip, &base, nil)
 			if entry == nil { break }
@@ -93,19 +93,25 @@ ntdll_lib :: #foreign "system:ntdll.lib"
 			frame: u64
 			_ = RtlVirtualUnwind(0, base, ctx.Rip, entry, &ctx, &handler, &frame, nil)
 		}
+
 		// (nothing is allocated with the target stopped: it may hold the heap's lock)
 		win.ResumeThread(p.target)
 		if n == 0 { return }
 		chain: [PROFILE_CHAIN]uintptr
-		for k in 0 ..< min(n, PROFILE_CHAIN) { chain[k] = stack[k] }
+
+		for k in 0..<min(n, PROFILE_CHAIN) { chain[k] = stack[k] }
+
 		count, _ := collections.get(&p.chains, chain)
 		collections.set(&p.chains, chain, count + 1)
 		p.samples += 1
-		count, _ = collections.get(&p.self, stack[0])
+		count, _   = collections.get(&p.self, stack[0])
 		collections.set(&p.self, stack[0], count + 1)
+
 		for a, i in stack[:n] {
 			seen := false
+
 			for b in stack[:i] { if b == a { seen = true; break } }
+
 			if !seen {
 				count, _ = collections.get(&p.total, a)
 				collections.set(&p.total, a, count + 1)
@@ -117,7 +123,7 @@ ntdll_lib :: #foreign "system:ntdll.lib"
 	name_of :: proc(addr: uintptr) -> string {
 		sym: Symbol_Info
 		sym.size_of_struct = 88
-		sym.max_name_len = 255
+		sym.max_name_len   = 255
 		d: u64
 		if SymFromAddr(win.GetCurrentProcess(), u64(addr), &d, &sym) { return fmt.temp("{}", string(sym.name[:sym.name_len])) }
 		return fmt.temp("0x{:x}", addr)
@@ -126,26 +132,33 @@ ntdll_lib :: #foreign "system:ntdll.lib"
 	@(private = "file")
 	print_top :: proc(title: string, m: collections.Map(uintptr, int), samples: int) {
 		by_name := collections.map_make(string, int, allocator = context.temp_allocator)
+
 		for entry in m.entries {
 			if entry.state != .Occupied { continue }
-			name := name_of(entry.key)
+			name     := name_of(entry.key)
 			count, _ := collections.get(&by_name, name)
 			collections.set(&by_name, name, count + entry.value)
 		}
+
 		Row :: struct { name: string, n: int }
 		rows := collections.array_make(Row, allocator = context.temp_allocator)
+
 		for entry in by_name.entries {
 			if entry.state != .Occupied { continue }
 			k, n := entry.key, entry.value
 			skip := false
-			for noise in ([]string{"thread::", "testing::", "Rtl", "BaseThread", "tk_session", "bench_frame", "a_long_conversation", "WaitForSingle", "NtWait", "tower::frame"}) {
+
+			for noise in ([]string { "thread::", "testing::", "Rtl", "BaseThread", "tk_session", "bench_frame", "a_long_conversation", "WaitForSingle", "NtWait", "tower::frame" }) {
 				if strings.contains(k, noise) { skip = true }
 			}
-			if !skip { collections.append(&rows, Row{k, n}) }
+
+			if !skip { collections.append(&rows, Row { k, n }) }
 		}
+
 		ranked := collections.to_slice(&rows)
 		slice.sort_by(ranked, proc(a, b: Row) -> bool { return a.n > b.n })
 		_ = os.write_standard_output(fmt.temp("  {}\n", title))
+
 		for r in ranked[:min(rows.count, PROFILE_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(samples, 1)), r.name)) }
 	}
 }
@@ -154,28 +167,35 @@ ntdll_lib :: #foreign "system:ntdll.lib"
 	@(private = "file")
 	print_chains :: proc(p: ^Profile) {
 		by := collections.map_make(string, int, allocator = context.temp_allocator)
+
 		for entry in p.chains.entries {
 			if entry.state != .Occupied { continue }
 			b := strings.builder_make(allocator = context.temp_allocator)
+
 			for a, i in entry.key {
 				if a == 0 { break }
 				if i > 0 { strings.builder_write_string(&b, " < ") }
 				strings.builder_write_string(&b, name_of(a))
 			}
-			name := strings.to_string(&b)
+
+			name     := strings.to_string(&b)
 			count, _ := collections.get(&by, name)
 			collections.set(&by, name, count + entry.value)
 		}
+
 		Row :: struct { name: string, n: int }
 		rows := collections.array_make(Row, allocator = context.temp_allocator)
+
 		for entry in by.entries {
 			if entry.state == .Occupied && !strings.has_prefix(entry.key, "NtWait") {
-				collections.append(&rows, Row{entry.key, entry.value})
+				collections.append(&rows, Row {entry.key, entry.value})
 			}
 		}
+
 		ranked := collections.to_slice(&rows)
 		slice.sort_by(ranked, proc(a, b: Row) -> bool { return a.n > b.n })
 		_ = os.write_standard_output("  chains\n")
+
 		for r in ranked[:min(rows.count, PROFILE_CHAINS_TOP)] { _ = os.write_standard_output(fmt.temp("    {:5.1f} %  {}\n", 100 * f64(r.n) / f64(max(p.samples, 1)), r.name)) }
 	}
 }
@@ -194,13 +214,14 @@ profile_begin :: proc() {
 		collections.reserve(&p.self, 1 << 16)
 		collections.reserve(&p.total, 1 << 16)
 		p.sampler = thread.create_and_start_with_poly_data(p, proc(p: ^Profile) {
-			for !p.stop.load(.Acquire) {
-				sample(p)
-				// (a wait of its own: precise_sleep's timer belongs to the thread that made it)
-				start := time.monotonic_now()
-				for time.monotonic_since(start) < time.Millisecond { win.SwitchToThread() }
-			}
-		})
+				for !p.stop.load(.Acquire) {
+					sample(p)
+					// (a wait of its own: precise_sleep's timer belongs to the thread that made it)
+					start := time.monotonic_now()
+
+					for time.monotonic_since(start) < time.Millisecond { win.SwitchToThread() }
+				}
+			})
 	}
 }
 

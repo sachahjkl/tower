@@ -1,6 +1,5 @@
 #module towertool
 
-
 #import "std:collections"
 #import "std:memory"
 #import "std:threads"
@@ -16,21 +15,23 @@ cdp :: #import "trame:cdp"
 cli :: #import "trame:cli"
 toolbox :: #import "trame:toolbox"
 
-FILM_DIR        :: "build/film"
-FILM_FPS        :: "30"
-FILM_SIZE       :: "--size=1440x900"
-FILM_SCALE      :: "--scale=1.5"
-FILM_SLOW       :: 4     // the program's time, this much slower: a frame takes longer to read than it lasts
-FILM_LAST_FRAME :: 1.0   // seconds: the last frame's own length (no later frame says it)
+FILM_DIR :: "build/film"
+FILM_FPS :: "30"
+FILM_SIZE :: "--size=1440x900"
+FILM_SCALE :: "--scale=1.5"
+FILM_SLOW :: 4 // the program's time, this much slower: a frame takes longer to read than it lasts
+FILM_LAST_FRAME :: 1.0 // seconds: the last frame's own length (no later frame says it)
 
 // The lines of an ffmpeg concat list: each frame held until the next one's time.
 concat_list :: proc(names: []string, times: []f64) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	strings.builder_write_string(&b, "ffconcat version 1.0\n")
+
 	for name, i in names {
-		held := i + 1 < len(times) ? times[i + 1] - times[i] : FILM_LAST_FRAME
+		held := i + 1 < len(times) ?times[i + 1] - times[i]: FILM_LAST_FRAME
 		fmt.write(&b, "file {}\nduration {:.4f}\n", name, held)
 	}
+
 	// (ffmpeg drops the duration of the last entry: the file again gives it one)
 	if len(names) > 0 { fmt.write(&b, "file {}\n", names[len(names) - 1]) }
 	return strings.to_string(&b)
@@ -48,7 +49,7 @@ film_wheel :: proc(dt: ^cdp.Client, x, y, notches: int) {
 
 film_start :: proc(dt: ^cdp.Client, sc: ^cdp.Screencast, name: string) -> bool {
 	dir := fmt.temp("{}/{}", FILM_DIR, name)
-	_ = os.remove_all(dir)
+	_    = os.remove_all(dir)
 	if !make_folder(dir) { return false }
 	sc.dir = (strings.clone(dir, context.allocator) or_else "")
 	return cdp.screencast_start(dt, sc, 0)
@@ -60,25 +61,25 @@ film_end :: proc(dt: ^cdp.Client, sc: ^cdp.Screencast, name: string) -> bool {
 	n := sc.times.count
 	if n < 2 { _ = os.write_standard_error(fmt.temp("film: {}: {} frames\n", name, n)); return false }
 	span := sc.times.data[n - 1] - sc.times.data[0]
-	_ = os.write_standard_output(fmt.temp("film: {}: {} frames in {:.2f} s, {:.1f} a second\n", name, n, span, f64(n - 1) / max(span, 0.001)))
+	_     = os.write_standard_output(fmt.temp("film: {}: {} frames in {:.2f} s, {:.1f} a second\n", name, n, span, f64(n - 1) / max(span, 0.001)))
 	list := fmt.temp("{}/frames.ffconcat", sc.dir)
-	if os.write_entire_file(list, transmute([]byte)concat_list(collections.to_slice(&sc.names), collections.to_slice(&sc.times))) != .None { return false }
+	if os.write_entire_file(list, transmute([]byte) concat_list(collections.to_slice(&sc.names), collections.to_slice(&sc.times))) != .None { return false }
 	return run("ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2,fps=" + FILM_FPS, "-c:v", "libx264", "-crf", "14", "-preset", "slow", "-pix_fmt", "yuv420p", fmt.temp("{}/{}.mp4", FILM_DIR, name))
 }
 
-FILM_SESSION  :: FILM_DIR + "/session.txt"
-TOUR_SESSION  :: "ses_e7633e562ffeJfyNPycNzsVrb1"   // (made for pictures, on a public model)
+FILM_SESSION :: FILM_DIR + "/session.txt"
+TOUR_SESSION :: "ses_e7633e562ffeJfyNPycNzsVrb1" // (made for pictures, on a public model)
 PREPARE_LIMIT :: 90 * time.Second
-KEY_GAP       :: 55 * time.Millisecond
+KEY_GAP :: 55 * time.Millisecond
 // What must never be read in a film. The sidebar is held to the demo by --search; the home page lists the real sessions and
 // folders whatever the search says, so its own words refuse a take, as does what is only there when a run went wrong.
-SECRETS :: [6]string{"iceman", "Contributor", "START IN", "Other folder", "The run failed", "Untitled"}
+SECRETS :: [6]string {"iceman", "Contributor", "START IN", "Other folder", "The run failed", "Untitled"}
 
 Scene :: struct {
 	name, search, session: string,
-	play:                  proc(s: ^Shot),
-	before:                proc(dt: ^cdp.Client),   // what is done off camera
-	diff:                  string,          // a patch to open in the full view (--diff)
+	play:   proc(s: ^Shot),
+	before: proc(dt: ^cdp.Client), // what is done off camera
+	diff:   string, // a patch to open in the full view (--diff)
 }
 
 Shot :: struct {
@@ -90,10 +91,12 @@ Shot :: struct {
 @(private = "file")
 hold :: proc(s: ^Shot, how_long: time.Duration) {
 	begun := time.monotonic_now()
+
 	for time.monotonic_since(begun) < how_long * FILM_SLOW {
-		r, _ := cdp.call(s.dt, "Toolkit.state")
-		height := json.number(r, "height")
+		r, _    := cdp.call(s.dt, "Toolkit.state")
+		height  := json.number(r, "height")
 		secrets := SECRETS
+
 		for secret in secrets {
 			for b in cdp.find(s.dt, secret) {
 				if b.h > 0 && b.y + b.h > 0 && b.y < height { s.leak = secret }
@@ -119,7 +122,8 @@ press :: proc(s: ^Shot, key: string, after: time.Duration) {
 @(private = "file")
 wheel :: proc(s: ^Shot, notches, steps: int, gap: time.Duration) {
 	x, y := film_at(s.dt, 0.65, 0.4)
-	for _ in 0 ..< steps {
+
+	for _ in 0..<steps {
 		film_wheel(s.dt, x, y, notches)
 		hold(s, gap)
 	}
@@ -149,7 +153,9 @@ play_palette :: proc(s: ^Shot) {
 	press(s, "ctrl+k", 700 * time.Millisecond)
 	type(s, ">")
 	hold(s, 500 * time.Millisecond)
-	for _ in 0 ..< 3 { press(s, "ArrowDown", 260 * time.Millisecond) }
+
+	for _ in 0..<3 { press(s, "ArrowDown", 260 * time.Millisecond) }
+
 	type(s, " zoom")
 	hold(s, 900 * time.Millisecond)
 	press(s, "Escape", 600 * time.Millisecond)
@@ -171,7 +177,9 @@ play_find :: proc(s: ^Shot) {
 	press(s, "ctrl+f", 500 * time.Millisecond)
 	type(s, "http")
 	hold(s, 700 * time.Millisecond)
-	for _ in 0 ..< 4 { press(s, "Enter", 450 * time.Millisecond) }
+
+	for _ in 0..<4 { press(s, "Enter", 450 * time.Millisecond) }
+
 	press(s, "Escape", 500 * time.Millisecond)
 }
 
@@ -240,7 +248,7 @@ play_queue :: proc(s: ^Shot) {
 	press(s, "ctrl+Escape", 800 * time.Millisecond)
 }
 
-SCENES := [9]Scene{
+SCENES := [9]Scene {
 	{"read", "Tour", TOUR_SESSION, play_read, nil, ""},
 	{"palette", "Tour", TOUR_SESSION, play_palette, nil, ""},
 	{"model", "Tour", TOUR_SESSION, play_model, nil, ""},
@@ -272,7 +280,8 @@ prepare :: proc(l: ^Live) -> bool {
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":3000}`)
 	cdp.shot(dt, LIVE_DIR + "/prepare_sent.png")
 	begun := time.monotonic_now()
-	id := ""
+	id    := ""
+
 	for time.monotonic_since(begun) < PREPARE_LIMIT {
 		now, _ := api_list(l, "session")
 		if fresh := new_ids(before, now); len(fresh) > 0 { id = fresh[0] }
@@ -280,17 +289,18 @@ prepare :: proc(l: ^Live) -> bool {
 		if cdp.has(dt, "The run failed") { _ = os.write_standard_error("film: the run failed\n"); return false }
 		threads.sleep(time.Second)
 	}
+
 	if id == "" || cdp.has(dt, "Untitled") { _ = os.write_standard_error("film: no finished session came\n"); return false }
 	_ = os.write_standard_output(fmt.temp("film: session {}\n", id))
-	return os.write_entire_file(FILM_SESSION, transmute([]byte)id) == .None
+	return os.write_entire_file(FILM_SESSION, transmute([]byte) id) == .None
 }
 
 @(private = "file")
 shoot :: proc(l: ^Live, scene: Scene) -> bool {
-	session := scene.session != "" ? scene.session : strings.trim_space(read_text(FILM_SESSION))
+	session := scene.session != "" ?scene.session: strings.trim_space(read_text(FILM_SESSION))
 	if session == "" { _ = os.write_standard_error("film: no session: towertool film prepare\n"); return false }
-	search := scene.search != "" ? scene.search : "clock"
-	extra := scene.diff != "" ? fmt.temp("--diff={}", scene.diff) : "--pref=notify.finished=off"
+	search  := scene.search != "" ?scene.search: "clock"
+	extra   := scene.diff != "" ?fmt.temp("--diff={}", scene.diff): "--pref=notify.finished=off"
 	app, ok := launch(l, fmt.temp("film_{}", scene.name), FILM_SIZE, FILM_SCALE, fmt.temp("--slow-motion={}", FILM_SLOW), fmt.temp("--session={}", session), fmt.temp("--search={}", search), extra)
 	if !ok { return false }
 	defer app_end(&app)
@@ -302,7 +312,7 @@ shoot :: proc(l: ^Live, scene: Scene) -> bool {
 	defer cdp.screencast_destroy(&sc)
 	defer memory.free(sc.dir, context.allocator)
 	if !film_start(dt, &sc, scene.name) { return false }
-	shot := Shot{dt = dt}
+	shot := Shot {dt = dt}
 	scene.play(&shot)
 	done := film_end(dt, &sc, scene.name)
 	if shot.leak != "" {
@@ -317,16 +327,18 @@ run_film :: proc(args: []string) -> cli.Exit {
 	l: Live
 	if !live_setup(&l, args) { return .Failed }
 	if !make_folder(FILM_DIR) || !make_folder(LIVE_DIR) { return .Failed }
-	what := len(args) > 0 ? args[0] : "all"
+	what := len(args) > 0 ?args[0]: "all"
 	if what == "prepare" { return toolbox.ended(prepare(&l)) }
 	if !snapshot_take(&l) { return .Failed }
 	failed, found := 0, false
-	scenes := SCENES
+	scenes        := SCENES
+
 	for scene in scenes {
 		if what != "all" && what != scene.name { continue }
 		found = true
 		if !shoot(&l, scene) { failed += 1 }
 	}
+
 	if clean_now(&l) != .Done { failed += 1 }
 	if !found { _ = os.write_standard_error(fmt.temp("film: no scene {}\n", what)); return .Usage }
 	_ = os.write_standard_output(fmt.temp("film: {} failed\n", failed))

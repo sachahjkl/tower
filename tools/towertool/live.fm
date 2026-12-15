@@ -1,6 +1,5 @@
 #module towertool
 
-
 #import "std:collections"
 #import "std:threads"
 // The real program against the real server, with what goes wrong made to go wrong: nothing here waits for a delay to run out.
@@ -17,42 +16,42 @@ cli :: #import "trame:cli"
 tk_loc :: #import "trame:location"
 toolbox :: #import "trame:toolbox"
 
-DEMO_DIR        :: "S:\\demo-clock"
-DEMO_SESSION    :: "ses_e5584daa0ffe0rZ9lqsYByWGPw"
-LIVE_DIR        :: "build/live"   // (not build/towertool: the tool's own executable, as AGENTS.md builds it)
-SNAPSHOT        :: LIVE_DIR + "/before.txt"
-START_LIMIT     :: 20 * time.Second
+DEMO_DIR :: "S:\\demo-clock"
+DEMO_SESSION :: "ses_e5584daa0ffe0rZ9lqsYByWGPw"
+LIVE_DIR :: "build/live" // (not build/towertool: the tool's own executable, as AGENTS.md builds it)
+SNAPSHOT :: LIVE_DIR + "/before.txt"
+START_LIMIT :: 20 * time.Second
 // (the poll of the program's first connection: measure publishes the time to the first screen from it, and the toolkit's
 // 50 ms default would add up to 50 ms to that figure)
-START_STEP      :: 2 * time.Millisecond
-STEP_LIMIT      :: 20 * time.Second
-BACK_LIMIT      :: 15 * time.Second
-TURN_LIMIT      :: 60 * time.Second
-NEVER_LIMIT     :: 100 * time.Millisecond
-POLL            :: 50 * time.Millisecond   // (what is looked at here, not in the window: a counter, the server's list, a log)
-TURN_MESSAGES   :: 3
+START_STEP :: 2 * time.Millisecond
+STEP_LIMIT :: 20 * time.Second
+BACK_LIMIT :: 15 * time.Second
+TURN_LIMIT :: 60 * time.Second
+NEVER_LIMIT :: 100 * time.Millisecond
+POLL :: 50 * time.Millisecond // (what is looked at here, not in the window: a counter, the server's list, a log)
+TURN_MESSAGES :: 3
 BROWSER_TURN_LIMIT :: 150 * time.Second
 // What the program logs once the server listed the agents' tools of a folder, then the folder: the
 // socket that offers them opens on a thread of its own, and nothing in the window says it did.
-TOOLS_LISTED    :: "preview: tools listed for "
+TOOLS_LISTED :: "preview: tools listed for "
 
 Live :: struct {
 	exe, session, dir: string,
-	settings:          string,   // where each start's settings folder is made ("": LIVE_DIR, its own state the person's)
-	server:            net.Endpoint,
-	url, password:     string,
-	auth:              string,
-	checks:            toolbox.Checks,
+	settings:      string, // where each start's settings folder is made ("": LIVE_DIR, its own state the person's)
+	server:        net.Endpoint,
+	url, password: string,
+	auth:   string,
+	checks: toolbox.Checks,
 }
 
 App :: struct {
-	process:  os.Process,
-	dt:       cdp.Client,
-	log:      string,
-	settings: string,
-	own_state: bool,   // its state and cache in `settings` too (crash reports, caches): a picture's program writes nothing of the person's
-	started:  time.Instant,
-	session:  toolbox.Program_Session,   // (Linux: the program on a desktop of its own)
+	process:   os.Process,
+	dt:        cdp.Client,
+	log:       string,
+	settings:  string,
+	own_state: bool, // its state and cache in `settings` too (crash reports, caches): a picture's program writes nothing of the person's
+	started:   time.Instant,
+	session:   toolbox.Program_Session, // (Linux: the program on a desktop of its own)
 }
 
 @(private = "file")
@@ -63,63 +62,75 @@ expect :: proc(l: ^Live, ok: bool, what: string, args: ..any) {
 // The ids of `now` that `before` does not have. What was there before is nobody's business here.
 new_ids :: proc(before, now: []string) -> []string {
 	out := collections.array_make(string, allocator = context.temp_allocator)
+
 	next: for id in now {
 		for b in before {
 			if b == id { continue next }
 		}
+
 		collections.append(&out, id)
 	}
+
 	return collections.to_slice(&out)
 }
 
 // "pty abc" and "session def" lines: what the snapshot holds.
 snapshot_text :: proc(ptys, sessions: []string) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
+
 	for id in ptys { fmt.writeln(&b, "pty {}", id) }
+
 	for id in sessions { fmt.writeln(&b, "session {}", id) }
+
 	return strings.to_string(&b)
 }
 
 snapshot_read :: proc(text: string) -> (ptys, sessions: []string) {
-	p := collections.array_make(string, allocator = context.temp_allocator)
-	s := collections.array_make(string, allocator = context.temp_allocator)
+	p        := collections.array_make(string, allocator = context.temp_allocator)
+	s        := collections.array_make(string, allocator = context.temp_allocator)
 	lines, _ := strings.split_lines(text, context.temp_allocator)
+
 	for line in lines {
 		if strings.has_prefix(line, "pty ") { collections.append(&p, line[len("pty "):]) }
 		if strings.has_prefix(line, "session ") { collections.append(&s, line[len("session "):]) }
 	}
+
 	return collections.to_slice(&p), collections.to_slice(&s)
 }
 
 // The ids in what the server lists: {"data":[...]} or the array itself.
 ids_of :: proc(body: string) -> []string {
-	out := collections.array_make(string, allocator = context.temp_allocator)
+	out    := collections.array_make(string, allocator = context.temp_allocator)
 	v, err := json.parse(body, allocator = context.temp_allocator)
 	if err.kind != .None { return nil }
 	list, is_list := v.(json.Array)
 	if !is_list {
 		list = json.array(v, "data")
 	}
+
 	for item in json.array_slice(&list) {
 		if id := json.text(item, "id"); id != "" { collections.append(&out, id) }
 	}
+
 	return collections.to_slice(&out)
 }
 
 // The server's list of sessions is the whole server's, whatever folder is asked for: what is not of `dir` is none of ours, and
 // must never reach what removes. (Its shells are the folder's.)
 ids_in :: proc(body, dir: string) -> []string {
-	out := collections.array_make(string, allocator = context.temp_allocator)
+	out    := collections.array_make(string, allocator = context.temp_allocator)
 	v, err := json.parse(body, allocator = context.temp_allocator)
 	if err.kind != .None { return nil }
 	list, is_list := v.(json.Array)
 	if !is_list {
 		list = json.array(v, "data")
 	}
+
 	for item in json.array_slice(&list) {
 		folder := json.text(item, "location", "directory")
 		if id := json.text(item, "id"); id != "" && folder == dir { collections.append(&out, id) }
 	}
+
 	return collections.to_slice(&out)
 }
 
@@ -128,13 +139,13 @@ location :: proc(l: ^Live) -> string {
 }
 
 api_list :: proc(l: ^Live, what: string) -> (ids: []string, ok: bool) {
-	limit := what == "session" ? "&limit=200" : ""
+	limit := what == "session" ?"&limit=200": ""
 	status, body, got := http_at(l.server, "GET", fmt.temp("/api/{}?{}{}", what, location(l), limit), l.auth)
 	if !got || status != 200 {
-		fmt.eprintln("{} on 127.0.0.1:{}: {}, status {}: {}", what, l.server.port, got ? "answered" : "no answer", status, body[:min(len(body), 200)])
+		fmt.eprintln("{} on 127.0.0.1:{}: {}, status {}: {}", what, l.server.port, got ?"answered": "no answer", status, body[:min(len(body), 200)])
 		return nil, false
 	}
-	return what == "session" ? ids_in(body, l.dir) : ids_of(body), true
+	return what == "session" ?ids_in(body, l.dir): ids_of(body), true
 }
 
 api_delete :: proc(l: ^Live, what, id: string) -> bool {
@@ -146,18 +157,18 @@ live_setup :: proc(l: ^Live, args: []string) -> bool {
 	l.exe, l.session, l.dir = tower_project().program, DEMO_SESSION, DEMO_DIR
 	home := os.get_env("USERPROFILE", context.temp_allocator)
 	if home == "" { home = os.get_env("HOME", context.temp_allocator) }
-	text := read_text(fmt.temp("{}/.local/state/opencode/service.json", home))
-	text = strings.trim_prefix(text, "\uFEFF")
+	text      := read_text(fmt.temp("{}/.local/state/opencode/service.json", home))
+	text       = strings.trim_prefix(text, "\uFEFF")
 	root, err := json.parse(text, allocator = context.temp_allocator)
 	if err.kind != .None { fmt.eprintln("live: no local server: service.json is not there"); return false }
-	s_url := json.text(root, "url")
+	s_url      := json.text(root, "url")
 	s_password := json.text(root, "password")
 	l.url, l.password = s_url, s_password
-	sa, serr := net.parse_socket_address(strings.trim_prefix(strings.trim_right(s_url, "/"), "http://"))
+	sa, serr         := net.parse_socket_address(strings.trim_prefix(strings.trim_right(s_url, "/"), "http://"))
 	if serr != .None { fmt.eprintln("live: the server is not on plain HTTP here"); return false }
-	l.server = net.Endpoint{address = net.IP4_LOOPBACK, port = int(sa.port)}
-	l.url = fmt.temp("http://127.0.0.1:{}", l.server.port)
-	l.auth = basic_auth("opencode", s_password)
+	l.server = net.Endpoint {address = net.IP4_LOOPBACK, port = int(sa.port)}
+	l.url    = fmt.temp("http://127.0.0.1:{}", l.server.port)
+	l.auth   = basic_auth("opencode", s_password)
 	return true
 }
 
@@ -166,9 +177,9 @@ live_setup :: proc(l: ^Live, args: []string) -> bool {
 launch :: proc(l: ^Live, name: string, args: ..string) -> (app: App, ok: bool) {
 	here, _ := os.working_directory(context.temp_allocator)
 	// (one folder per start: a program that still closes holds its folder's single instance)
-	app.settings = l.settings != "" ? fmt.temp("{}/{}", l.settings, name) : fmt.temp("{}/{}/settings_{}", here, LIVE_DIR, name)
+	app.settings  = l.settings != "" ?fmt.temp("{}/{}", l.settings, name): fmt.temp("{}/{}/settings_{}", here, LIVE_DIR, name)
 	app.own_state = l.settings != ""
-	app.log = fmt.temp("{}/{}.log", LIVE_DIR, name)
+	app.log       = fmt.temp("{}/{}.log", LIVE_DIR, name)
 	cmd := collections.array_make(string, allocator = context.temp_allocator)
 	collections.append(&cmd, l.exe); collections.append(&cmd, "--size=1460x920"); collections.append(&cmd, "--pref"); collections.append(&cmd, "browser.tools=false"); collections.append(&cmd, "--pref"); collections.append(&cmd, "notify.finished=off")
 	collections.append_slice(&cmd, args)
@@ -186,12 +197,13 @@ close_app :: proc(l: ^Live, app: ^App) {
 app_end :: proc(app: ^App) {
 	cdp.close(&app.dt)
 	app_stop(app)
-	if app.settings != "" { _ = os.remove_all(app.settings) }   // (a program in WSL has its own, there)
+	if app.settings != "" { _ = os.remove_all(app.settings) } // (a program in WSL has its own, there)
 }
 
 // Until the program's output holds `text`, at most `limit`: what the program says of a thing the window does not show.
 log_wait :: proc(log, text: string, limit: time.Duration) -> bool {
 	deadline := time.monotonic_advance(time.monotonic_now(), limit)
+
 	for {
 		if data, ok := read_bytes(context.temp_allocator, log); ok && strings.contains(string(data), text) { return true }
 		if time.monotonic_diff(time.monotonic_now(), deadline) <= 0 { return false }
@@ -202,10 +214,12 @@ log_wait :: proc(log, text: string, limit: time.Duration) -> bool {
 @(private = "file")
 reconnects :: proc(p: ^Proxy, dt: ^cdp.Client, was: int) -> bool {
 	begun := time.monotonic_now()
+
 	for proxy_opened(p) <= was {
 		if time.monotonic_since(begun) > BACK_LIMIT { return false }
 		threads.sleep(POLL)
 	}
+
 	return cdp.wait_for(dt, "connected", BACK_LIMIT)
 }
 
@@ -239,20 +253,22 @@ scenario_link :: proc(l: ^Live) {
 	close_app(l, &app)
 }
 
-DIFF_ROWS      :: 20000
-DIFF_FRAME_MAX :: 16.0   // ms of a frame's build: a 60 Hz budget, whatever the length of the diff
+DIFF_ROWS :: 20000
+DIFF_FRAME_MAX :: 16.0 // ms of a frame's build: a 60 Hz budget, whatever the length of the diff
 
 // The text of a big patch: a changed line every third one.
 big_patch :: proc(rows: int) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	fmt.writeln(&b, "@@ -1,{} +1,{} @@", rows, rows)
-	for i in 0 ..< rows {
+
+	for i in 0..<rows {
 		if i % 3 == 0 {
 			fmt.writeln(&b, "-old line number {} of the file\n+new line number {} of the file", i, i)
 		} else {
 			fmt.writeln(&b, " the same line {}", i)
 		}
 	}
+
 	return strings.to_string(&b)
 }
 
@@ -268,37 +284,41 @@ frame_p95 :: proc(dt: ^cdp.Client) -> f64 {
 scenario_diff :: proc(l: ^Live) {
 	fmt.println("{} {} {}", "=== a diff of", DIFF_ROWS, "lines")
 	path := LIVE_DIR + "/big.patch"
-	if os.write_entire_file(path, transmute([]byte)big_patch(DIFF_ROWS)) != .None { expect(l, false, "the patch is written"); return }
+	if os.write_entire_file(path, transmute([]byte) big_patch(DIFF_ROWS)) != .None { expect(l, false, "the patch is written"); return }
 	app, started := launch(l, "diff", fmt.temp("--diff={}", path))
 	if !started { expect(l, false, "the program answers"); return }
 	defer close_app(l, &app)
-	dt := &app.dt
+	dt    := &app.dt
 	begun := time.monotonic_now()
 	expect(l, cdp.wait_for(dt, "big.patch", STEP_LIMIT), "the view opens")
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
 	fmt.println("        open and at rest, from the start: {} ms", int(time.duration_milliseconds(time.instant_difference(app.started, time.instant_now()))))
-	_ = begun
+	_     = begun
 	r, _ := cdp.call(dt, "Toolkit.state")
 	w, h := json.number(r, "width"), json.number(r, "height")
 	// (speed is measured on what is published only: a dev build's frames say how it was compiled)
 	mode, known := toolbox.build_mode_of(l.exe)
-	timed := known && mode == .Release
+	timed       := known && mode == .Release
 	if !timed { fmt.println("        ({} is no release build: its frames are not measured; build release to measure them)", l.exe) }
 	frame_p95(dt)
-	for _ in 0 ..< 40 {
+
+	for _ in 0..<40 {
 		cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mouseWheel","x":{},"y":{},"deltaX":0,"deltaY":1500}}`, int(w / 2), int(h / 2)))
 		threads.sleep(POLL / 2)
 	}
+
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
 	stacked := frame_p95(dt)
 	if timed { expect(l, stacked >= 0 && stacked < DIFF_FRAME_MAX, fmt.temp("stacked, scrolled: 95 % of the frames under {:.1f} ms", stacked)) }
 	cdp.call(dt, "Toolkit.click", `{"text":"Split","index":0,"count":1,"button":"left"}`)
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
 	frame_p95(dt)
-	for _ in 0 ..< 40 {
+
+	for _ in 0..<40 {
 		cdp.call(dt, "Input.dispatchMouseEvent", fmt.temp(`{{"type":"mouseWheel","x":{},"y":{},"deltaX":0,"deltaY":-1500}}`, int(w / 2), int(h / 2)))
 		threads.sleep(POLL / 2)
 	}
+
 	cdp.call(dt, "Toolkit.waitIdle", `{"timeout":5000}`)
 	split := frame_p95(dt)
 	if timed { expect(l, split >= 0 && split < DIFF_FRAME_MAX, fmt.temp("split, scrolled: 95 % of the frames under {:.1f} ms", split)) }
@@ -334,24 +354,26 @@ scenario_prompt :: proc(l: ^Live) {
 	expect(l, cdp.wait_for(dt, "connected", STEP_LIMIT), "connected")
 	cdp.key(dt, "ctrl+n")
 	expect(l, cdp.wait_name(dt, "composer", STEP_LIMIT), "a new session's composer")
-	public_model(dt)   // (the server's default may be down, or private: this tests the program, not that)
+	public_model(dt) // (the server's default may be down, or private: this tests the program, not that)
 	cdp.click_name(dt, "composer")
 	cdp.type_text(dt, "Reply with the single word: ok")
 	cdp.key(dt, "Enter")
-	cdp.key(dt, "Enter")   // (twice: one session all the same)
+	cdp.key(dt, "Enter") // (twice: one session all the same)
 
 	fresh: []string
 	messages := 0
-	begun := time.monotonic_now()
+	begun    := time.monotonic_now()
+
 	for time.monotonic_since(begun) < TURN_LIMIT && messages < TURN_MESSAGES {
 		now, _ := api_list(l, "session")
-		fresh = new_ids(before, now)
+		fresh   = new_ids(before, now)
 		if len(fresh) > 0 {
 			status, body, got := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 			if got && status == 200 { messages = len(ids_of(body)) }
 		}
 		threads.sleep(POLL * 4)
 	}
+
 	expect(l, len(fresh) == 1, fmt.temp("one session after a double Enter ({})", len(fresh)))
 	expect(l, messages >= TURN_MESSAGES, fmt.temp("the model answered ({} messages)", messages))
 	close_app(l, &app)
@@ -382,11 +404,13 @@ scenario_browser :: proc(l: ^Live) {
 
 	fresh: []string
 	begun := time.monotonic_now()
+
 	for time.monotonic_since(begun) < TURN_LIMIT && len(fresh) == 0 {
 		now, _ := api_list(l, "session")
-		fresh = new_ids(before, now)
+		fresh   = new_ids(before, now)
 		threads.sleep(POLL)
 	}
+
 	expect(l, len(fresh) == 1, "the prompt made a session")
 	if len(fresh) != 1 { close_app(l, &app); return }
 	// away, at once: what the agent does now, it does in a session that is not shown
@@ -395,11 +419,13 @@ scenario_browser :: proc(l: ^Live) {
 
 	body := ""
 	done := false
+
 	for time.monotonic_since(begun) < BROWSER_TURN_LIMIT && !done {
 		status, text, got := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 		if got && status == 200 { body = text; done = strings.contains(body, "done") && strings.contains(body, "focusedTabID") }
 		threads.sleep(POLL * 4)
 	}
+
 	expect(l, strings.contains(body, "focusedTabID"), "the agent had the tools: what tabs_list says is ours")
 	if !strings.contains(body, "focusedTabID") { fmt.println("        what it said: {}", tool_words(body)) }
 	expect(l, strings.contains(body, "example.com"), "it opened the page")
@@ -419,12 +445,12 @@ scenario_browser :: proc(l: ^Live) {
 scenario_folders :: proc(l: ^Live) {
 	fmt.println("=== an agent's tools, another folder shown")
 	here, _ := os.working_directory(context.temp_allocator)
-	other := fmt.temp("{}/{}/other_folder", here, LIVE_DIR)
+	other   := fmt.temp("{}/{}/other_folder", here, LIVE_DIR)
 	if !make_folder(other) { expect(l, false, "a folder"); return }
 	where_ := fmt.temp("location[directory]={}", tk_loc.percent_encode(other, context.temp_allocator))
 	status, made, got := http_at(l.server, "POST", fmt.temp("/api/session?{}", where_), l.auth, fmt.temp(`{{"title":"towertool other folder","location":{{"directory":{:q}}}}}`, other))
 	v, _ := json.parse(made, allocator = context.temp_allocator)
-	id := json.text(v, "data", "id")
+	id   := json.text(v, "data", "id")
 	if !got || status != 200 || id == "" { expect(l, false, "a session in another folder"); return }
 	defer { _, _, _ = http_at(l.server, "DELETE", fmt.temp("/api/session/{}?{}", id, where_), l.auth) }
 	before, listed := api_list(l, "session")
@@ -443,29 +469,35 @@ scenario_folders :: proc(l: ^Live) {
 	cdp.key(dt, "Enter")
 	fresh: []string
 	begun := time.monotonic_now()
+
 	for time.monotonic_since(begun) < TURN_LIMIT && len(fresh) == 0 {
 		now, _ := api_list(l, "session")
-		fresh = new_ids(before, now)
+		fresh   = new_ids(before, now)
 		threads.sleep(POLL)
 	}
+
 	expect(l, len(fresh) == 1, "the prompt made a session")
 	if len(fresh) != 1 { close_app(l, &app); return }
-	body := ""
+	body   := ""
 	opened := false
+
 	for time.monotonic_since(begun) < BROWSER_TURN_LIMIT && !opened {
 		status2, text, ok := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 		if ok && status2 == 200 { body = text; opened = strings.contains(body, "Start-Sleep") }
 		threads.sleep(POLL)
 	}
+
 	expect(l, opened, "it opened its page and went on to its command")
 	cdp.call(dt, "Toolkit.click", `{"text":"towertool other folder","index":0,"count":1,"button":"left"}`)
 	expect(l, cdp.wait_for(dt, "other_folder", STEP_LIMIT), "the other folder is shown while it works")
 	done := false
+
 	for time.monotonic_since(begun) < BROWSER_TURN_LIMIT && !done {
 		status2, text, ok := http_at(l.server, "GET", fmt.temp("/api/session/{}/message?{}", fresh[0], location(l)), l.auth)
 		if ok && status2 == 200 { body = text; done = strings.contains(body, "focusedTabID") }
 		threads.sleep(POLL * 4)
 	}
+
 	expect(l, done, "its next call was answered, the other folder shown")
 	if !done { fmt.println("        the end of what it said: {}", body[max(0, len(body) - 600):]) }
 	close_app(l, &app)
@@ -476,15 +508,17 @@ tool_words :: proc(body: string) -> string {
 	v, err := json.parse(body, allocator = context.temp_allocator)
 	if err.kind != .None { return body[:min(len(body), 400)] }
 	data := json.array(v, "data")
-	b := strings.builder_make(allocator = context.temp_allocator)
+	b    := strings.builder_make(allocator = context.temp_allocator)
+
 	for m in json.array_slice(&data) {
 		content := json.array(m, "content")
+
 		for c in json.array_slice(&content) {
 			kind := json.text(c, "type")
 			switch kind {
 			case "tool":
 				name := json.text(c, "name")
-				out := json.text(c, "state", "content")
+				out  := json.text(c, "state", "content")
 				fmt.write(&b, "[tool {}: {}] ", name, out[:min(len(out), 160)])
 			case "text":
 				text := json.text(c, "text")
@@ -492,6 +526,7 @@ tool_words :: proc(body: string) -> string {
 			}
 		}
 	}
+
 	return strings.to_string(&b)
 }
 
@@ -499,20 +534,23 @@ clean_now :: proc(l: ^Live) -> cli.Exit {
 	text := read_text(SNAPSHOT)
 	if text == "" && !os.exists(SNAPSHOT) { fmt.println("clean: no snapshot, nothing touched"); return .Done }
 	before_ptys, before_sessions := snapshot_read(text)
-	ptys, ok_ptys := api_list(l, "pty")
+	ptys, ok_ptys         := api_list(l, "pty")
 	sessions, ok_sessions := api_list(l, "session")
 	if !ok_ptys || !ok_sessions { fmt.eprintln("clean: no answer from the server, the snapshot is kept"); return .Failed }
 	failed := 0
+
 	for id in new_ids(before_ptys, ptys) {
 		ok := api_delete(l, "pty", id)
-		fmt.println("clean: shell {} {}", id, ok ? "removed" : "NOT removed")
+		fmt.println("clean: shell {} {}", id, ok ?"removed": "NOT removed")
 		if !ok { failed += 1 }
 	}
+
 	for id in new_ids(before_sessions, sessions) {
 		ok := api_delete(l, "session", id)
-		fmt.println("clean: session {} {}", id, ok ? "removed" : "NOT removed")
+		fmt.println("clean: session {} {}", id, ok ?"removed": "NOT removed")
 		if !ok { failed += 1 }
 	}
+
 	if failed > 0 { return .Failed }
 	_ = os.remove(SNAPSHOT)
 	return .Done
@@ -521,10 +559,10 @@ clean_now :: proc(l: ^Live) -> cli.Exit {
 // What is there now: what clean will leave alone.
 snapshot_take :: proc(l: ^Live) -> bool {
 	if os.exists(SNAPSHOT) { fmt.eprintln("a snapshot is there from a run that did not end: towertool clean first"); return false }
-	ptys, ok_ptys := api_list(l, "pty")
+	ptys, ok_ptys         := api_list(l, "pty")
 	sessions, ok_sessions := api_list(l, "session")
 	if !ok_ptys || !ok_sessions { fmt.eprintln("no answer from the server"); return false }
-	return os.write_entire_file(SNAPSHOT, transmute([]byte)snapshot_text(ptys, sessions)) == .None
+	return os.write_entire_file(SNAPSHOT, transmute([]byte) snapshot_text(ptys, sessions)) == .None
 }
 
 run_clean :: proc(args: []string) -> cli.Exit {
@@ -537,10 +575,11 @@ run_live :: proc(args: []string) -> cli.Exit {
 	l: Live
 	if !live_setup(&l, args) { return .Failed }
 	only := ""
+
 	for i := 0; i < len(args); i += 1 {
 		switch {
 		case args[i] == "--exe" && i + 1 < len(args):
-			i += 1
+			i    += 1
 			l.exe = args[i]
 		case only == "":
 			only = args[i]
@@ -549,6 +588,7 @@ run_live :: proc(args: []string) -> cli.Exit {
 			return .Usage
 		}
 	}
+
 	if only != "" && only != "link" && only != "password" && only != "prompt" && only != "diff" && only != "browser" && only != "folders" { fmt.eprintln("live: no scenario {}", only); return .Usage }
 	if !os.exists(l.exe) { fmt.eprintln("live: no {}: towertool check builds it", l.exe); return .Failed }
 	if !make_folder(LIVE_DIR) { return .Failed }
@@ -562,6 +602,6 @@ run_live :: proc(args: []string) -> cli.Exit {
 	if only == "browser" { scenario_browser(&l) }
 	if only == "folders" { scenario_folders(&l) }
 	cleaned := clean_now(&l)
-	result := toolbox.checks_report(&l.checks, fmt.temp("live ({} s)", int(time.duration_seconds(time.monotonic_since(begun)))))
-	return result == .Done && cleaned == .Done ? .Done : .Failed
+	result  := toolbox.checks_report(&l.checks, fmt.temp("live ({} s)", int(time.duration_seconds(time.monotonic_since(begun)))))
+	return result == .Done && cleaned == .Done ? .Done: .Failed
 }
