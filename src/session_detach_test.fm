@@ -22,6 +22,7 @@ session_detach_caption_and_corners :: proc(t: ^testing.T) {
 				pref_set(app, "appearance.finish", finish)
 				session.wait_idle(s)
 				header  := session.get(s, "hdr").rect
+				rules   := [2]Rect {session.get(s, "tbedge").rect, session.get(s, "hdredge").rect}
 				main    := session.capture(s)
 				offsets := [3]int {2, int((header.max.y - header.min.y) * 0.5), int(header.max.y - header.min.y) - 3}
 				want: [3]session.Color
@@ -40,8 +41,34 @@ session_detach_caption_and_corners :: proc(t: ^testing.T) {
 					}, "the detached conversation is active")
 				win := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
 				session.wait_idle(win)
-				join := int(session.get(win, "session_content").rect.min.y)
-				img  := session_window_pixels(app, s, win)
+				close   := session.get(win, "wb_close")
+				caption := session.get(win, "view_header").rect
+				top     := int(caption.min.y)
+				bottom  := int(caption.max.y)
+				join    := int(session.get(win, "session_content").rect.min.y)
+				img     := session_window_pixels(app, s, win)
+				upper, lower := int(rules[0].max.y - rules[0].min.y), int(rules[1].max.y - rules[1].min.y)
+				testing.expectf(t, top == upper && join - bottom == lower, "{}: the separators reserve {} and {} pixels; got {} and {}", finish, upper, lower, top, join - bottom)
+				testing.expectf(t, caption.max.y - caption.min.y == header.max.y - header.min.y, "{}: the caption keeps its height", finish)
+				testing.expectf(t, close.rect.min.y >= caption.min.y && close.rect.max.y <= caption.max.y, "{}: the window controls stay inside the caption", finish)
+
+				session.move(win, session.center(close))
+				session.wait_idle(win)
+				hovered := session_window_pixels(app, s, win)
+
+				for rule, i in rules {
+					y := i == 0 ?0: bottom
+					x := int(rule.min.x) + 1
+
+					for dy in 0..<int(rule.max.y - rule.min.y) {
+						want := session.pixel(main, x, int(rule.min.y) + dy)
+
+						for at in ([3]int { 0, int(session.center(close).x), img.width - 1 }) {
+							got := session.pixel(hovered, at, y + dy)
+							testing.expectf(t, session.near(got, want, 2), "{}: separator {} at ({}, {}) matches the integrated window: {} vs {}", finish, i, at, y + dy, got, want)
+						}
+					}
+				}
 
 				for edge in ([2]int { 0, img.width - 1 }) {
 					inside := edge == 0 ?12: img.width - 13
@@ -52,8 +79,8 @@ session_detach_caption_and_corners :: proc(t: ^testing.T) {
 					}
 
 					for dy, i in offsets {
-						got := session.pixel(img, edge, dy)
-						testing.expectf(t, session.near(got, want[i], 2), "{}: caption at ({}, {}) matches the integrated header: {} vs {}", finish, edge, dy, got, want[i])
+						got := session.pixel(img, edge, top + dy)
+						testing.expectf(t, session.near(got, want[i], 2), "{}: caption at ({}, {}) matches the integrated header: {} vs {}", finish, edge, top + dy, got, want[i])
 					}
 				}
 

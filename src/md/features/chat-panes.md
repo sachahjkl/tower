@@ -16,6 +16,8 @@ Keep two slots available for the aside and Swarm. Slot zero is valid for a sessi
 The native caption replaces the conversation header. Both use the same toolbar, but the detached
 caption addresses its own pane even when Home is active. Only the title starts a return drag.
 Use the same background across both headers, including the drag grip and window controls.
+Frame the detached header with the same two horizontal separators as the integrated header.
+Give each separator its own space so neither the caption buttons nor the conversation cover its lighter edge.
 The detached session fills a rectangular window. Keep its outer corners and the join below the
 caption square so the floating panel behind the conversation never shows through.
 The list and caption share a compact drag card with the session avatar and title. Trame maps the grip
