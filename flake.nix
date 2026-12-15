@@ -12,7 +12,7 @@
     # (trame docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
     # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
     trame = {
-      url = "github:sachahjkl/trame/6433750f88c4a7540a16e059d0ee268ba176418f";
+      url = "github:sachahjkl/trame/936284153f8db2fd69c57ff9ef5e3bf895f45faf";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
@@ -41,19 +41,9 @@
       vulkan-loader
       libxkbcommon
       wayland
-      libx11
       libxcb
-      libxcursor
-      libxrandr
-      libxi
-      libxext
       libxcb-cursor
       fontconfig
-      freetype
-      librsvg
-      cairo
-      glib
-      dbus
     ];
 
     # APP_VERSION of src/setup.fm
@@ -90,7 +80,7 @@
         pkgs.autoPatchelfHook
         pkgs.copyDesktopItems
       ];
-      buildInputs = [pkgs.fontconfig pkgs.freetype pkgs.stdenv.cc.cc.lib];
+      buildInputs = [pkgs.fontconfig pkgs.stdenv.cc.cc.lib];
       # the libraries it opens with dlopen go in its RUNPATH: no LD_LIBRARY_PATH, which the shells of its terminals would
       # inherit. The Vulkan driver is the system's (/run/opengl-driver).
       runtimeDependencies = runtime;

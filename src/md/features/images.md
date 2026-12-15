@@ -16,10 +16,8 @@ bytes an image is and how it is shown.
   (base64 or data URL); the cache copies the text at a miss only and makes the file on its worker before the decode. A
   screenshot of several MiB costs the interface's thread nothing, and a thumbnail shown for minutes decodes once.
 - **SVG project logos use the same picture cache.** The worker renders the embedded SVG to a bounded PNG before
-  the raster decoder runs. On Linux, Trame uses librsvg to preserve gradients, clips, and filters. It opens the SVG
-  from memory without a base URL, so external resources cannot load. If the native renderer returns no image,
-  Trame's portable renderer reads the same bytes. It uses the first stop of a gradient and omits filters, clips, and
-  text that needs fonts.
+  the raster decoder runs. Tower uses `trame:svg` on all platforms so gradients, clips, and shadows use the same
+  rendering path. The renderer reads the embedded bytes from memory without loading external resources.
 - **Text that is no base64 is no picture.** Its prepare refuses it, and the cache fails it as `Unknown_Format`: the
   thumbnail says so. No second failure path.
 - **`frame` runs before the builds** (the main host's `before_input`): the views' windows are built inside the main

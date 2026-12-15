@@ -4,11 +4,9 @@
 #import "std:encoding/json"
 #import "std:os"
 #import "base:runtime"
-#import "base:target"
 fmt :: #import "std:format"
 #import "std:testing"
 time :: #import "std:temporal"
-#import "trame:desktop"
 #import "trame:png"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
@@ -187,12 +185,26 @@ svg_project_logo_is_rendered :: proc(t: ^testing.T) {
 			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
 			app, s := bench_app(t)
 			find_session(app, BENCH_CHAT_ID).project = "test-logo"
+			// The solid patch covers every Lanczos3 tap at the centre of a 32 px logo.
 			DRAWING :: `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
 				<defs>
 					<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#f020c0"/><stop offset="1" stop-color="#2070e0"/></linearGradient>
 					<clipPath id="window"><path d="M192 64H448V448H64V192Z"/></clipPath>
+					<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+						<stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+						<stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+					</radialGradient>
+					<filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+						<feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+						<feOffset dy="25"/>
+						<feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer>
+						<feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+					</filter>
 				</defs>
 				<rect x="64" y="64" width="384" height="384" fill="url(#glass)" clip-path="url(#window)"/>
+				<g filter="url(#shadow)"><rect x="105" y="260" width="120" height="110" fill="#ffffff"/></g>
+				<ellipse cx="368" cy="220" rx="64" ry="64" fill="url(#glow)"/>
+				<rect x="192" y="192" width="128" height="128" fill="#f020c0"/>
 			</svg>`
 			data := base64_encode_alloc(transmute([]u8) DRAWING, context.temp_allocator)
 			body := fmt.temp(`[{{"id":"test-logo","icon":{{"url":"data:image/svg+xml;base64,{}"}}}}]`, data)
@@ -211,17 +223,16 @@ svg_project_logo_is_rendered :: proc(t: ^testing.T) {
 				at := logo.rect.min + logo.size * {x, y}
 				return session.pixel(frame, int(at.x), int(at.y))
 			}
-			native := false
-			#if target.OS == .Linux { native = desktop.svg_available() }
-			if native {
-				top, bottom := sample(frame, logo, 0.65, 0.24), sample(frame, logo, 0.65, 0.76)
-				testing.expectf(t, int(top[0]) > int(bottom[0]) + 60 && int(bottom[2]) > int(top[2]) + 8, "the native logo keeps its gradient: {} to {}", top, bottom)
-				corner, outside := sample(frame, logo, 0.19, 0.19), sample(frame, logo, 0.04, 0.19)
-				testing.expectf(t, session.near(corner, outside, 4), "the clipped corner shows the background: {} vs {}", corner, outside)
-			} else {
-				pixel := sample(frame, logo, 0.5, 0.5)
-				testing.expectf(t, session.near(pixel, {240, 32, 192, 255}), "the portable logo displays the drawing: {}", pixel)
-			}
+			top, bottom := sample(frame, logo, 0.65, 0.24), sample(frame, logo, 0.65, 0.76)
+			testing.expectf(t, int(top[0]) > int(bottom[0]) + 60 && int(bottom[2]) > int(top[2]) + 8, "the logo keeps its linear gradient: {} to {}", top, bottom)
+			corner, outside := sample(frame, logo, 0.19, 0.19), sample(frame, logo, 0.04, 0.19)
+			testing.expectf(t, session.near(corner, outside, 4), "the clipped corner shows the background: {} vs {}", corner, outside)
+			pixel := sample(frame, logo, 0.5, 0.5)
+			testing.expectf(t, session.near(pixel, {240, 32, 192, 255}), "the logo displays the solid drawing: {}", pixel)
+			glow, rim := sample(frame, logo, 0.72, 0.43), sample(frame, logo, 0.84, 0.43)
+			testing.expectf(t, int(glow[1]) > int(rim[1]) + 30, "the radial glow fades towards its rim: {} to {}", glow, rim)
+			shadow, clear := sample(frame, logo, 0.32, 0.76), sample(frame, logo, 0.48, 0.76)
+			testing.expectf(t, int(clear[2]) > int(shadow[2]) + 20, "the offset shadow darkens the area below the panel: {} vs {}", shadow, clear)
 
 			session.click(s, "home_link")
 			session.wait_until(s, proc(s: ^session.Session) -> bool {
