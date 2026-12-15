@@ -24,8 +24,9 @@ FILE_LINK_TEXT_MENU :: "file_link_text_menu"
 
 File_Link_Target :: struct {
 	original, path, dir: string,
-	server: u64,
-	local:  bool,
+	server, generation:  u64,
+	pane:  int,
+	local: bool,
 }
 
 file_link_target :: proc(app: ^App, pane: ^Chat_Pane, original, path: string) -> File_Link_Target {
@@ -33,12 +34,16 @@ file_link_target :: proc(app: ^App, pane: ^Chat_Pane, original, path: string) ->
 	local := app.conn != nil && (app.conn.acp != nil ||
 		(app.conn.server >= 0 && app.conn.server < app.servers.count &&
 			to_slice(app.servers)[app.conn.server].local && folders_are_here(app)))
-	return {original, path, pane_dir(app, pane), server, local}
+	return {original, path, pane_dir(app, pane), server, pane.chat.gen, pane_index(app, pane), local}
 }
 
 file_link_clone :: proc(t: File_Link_Target) -> File_Link_Target {
-	a := os.heap_allocator()
-	return {(strings.clone(t.original, a) or_else ""), (strings.clone(t.path, a) or_else ""), (strings.clone(t.dir, a) or_else ""), t.server, t.local}
+	a    := os.heap_allocator()
+	copy := t
+	copy.original = strings.clone(t.original, a) or_else ""
+	copy.path     = strings.clone(t.path, a) or_else ""
+	copy.dir      = strings.clone(t.dir, a) or_else ""
+	return copy
 }
 
 file_link_free :: proc(t: ^File_Link_Target) {
@@ -319,8 +324,11 @@ file_link_done :: proc(data: rawptr, _: u64) {
 		p.data, j.data = j.data, p.data
 	case .Image:
 		ui.view_close(&app.program_views, FILE_LINK_VIEW)
+		t      := p.target
+		server := app.conn != nil ?app.conn.number: 0
+		if server != t.server || !pane_is_shown(app, t.pane) || app.panes[t.pane].chat.gen != t.generation { return }
 		ref := image_ref(string(to_slice(j.data)), .Bytes, j.mime, j.name)
-		image_view_open(app, ref)
+		image_view_open(app, ref, source = &app.panes[t.pane])
 		ui.view_present(&app.program_views, IMAGE_VIEW, .Dialog)
 		p.image_key = ref.key
 	case .Loading, .Unsupported, .Too_Large, .Unread:

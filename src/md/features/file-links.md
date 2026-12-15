@@ -7,6 +7,8 @@ The menu copies the original target, including escapes. The read uses the decode
 A click opens a preview. Fetch bounded bytes on a worker and treat them as data. Use the image viewer for pictures
 and show text as selectable text, with no navigation or execution. If the file cannot be previewed, show why.
 Only the separate Download action asks where to save a copy.
+A linked image belongs to the pane that opened it. If that pane now shows another session or server,
+discard the late image instead of offering to attach it to the wrong draft.
 
 The preview stays visible and can close while the worker reads. The title occupies one line so a long file name
 cannot move the header controls. Copy link and Download stay in the header across preview states.
