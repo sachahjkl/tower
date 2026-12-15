@@ -67,13 +67,14 @@ Media_Item :: struct {
 
 // What a message gave the list, and the fingerprint of what the scan read: the same fingerprint, the same items.
 Media_Record :: struct {
-	print: u64,
-	items: collections.Array(Media_Item),
-	links: collections.Array(string), // the copies its links point to (owned)
-	seen:  bool, // a message of the last sync has it (else it is dropped)
+	print:     u64,
+	items:     collections.Array(Media_Item),
+	links:     collections.Array(string), // reuse a URL's copy when the next stream delta leaves it unchanged
+	next_link: int,
+	seen:      bool, // a message of the last sync has it (else it is dropped)
 }
 
-// The list of a conversation (Chat.media), on the heap: its records go and come by message.
+// The list of a conversation (Chat.media). Its arena follows the transcript.
 Media_List :: struct {
 	made:    bool,
 	changes: u64, // Chat.changes when it was made: until it moves, nothing is done
@@ -88,25 +89,10 @@ Media_List :: struct {
 	scans:  int,
 }
 
-media_free :: proc(l: ^Media_List) {
-	for _me in l.records.entries { if _me.state != .Occupied { continue }; r := _me.value; media_record_free(r) }
-
-	delete(l.records)
-	delete(l.items)
-	delete(l.walk)
-	l^ = {}
-}
-
-@(private = "file")
-media_record_free :: proc(r: ^Media_Record) {
-	h := os.heap_allocator()
-
-	for s in to_slice(r.links) { delete(s, h) }
-
-	delete(r.links)
-	delete(r.items)
-	mem.free(r, h)
-}
+// Two cached lists can have the same number of builds. The viewer needs an
+// identity for the list it indexed, including across connection switches.
+@(private = "file", thread_local)
+media_version: u64
 
 // The list of `pane`'s conversation as its messages are now: made again only when they changed since, and then only the
 // messages whose fingerprint moved are read. True: it was made again.
@@ -114,7 +100,7 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	c := &pane.chat
 	l := &c.media
 	if l.made && l.changes == c.changes && l.gen == c.gen { return false }
-	h := os.heap_allocator()
+	h := arena_alloc(&c.memory.media)
 	if l.records.entries == nil { l.records = collections.map_make(string, ^Media_Record, allocator = h) }
 	if l.items.allocator.procedure == nil { l.items.allocator, l.walk.allocator = h, h }
 	l.made, l.changes, l.gen = true, c.changes, c.gen
@@ -162,11 +148,11 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	for _me in l.records.entries { if _me.state != .Occupied { continue }; id, r := _me.key, _me.value; if !r.seen { collections.append(&gone, id) } }
 
 	for id in to_slice(gone) {
-		media_record_free((collections.get(&l.records, id) or_else {}))
 		collections.remove(&l.records, id)
 	}
 
-	l.version += 1
+	media_version += 1
+	l.version      = media_version
 	return true
 }
 
@@ -208,11 +194,7 @@ media_print :: proc(m: ^Message) -> u64 {
 // their order, each with its images, its files, then the links of its text (a tool's: of its input, then of its output).
 @(private = "file")
 media_scan :: proc(m: ^Message, r: ^Media_Record) {
-	h := os.heap_allocator()
-
-	for s in to_slice(r.links) { delete(s, h) }
-
-	clear(&r.links)
+	r.next_link = 0
 	clear(&r.items)
 	base := Media_Item {msg = m.id, part = -1, at = m.created}
 	if m.kind == .User {
@@ -262,7 +244,7 @@ media_add_files :: proc(r: ^Media_Record, base: Media_Item, images: []Image_Ref,
 // The web addresses of `s`, as the conversation makes them links (ui.web_address_len), each copied.
 @(private = "file")
 media_add_links :: proc(r: ^Media_Record, base: Media_Item, s: string) {
-	h := os.heap_allocator()
+	h := r.items.allocator
 	i := 0
 
 	for i < len(s) {
@@ -271,10 +253,13 @@ media_add_links :: proc(r: ^Media_Record, base: Media_Item, s: string) {
 		at := i + j
 		n  := ui.web_address_len(s, at)
 		if n == 0 { i = at + 4; continue }
-		url := (strings.clone(s[at:at + n], h) or_else "")
-		collections.append(&r.links, url)
+		text := s[at:at + n]
+		if r.next_link == r.links.count { collections.append(&r.links, "") }
+		link := &to_slice(r.links)[r.next_link]
+		if link^ != text { link^ = strings.clone(text, h) or_else "" }
+		r.next_link += 1
 		it := base
-		it.kind, it.url = .Link, url
+		it.kind, it.url = .Link, link^
 		collections.append(&r.items, it)
 		i = at + n
 	}

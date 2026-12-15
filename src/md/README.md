@@ -36,6 +36,7 @@ purpose, the decisions, what was refused.
 
 - [features/home-search.md](features/home-search.md): title search beyond the recent sessions on one server.
 - [features/session-sync.md](features/session-sync.md): selections across clients and the transcript after a committed revert.
+- [features/recent-conversations.md](features/recent-conversations.md): transcript ownership and eviction between pane visits.
 
 - [features/selection-scroll.md](features/selection-scroll.md): a selection dragged to the conversation's edge scrolls
   it: a selecting drag lets go of the bottom; the messages are the selection's rows, a copy reads those not built.

@@ -13,6 +13,7 @@ mem :: #import "std:memory"
 #import "std:strings"
 #import "trame:config"
 #import "trame:markdown"
+remote :: #import "trame:remote"
 #import "trame:ui"
 diff :: #import "trame:diff"
 i18n :: #import "trame:i18n"
@@ -146,13 +147,13 @@ Message :: struct {
 	touched:     Seq, // the stream's clock when it last changed it (a page asked before that is older: chat_load)
 }
 
-// The open conversation. Everything in it lives in its arena, dropped when another conversation opens. A page read again
-// keeps the messages that are final (chat_load), the sub-agents have an arena of their own: reading does not make it grow.
+// The open conversation. Its arenas travel with its transcript. A new page keeps final messages,
+// and separate arenas let frequent reads of derived data reuse their memory.
 Chat :: struct {
 	blocks:   Block_Cache,
 	id:       string,
 	gen:      u64,
-	arena:    mem.Growing_Arena,
+	memory:   ^Chat_Memory,
 	alloc:    Allocator,
 	messages: collections.Array(Message), // oldest first
 	older:    string, // cursor of the page before the first message ("": none)
@@ -164,6 +165,7 @@ Chat :: struct {
 	view_box:      ^ui.Box, // view_msg's box at the last build (an answer arrives before the next one: begin_build)
 	new_dir:       string, // the folder of the session about to be made
 	loaded:        bool,
+	recent:        Recent_Chat_State,
 	busy: bool,
 	cost: f64,
 	tokens_in, tokens_out, cache_read: f64,
@@ -176,24 +178,21 @@ Chat :: struct {
 	self:         Session_Info,
 	have_self:    bool,
 	parent_title: string,
-	children:     collections.Array(Session_Info), // sessions whose parent is this one (newest first; in children_arena: read often)
-	child_ids:    collections.Map(string, bool), // ... their ids, for is_child: asked of every event of another session (in children_arena)
-	children_arena: mem.Growing_Arena,
-	children_ver:   u64, // a new list of children (children_load): what sub_running keeps is made again
-	live:     collections.Map(string, Sub_Live), // keyed by child session id (keys and strings in the arena)
-	live_ver: u64, // an activity line or a count of `live` changed (not a delta of text: swarm.md)
-	goal:     Goal, // its /goal (strings in the arena)
-	has_goal: bool,
-	options:  collections.Array(Session_Option), // extra ACP config options of this session (in the arena)
-	markdown: collections.Map(string, ^markdown.Doc), // the blocks of each Markdown text shown, by the id it is built under (md_doc; in the arena)
+	children:     collections.Array(Session_Info), // sessions whose parent is this one (newest first)
+	child_ids:    collections.Map(string, bool), // their IDs, for is_child
+	children_ver: u64, // a new list of children (children_load): what sub_running keeps is made again
+	live:         collections.Map(string, Sub_Live), // keyed by child session id (keys and strings in the arena)
+	live_ver:     u64, // an activity line or a count of `live` changed (not a delta of text: swarm.md)
+	goal:         Goal, // its /goal (strings in the arena)
+	has_goal:     bool,
+	options:      collections.Array(Session_Option), // extra ACP config options of this session
+	markdown:     collections.Map(string, ^markdown.Doc), // the blocks of each Markdown text shown, by the id it is built under (md_doc; in the arena)
 	// What is made from the messages is kept until one of these moves.
-	changes:    u64, // any change of the messages or of their parts (chat_changed)
-	subs_seq:   u64, // a change of what says which session is whose: a page read, a message gone, a call naming its session (subs_changed)
-	subs:       Sub_Index, // what the conversation says of its sub-agents (subagents module sub_index; in subs_arena)
-	subs_arena: mem.Growing_Arena,
-	running:    Sub_Running, // which sub-agents run now (subagents module sub_running; in running_arena)
-	running_arena: mem.Growing_Arena,
-	media:         Media_List, // its images, videos, audio, files and links (on the heap: per message)
+	changes:  u64, // any change of the messages or of their parts (chat_changed)
+	subs_seq: u64, // a change of what says which session is whose: a page read, a message gone, a call naming its session (subs_changed)
+	subs:     Sub_Index, // what the conversation says of its sub-agents
+	running:  Sub_Running, // which sub-agents run now
+	media:    Media_List,
 }
 
 // The messages or their parts changed: what is made from them is made again when next asked (Local_Kept).
@@ -237,19 +236,26 @@ Permission :: struct {
 }
 
 chat_destroy :: proc(c: ^Chat) {
-	if c.alloc.procedure != nil { mem.growing_arena_destroy(&c.arena); mem.growing_arena_destroy(&c.children_arena) }
-	mem.growing_arena_destroy(&c.subs_arena) // (zero when nothing asked for the index: destroying it does nothing)
-	media_free(&c.media)
-	mem.growing_arena_destroy(&c.running_arena)
+	if m := c.memory; m != nil {
+		mem.growing_arena_destroy(&m.media)
+		mem.growing_arena_destroy(&m.running)
+		mem.growing_arena_destroy(&m.subs)
+		mem.growing_arena_destroy(&m.children)
+		mem.growing_arena_destroy(&m.options)
+		mem.growing_arena_destroy(&m.self)
+		mem.growing_arena_destroy(&m.transcript)
+		mem.free(m, os.heap_allocator())
+	}
 	c^ = {}
 }
 
 chat_reset :: proc(c: ^Chat) {
 	gen := c.gen
 	chat_destroy(c)
-	c.gen   = gen + 1
-	_       = arena_init_growing(&c.arena)
-	c.alloc = arena_alloc(&c.arena)
+	c.gen    = gen + 1
+	c.memory = mem.new(Chat_Memory, os.heap_allocator()) or_else nil
+	c.alloc  = arena_alloc(&c.memory.transcript)
+	c.messages.allocator = c.alloc
 }
 
 // The session shown, kept for the next start (general.start = "last"): its id, or LAST_SESSION_HOME for the home page. Not
@@ -268,9 +274,11 @@ last_session_keep :: proc(app: ^App) {
 chat_home :: proc(app: ^App) {
 	pane := main_pane(app)
 	draft_leave(app, pane)
+	recent_chat_store(app, pane)
 	chat_reset(&pane.chat)
 	pane_marked(app, pane)
 	pane.chat.loaded = true
+	chat_view_start(pane, 0)
 	draft_enter(app, pane)
 	last_session_keep(app)
 	queue_switch(app, pane)
@@ -354,23 +362,41 @@ open_chat :: proc(app: ^App, session_id: string) {
 
 // A pane's conversation starts over with session `id`, its draft in its composer (draft_leave ran: the composer is empty).
 pane_enter :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
-	chat_reset(&pane.chat)
-	pane.chat.id = (strings.clone(id, pane.chat.alloc) or_else "")
+	chat, hit := recent_chat_take(app, id)
+	recent_chat_store(app, pane)
+	if hit {
+		gen := pane.chat.gen
+		chat_destroy(&pane.chat)
+		pane.chat     = chat
+		pane.chat.gen = gen + 1
+		if pane.chat.media.made { pane.chat.media.gen = pane.chat.gen }
+	} else {
+		chat_reset(&pane.chat)
+		pane.chat.id      = (strings.clone(id, pane.chat.alloc) or_else "")
+		pane.chat.loading = true
+	}
 	pane_marked(app, pane)
+	remote.reset(&pane.read)
 	draft_enter(app, pane)
-	pane.chat.loading = true
 	chat_view_start(pane, ui.now_ms())
+	if hit && pane.chat.view_msg != "" {
+		chat_scroll_event(pane, Scroll_Restore {pane.chat.view_msg, pane.chat.view_dy})
+	} else if hit {
+		chat_scroll_event(pane, Scroll_Signal.Snap)
+	}
 	pane.chat.busy = collections.get(&app.busy, id) or_else false
 	if s := find_session(app, id); s != nil {
-		pane.chat.model    = (strings.clone(s.model, pane.chat.alloc) or_else "")
-		pane.chat.provider = (strings.clone(s.provider, pane.chat.alloc) or_else "")
-		pane.chat.variant  = (strings.clone(s.variant, pane.chat.alloc) or_else "")
-		pane.chat.agent    = (strings.clone(s.agent, pane.chat.alloc) or_else "")
-		pane.chat.cost     = s.cost
-		pane.chat.tokens_in, pane.chat.tokens_out, pane.chat.cache_read = s.tokens_in, s.tokens_out, s.cache_read
+		if !hit {
+			pane.chat.model    = (strings.clone(s.model, pane.chat.alloc) or_else "")
+			pane.chat.provider = (strings.clone(s.provider, pane.chat.alloc) or_else "")
+			pane.chat.variant  = (strings.clone(s.variant, pane.chat.alloc) or_else "")
+			pane.chat.agent    = (strings.clone(s.agent, pane.chat.alloc) or_else "")
+			pane.chat.cost     = s.cost
+			pane.chat.tokens_in, pane.chat.tokens_out, pane.chat.cache_read = s.tokens_in, s.tokens_out, s.cache_read
+		}
 		if !pane.chat.busy { session_seen(app, s) }
 	}
-	pane.chat.live = collections.map_make(string, Sub_Live, allocator = pane.chat.alloc)
+	if !hit { pane.chat.live = collections.map_make(string, Sub_Live, allocator = pane.chat.alloc) }
 }
 
 // What follows the session shown, whichever way it changed: one door. (Read before outgoing_return: the queue's change gives the composer what it
@@ -551,17 +577,20 @@ pane_project :: proc(app: ^App, pane: ^Chat_Pane) -> string {
 // The session shown, as the server describes it (its parent, its outcome, its totals).
 self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
 	c     := &pane.chat
-	c.self = session_from_json((json.path(v, "data") or_else nil), c.alloc)
-	if c.self.agent != "" && !newer(c.agent_seq, asked_at) { c.agent = c.self.agent }
+	c.self = session_from_json((json.path(v, "data") or_else nil), arena_renew(&c.memory.self))
+	// Keep choices valid after another description replaces this one.
+	if c.self.agent != "" && !newer(c.agent_seq, asked_at) { c.agent = chat_keep_text(c, c.agent, c.self.agent) }
 	if c.self.model != "" && !newer(c.model_seq, asked_at) {
-		c.model, c.provider, c.variant = c.self.model, c.self.provider, c.self.variant
+		c.model    = chat_keep_text(c, c.model, c.self.model)
+		c.provider = chat_keep_text(c, c.provider, c.self.provider)
+		c.variant  = chat_keep_text(c, c.variant, c.self.variant)
 	}
 	c.have_self = true
 	if opts := json.array(v, "data", "options"); opts != nil { session_options_load(c, opts) }
 	if revert := (json.path(v, "data", "revert") or_else nil); revert != nil { revert_found(app, c.id, revert, asked_at) }
 	if c.self.parent != "" {
 		if p := find_session(app, c.self.parent); p != nil {
-			c.parent_title = (strings.clone(p.title, c.alloc) or_else "")
+			c.parent_title = chat_keep_text(c, c.parent_title, p.title)
 		} else {
 			request(app, .Parent, "GET", (strings.concatenate({"/api/session/", c.self.parent}, context.temp_allocator) or_else ""), tag = c.id, pane = pane)
 		}
@@ -570,7 +599,7 @@ self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
 
 // Replaces the session's extra config options (ACP) from JSON into the chat's arena.
 session_options_load :: proc(c: ^Chat, list: json.Array) {
-	a        := c.alloc
+	a        := arena_renew(&c.memory.options)
 	c.options = collections.array_make(Session_Option, list.items.count, a)
 
 	for o in to_slice(list) {
@@ -601,13 +630,19 @@ session_options_load :: proc(c: ^Chat, list: json.Array) {
 }
 
 parent_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value) {
-	pane.chat.parent_title = (strings.clone(json.text(v, "data", "title"), pane.chat.alloc) or_else "")
+	c := &pane.chat
+	c.parent_title = chat_keep_text(c, c.parent_title, json.text(v, "data", "title"))
+}
+
+chat_keep_text :: proc(c: ^Chat, was, text: string) -> string {
+	if was == text { return was }
+	return strings.clone(text, c.alloc) or_else ""
 }
 
 // The sub-agents of the session shown (its children), newest first.
 children_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value) {
 	c         := &pane.chat
-	a         := arena_renew(&c.children_arena)
+	a         := arena_renew(&c.memory.children)
 	list      := json.array(v, "data")
 	c.children = collections.array_make(Session_Info, list.items.count, a)
 	c.child_ids = collections.map_make(string, bool, list.items.count, a)
@@ -956,10 +991,11 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 	a        := c.alloc
 	c.loading = false
 	c.loaded  = true
-	page     := collections.array_make(Message, allocator = a)
-	items    := json.array(v, "data")
+	if !older && c.recent == .Needs_Page { c.recent = .Valid }
+	items := to_slice(json.array(v, "data"))
+	page  := collections.array_make(Message, len(items), context.temp_allocator)
 
-	#reverse for it in to_slice(items) {
+	#reverse for it in items {
 		id := json.text(it, "id")
 		if queue_holds(app, pane, id) { continue } // (it waits: it has not been sent)
 		old := id != "" ?find_message(c, id): nil
@@ -971,16 +1007,15 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 		collections.append(&page, m)
 	}
 
-	cursor := (strings.clone(json.text(v, "cursor", "next"), a) or_else "")
+	cursor := json.text(v, "cursor", "next")
 	if older {
 		c.loading_older = false
-		c.older         = cursor
+		c.older         = chat_keep_text(c, c.older, cursor)
 		// the view stays on the message it shows at its top. The lazy column does not: what it builds is reckoned
 		// where the view now stands, in the new page, and the message it was on is not among it; a wheel turned up past the top
 		// went on to the top of the new page.
 		chat_scroll_event(pane, Scroll_Older_Page {c.view_msg})
-		array_inject_slice(&page, page.count, to_slice(c.messages))
-		c.messages = page
+		array_inject_slice(&c.messages, 0, to_slice(page))
 	} else {
 		// (what the stream began after this page was asked for is not in it)
 		for m in to_slice(c.messages) {
@@ -994,8 +1029,9 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 
 		kept := -1
 		if page.count > 0 { for m, i in to_slice(c.messages) { if m.id == to_slice(page)[0].id { kept = i; break } } }
-		if kept > 0 { array_inject_slice(&page, 0, to_slice(c.messages)[:kept]) } else { c.older = cursor }
-		c.messages = page
+		if kept <= 0 { c.older = chat_keep_text(c, c.older, cursor) }
+		collections.resize(&c.messages, max(0, kept))
+		collections.append_slice(&c.messages, to_slice(page))
 	}
 	// A step describes its own choices, not a later selection by another client.
 	need_model := c.model_seq == 0 && c.self.model == ""
@@ -1661,6 +1697,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 
 	visible = true
 	if kind == "session.inbox.enqueued" { missed_inbox(app, sid, d) } // (an automation's prompt, in any session: its run is the automation's)
+	if kind == "session.inbox.cancelled" && sid != "" { recent_chat_forget(app, sid) }
 	if kind == "session.step.failed" { free_limit_note(app, ev) } // (the free usage is the network's: any session)
 	switch kind {
 	case "session.execution.started":
@@ -1694,6 +1731,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 		// only an act of a person brings it back, and its event says so)
 		if kind == "session.archived" || kind == "session.unarchived" { session_archived_seen(app, sid, kind == "session.archived" ?max(json.number(ev, "created"), 1): 0) }
 		if kind == "session.deleted" && sid != "" {
+			recent_chat_invalidate(app, sid, .Discard)
 			home_search_remove(app, sid)
 			nav_forget(app, sid)
 			missed_session_gone(app, sid)
@@ -1774,6 +1812,8 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	case "session.revert.committed", "session.revert.cleared":
 		revert_gone(app, sid)
 		if kind == "session.revert.committed" {
+			recent_chat_invalidate(app, sid)
+
 			for &pane, i in app.panes {
 				if !pane_is_shown(app, i) || pane.chat.id != sid { continue }
 				c := &pane.chat

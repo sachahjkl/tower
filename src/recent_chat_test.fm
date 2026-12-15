@@ -1,0 +1,172 @@
+#module tower
+
+#import "std:collections"
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:ui"
+
+@(test)
+recent_chat_is_visible_before_the_new_reply :: proc(t: ^testing.T) {
+	app, frame := bench_app(t, draw_frames = false)
+	app.conn    = bench_conn(app)
+	bench_clear(app)
+	open_chat(app, "recent-a")
+	bench_answer(app, bench_take(t, .Messages), 200, `{"data":[{"id":"recent-m","type":"user","text":"A message from the first visit","time":{"created":1}}]}`)
+	session.frames(frame, 1)
+	pane := main_pane(app)
+	load_messages(app, pane, pane.chat.id)
+	old := bench_take(t, .Messages)
+	open_chat(app, "recent-b")
+	other := bench_take(t, .Messages)
+	open_chat(app, "recent-a")
+	catch_up := bench_take(t, .Messages)
+	bench_answer(app, other, 200, `{"data":[]}`)
+	bench_answer(app, old, 200, `{"data":[]}`)
+	testing.expect_value(t, pane.read.state, .Loading)
+	session.frames(frame, 1)
+	testing.expect(t, pane.chat.loaded && !pane.chat.loading, "recent messages are already loaded")
+	testing.expect(t, session.find_text(frame, "A message from the first visit") != nil, "the first frame displays the restored message")
+	bench_lost(app, catch_up)
+	testing.expect(t, pane.chat.loaded && find_message(&pane.chat, "recent-m") != nil, "a failed response keeps the restored transcript")
+	load_messages(app, pane, pane.chat.id)
+	bench_event(app, `{"type":"session.text.delta","data":{"sessionID":"recent-a","assistantMessageID":"live","ordinal":0,"delta":"Streaming text after the read"}}`)
+	bench_answer(app, bench_take(t, .Messages), 200, `{"data":[{"id":"recent-m2","type":"user","text":"A newer message","time":{"created":2}},{"id":"recent-m","type":"user","text":"A message from the first visit","time":{"created":1}}]}`)
+	testing.expect(t, find_message(&pane.chat, "recent-m2") != nil, "a retry catches up")
+	live := find_message(&pane.chat, "live")
+	if !testing.expect(t, live != nil && live.parts.count == 1, "the newer stream survives catch-up") { return }
+	testing.expect_value(t, string(to_slice(to_slice(live.parts)[0].text)), "Streaming text after the read")
+}
+
+@(test)
+recent_chat_restores_the_scroll_position :: proc(t: ^testing.T) {
+	app, frame := bench_app(t, draw_frames = false)
+	app.conn    = bench_conn(app)
+	pane       := main_pane(app)
+	id         := strings.clone(pane.chat.id, context.temp_allocator) or_else ""
+	chat_scroll_event(pane, Scroll_Signal.Moved_Up)
+	box := session.get(frame, "chat")
+	ui.view_jump(box, ui.view_limit(box) * 0.5)
+	session.frames(frame, 2)
+	msg, dy := pane.chat.view_msg, pane.chat.view_dy
+	testing.expect(t, msg != "" && !chat_following(pane), "the first visit has a reading position")
+	open_chat(app, "recent-b")
+	session.frames(frame, 1)
+	open_chat(app, id)
+	restore, ok := pane.view.chat_scroll.(Scroll_Restoring)
+	testing.expect(t, ok, "the reading position is restored before the page returns")
+	testing.expect_value(t, restore.msg, msg)
+	testing.expect_value(t, restore.dy, dy)
+	session.frames(frame, 1)
+	testing.expect_value(t, pane.chat.view_msg, msg)
+}
+
+@(private = "file")
+recent_chat_fixture :: proc(app: ^App, id: string) {
+	pane_enter(app, main_pane(app), id)
+	main_pane(app).chat.loaded  = true
+	main_pane(app).chat.loading = false
+}
+
+@(test)
+recent_chat_trims_to_both_limits_and_can_turn_off :: proc(t: ^testing.T) {
+	app := bench_new()
+	pref_set(app, RECENT_CHAT_COUNT_PREF, "2")
+	testing.expect_value(t, app.prefs.recent_memory, 128 * RECENT_CHAT_MIB)
+	recent_chat_fixture(app, "a")
+	recent_chat_fixture(app, "b")
+	recent_chat_fixture(app, "c")
+	card := app.recent_chat.head
+	testing.expect_value(t, app.recent_chat.count, 2)
+	testing.expect_value(t, card.chat.id, "b")
+	testing.expect_value(t, card.next.chat.id, "a")
+	recent_chat_fixture(app, "a")
+	pref_set(app, RECENT_CHAT_COUNT_PREF, "1")
+	testing.expect_value(t, app.recent_chat.count, 1)
+	testing.expect_value(t, app.recent_chat.head.chat.id, "c")
+	// A tiny transcript can own a large allocation in a derived arena.
+	c := &main_pane(app).chat
+	_  = strings.clone(strings.repeat("x", RECENT_CHAT_MIB, context.temp_allocator) or_else "", arena_alloc(&c.memory.children))
+	recent_chat_fixture(app, "d")
+	testing.expect(t, app.recent_chat.bytes > RECENT_CHAT_MIB, "reserved arena bytes count even when the transcript is tiny")
+	pref_set(app, RECENT_CHAT_MEMORY_PREF, "1")
+	testing.expect_value(t, app.recent_chat.count, 0)
+	recent_chat_fixture(app, "e")
+	pref_set(app, RECENT_CHAT_MEMORY_PREF, "0")
+	testing.expect_value(t, app.recent_chat.bytes, 0)
+	recent_chat_fixture(app, "f")
+	testing.expect_value(t, app.recent_chat.count, 0)
+	pref_set(app, RECENT_CHAT_MEMORY_PREF, "128")
+	pref_set(app, RECENT_CHAT_COUNT_PREF, "0")
+	recent_chat_fixture(app, "g")
+	testing.expect_value(t, app.recent_chat.count, 0)
+}
+
+@(test)
+recent_chat_drops_deleted_and_reverted_conversations_on_the_right_connection :: proc(t: ^testing.T) {
+	app := bench_new()
+	pref_set(app, RECENT_CHAT_COUNT_PREF, "8")
+	a := app.conn
+	collections.append(&app.live, a)
+	recent_chat_fixture(app, "same")
+	recent_chat_fixture(app, "parked")
+	parked := main_pane(app).chat.memory
+	b      := bench_conn(app)
+	world_new(app, b)
+	pane := main_pane(app)
+	pane_enter(app, pane, "same")
+	testing.expect(t, !pane.chat.loaded, "an equal ID on another connection is a miss")
+	recent_chat_fixture(app, "same")
+	recent_chat_fixture(app, "other")
+	testing.expect_value(t, app.recent_chat.count, 2)
+	testing.expect(t, world_enter(app, a), "the parked connection can handle events")
+	testing.expect_value(t, main_pane(app).chat.memory, parked)
+	bench_event(app, `{"type":"session.text.delta","data":{"sessionID":"parked","assistantMessageID":"old","ordinal":0,"delta":"text on the parked connection"}}`)
+	testing.expect(t, find_message(&main_pane(app).chat, "old") != nil, "the parked allocator remains usable")
+	world_leave(app, a)
+	testing.expect(t, find_message(&main_pane(app).chat, "old") == nil, "the shown connection is unchanged")
+	event_take(app, event_read(a, `{"type":"session.revert.committed","data":{"sessionID":"same","to":"m"}}`))
+	testing.expect_value(t, app.recent_chat.count, 1)
+	testing.expect_value(t, app.recent_chat.head.conn, b)
+	bench_event(app, `{"type":"session.deleted","data":{"sessionID":"same"}}`)
+	testing.expect_value(t, app.recent_chat.count, 0)
+	recent_chat_fixture(app, "again")
+	pref_set(app, RECENT_CHAT_COUNT_PREF, "1")
+	world_show(app, a)
+	recent_chat_fixture(app, "retain")
+	world_show(app, b)
+	world_forget(app)
+	testing.expect_value(t, app.recent_chat.count, 1)
+	testing.expect_value(t, app.recent_chat.head.conn, a)
+}
+
+@(test)
+recent_chat_refresh_reuses_the_transcript_allocation :: proc(t: ^testing.T) {
+	app := bench_new()
+	pref_set(app, RECENT_CHAT_COUNT_PREF, "8")
+	pref_set(app, RECENT_CHAT_MEMORY_PREF, "1")
+	pane := main_pane(app)
+	pane_enter(app, pane, "read")
+	history     := json_of_own(app, "history", `{"data":[{"id":"c","type":"user","text":"three"},{"id":"b","type":"user","text":"two"},{"id":"a","type":"user","text":"one"}],"cursor":{"next":"older"}}`)
+	newest      := json_of_own(app, "latest", `{"data":[{"id":"c","type":"user","text":"three"}]}`)
+	description := json_of_own(app, "description", `{"data":{"id":"read","title":"A session","agent":"build","model":{"id":"m","providerID":"p"},"options":[{"id":"shell","currentValue":"true","boolean":true}]}}`)
+	chat_load(app, pane, history, false)
+	self_load(app, pane, description, 0)
+	memory := pane.chat.memory
+	bytes  := memory.transcript.total_allocated
+	self_bytes, option_bytes := memory.self.total_allocated, memory.options.total_allocated
+
+	for _ in 0..<100 {
+		chat_load(app, pane, newest, false)
+		self_load(app, pane, description, 0)
+	}
+
+	testing.expect_value(t, pane.chat.messages.count, 3)
+	testing.expect_value(t, pane.chat.older, "older")
+	testing.expect_value(t, memory.transcript.total_allocated, bytes)
+	testing.expect_value(t, memory.self.total_allocated, self_bytes)
+	testing.expect_value(t, memory.options.total_allocated, option_bytes)
+	pane_enter(app, pane, "other")
+	pane_enter(app, pane, "read")
+	testing.expect(t, pane.chat.loaded && pane.chat.memory == memory, "the transcript still fits in the cache")
+}
