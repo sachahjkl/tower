@@ -3,10 +3,80 @@
 #import "std:collections"
 #import "std:os"
 #import "std:testing"
+#import "trame:draw"
+#import "trame:render"
 #import "trame:ui"
 
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
+
+@(test)
+session_detach_caption_and_corners :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s := bench_app(t)
+			pref_set(app, "appearance.theme", "OpenCode")
+			pref_set(app, "appearance.mode", "dark")
+
+			for finish in ([]string { "machined", "flat" }) {
+				pref_set(app, "appearance.finish", finish)
+				session.wait_idle(s)
+				header  := session.get(s, "hdr").rect
+				main    := session.capture(s)
+				offsets := [3]int {2, int((header.max.y - header.min.y) * 0.5), int(header.max.y - header.min.y) - 3}
+				want: [3]session.Color
+
+				for dy, i in offsets {
+					want[i] = session.pixel(main, int(header.min.x) + 1, int(header.min.y) + dy)
+				}
+
+				testing.expectf(t, session.near(want[0], want[2], 2) == (finish == "flat"), "{}: the integrated header has the expected finish", finish)
+
+				session_window_detach(app, BENCH_CHAT_ID, nil)
+				session.wait_until(s, proc(s: ^session.Session) -> bool {
+						app := (^App)(s.user)
+						win := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+						return win != nil && win.win.active && session.find(win, "session_content") != nil
+					}, "the detached conversation is active")
+				win := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+				session.wait_idle(win)
+				join := int(session.get(win, "session_content").rect.min.y)
+				img  := session_window_pixels(app, s, win)
+
+				for edge in ([2]int { 0, img.width - 1 }) {
+					inside := edge == 0 ?12: img.width - 13
+
+					for y in ([3]int { 0, join, img.height - 1 }) {
+						corner, fill := session.pixel(img, edge, y), session.pixel(img, inside, y)
+						testing.expectf(t, session.near(corner, fill, 2), "{}: square corner or join at ({}, {}): {} vs {}", finish, edge, y, corner, fill)
+					}
+
+					for dy, i in offsets {
+						got := session.pixel(img, edge, dy)
+						testing.expectf(t, session.near(got, want[i], 2), "{}: caption at ({}, {}) matches the integrated header: {} vs {}", finish, edge, dy, got, want[i])
+					}
+				}
+
+				session.key(win, .W, {.Ctrl})
+				session.wait_box(s, "hdr")
+			}
+		})
+}
+
+@(private = "file")
+session_window_pixels :: proc(app: ^App, s, win: ^session.Session) -> session.Image {
+	// The view host builds its offscreen window without a target. Draw that tree into the test renderer.
+	size := win.win.size
+	render.resize(&app.r, size)
+	defer render.resize(&app.r, s.win.size)
+	draw.begin_frame(&app.dc, {f32(size.x), f32(size.y)})
+	render.frame_begin(&app.r, {1, 0, 0, 1})
+	ui.set_partial_redraw(win.state, false)
+	ui.draw_tree(win.state, &app.dc)
+	draw.end_frame(&app.dc)
+	render.frame_end(&app.r, false)
+	return session.capture(s)
+}
 
 @(test)
 session_detach_keeps_pending_read_and_both_drafts :: proc(t: ^testing.T) {
