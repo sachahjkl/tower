@@ -4,6 +4,15 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.106.0] - 2026-12-15 09:11
+
+### Added
+- **Hex dictation.** Tower marks dictated messages and tells the model that speech recognition can introduce errors.
+- **Voice messages.** Tower shows Android voice instructions with a microphone. Expand the message to read the summary and transcript.
+
+### Fixed
+- **Keep project logo corners.** Tower displays project logos with the corners and transparency from the image file.
+
 ## [0.105.0] - 2026-12-14 17:38
 
 ### Fixed
@@ -2359,6 +2368,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.106.0]: https://github.com/sachahjkl/tower/releases/tag/v0.106.0
 [0.105.0]: https://github.com/sachahjkl/tower/releases/tag/v0.105.0
 [0.104.0]: https://github.com/sachahjkl/tower/releases/tag/v0.104.0
 [0.103.0]: https://github.com/sachahjkl/tower/releases/tag/v0.103.0
