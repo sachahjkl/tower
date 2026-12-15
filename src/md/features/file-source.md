@@ -17,5 +17,18 @@ the result. The composer also checks its pane's session generation so a late att
 Session import checks the original view before sending the existing import request. The project icon belongs to the
 selected project on the original connection.
 
+The icon picker starts in the clicked session's or group's project worktree when it contains that folder.
+OpenCode reports a project's main worktree as `canonical` and its other worktrees as `sandboxes`.
+Use the most specific matching worktree. If no worktree matches, use the clicked folder.
+The global project's `/` does not replace a session's folder.
+Attachments and import use the pane's session location, including the session list's location if the detail has none.
+
+The server file source supplies its own places, in this order: the starting folder, recent session folders from
+that server, and the filesystem root. Each path appears once. A Windows server uses the drive or share root of
+the starting folder. The source does not use this computer's places.
+
+The icon picker starts with the Images filter. All files lets a person select an image with another extension.
+Only content that the image decoder can read becomes an icon.
+
 Folder selection, path mentions, downloads and save dialogs each have a single source. The two-source picker applies
 only when the action opens a file and can consume its bytes from either computer.

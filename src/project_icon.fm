@@ -30,14 +30,32 @@ project_icon_body :: proc(override: string) -> string {
 	return fmt.temp(`{{"icon":{{"override":{}}}}}`, (json.quote(override, context.temp_allocator) or_else `""`))
 }
 
-project_icon_pick :: proc(app: ^App, project: string) {
+// A project ID can cover several worktrees. Only the clicked folder tells which one applies.
+@(private = "file")
+project_icon_dir :: proc(app: ^App, project, folder: string) -> string {
+	dir   := server_folder_path(folder)
+	p, ok := collections.get(&app.projects, project)
+	if !ok { return dir }
+	best := ""
+	if p.worktree != "/" {
+		if _, inside := server_path_relative(dir, p.worktree); inside || dir == "" { best = p.worktree }
+	}
+
+	for sandbox in p.sandboxes {
+		if len(sandbox) <= len(best) { continue }
+		if _, inside := server_path_relative(dir, sandbox); inside { best = sandbox }
+	}
+
+	return best != "" ?best: dir
+}
+
+project_icon_pick :: proc(app: ^App, project, folder: string) {
 	if project == "" { return }
-	dir := ""
-	if p, ok := collections.get(&app.projects, project); ok { dir = p.worktree }
+	dir     := project_icon_dir(app, project, folder)
 	job     := icon_job_new(app, project, "")
 	job.dir  = (strings.clone(dir, os.heap_allocator()) or_else "")
 	filters := []platform.File_Filter {{name = i18n.tr("Images"), patterns = {"*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp"}}}
-	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("The project's icon"), filters = filters, remember_id = "project_icon" }, proc(r: platform.Dialog_Result, user: rawptr) {
+	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("The project's icon"), filters = filters, all_files = true, remember_id = "project_icon" }, proc(r: platform.Dialog_Result, user: rawptr) {
 			j := (^Icon_Job)(user)
 			if !file_pick_current(j.app, j.origin) { icon_job_free(j); return }
 			if r.status == .Unsupported { ui.announce(&j.app.announcer, .Bad, i18n.tr("This system has no file dialog")) }
@@ -150,9 +168,9 @@ project_icon_overridden :: proc(app: ^App, project: string) -> bool {
 }
 
 // A menu's items for a project's icon.
-project_icon_items :: proc(app: ^App, project: string, keys: bool) {
+project_icon_items :: proc(app: ^App, project, folder: string, keys: bool) {
 	if project == "" { return }
-	if sidebar_action(keys, i18n.tr("Set the project's icon…"), lucide.IMAGE, "project.icon", { .G, { .Alt } }) { project_icon_pick(app, project) }
+	if sidebar_action(keys, i18n.tr("Set the project's icon…"), lucide.IMAGE, "project.icon", { .G, { .Alt } }) { project_icon_pick(app, project, folder) }
 	if project_icon_overridden(app, project) {
 		if sidebar_action(keys, i18n.tr("Remove the project's icon"), lucide.TRASH_2, "project.icon_remove", { .U, { .Alt } }) { project_icon_remove(app, project) }
 	}

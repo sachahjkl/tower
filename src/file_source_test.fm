@@ -1,7 +1,7 @@
 #module tower
 
 fmt :: #import "std:format"
-#import "std:collections"
+#import "std:encoding/json"
 #import "std:os"
 #import "std:testing"
 thread :: #import "std:threads"
@@ -85,6 +85,82 @@ file_source_icon_drops_result_when_server_changes :: proc(t: ^testing.T) {
 }
 
 @(test)
+file_source_picker_uses_the_context_menu_target :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s     := bench_app(t, draw_frames = false)
+			c, _       := dl_fake_conn(app, "")
+			c.http.base = "http://picker.test:4096"
+			defer { bench_clear(app); app.conn = nil }
+			app.prefs.sidebar_mode = .Projects
+			v, _ := json.parse(transmute([]u8) `{"data":[
+				{"id":"ses_target","title":"Target session","projectID":"p1","location":{"directory":"/srv/target/sub"}},
+				{"id":"ses_unlisted","title":"Unlisted session","projectID":"unlisted","location":{"directory":"/srv/unlisted"}},
+				{"id":"ses_global","title":"Global session","projectID":"global","location":{"directory":"/srv/global"}},
+				{"id":"ses_recent","title":"Recent session","location":{"directory":"/srv/recent/"}},
+				{"id":"ses_duplicate","title":"Duplicate folder","location":{"directory":"/srv/recent"}}
+			]}`)
+			sessions_load(app, v)
+			v, _ = json.parse(transmute([]u8) `{"data":[
+				{"id":"p1","canonical":"/srv/main","sandboxes":["/srv/target"]},
+				{"id":"global","canonical":"/"}
+			]}`)
+			projects_load(app, v)
+
+			pane   := main_pane(app)
+			active := pane.chat.id
+			open :: proc(s: ^session.Session) {
+				session.click_text(s, "Set the project's icon…")
+				session.wait_box(s, "file_source_switch")
+				file_source_click_server(s)
+			}
+
+			check_places :: proc(s: ^session.Session, t: ^testing.T, app: ^App) {
+				if !testing.expect(t, session.find(s, "fb_place_0") != nil, "the target worktree is the first place") { return }
+				if !testing.expect(t, session.find(s, "fb_place_4") != nil, "recent server folder") { return }
+				session.click(s, "fb_place_4")
+				file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=%2Fsrv%2Frecent")
+				session.click(s, "fb_place_5")
+				file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=%2F")
+				testing.expect(t, session.find(s, "fb_place_6") == nil, "no duplicate or local places")
+			}
+			session.wait_box(s, "r_ses_target")
+			session.click_at(s, session.center(session.get(s, "item", session.get(s, "r_ses_target"))), .Right)
+			open(s)
+			file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=%2Fsrv%2Ftarget")
+			check_places(s, t, app)
+			session.key(s, .Escape)
+
+			session.click_at(s, session.center(session.wait_text(s, "UNLISTED")), .Right)
+			open(s)
+			file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=%2Fsrv%2Funlisted")
+			session.key(s, .Escape)
+
+			session.click_at(s, session.center(session.get(s, "item", session.get(s, "r_ses_global"))), .Right)
+			open(s)
+			file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=%2Fsrv%2Fglobal")
+			testing.expect_value(t, pane.chat.id, active)
+
+			// A fresh server starts with neither the old server's session folders nor its picker history.
+			session.key(s, .Escape)
+			next, _       := dl_fake_conn(app, "")
+			next.http.base = "http://other-picker.test:4096"
+			app.conn       = c
+			world_new(app, next)
+			v, _ = json.parse(transmute([]u8) `{"data":[{"id":"ses_other","title":"Other session","location":{"directory":"/elsewhere/other"}}]}`)
+			sessions_load(app, v)
+			project_icon_pick(app, "other", "")
+			session.wait_box(s, "file_source_switch")
+			file_source_click_server(s)
+			file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=%2Felsewhere%2Fother")
+			session.wait_box(s, "fb_place_1")
+			testing.expect(t, session.find(s, "fb_place_2") == nil, "only the new server's folder and root")
+			testing.expect(t, session.find_text(s, "recent") == nil, "no place from the earlier server")
+			session.key(s, .Escape)
+		})
+}
+
+@(test)
 file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
@@ -101,6 +177,8 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 				app.scale = 5
 				session.resize(s, {5600, 3600})
 			}
+			pane.chat.have_self      = true
+			pane.chat.self.directory = ""
 			attach_pick(app, pane)
 			session.wait_box(s, "file_source_switch")
 			testing.expect_value(t, bench_count(.Server_Files_List), 0)
@@ -118,7 +196,11 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 				session.save_png(s, "attach-this-computer-500.png")
 			}
 			file_source_click_server(s)
-			file_source_answer_listing(t, s, app, `{"data":[{"path":"notes.txt","type":"file"},{"path":"plan.txt","type":"file"}]}`)
+			file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=C%3A%2Fcode%2Fproject_0")
+			session.click_at(s, session.center(session.wait_text(s, `C:\`)))
+			file_source_answer_listing(t, s, app, `{"data":[]}`, "/api/fs/list?path=C%3A%2F")
+			session.click(s, "fb_place_0")
+			file_source_answer_listing(t, s, app, `{"data":[{"path":"notes.txt","type":"file"},{"path":"plan.txt","type":"file"}]}`, "/api/fs/list?path=C%3A%2Fcode%2Fproject_0")
 			session.wait_text(s, "notes.txt")
 			if capture {
 				session.wait_idle(s)
@@ -134,18 +216,21 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 
 			rgba        := [4]u8 {200, 30, 20, 255}
 			server.bytes = png.encode(rgba[:], 1, 1, allocator = context.allocator)
-			collections.set(&app.projects, "p1", Project_Logo {worktree = "/project"})
-			project_icon_pick(app, "p1")
+			project, _  := json.parse(transmute([]u8) `[{"id":"p1","canonical":"/project"}]`)
+			projects_load(app, project)
+			project_icon_pick(app, "p1", "/project/sub")
 			session.wait_box(s, "file_source_switch")
 			file_source_click_server(s)
-			file_source_answer_listing(t, s, app, `{"data":[{"path":"icon.png","type":"file"},{"path":"not-an-icon.txt","type":"file"}]}`)
+			file_source_answer_listing(t, s, app, `{"data":[{"path":"icon.png","type":"file"},{"path":"icon.txt","type":"file"}]}`, "/api/fs/list?path=%2Fproject")
 			session.wait_text(s, "icon.png")
-			testing.expect(t, session.find_text(s, "not-an-icon.txt") == nil, "icon filter excludes text files")
+			testing.expect(t, session.find_text(s, "icon.txt") == nil, "the Images filter hides other extensions on Trame 0.419")
 			if capture {
 				session.wait_idle(s)
 				session.save_png(s, "project-icon-server-500.png")
 			}
-			session.click_at(s, session.center(session.find_text(s, "icon.png")))
+			session.click(s, "fb_type")
+			session.click_text(s, "All files")
+			session.click_at(s, session.center(session.wait_text(s, "icon.txt")))
 			session.click(s, "fb_act")
 			session.wait_until(s, proc(_: ^session.Session) -> bool { return bench_count(.Project_Icon) == 1 }, "remote icon PATCH")
 			req := bench_take(t, .Project_Icon)
@@ -154,12 +239,23 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 			testing.expect_value(t, req.body, project_icon_body(fmt.temp("data:image/png;base64,{}", base64_encode_alloc(server.bytes, context.temp_allocator))))
 			bench_lost(app, req)
 
+			app.announcer.mode = .Window
+			server.bytes       = transmute([]u8) "not an image"
+			project_icon_pick(app, "p1", "/project")
+			session.wait_box(s, "file_source_switch")
+			file_source_click_server(s)
+			file_source_answer_listing(t, s, app, `{"data":[{"path":"broken.png","type":"file"}]}`, "/api/fs/list?path=%2Fproject")
+			session.click_at(s, session.center(session.wait_text(s, "broken.png")))
+			session.click(s, "fb_act")
+			session.wait_text(s, "broken.png is not an image this program reads (PNG, JPEG, GIF, WebP, BMP)")
+			testing.expect_value(t, bench_count(.Project_Icon), 0)
+
 			EXPORTED :: `{"info":{"id":"ses_imported"},"messages":[]}`
 			server.bytes = transmute([]u8) EXPORTED
 			session_import_pick(app)
 			session.wait_box(s, "file_source_switch")
 			file_source_click_server(s)
-			file_source_answer_listing(t, s, app, `{"data":[{"path":"session.json","type":"file"}]}`)
+			file_source_answer_listing(t, s, app, `{"data":[{"path":"session.json","type":"file"}]}`, "/api/fs/list?path=C%3A%2Fcode%2Fproject_0")
 			entry := session.wait_text(s, "session.json")
 			session.click_at(s, session.center(entry))
 			session.click(s, "fb_act")
@@ -180,9 +276,11 @@ file_source_click_server :: proc(s: ^session.Session) {
 }
 
 @(private = "file")
-file_source_answer_listing :: proc(t: ^testing.T, s: ^session.Session, app: ^App, body: string) {
+file_source_answer_listing :: proc(t: ^testing.T, s: ^session.Session, app: ^App, body, expected: string) {
 	session.wait_until(s, proc(_: ^session.Session) -> bool { return bench_count(.Server_Files_List) == 1 }, "remote file listing")
-	bench_answer(app, bench_take(t, .Server_Files_List), 200, body)
+	r := bench_take(t, .Server_Files_List)
+	testing.expect_value(t, r.path, expected)
+	bench_answer(app, r, 200, body)
 }
 
 @(private = "file")

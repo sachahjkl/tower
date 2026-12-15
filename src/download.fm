@@ -96,7 +96,7 @@ download_io_hook: proc(path: string)
 // server has loaded), else from the file's own folder. The server reads an absolute path in the address as a relative one.
 download_read_path :: proc(dir, path: string) -> string {
 	p        := path_clean(path)
-	d        := download_directory(dir)
+	d        := server_folder_path(dir)
 	absolute := strings.has_prefix(p, "/") || (len(p) >= 3 && p[1] == ':' && p[2] == '/')
 	loc, rel := d, p
 	prefix   := strings.has_suffix(d, "/") ?d: fmt.temp("{}/", d)
@@ -111,13 +111,6 @@ download_read_path :: proc(dir, path: string) -> string {
 	}
 	q := location_query(loc)
 	return q != "" ?fmt.temp("/api/fs/read/{}?{}", path_escape(rel), q): fmt.temp("/api/fs/read/{}", path_escape(rel))
-}
-
-download_directory :: proc(dir: string) -> string {
-	d := path_clean(dir)
-	if d == "" && strings.has_prefix(dir, "/") { return "/" }
-	if len(d) == 2 && d[1] == ':' && len(dir) > 2 { return fmt.temp("{}/", d) }
-	return d
 }
 
 // What is shown of a path of the server: its last part, whatever its system's separators.
@@ -204,33 +197,33 @@ download_ask_source :: proc(app: ^App, c: ^Conn, name, read: string, local := fa
 
 // The file browser's "Download" on a row: the file goes straight to this computer's Downloads, and the browser stays
 // open (one toolkit dialog shows at a time: a Save dialog would close it).
-download_row_action :: proc(app: ^App) -> platform.File_Row_Action {
+download_row_action :: proc(target: ^File_Browse_Target) -> platform.File_Row_Action {
 	return { label = i18n.tr("Download"), icon = lucide.DOWNLOAD, act = proc(user: rawptr, path: string) {
-			app  := (^App)(user)
-			c    := download_conn(app)
+			target := (^File_Browse_Target)(user)
+			if !file_pick_current(target.app, target.origin) { return }
+			c    := download_conn(target.app)
 			name := download_name(path)
 			if c == nil || name == "" { return }
-			download_start(app, c, download_read_path(pane_dir(app, main_pane(app)), path), name, "")
-		}, user = app}
+			download_start(target.app, c, download_read_path(target.dir, path), name, "")
+		}, user = target}
 }
 
 // "Download a file…" (the palette): the server's files in the file browser, one chosen, then where it goes; a row's
 // Download sends a file to Downloads at once.
 download_pick :: proc(app: ^App) {
-	pane := main_pane(app)
-	dir  := pane_dir(app, pane)
-	if dir == "" { dir = pane.chat.new_dir }
+	dir := files_dir(app, main_pane(app))
 	places: []platform.File_Place
 	if dir != "" { places = { { name = base_name(dir), path = dir } } }
-	Pick :: struct { app: ^App, dir: string }
-	p    := (memory.new(Pick, context.allocator) or_else nil)
-	p^    = {app, (strings.clone(dir, context.allocator) or_else "")}
-	acts := []platform.File_Row_Action {download_row_action(app)}
-	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("Download a file"), start_dir = dir, places = places, all_files = true, find_deep = true, act = i18n.tr("Download"), remember_id = "download_pick", row_actions = acts }, proc(r: platform.Dialog_Result, user: rawptr) {
-			p := (^Pick)(user)
+	p      := (memory.new(File_Browse_Target, context.allocator) or_else nil)
+	p^      = {app, file_pick_origin(app), (strings.clone(dir, context.allocator) or_else "")}
+	acts   := []platform.File_Row_Action {download_row_action(p)}
+	d      := platform.File_Dialog {owner = app.win, title = i18n.tr("Download a file"), start_dir = dir, places = places, all_files = true, find_deep = true, act = i18n.tr("Download"), remember_id = "download_pick", row_actions = acts}
+	source := file_browse_source(app, &d, dir)
+	ui.file_dialog(&app.state, .Open, d, proc(r: platform.Dialog_Result, user: rawptr) {
+			p := (^File_Browse_Target)(user)
 			defer { delete(p.dir); memory.free(p, context.allocator) }
-			if r.status == .Chosen && len(r.paths) > 0 { download_ask(p.app, r.paths[0], p.dir) }
-		}, p, source = folders_are_here(app) ? nil: server_files(app, dir))
+			if r.status == .Chosen && len(r.paths) > 0 && file_pick_current(p.app, p.origin) { download_ask(p.app, r.paths[0], p.dir) }
+		}, p, source = source)
 }
 
 // The download, on its way: `c` is held for it until its end. `target` "": into this computer's Downloads.

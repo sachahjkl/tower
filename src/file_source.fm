@@ -3,6 +3,7 @@
 #import "std:collections"
 fmt :: #import "std:format"
 tk_http :: #import "trame:http"
+#import "trame:platform"
 #import "trame:ui"
 
 // A server can be shown again while the old dialog is still open.
@@ -30,18 +31,36 @@ file_pick_remote :: proc(app: ^App) -> bool {
 	return c != nil && !conn_stopped(c) && .Files in c.caps && c.transport.receive != nil && !file_source_local(app)
 }
 
-file_pick_pane_dir :: proc(app: ^App, pane: ^Chat_Pane) -> string {
-	dir := pane_dir(app, pane)
-	return dir != "" ?dir: pane.chat.new_dir
-}
-
 file_pick_sources :: proc(app: ^App, dir, purpose: string) -> ui.File_Dialog_Sources {
 	if !file_pick_remote(app) { return {} }
+	source := server_files(app, dir)
 	return {
-		remote = server_files(app, dir),
-		remote_start_dir   = dir,
-		remote_remember_id = fmt.temp("{}:{}", purpose, app.conn.http.base),
+		remote = source,
+		remote_start_dir   = app.server_files.start,
+		remote_remember_id = server_file_memory_id(app, purpose),
 	}
+}
+
+// Keep each server's picker history separate, including the single-source dialogs.
+server_file_memory_id :: proc(app: ^App, purpose: string) -> string {
+	if app.conn == nil { return "" }
+	return fmt.temp("{}:{}", purpose, app.conn.http.base)
+}
+
+file_browse_source :: proc(app: ^App, d: ^platform.File_Dialog, location := "") -> ^ui.File_Source {
+	if file_source_local(app) { return nil }
+	source       := server_files(app, location, start = d.start_dir)
+	d.start_dir   = app.server_files.start
+	d.remember_id = server_file_memory_id(app, d.remember_id)
+	d.places      = nil
+	return source
+}
+
+// Row actions and the final choice use the same server and folder.
+File_Browse_Target :: struct {
+	app:    ^App,
+	origin: File_Pick_Origin,
+	dir:    string, // owned by the dialog's job
 }
 
 Server_File_Read_Status :: enum u8 { Failed, Complete, Truncated }

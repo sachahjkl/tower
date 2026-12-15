@@ -13,6 +13,7 @@ filepath :: #import "std:path"
 #import "trame:platform"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
 
 // What the folder chosen is for.
 Folder_Purpose :: enum u8 { New_Session, Move_Session }
@@ -26,6 +27,7 @@ Server_Files :: struct {
 	source:   ui.File_Source,
 	origin:   File_Pick_Origin,
 	location: string, // the session's folder, with '/' ("": none: no preview, no search) (owned)
+	start:    string, // the first place, in the picker's separator (owned)
 	list:     Server_Files_Wait,
 	read:     Server_Files_Wait,
 	find:     Server_Files_Wait,
@@ -49,6 +51,7 @@ FOLDER_TITLES := [Folder_Purpose]string {.New_Session = i18n.later("Start a sess
 @(private = "file")
 Folder_Job :: struct {
 	app:     ^App,
+	origin:  File_Pick_Origin,
 	purpose: Folder_Purpose,
 	session: string, // (owned)
 }
@@ -58,19 +61,25 @@ folder_choose :: proc(app: ^App, purpose: Folder_Purpose, session := "") {
 	pane  := main_pane(app)
 	start := pane.chat.new_dir
 	if s := find_session(app, session); s != nil { start = s.directory }
-	// (the folders of the latest sessions: where one most often starts again)
-	folders := home_folders(app)
-	places  := (memory.make_slice(platform.File_Place, int(len(folders)), context.temp_allocator) or_else nil)
+	d      := platform.File_Dialog {owner = app.win, title = i18n.tr(FOLDER_TITLES[purpose]), start_dir = start, remember_id = purpose == .New_Session ?"new_session": "session_move"}
+	source := file_browse_source(app, &d)
+	if source == nil {
+		folders := home_folders(app)
+		d.places = (memory.make_slice(platform.File_Place, len(folders), context.temp_allocator) or_else nil)
 
-	for d, i in folders { places[i] = { path = d } }
+		for folder, i in folders { d.places[i] = { path = folder } }
+	}
 
 	j := (memory.new(Folder_Job, context.allocator) or_else nil)
-	j^ = {app, purpose, (strings.clone(session, context.allocator) or_else "")}
-	ui.file_dialog(&app.state, .Folder, { owner = app.win, title = i18n.tr(FOLDER_TITLES[purpose]), start_dir = start, places = places, remember_id = purpose == .New_Session ?"new_session": "session_move" }, proc(r: platform.Dialog_Result, user: rawptr) {
+	j^ = {app, file_pick_origin(app), purpose, (strings.clone(session, context.allocator) or_else "")}
+	ui.file_dialog(&app.state, .Folder, d, proc(r: platform.Dialog_Result, user: rawptr) {
 			j := (^Folder_Job)(user)
 			defer { delete(j.session); memory.free(j, context.allocator) }
-			if r.status == .Chosen && len(r.paths) > 0 { folder_chosen(j.app, j.purpose, j.session, r.paths[0]) }
-		}, j, source = folders_are_here(app) ? nil: server_files(app))
+			if r.status != .Chosen || len(r.paths) == 0 || !file_pick_current(j.app, j.origin) { return }
+			dir := r.paths[0]
+			if r.source == .Remote { dir = server_folder_path(dir) }
+			folder_chosen(j.app, j.purpose, j.session, dir)
+		}, j, source = source)
 }
 
 // Whether the server's folders are this computer's: the toolkit's local source reads them.
@@ -93,18 +102,80 @@ folder_chosen :: proc(app: ^App, purpose: Folder_Purpose, session, path: string)
 // The source
 
 // The source of the server connected now; `location`: a session's folder, where it reads and searches.
-server_files :: proc(app: ^App, location := "") -> ^ui.File_Source {
+server_files :: proc(app: ^App, location := "", start := "") -> ^ui.File_Source {
+	first := start != "" ?start: location
+	hint  := first
+	if hint == "" {
+		folders := home_folders(app)
+		if len(folders) > 0 { hint = folders[0] }
+	}
+	sep     := server_path_separator(hint)
 	f       := &app.server_files
 	f.origin = file_pick_origin(app)
-	delete(f.location)
-	f.location = (strings.clone(path_clean(location), context.allocator) or_else "")
+	delete(f.location); delete(f.start)
+	f.location = (strings.clone(server_folder_path(location), context.allocator) or_else "")
+	f.start    = (strings.clone(ui.file_path_clean(first, sep), context.allocator) or_else "")
 	// (the browser calls with its copy of the source: `user` is what finds the App)
-	f.source = {user = app, generation = f.generation, separator = '/', list = server_files_list}
+	f.source = {user = app, generation = f.generation, separator = sep, list = server_files_list, places = server_files_places}
 	if f.location != "" {
 		f.source.caps = {.Read}
 		f.source.read, f.source.find, f.source.thumbnail = server_files_read, server_files_find, server_thumbnail
 	}
 	return &f.source
+}
+
+// Choose the separator from the server's path so Trame can navigate its root.
+server_path_separator :: proc(path: string) -> u8 {
+	drive := len(path) >= 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\')
+	share := strings.has_prefix(path, `\\`) || strings.has_prefix(path, "//")
+	if drive || share { return '\\' }
+	return '/'
+}
+
+// Keep roots intact when switching from Trame's separators to the API's slashes.
+server_folder_path :: proc(path: string) -> string {
+	sep   := server_path_separator(path)
+	clean := ui.file_path_clean(path, sep)
+	if sep == '\\' {
+		slashed, _ := strings.replace_all(clean, "\\", "/", context.temp_allocator)
+		return slashed
+	}
+	return clean
+}
+
+@(private = "file")
+server_files_places :: proc(src: ^ui.File_Source, allocator: Allocator) -> []platform.File_Place {
+	app := (^App)(src.user)
+	f   := &app.server_files
+	if !file_pick_current(app, f.origin) { return nil }
+	folders := home_folders(app)
+	places  := collections.array_make(platform.File_Place, len(folders) + 2, allocator)
+	sep     := src.separator
+	root    := ""
+	add :: proc(places: ^collections.Array(platform.File_Place), path: string, sep: u8, allocator: Allocator, icon := "") {
+		for p in to_slice(places^) {
+			if p.path == path || (sep == '\\' && strings.equal_fold(p.path, path)) { return }
+		}
+
+		collections.append(places, platform.File_Place {path = (strings.clone(path, allocator) or_else ""), icon = icon})
+	}
+	if n := ui.file_path_root(f.start, sep); n > 0 {
+		root = f.start[:n]
+		add(&places, f.start, sep, allocator)
+	}
+
+	for dir in folders {
+		if server_path_separator(dir) != sep { continue }
+		path := ui.file_path_clean(dir, sep)
+		n    := ui.file_path_root(path, sep)
+		if n == 0 { continue }
+		if root == "" { root = path[:n] }
+		add(&places, path, sep, allocator)
+	}
+
+	if root == "" { root = "/" }
+	add(&places, root, sep, allocator, lucide.HARD_DRIVE)
+	return to_slice(places)
 }
 
 // The stream came back after a loss: what changed meanwhile is unknown, so the thumbnails are asked again.
@@ -117,6 +188,8 @@ server_files_end :: proc(app: ^App) {
 	// (a job that outlived the bound posts into a closed queue and touches the list no more)
 	delete(f.thumbs.jobs)
 	f.thumbs.jobs = nil
+	delete(f.location); delete(f.start); delete(f.found_in)
+	f.location, f.start, f.found_in = "", "", ""
 }
 
 @(private = "file")
@@ -124,7 +197,8 @@ server_files_list :: proc(src: ^ui.File_Source, path: string, reply: ui.File_Rep
 	app := server_files_current(src, reply)
 	if app == nil { return }
 	tag := server_files_wait(&app.server_files.list, reply)
-	request(app, .Server_Files_List, "GET", path != "" ?fmt.temp("/api/fs/list?path={}", tk_http.component_encode(path, context.temp_allocator)): "/api/fs/list", tag = tag)
+	dir := server_folder_path(path)
+	request(app, .Server_Files_List, "GET", dir != "" ?fmt.temp("/api/fs/list?path={}", tk_http.component_encode(dir, context.temp_allocator)): "/api/fs/list", tag = tag)
 }
 
 server_files_current :: proc(src: ^ui.File_Source, reply: ui.File_Reply) -> ^App {
@@ -136,10 +210,18 @@ server_files_current :: proc(src: ^ui.File_Source, reply: ui.File_Reply) -> ^App
 
 // `path` from the location ("": the location itself), false when it is not in it.
 server_files_within :: proc(f: ^Server_Files, path: string) -> (rel: string, ok: bool) {
-	p := path_clean(path)
-	if p == f.location { return "", true }
-	if !strings.has_prefix(p, f.location) || len(p) <= len(f.location) || p[len(f.location)] != '/' { return "", false }
-	return p[len(f.location) + 1:], true
+	return server_path_relative(server_folder_path(path), f.location)
+}
+
+// Both paths use the API's separators. A root already ends in a slash.
+server_path_relative :: proc(path, folder: string) -> (rel: string, ok: bool) {
+	if folder == "" || len(path) < len(folder) { return "", false }
+	head := path[:len(folder)]
+	if head != folder && !(server_path_separator(folder) == '\\' && strings.equal_fold(head, folder)) { return "", false }
+	rest := path[len(folder):]
+	if rest == "" || strings.has_suffix(folder, "/") { return rest, true }
+	if rest[0] != '/' { return "", false }
+	return rest[1:], true
 }
 
 @(private = "file")
@@ -213,8 +295,8 @@ server_files_forget :: proc(app: ^App) {
 		w.waiting = false
 	}
 
-	delete(f.location); delete(f.found_in)
-	f.location, f.found_in = "", ""
+	delete(f.location); delete(f.start); delete(f.found_in)
+	f.location, f.start, f.found_in = "", "", ""
 	f.generation += 1 // (the next server's paths are not this one's: its thumbnails are its own)
 	server_thumbs_forget(app)
 }

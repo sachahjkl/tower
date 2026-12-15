@@ -20,7 +20,6 @@ remote :: #import "trame:remote"
 i18n :: #import "trame:i18n"
 
 // What a request says of the folder: the session's, or the one about to get a session; "": the server's own.
-@(private = "file")
 files_dir :: proc(app: ^App, pane: ^Chat_Pane) -> string {
 	d := pane_dir(app, pane)
 	return d != "" ?d: pane.chat.new_dir
@@ -339,27 +338,28 @@ pane_mentions_forget :: proc(app: ^App, pane: ^Chat_Pane) {
 // the prompt. The folder is the server's: this computer's files when the server is here, else its own.
 @(private = "file")
 Files_Job :: struct {
-	app:  ^App,
-	pane: ^Chat_Pane, // whose composer the files go to (the panes never move: chat pane module)
-	dir:  string, // the session's folder (owned)
+	target: File_Browse_Target,
+	pane:   ^Chat_Pane, // whose composer the files go to (the panes never move: chat pane module)
 }
 
 files_open :: proc(app: ^App, pane: ^Chat_Pane) {
 	dir := files_dir(app, pane)
 	j   := (mem.new(Files_Job, context.allocator) or_else nil)
-	j^   = {app, pane, (strings.clone(dir, context.allocator) or_else "")}
+	j^   = {{app, file_pick_origin(app), (strings.clone(dir, context.allocator) or_else "")}, pane}
 	places: []platform.File_Place
 	if dir != "" { places = { { name = base_name(dir), path = dir } } }
-	acts := []platform.File_Row_Action {download_row_action(app)}
-	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("Files of the session"), start_dir = dir, places = places, multiple = true, all_files = true, find_deep = true, act = i18n.tr("Mention"), remember_id = "session_files", row_actions = acts }, proc(r: platform.Dialog_Result, user: rawptr) {
+	acts   := []platform.File_Row_Action {download_row_action(&j.target)}
+	d      := platform.File_Dialog {owner = app.win, title = i18n.tr("Files of the session"), start_dir = dir, places = places, multiple = true, all_files = true, find_deep = true, act = i18n.tr("Mention"), remember_id = "session_files", row_actions = acts}
+	source := file_browse_source(app, &d, dir)
+	ui.file_dialog(&app.state, .Open, d, proc(r: platform.Dialog_Result, user: rawptr) {
 			j := (^Files_Job)(user)
-			defer { delete(j.dir); mem.free(j, context.allocator) }
-			if r.status != .Chosen { return }
+			defer { delete(j.target.dir); mem.free(j, context.allocator) }
+			if r.status != .Chosen || !file_pick_current(j.target.app, j.target.origin) { return }
 			a     := &j.pane.composer.area
 			a.mark = a.cursor
 
-			for p in r.paths { file_mention(j.app, j.pane, j.dir, p) }
-		}, j, source = folders_are_here(app) ? nil: server_files(app, dir))
+			for p in r.paths { file_mention(j.target.app, j.pane, j.target.dir, p) }
+		}, j, source = source)
 }
 
 // `path` (absolute, the server's) mentioned in the prompt: by its path from the session's folder when it is in it, else whole.
