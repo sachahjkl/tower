@@ -91,6 +91,8 @@ file_source_picker_uses_the_context_menu_target :: proc(t: ^testing.T) {
 			app, s     := bench_app(t, draw_frames = false)
 			c, _       := dl_fake_conn(app, "")
 			c.http.base = "http://picker.test:4096"
+			// A remote fixture must not start local discovery when world_new sets Connecting.
+			to_slice(app.servers)[c.server].local = false
 			defer { bench_clear(app); app.conn = nil }
 			app.prefs.sidebar_mode = .Projects
 			v, _ := json.parse(transmute([]u8) `{"data":[
@@ -164,7 +166,9 @@ file_source_picker_uses_the_context_menu_target :: proc(t: ^testing.T) {
 file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
-			capture    := (os.lookup_env("TOWER_FILE_SOURCE_CAPTURE", context.temp_allocator) or_else "") == "1"
+			// Use the project's docs folder to capture a real local listing without creating files.
+			dir        := os.lookup_env("TOWER_FILE_SOURCE_CAPTURE_DOCS", context.temp_allocator) or_else ""
+			capture    := dir != ""
 			app, s     := bench_app(t, draw_frames = capture)
 			pane       := main_pane(app)
 			c, server  := dl_fake_conn(app, "remote")
@@ -183,15 +187,11 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 			session.wait_box(s, "file_source_switch")
 			testing.expect_value(t, bench_count(.Server_Files_List), 0)
 			if capture {
-				dir := fmt.temp("{}/tower_picker_capture_{}", fsx.temp_dir(context.temp_allocator), os.current_thread_id())
-				if !testing.expect(t, fsx.make_dirs(dir), dir) { return }
-				defer fsx.remove_tree(dir)
-				_ = os.write_entire_file(fmt.temp("{}/local-notes.txt", dir), transmute([]u8) "local")
 				session.key(s, .L, {.Ctrl})
 				session.key(s, .A, {.Ctrl})
 				session.type_text(s, fmt.temp("{}/", dir))
 				session.key(s, .Return)
-				session.wait_text(s, "local-notes.txt")
+				session.wait_text(s, "updates.md")
 				session.wait_idle(s)
 				session.save_png(s, "attach-this-computer-500.png")
 			}
@@ -223,14 +223,24 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 			file_source_click_server(s)
 			file_source_answer_listing(t, s, app, `{"data":[{"path":"icon.png","type":"file"},{"path":"icon.txt","type":"file"}]}`, "/api/fs/list?path=%2Fproject")
 			session.wait_text(s, "icon.png")
-			testing.expect(t, session.find_text(s, "icon.txt") == nil, "the Images filter hides other extensions on Trame 0.419")
+			testing.expect(t, session.find_text(s, "icon.txt") == nil, "the Images filter hides other extensions by default")
+			if !testing.expect(t, session.find(s, "fb_show_other") != nil, "the image filter can reveal excluded files") { return }
+			session.click(s, "fb_show_other")
+			other := session.wait_text(s, "icon.txt")
+			session.click_at(s, session.center(other))
+			testing.expect(t, .Disabled in session.get(s, "fb_act").flags, "a visible excluded file cannot be opened")
 			if capture {
 				session.wait_idle(s)
 				session.save_png(s, "project-icon-server-500.png")
 			}
 			session.click(s, "fb_type")
+			if capture {
+				session.wait_idle(s)
+				session.save_png(s, "project-icon-type-500.png")
+			}
 			session.click_text(s, "All files")
 			session.click_at(s, session.center(session.wait_text(s, "icon.txt")))
+			testing.expect(t, .Disabled not_in session.get(s, "fb_act").flags, "All files enables the same file")
 			session.click(s, "fb_act")
 			session.wait_until(s, proc(_: ^session.Session) -> bool { return bench_count(.Project_Icon) == 1 }, "remote icon PATCH")
 			req := bench_take(t, .Project_Icon)
@@ -249,6 +259,9 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 			session.click(s, "fb_act")
 			session.wait_text(s, "broken.png is not an image this program reads (PNG, JPEG, GIF, WebP, BMP)")
 			testing.expect_value(t, bench_count(.Project_Icon), 0)
+			// The notification covers the next dialog's Open button at high DPI.
+			session.click(s, "toast_close")
+			session.wait_gone(s, "toast_close")
 
 			EXPORTED :: `{"info":{"id":"ses_imported"},"messages":[]}`
 			server.bytes = transmute([]u8) EXPORTED
@@ -269,10 +282,8 @@ file_source_picker_routes_attachments_icon_and_import :: proc(t: ^testing.T) {
 
 @(private = "file")
 file_source_click_server :: proc(s: ^session.Session) {
-	switcher := session.get(s, "file_source_switch")
-	at       := session.center(switcher)
-	at.x      = (at.x + switcher.rect.max.x) * 0.5
-	session.click_at(s, at)
+	session.click(s, "file_source_switch")
+	session.click(s, "mi_1_Server")
 }
 
 @(private = "file")

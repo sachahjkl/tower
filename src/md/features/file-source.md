@@ -27,7 +27,9 @@ The server file source supplies its own places, in this order: the starting fold
 that server, and the filesystem root. Each path appears once. A Windows server uses the drive or share root of
 the starting folder. The source does not use this computer's places.
 
-The icon picker starts with the Images filter. All files lets a person select an image with another extension.
+The source selector belongs above the places because changing the source replaces the entire set of folders.
+The icon picker starts with the Images filter. Show other files reveals excluded files without enabling them.
+All files lets a person select an image with another extension.
 Only content that the image decoder can read becomes an icon.
 
 Folder selection, path mentions, downloads and save dialogs each have a single source. The two-source picker applies
