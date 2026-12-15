@@ -4,6 +4,19 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.108.0] - 2026-12-15 13:45
+
+### Added
+- **Inline Markdown images.** Conversation replies display images from the session’s files or embedded image data. Click the image to open it in the viewer.
+
+### Changed
+- **File type filters.** Switch between this computer and the server above Places. In the project icon picker, show excluded files in grey or choose All files to select them.
+
+### Fixed
+- **Conversation loading indicators.** The loading card and sync status stay centred in the visible conversation pane.
+- **Remote file pickers open in the intended folder**: Use the selected project or session and jump to recent folders on the same server. Choose All files to use an image with another extension as a project icon.
+- **Attachment names fit the composer**: Long names shorten to keep the size and remove button visible. Hover over a shortened name to see it in full.
+
 ## [0.107.0] - 2026-12-15 11:33
 
 ### Added
@@ -2385,6 +2398,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.108.0]: https://github.com/sachahjkl/tower/releases/tag/v0.108.0
 [0.107.0]: https://github.com/sachahjkl/tower/releases/tag/v0.107.0
 [0.106.0]: https://github.com/sachahjkl/tower/releases/tag/v0.106.0
 [0.105.0]: https://github.com/sachahjkl/tower/releases/tag/v0.105.0
