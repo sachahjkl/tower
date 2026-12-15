@@ -6,7 +6,6 @@
 #module tower
 
 #import "std:collections"
-fsx :: #import "trame:fsx"
 #import "base:runtime"
 
 #import "std:encoding/json"
@@ -14,7 +13,6 @@ fmt :: #import "std:format"
 tk_http :: #import "trame:http"
 #import "std:math"
 mem :: #import "std:memory"
-#import "std:os"
 filepath :: #import "std:path"
 #import "std:strings"
 #import "trame:ui"
@@ -424,6 +422,8 @@ Artifact_File :: struct { path, content: string }
 
 Artifacts :: struct {
 	dir:         string, // the folder (owned)
+	pane:        int,
+	pane_gen:    u64,
 	read:        remote.Remote, // the list
 	file_read:   remote.Remote, // the files of `shown`: they are its own, or there are none
 	removing:    string, // (owned)
@@ -432,7 +432,6 @@ Artifacts :: struct {
 	arena:       mem.Growing_Arena,
 	files:       collections.Array(Artifact_File),
 	files_arena: mem.Growing_Arena,
-	omitted:     bool,
 	file:        int, // the one on screen
 	version:     u64,
 }
@@ -454,6 +453,7 @@ artifacts_open_in :: proc(app: ^App, pane: ^Chat_Pane) {
 	artifacts_clear(a)
 	d := pane_dir(app, pane)
 	set_text(&a.dir, d != "" ?d: pane.chat.new_dir)
+	a.pane, a.pane_gen = pane_index(app, pane), pane.chat.gen
 	ui.view_open(&app.program_views, ARTIFACTS_VIEW, app)
 	artifacts_ask(app)
 }
@@ -486,6 +486,7 @@ artifacts_load :: proc(app: ^App, v: json.Value) {
 	clear(&a.list)
 
 	for it in to_slice(json.array(v, "data")) {
+		if !artifact_id_safe(json.text(it, "id")) { continue }
 		collections.append(&a.list, artifact_info(it, al))
 	}
 }
@@ -544,7 +545,7 @@ chat_artifacts_load :: proc(app: ^App, pane: ^Chat_Pane, of: string, v: json.Val
 	c.of = (strings.clone(of, al) or_else "")
 
 	for it in to_slice(json.array(v, "data")) {
-		if json.text(it, "sessionID") != of { continue }
+		if json.text(it, "sessionID") != of || !artifact_id_safe(json.text(it, "id")) { continue }
 		collections.append(&c.list, Chat_Artifact {artifact_info(it, al), json.number(it, "time", "created")})
 	}
 }
@@ -557,15 +558,17 @@ chat_artifact_cards :: proc(app: ^App, pane: ^Chat_Pane, from, to: f64, em: f32)
 	for a in to_slice(c.list) { if a.created >= from && a.created < to { artifact_card(app, pane, a, em) } }
 }
 
-// An artifact's card: what it is, its name; a click shows it (the artifacts of the folder, it chosen).
+// The card opens the page. Its folder button opens the file inspector.
 artifact_card :: proc(app: ^App, pane: ^Chat_Pane, item: Chat_Artifact, em: f32) {
 	a := item.info
 	ui.space(ui.SPACE_2)
+	view, details := false, false
+	dir := pane_dir(app, pane)
 	ui.next({width = ui.fill(), height = ui.children_sum(), cursor = .Hand})
-	if ui.well(fmt.temp("###art_{}", a.id), flags = { .Clickable }) {
+	ui.a11y({role = .Button, name = fmt.temp(i18n.tr("View artifact {}"), a.title)})
+	if ui.well(fmt.temp("###art_{}", a.id), flags = { .Clickable, .Focusable, .Draw_Focus_Ring }) {
 		card := ui.parent_box()
-		ui.a11y({role = .Button, name = fmt.temp(i18n.tr("Artifact {}: show it"), a.title)})
-		show := ui.signal(card).clicked
+		view  = ui.signal(card).clicked
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * ARTIFACT_CARD_H_EM)), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###line") {
 			ui.space(ui.SPACE_3)
@@ -578,20 +581,17 @@ artifact_card :: proc(app: ^App, pane: ^Chat_Pane, item: Chat_Artifact, em: f32)
 			}
 			ui.space(ui.SPACE_2)
 			small := math.round(em * BUTTON_SMALL_H_EM)
-			ui.a11y({name = i18n.tr("Show")})
-			if ui.button("show", "", lucide.FOLDER, { height = small, face = .Ghost }).clicked { show = true }
-			ui.space(ui.SPACE_1)
-			ui.a11y({name = i18n.tr("Open in the browser")})
-			if ui.button("art_open", ui.text_shown(card.size.x > em * 24 ?i18n.tr("Open"): ""), lucide.GLOBE, { intent = .Primary, height = small, disabled = flying(app, .Artifact_Open, a.id) }).clicked {
-				artifact_open(app, pane, &a, pane_dir(app, pane))
-				return
-			}
+			ui.a11y({name = i18n.tr("Artifact files")})
+			details = ui.button("show", "", lucide.FOLDER, {height = small, face = .Ghost, tip = i18n.tr("Artifact files")}).clicked
 			ui.space(ui.CONTROL_GAP)
 		}
-		if show {
-			artifacts_open_in(app, pane)
-			artifact_show(app, a.id)
-		}
+		artifact_menu(app, pane, card, &a, dir)
+	}
+	if details {
+		artifacts_open_in(app, pane)
+		artifact_show(app, a.id)
+	} else if view {
+		artifact_open(app, pane, &a, dir)
 	}
 }
 
@@ -602,18 +602,7 @@ ARTIFACT_TITLE_CHARS :: 90
 artifact_files_clear :: proc(a: ^Artifacts) {
 	mem.growing_arena_destroy(&a.files_arena)
 	clear(&a.files)
-	a.omitted = false
-	a.file    = 0
-}
-
-// A file of an artifact, named by an agent, goes under its folder and nowhere else.
-artifact_path_safe :: proc(p: string) -> bool {
-	if p == "" || p[0] == '/' || p[0] == '\\' || strings.contains_rune(p, ':') { return false }
-	rest, _ := strings.replace_all(p, `\`, "/", context.temp_allocator)
-
-	for part in strings.split_iterator(&rest, "/") { if part == ".." { return false } }
-
-	return true
+	a.file = 0
 }
 
 // (`entry` first: it is what the artifact is.)
@@ -624,9 +613,6 @@ artifact_loaded :: proc(app: ^App, v: json.Value) {
 	al       := arena_alloc(&a.files_arena)
 	files, _ := (json.path(v, "data", "files") or_else nil).(json.Object)
 	entry    := json.text(v, "data", "info", "entry")
-	omitted, _ := (json.path(v, "data", "omitted") or_else nil).(json.Object)
-
-	for e in json.object_entries(&omitted) { if e.state == .Occupied { a.omitted = true; break } }
 
 	for _me in json.object_entries(&files) { if _me.state != .Occupied { continue }; path, value := _me.key, _me.value;
 		content, is_text := value.(string)
@@ -640,77 +626,6 @@ artifact_loaded :: proc(app: ^App, v: json.Value) {
 	}
 
 	a.version += 1
-}
-
-@(private = "file")
-artifact_online :: proc(it: ^Artifact) -> bool { return strings.has_prefix(it.url, "http://") || strings.has_prefix(it.url, "https://") }
-
-// Whether Open in the browser has something to open: an address, or this artifact's own files.
-artifact_can_open :: proc(a: ^Artifacts, it: ^Artifact) -> bool {
-	return artifact_online(it) || (it.id == a.shown && a.file_read.state == .Ready && (a.files.count > 0 || a.omitted))
-}
-
-artifact_open :: proc(app: ^App, pane: ^Chat_Pane, it: ^Artifact, dir: string) {
-	if artifact_online(it) { preview_open(app, it.url); return }
-	if flying(app, .Artifact_Open, it.id) { return }
-	request(app, .Artifact_Open, "GET", artifact_path(it.id, dir), tag = it.id, pane = pane)
-}
-
-// The snapshot omits large and binary files. The view serves them through the same authenticated connection.
-artifact_materialize :: proc(r: ^Request, v: json.Value) -> string {
-	temp, err := os.temp_directory(context.temp_allocator)
-	if err != nil { return "" }
-	root  := pjoin({temp, "opencode-artifacts", fsx.safe_file_name(r.tag, "artifact")})
-	entry := json.text(v, "data", "info", "entry")
-	if !artifact_path_safe(entry) { return "" }
-	found := false
-
-	for field in ([]string { "files", "omitted" }) {
-		files, _ := (json.path(v, "data", field) or_else nil).(json.Object)
-
-		for e in json.object_entries(&files) {
-			if e.state != .Occupied { continue }
-			if !artifact_path_safe(e.key) || req_unwanted(r) { return "" }
-			content, ok := e.value.(string)
-			if field == "omitted" {
-				if json.text(v, "data", "info", "provider") != "local" { return "" }
-				path := artifact_asset_path(r.path, e.key)
-				status, body, reached := r.conn.transport.fetch(r.conn, "GET", path, "", context.allocator)
-				if !reached || status != 200 { return "" }
-				content = body
-			} else if !ok { return "" }
-			path := pjoin({root, e.key})
-			_     = os.make_directory_all(filepath.parent(path))
-			if os.write_entire_file(path, transmute([]u8) content) != .None { return "" }
-			if e.key == entry { found = true }
-		}
-	}
-
-	if !found { return "" }
-	return strings.clone(file_uri(root, entry), context.allocator) or_else ""
-}
-
-artifact_asset_path :: proc(path, name: string) -> string {
-	at := strings.index_byte(path, '?')
-	if at < 0 { at = len(path) }
-	b := strings.builder_make(allocator = context.temp_allocator)
-	strings.builder_write_string(&b, path[:at])
-	strings.builder_write_string(&b, "/view")
-	rest := name
-
-	for part in strings.split_iterator(&rest, "/") {
-		strings.builder_write_byte(&b, '/')
-		strings.builder_write_string(&b, tk_http.component_encode(part, context.temp_allocator))
-	}
-
-	strings.builder_write_string(&b, path[at:])
-	return strings.to_string(&b)
-}
-
-artifact_open_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
-	if app.visiting != nil { return }
-	if r.artifact_url == "" { ui.announce(&app.announcer, .Bad, i18n.tr("Could not open the artifact")); return }
-	preview_open(app, r.artifact_url)
 }
 
 artifacts_view :: proc(v: ^ui.View, app: ^App) {
@@ -728,16 +643,9 @@ artifacts_view :: proc(v: ^ui.View, app: ^App) {
 				if read_shown(app, "###ar_read", &a.read, em, artifacts_ask) {
 					if a.list.count == 0 { info_line(app, "###ar_none", i18n.tr("No artifact here: an agent publishes them."), em) }
 
-					for &it, i in to_slice(a.list) {
-						ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.8)), axis = .X, cross = .Center, cursor = .Hand})
-						row := ui.build_box({.Clickable}, fmt.temp("###arr{}", i))
-						if ui.signal(row).clicked { artifact_show(app, it.id) }
-						if ui.parent(row) {
-							glyph(lucide.FILE, ui.theme_color(it.id == a.shown ?"bright text": "faint text"), math.round(em * ICON_SMALL), em * 1.1)
-							ui.space(ui.SPACE_1)
-							text("n", it.title, ui.theme_color(it.id == a.shown ?"bright text": "text"), ui.Style_Mod {font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)}, ui.fill())
-						}
-					}
+					pane := artifact_list_pane(app)
+
+					for &it in to_slice(a.list) { artifact_row(app, pane, a, &it, em) }
 				}
 			}
 			ui.space(ui.SPACE_4)
@@ -747,6 +655,32 @@ artifacts_view :: proc(v: ^ui.View, app: ^App) {
 		}
 		ui.space(ui.SPACE_4)
 	}
+}
+
+@(private = "file")
+artifact_list_pane :: proc(app: ^App) -> ^Chat_Pane {
+	a := &app.cx.artifacts
+	if !pane_open(app, a.pane) || app.panes[a.pane].chat.gen != a.pane_gen { return nil }
+	return &app.panes[a.pane]
+}
+
+@(private = "file")
+artifact_row :: proc(app: ^App, pane: ^Chat_Pane, a: ^Artifacts, it: ^Artifact, em: f32) {
+	small := math.round(em * BUTTON_SMALL_H_EM)
+	ui.next({width = ui.fill(), height = ui.px(small), axis = .X, cross = .Center, cursor = .Hand})
+	ui.a11y({role = .Button, name = fmt.temp(i18n.tr("View artifact {}"), it.title)})
+	row     := ui.build_box({.Clickable, .Focusable, .Draw_Focus_Ring}, fmt.temp("###arr_{}", it.id))
+	view    := ui.signal(row).clicked
+	details := false
+	if ui.parent(row) {
+		glyph(lucide.APP_WINDOW, ui.theme_color(it.id == a.shown ?"bright text": "faint text"), math.round(em * ICON_SMALL), em * 1.1)
+		ui.space(ui.SPACE_1)
+		text("n", it.title, ui.theme_color(it.id == a.shown ?"bright text": "text"), ui.Style_Mod {font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.6)}, ui.fill())
+		ui.a11y({name = i18n.tr("Artifact files")})
+		details = ui.button("files", "", lucide.FOLDER, {height = small, face = .Ghost, tip = i18n.tr("Artifact files")}).clicked
+	}
+	artifact_menu(app, pane, row, it, a.dir)
+	if details { artifact_show(app, it.id) } else if view { artifact_open(app, pane, it, a.dir) }
 }
 
 @(private = "file")
@@ -774,8 +708,8 @@ artifact_right :: proc(app: ^App, em: f32) {
 			ui.space(ui.SPACE_1)
 			if ui.button("ar_no", i18n.tr("Keep"), o = { height = small }).clicked { set_text(&a.removing, "") }
 		} else {
-			ui.a11y({role = .Button, name = i18n.tr("Open in the browser")})
-			if ui.button("ar_open", ui.text_shown(words ?i18n.tr("Open in the browser"): ""), lucide.GLOBE, { intent = .Primary, height = small, disabled = !artifact_can_open(a, it) || flying(app, .Artifact_Open, it.id) }).clicked { artifact_open(app, main_pane(app), it, a.dir) }
+			ui.a11y({role = .Button, name = i18n.tr("View artifact")})
+			if ui.button("ar_open", ui.text_shown(words ?i18n.tr("View artifact"): ""), lucide.GLOBE, { intent = .Primary, height = small }).clicked { artifact_open(app, artifact_list_pane(app), it, a.dir) }
 			ui.space(ui.SPACE_1)
 			ui.a11y({role = .Button, name = i18n.tr("Delete")})
 			if ui.button("ar_del", ui.text_shown(words ?i18n.tr("Delete"): ""), lucide.TRASH_2, { intent = .Danger, face = .Ghost, height = small }).clicked { set_text(&a.removing, it.id) }

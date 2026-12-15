@@ -1,0 +1,252 @@
+#module tower
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:os"
+filepath :: #import "std:path"
+#import "std:strings"
+time :: #import "std:temporal"
+fsx :: #import "trame:fsx"
+tk_http :: #import "trame:http"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:platform"
+#import "trame:ui"
+
+artifact_menu :: proc(app: ^App, pane: ^Chat_Pane, b: ^ui.Box, it: ^Artifact, dir: string) {
+	right := ui.context_take(b)
+	if !right && !ui.menu_any_open() { return }
+	key := fmt.temp("artifact-menu-{}", b.key)
+	if right { ui.menu_open(key, ui.mouse_pos(), b.key) }
+	if ui.menu(key) {
+		if ui.menu_item(i18n.tr("View artifact"), icon = lucide.APP_WINDOW).clicked { artifact_open(app, pane, it, dir) }
+		if ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD, disabled = app.conn == nil).clicked { artifact_download_ask(app, it, dir) }
+		if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.LINK).clicked {
+			url := artifact_link(app.conn, it, dir)
+			if url == "" {
+				ui.announce(&app.announcer, .Info, i18n.tr("This artifact has no shareable link"))
+			} else {
+				ui.window_clipboard_set(url)
+				ui.announce(&app.announcer, .Good, i18n.tr("Link copied"))
+			}
+		}
+	}
+}
+
+// Reject ambiguous authorities before passing a published URL to the browser or clipboard.
+@(private = "file")
+artifact_web_url :: proc(url: string) -> bool {
+	if !strings.has_prefix(url, "http://") && !strings.has_prefix(url, "https://") { return false }
+	rest      := url[strings.index_byte(url, ':') + 3:]
+	cut       := strings.index_any(rest, "/?#")
+	authority := rest[:cut] if cut >= 0 else rest
+	if authority == "" || strings.index_any(authority, "@%") >= 0 { return false }
+
+	for c in transmute([]u8) url {
+		if c <= 0x20 || c == 0x7f || c == '\\' { return false }
+	}
+
+	return true
+}
+
+artifact_link :: proc(c: ^Conn, it: ^Artifact, dir: string) -> string {
+	if it.provider != "local" {
+		// Query strings and fragments can carry signed credentials. Do not copy or strip them.
+		if !artifact_web_url(it.url) || strings.index_any(it.url, "?#") >= 0 { return "" }
+		if url_is_here(it.url) && (c == nil || !url_is_here(c.http.base)) { return "" }
+		return it.url
+	}
+	if c == nil || c.http.auth != "" || !artifact_web_url(c.http.base) || strings.index_any(c.http.base, "?#") >= 0 { return "" }
+	if !artifact_id_safe(it.id) || !artifact_path_safe(it.entry) { return "" }
+	return fmt.temp("{}{}", c.http.base, artifact_asset_path(artifact_path(it.id, dir), it.entry))
+}
+
+artifact_open :: proc(app: ^App, pane: ^Chat_Pane, it: ^Artifact, dir: string) {
+	if it.provider != "local" && artifact_web_url(it.url) { artifact_navigate(app, it.url); return }
+	if app.conn == nil || pane == nil || !artifact_id_safe(it.id) {
+		ui.announce(&app.announcer, .Bad, i18n.tr("Could not open the artifact"))
+		return
+	}
+	path := artifact_path(it.id, dir)
+	tag  := fmt.temp("{}:{}:{}", pane_index(app, pane), pane.chat.gen, path)
+	if !flying(app, .Artifact_Open, tag) { request(app, .Artifact_Open, "GET", path, tag = tag, pane = pane) }
+}
+
+@(private = "file")
+artifact_navigate :: proc(app: ^App, url: string) {
+	if !preview_available(app) { system_open(url, .Url); return }
+	// A modal above a docked Preview would still hold the keyboard and cover the page.
+	artifacts_hide(app)
+	p := &app.preview
+	t := preview_front_made(app, p)
+	if !preview_tab_blank(t) { t = preview_tab_add(app, p) }
+	preview_show(app)
+	preview_go(app, t, url)
+}
+
+@(private = "file")
+Artifact_Download_Ask :: struct {
+	app:  ^App,
+	conn: ^Conn,
+	path: string,
+}
+
+@(private = "file")
+artifact_download_ask :: proc(app: ^App, it: ^Artifact, dir: string) {
+	if app.conn == nil || !artifact_id_safe(it.id) { return }
+	a := (mem.new(Artifact_Download_Ask, context.allocator) or_else nil)
+	a^ = {app, app.conn, (strings.clone(artifact_path(it.id, dir), context.allocator) or_else "")}
+	conn_hold(a.conn)
+	name  := it.title != "" ?it.title: it.id
+	state := built_state(app)
+	ui.file_dialog(state, .Folder, {
+			owner = state.window, title = fmt.temp(i18n.tr("Choose where to save all files of {}"), label_safe(name)),
+			start_known = .Downloads, remember_id = "artifact_download", act = i18n.tr("Download"),
+		}, proc(r: platform.Dialog_Result, user: rawptr) {
+			a := (^Artifact_Download_Ask)(user)
+			defer {
+				conn_release(a.app, a.conn)
+				delete(a.path)
+				mem.free(a, context.allocator)
+			}
+			if r.status != .Chosen || len(r.paths) == 0 || r.paths[0] == "" { return }
+			request(a.app, .Artifact_Download, "GET", a.path, conn = a.conn, artifact_destination = r.paths[0])
+		}, a)
+}
+
+artifact_id_safe :: proc(id: string) -> bool {
+	if id == "" || id == "." || id == ".." { return false }
+
+	for b in transmute([]u8) id {
+		switch b {
+		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_', '.':
+		case: return false
+		}
+	}
+
+	return true
+}
+
+// Preserve the spelling of relative URLs. Refuse components that the filesystem can alias or treat as a device.
+artifact_path_safe :: proc(path: string) -> bool {
+	if path == "" || strings.has_suffix(path, "/") { return false }
+	rest := path
+
+	for part in strings.split_iterator(&rest, "/") {
+		if part == "" || strings.trim_right(part, " .") != part { return false }
+		name := strings.trim_left(part, " .")
+		if name == "" || fsx.safe_file_name(name, "") != name { return false }
+		cut  := strings.index_byte(name, '.')
+		stem := name[:cut] if cut >= 0 else name
+		if strings.trim_right(stem, " ") != stem || strings.equal_fold(stem, "CONIN$") || strings.equal_fold(stem, "CONOUT$") { return false }
+		if len(stem) != 5 { continue }
+		if !(strings.equal_fold(stem[:3], "COM") || strings.equal_fold(stem[:3], "LPT")) { continue }
+		if stem[3:] == "¹" || stem[3:] == "²" || stem[3:] == "³" { return false }
+	}
+
+	return true
+}
+
+// Read omitted local files through the same authenticated transport. A failed transfer leaves no bundle.
+artifact_materialize :: proc(r: ^Request, v: json.Value) -> string {
+	if r.kind == .Artifact_Download && r.artifact_destination == "" { return "" }
+	info  := json.path(v, "data", "info") or_else nil
+	entry := json.text(info, "entry")
+	if !artifact_path_safe(entry) { return "" }
+	root := artifact_bundle_directory(r.artifact_destination, json.text(info, "title"))
+	if root == "" { return "" }
+	complete := false
+	defer if !complete { _ = os.remove_all(root) }
+	found    := false
+	provider := json.text(info, "provider")
+
+	for field in ([]string { "files", "omitted" }) {
+		files, _ := (json.path(v, "data", field) or_else nil).(json.Object)
+
+		for e in json.object_entries(&files) {
+			if e.state != .Occupied { continue }
+			if !artifact_path_safe(e.key) || req_unwanted(r) { return "" }
+			content, ok := e.value.(string)
+			if field == "omitted" {
+				if provider != "local" || r.conn.transport.fetch == nil { return "" }
+				path := artifact_asset_path(r.path, e.key)
+				status, body, reached := r.conn.transport.fetch(r.conn, "GET", path, "", context.allocator)
+				if !reached || status != 200 { return "" }
+				content = body
+			} else if !ok { return "" }
+			if !artifact_write_asset(pjoin({ root, e.key }), transmute([]u8) content) { return "" }
+			if e.key == entry { found = true }
+		}
+	}
+
+	if !found || req_unwanted(r) { return "" }
+	result     := root if r.artifact_destination != "" else file_uri(root, entry)
+	owned, err := strings.clone(result, context.allocator)
+	complete    = err == nil && owned != ""
+	return owned if complete else ""
+}
+
+@(private = "file")
+artifact_bundle_directory :: proc(parent, title: string) -> string {
+	base := parent
+	name := fsx.safe_file_name(ellipsize(title, 48), "artifact")
+	if base == "" {
+		base = os.temp_directory(context.temp_allocator) or_else ""
+		if base == "" { return "" }
+		name = fmt.temp("tower-artifact-{}-{}", os.pid(), i64(time.monotonic_now()))
+	}
+
+	for n in 1..=1000 {
+		root := pjoin({ base, name if n == 1 else fmt.temp("{} ({})", name, n) })
+		err  := os.make_directory(root, {.Read_User, .Write_User, .Execute_User})
+		if err == .None { return root }
+		if err != .Already_Exists { return "" }
+	}
+
+	return ""
+}
+
+@(private = "file")
+artifact_write_asset :: proc(path: string, data: []u8) -> bool {
+	if os.make_directory_all(filepath.parent(path)) != .None { return false }
+	f     := os.open(path, { .Write, .Create, .Excl }, { .Read_User, .Write_User }) or { return false }
+	wrote := true
+	rest  := data
+
+	for len(rest) > 0 {
+		n, err := os.write(f, rest)
+		if err != .None || n <= 0 { wrote = false; break }
+		rest = rest[n:]
+	}
+
+	return os.close(f) == .None && wrote
+}
+
+artifact_asset_path :: proc(path, name: string) -> string {
+	at := strings.index_byte(path, '?')
+	if at < 0 { at = len(path) }
+	b := strings.builder_make(allocator = context.temp_allocator)
+	strings.builder_write_string(&b, path[:at])
+	strings.builder_write_string(&b, "/view")
+	rest := name
+
+	for part in strings.split_iterator(&rest, "/") {
+		strings.builder_write_byte(&b, '/')
+		strings.builder_write_string(&b, tk_http.component_encode(part, context.temp_allocator))
+	}
+
+	strings.builder_write_string(&b, path[at:])
+	return strings.to_string(&b)
+}
+
+artifact_open_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	if app.visiting != nil { return }
+	if r.artifact_url == "" { ui.announce(&app.announcer, .Bad, i18n.tr("Could not open the artifact")); return }
+	artifact_navigate(app, r.artifact_url)
+}
+
+artifact_download_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	if r.artifact_url == "" { ui.announce(&app.announcer, .Bad, i18n.tr("Could not download the artifact bundle")); return }
+	ui.announce(&app.announcer, .Good, fmt.temp(i18n.tr("Artifact bundle saved to {}"), r.artifact_url))
+}

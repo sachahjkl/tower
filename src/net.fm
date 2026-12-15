@@ -180,6 +180,7 @@ Req_Kind :: enum u8 {
 	Artifacts, // GET /api/experimental/artifacts
 	Artifact_Read, // GET .../:id
 	Artifact_Open, // GET .../:id for the page, independent of the file inspector
+	Artifact_Download, // GET .../:id for a bundle saved to the chosen folder
 	Chat_Artifacts, // GET /api/experimental/artifacts: those of the session shown (tag: its id)
 	Artifact_Done, // DELETE
 	Plugins, // GET /api/plugin
@@ -256,8 +257,9 @@ Request :: struct {
 	depth:        int,
 	matches:      collections.Array(Session_Info),
 	artifact_url: string,
-	value:        json.Value,
-	unreadable:   bool,
+	artifact_destination: string,
+	value:      json.Value,
+	unreadable: bool,
 }
 
 // (`conn`: a server left, for what must be undone there: answer_left.)
@@ -288,7 +290,7 @@ flight_ends :: proc(app: ^App, r: ^Request) {
 // connection until its answer ran. The workers give no order: what must follow another is asked when the other's answer comes
 // (a shell's size). `pane`: the pane it is asked for; nil is the main view's, whose acts (the sidebar, the commands,
 // the palette) name no pane.
-request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag := "", delay := 0, reading: ^remote.Remote = nil, out: u64 = 0, conn: ^Conn = nil, prompt: Maybe(Prompt_Parts) = nil, pane: ^Chat_Pane = nil) {
+request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag := "", delay := 0, reading: ^remote.Remote = nil, out: u64 = 0, conn: ^Conn = nil, prompt: Maybe(Prompt_Parts) = nil, pane: ^Chat_Pane = nil, artifact_destination := "") {
 	to := conn != nil ?conn: app.conn
 	if to == nil { // (no server yet: nothing to ask)
 		if reading != nil { remote.settle(reading, .Failed, i18n.tr("Not connected")) }
@@ -301,7 +303,8 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	p := pane != nil ?pane: main_pane(app)
 	r := (mem.new(Request, context.allocator) or_else nil)
 	r^ = {kind = kind, method = (strings.clone(method, context.allocator) or_else ""), path = (strings.clone(path, context.allocator) or_else ""), body = (strings.clone(body, context.allocator) or_else ""), tag = (strings.clone(tag, context.allocator) or_else ""), pane = pane_index(app, p), gen = p.chat.gen, conn = to, app = app, delay = delay, reading = reading, out = out, asked_at = app.cx.stream_seq, prompt = prompt}
-	r.life, r.pane_mark = REQ_FACTS[kind].life, to.marks[r.pane].load(.Acquire)
+	r.life, r.pane_mark    = REQ_FACTS[kind].life, to.marks[r.pane].load(.Acquire)
+	r.artifact_destination = strings.clone(artifact_destination, context.allocator) or_else ""
 	if kind == .Sessions {
 		app.sessions_request += 1
 		r.out = app.sessions_request
@@ -380,7 +383,7 @@ req_read :: proc(r: ^Request) {
 		if !r.unreadable { r.prepared = sessions_prepare(v, r) }
 	}
 	if r.kind == .Home_Search && !r.unreadable { r.matches = home_search_read(v, context.allocator) }
-	if r.kind == .Artifact_Open && !r.unreadable { r.artifact_url = artifact_materialize(r, v) }
+	if (r.kind == .Artifact_Open || r.kind == .Artifact_Download) && !r.unreadable { r.artifact_url = artifact_materialize(r, v) }
 }
 
 // After a frame: what the answers of that frame held.
@@ -401,6 +404,7 @@ request_free :: proc(r: ^Request) {
 		mem.free(r.read_in, context.allocator)
 	}
 	delete(r.method); delete(r.path); delete(r.body); delete(r.tag); delete(r.resp)
+	delete(r.artifact_destination)
 	mem.free(r, context.allocator)
 }
 
@@ -502,6 +506,7 @@ quiet_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 	.Artifacts = {json = true, on_ok = artifacts_on_ok, on_fail = quiet_on_fail},
 	.Artifact_Read = {json = true, on_ok = artifact_read_on_ok, on_fail = quiet_on_fail},
 	.Artifact_Open = {json = true, life = .Chat_Gen, on_ok = artifact_open_on_ok},
+	.Artifact_Download = {json = true, on_ok = artifact_download_on_ok},
 	.Chat_Artifacts = {json = true, on_ok = chat_artifacts_on_ok, on_fail = quiet_on_fail}, // (no cards: nothing worth a toast)
 	.Artifact_Done = {on_ok = artifact_done_on_ok},
 	.Plugins = {json = true, on_ok = plugins_on_ok, on_fail = quiet_on_fail},
