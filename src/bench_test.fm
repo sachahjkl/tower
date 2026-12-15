@@ -1665,6 +1665,153 @@ the_viewer_shows_at_once_around_its_picture :: proc(t: ^testing.T) {
 		})
 }
 
+@(test)
+the_viewer_keeps_its_picture_and_controls_inside_a_small_window :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			session.resize(s, {1042, 222})
+			W, H :: 1053, 327
+			pixels := (memory.make_slice(u8, W * H * 4, context.temp_allocator) or_else nil)
+
+			for i in 0..<W * H {
+				pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3] = u8(i % W), 120, u8(i / W), 255
+			}
+
+			file  := png.encode(pixels, W, H, .Fast, context.allocator)
+			data  := base64_encode_alloc(file, context.temp_allocator)
+			other := png.encode(pixels[:W * 200 * 4], W, 200, .Fast, context.allocator)
+			page  := strings.builder_make(0, context.temp_allocator)
+			strings.builder_write_string(&page, `{"data":[{"id":"u","type":"user","text":"Compare these.","files":[`)
+
+			for i in 0..<14 {
+				thumb := png.encode([]u8 {u8(i), 120, 0, 255}, 1, 1, .Fast, context.allocator)
+				fmt.write(&page, `{{"mime":"image/png","name":"earlier-{}.png","data":"{}"}},`, i, base64_encode_alloc(thumb, context.temp_allocator))
+				delete(thumb)
+			}
+
+			fmt.write(&page, `{{"mime":"image/png","name":"previous-image-with-a-very-long-name-that-must-not-displace-the-controls-in-a-small-window.png","data":"{}"}},{{"mime":"image/png","name":"pasted-1.png","data":"{}"}}]}}]}}`, base64_encode_alloc(other, context.temp_allocator), data)
+			v, err := json.parse(transmute([]u8)(strings.to_string(&page)), allocator = context.temp_allocator)
+			if !testing.expect(t, err == nil) { return }
+			pane := main_pane(app)
+			chat_load(app, pane, v, false)
+			media_sync(pane)
+			l := &pane.chat.media
+			if !testing.expect_value(t, l.walk.count, 16) { return }
+			image_view_open(app, to_slice(l.items)[to_slice(l.walk)[15]].image)
+			_ = first_shown(t, s, IMAGE_VIEW)
+			session.wait_idle(s)
+
+			inside :: proc(t: ^testing.T, s: ^session.Session, stage: string) {
+				panel := session.get(s, "modal_view_image").rect
+
+				for id in ([]string { "view", "view_bar", "view_count", "view_draw", "zoom_out", "zoom_in", "zoom_fit", "close" }) {
+					b := session.find(s, id)
+					if !testing.expectf(t, b != nil, "{}: {} is present", stage, id) { continue }
+					r         := b.rect
+					contained := r.min.x >= panel.min.x && r.max.x <= panel.max.x && r.min.y >= panel.min.y && r.max.y <= panel.max.y && r.max.x > r.min.x && r.max.y > r.min.y
+					testing.expectf(t, contained, "{}: {} at {} fits in {}", stage, id, fmt_rect(r), fmt_rect(panel))
+				}
+			}
+			inside(t, s, "open")
+			directions := [4][2]f32 {{0, -1}, {0, 1}, {-1, 0}, {1, 0}}
+
+			for direction, i in directions {
+				grip := fmt.temp("modal_grip{}", i)
+				drag :: proc(s: ^session.Session, grip: string, delta: [2]f32) {
+					at := session.center(session.get(s, grip))
+					session.press(s, at)
+					session.move(s, at + delta * 0.5)
+					session.move(s, at + delta)
+					session.release(s, at + delta)
+					session.wait_idle(s)
+				}
+				drag(s, grip, direction * 45)
+				panel  := session.get(s, "modal_view_image").rect
+				axis   := i < 2 ?1: 0
+				before := panel.max[axis] - panel.min[axis]
+				drag(s, grip, -direction * ((before - 64) * 0.5))
+				inside(t, s, fmt.temp("grip {}", i))
+				panel = session.get(s, "modal_view_image").rect
+				testing.expectf(t, panel.max[axis] - panel.min[axis] < before, "grip {} shrinks the frame", i)
+				well := session.get(s, "view_well").rect
+				testing.expectf(t, well.max.y - well.min.y >= 2 * ui.font_size(), "grip {} leaves room for the picture: {}", i, fmt_rect(well))
+				if i == 0 { session.save_png(s, "viewer-short.png") }
+			}
+
+			well := session.get(s, "view_well").rect
+			if well.max.y <= well.min.y { return }
+			center := (well.min + well.max) * 0.5
+			fit    := ui.preview_fit({W, H}, well.max - well.min, true)
+			session.click_at(s, center)
+			session.click_at(s, center)
+			session.wait_idle(s)
+			testing.expectf(t, abs(fit * app.viewer.view.zoom / ui.scale() - 1) < 0.01, "double-click shows 100% native")
+			session.save_png(s, "viewer-100-native.png")
+			session.wheel(s, center, {0, -math.log(f32(5)) / math.log(f32(ui.PREVIEW_ZOOM_STEP))})
+			session.wait_idle(s)
+			testing.expectf(t, abs(fit * app.viewer.view.zoom / ui.scale() - 5) < 0.01, "wheel shows 500% native")
+			session.save_png(s, "viewer-500-native.png")
+			img    := session.capture(s)
+			before := (memory.make_slice(u8, len(img.rgba), context.temp_allocator) or_else nil)
+			copy(before, img.rgba)
+			at := center + {35, 0}
+			session.press(s, at)
+			session.move(s, at + {80, 10})
+			session.move(s, at + {160, 12})
+			session.release(s, at + {160, 12})
+			session.move(s, center)
+			session.wait_idle(s)
+			testing.expect(t, app.viewer.view.pan.x > 0 && app.viewer.view.pan.y > 0, "drag pans the zoomed picture on both axes")
+			panned := session.capture(s)
+			leaks, changes: int
+
+			for y in 0..<img.height {
+				for x in 0..<img.width {
+					if session.near(session.pixel(session.Image { before, img.width, img.height }, x, y), session.pixel(panned, x, y), 8) { continue }
+					if f32(x) >= well.min.x && f32(x) < well.max.x && f32(y) >= well.min.y && f32(y) < well.max.y {
+						changes += 1
+					} else {
+						leaks += 1
+					}
+				}
+			}
+
+			testing.expect(t, changes > 0 && leaks == 0, "panning changes pixels inside the picture area only")
+
+			session.resize(s, {300, 112})
+			session.wait_idle(s)
+			inside(t, s, "small window")
+			session.save_png(s, "viewer-compact.png")
+			session.click(s, "view_prev")
+			session.wait_idle(s)
+			testing.expect_value(t, app.viewer.walk_at, 14)
+			testing.expect_value(t, app.viewer.ref.name, "previous-image-with-a-very-long-name-that-must-not-displace-the-controls-in-a-small-window.png")
+			head := session.get(s, "view_header").rect
+			testing.expect(t, head.max.y - head.min.y <= ui.dense(ui.font_size() * ui.DIALOG_HEADER_EM) + 1, "a long name stays on one line")
+			inside(t, s, "previous picture")
+			session.click(s, "view_next")
+			session.wait_idle(s)
+			testing.expect_value(t, app.viewer.walk_at, 15)
+			session.click(s, "zoom_in")
+			testing.expect(t, app.viewer.view.zoom > 1, "the compact bar zooms in")
+			session.click(s, "zoom_fit")
+			testing.expect_value(t, app.viewer.view.zoom, 1)
+			session.click(s, "zoom_out")
+			testing.expect(t, app.viewer.view.zoom < 1, "the compact bar zooms out")
+			session.click(s, "close")
+			testing.expect(t, !image_view_shown(app), "the compact bar closes the viewer")
+
+			session.resize(s, {240, 85})
+			image_view_open(app, to_slice(l.items)[to_slice(l.walk)[15]].image)
+			_ = first_shown(t, s, IMAGE_VIEW)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "view_draw") == nil, "the footer does not draw if it cannot hold its buttons")
+			session.click(s, "dialog_close")
+			testing.expect(t, !image_view_shown(app), "the header closes an extremely short viewer")
+		})
+}
+
 // The viewer on a small picture (a paste of 253 × 62): its bar is the wider, and the dialog is as wide as the bar needs from its
 // first frame shown. Every button inside the dialog, the size whole ("Close" once ran past the dialog's right edge, when the
 // least width was a guess of what the bar needs). The name is the header's alone: the bar does not say it again. Its grips

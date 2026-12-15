@@ -14,6 +14,7 @@ fmt :: #import "std:format"
 #import "std:sync"
 #import "std:testing"
 #import "trame:png"
+i18n :: #import "trame:i18n"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
@@ -416,6 +417,7 @@ the_viewer_steps_through_the_images_and_videos :: proc(t: ^testing.T) {
 			session.key(s, .Right)
 			session.wait_box(s, "view_play")
 			testing.expect_value(t, app.viewer.walk_at, 1)
+			testing.expect(t, session.find(s, "view_attach") == nil, "videos have no image attachment action")
 			testing.expect(t, session.find_text(s, "2 / 3") != nil, "the counter")
 			session.wait_idle(s)
 			session.save_png(s, "viewer-video.png")
@@ -467,6 +469,117 @@ the_viewer_steps_through_the_images_and_videos :: proc(t: ^testing.T) {
 			session.frames(s, 2)
 			image_view_open(app, image_ref(media_png(10, 10, {1, 2, 3}), .Base64, "image/png", "alone.png"))
 			testing.expect_value(t, app.viewer.walk_pane, -1)
+		})
+}
+
+@(private = "file")
+wait_for_image_dialog :: proc(s: ^session.Session) {
+	session.wait_until(s, proc(s: ^session.Session) -> bool {
+			panel := session.find(s, "modal_view_image")
+			return panel != nil && panel.transparency == 0 && session.find(s, "view") != nil
+		}, "the image is visible in the dialog")
+}
+
+@(test)
+the_viewer_attaches_the_original_to_the_draft :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			pane   := main_pane(app)
+			if app.conn == nil { app.conn = bench_conn(app) }
+			composer_set(&pane.composer, "keep this draft  ")
+			collections.append(&pane.composer.attachments, attachment_of("data:text/plain;base64,SGVsbG8=", "note.txt"))
+			png_text := media_png(200, 125, {30, 120, 230})
+			raw, ok  := base64_decode_alloc(png_text, context.allocator)
+			if !testing.expect(t, ok) { return }
+			defer delete(raw)
+			ref := image_ref(string(raw), .Bytes, "image", "linked.png")
+
+			for size in ([2][2]int { { 1042, 222 }, { 300, 112 } }) {
+				session.resize(s, size)
+				image_view_open(app, ref)
+				wait_for_image_dialog(s)
+				bar := session.get(s, "view_bar").rect
+
+				for id in ([]string { "view_attach", "view_draw", "zoom_out", "zoom_in", "zoom_fit", "close" }) {
+					b := session.find(s, id)
+					if !testing.expectf(t, b != nil, "{}: {} is present", int(size.x), id) { return }
+					r := b.rect
+					testing.expectf(t, r.min.x >= bar.min.x && r.max.x <= bar.max.x && r.min.y >= bar.min.y && r.max.y <= bar.max.y && r.max.x > r.min.x && r.max.y > r.min.y, "{} fits in the bar", id)
+				}
+
+				paperclip := session.get(s, "view_attach")
+				testing.expect(t, paperclip.a11y != nil && paperclip.a11y.role == .Button && paperclip.a11y.name == i18n.tr("Attach to message"), "the paperclip has a translated accessible name")
+
+				session.click(s, "view_attach")
+				session.wait_until(s, proc(s: ^session.Session) -> bool {
+						app := (^App)(s.user)
+						return !image_view_shown(app) && !attaching(app, main_pane(app))
+					}, "the draft is back with the attachment")
+				testing.expect_value(t, main_pane(app).composer.attachments.count, 2)
+				if pane.composer.attachments.count != 2 { return }
+				a := to_slice(pane.composer.attachments)
+				testing.expect_value(t, a[0].name, "note.txt")
+				testing.expect_value(t, a[1].name, "linked.png")
+				testing.expect_value(t, a[1].uri, fmt.temp("data:image/png;base64,{}", png_text))
+				testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "keep this draft  ")
+				testing.expect_value(t, pane.composer.edit_key, app.state.focus_key)
+				testing.expect_value(t, bench_count(.Prompt), 0)
+			}
+
+			media_load(t, app, pane)
+			media_sync(pane)
+			l := &pane.chat.media
+			image_view_walk(app, pane, to_slice(l.walk)[2])
+			wait_for_image_dialog(s)
+			session.click(s, "view_attach")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					return !image_view_shown(app) && !attaching(app, main_pane(app))
+				}, "the draft is back with the media image")
+			if !testing.expect_value(t, pane.composer.attachments.count, 3) { return }
+			a := to_slice(pane.composer.attachments)[2]
+			testing.expect_value(t, a.name, "screen.png")
+			testing.expect_value(t, a.uri, to_slice(l.items)[to_slice(l.walk)[2]].image.data)
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			app.conn.caps -= {.Attachments}
+			image_view_open(app, ref)
+			wait_for_image_dialog(s)
+			testing.expect(t, session.find(s, "view_attach") == nil, "the viewer respects the server's attachment capability")
+		})
+}
+
+@(test)
+the_viewer_attaches_to_the_detached_panes_draft :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			pane   := main_pane(app)
+			composer_set(&pane.composer, "detached draft")
+			session_window_detach(app, BENCH_CHAT_ID, nil)
+			composer_set(&main_pane(app).composer, "main draft")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					win := session.view_window(s, &(^App)(s.user).program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+					return win != nil && session.find(win, "composer") != nil
+				}, "the detached composer")
+			win := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+			ref := image_ref(media_png(120, 80, {200, 30, 95}), .Base64, "image/png", "from-link.png")
+			image_view_open(app, ref, source = pane)
+			wait_for_image_dialog(win)
+			session.click(win, "view_attach")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					return !image_view_shown(app) && pane_shows(app, BENCH_CHAT_ID)
+				}, "the viewer closes in its source window")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					w   := session_window_for(app, BENCH_CHAT_ID)
+					return w != nil && app.panes[w.slot].composer.attachments.count == 1
+				}, "the attachment arrives in the detached draft")
+			testing.expect_value(t, main_pane(app).composer.attachments.count, 0)
+			testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "main draft")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "detached draft")
+			testing.expect_value(t, pane.composer.edit_key, win.state.focus_key)
 		})
 }
 

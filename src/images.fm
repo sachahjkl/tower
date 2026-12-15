@@ -212,7 +212,7 @@ image_thumb :: proc(app: ^App, id: string, ref: Image_Ref, max_w, max_h: f32, pa
 	b.custom = image_draw
 	b.custom_user = d
 	sig := ui.signal(b)
-	if sig.clicked && state == .Ready { image_view_open(app, ref) }
+	if sig.clicked && state == .Ready { image_view_open(app, ref, pane) }
 	// (before the message's: the innermost takes the right press)
 	if state != .Failed { ctx_check(app, b, .Image, image = ref, pane = pane) }
 	if state == .Failed {
@@ -226,12 +226,12 @@ image_thumb :: proc(app: ^App, id: string, ref: Image_Ref, max_w, max_h: f32, pa
 }
 
 // A row of thumbnails that wraps (frame pixels for the size of each).
-image_strip :: proc(app: ^App, id: string, refs: []Image_Ref, max_w, max_h: f32) {
+image_strip :: proc(app: ^App, id: string, refs: []Image_Ref, max_w, max_h: f32, pane: ^Chat_Pane) {
 	if len(refs) == 0 { return }
 	em := ui.font_size()
 	ui.next({width = ui.fill(), height = ui.children_sum()})
 	if ui.flow({ em * ui.SPACE_2, em * ui.SPACE_2 }, id) {
-		for ref, i in refs { image_thumb(app, fmt.temp("###img{}", i), ref, max_w, max_h) }
+		for ref, i in refs { image_thumb(app, fmt.temp("###img{}", i), ref, max_w, max_h, pane) }
 	}
 }
 
@@ -295,17 +295,18 @@ image_view_wait :: proc(app: ^App) {
 
 // The viewer, on the whole image (decoded now if the thumbnail's was all there was: it waits for it). An image of a
 // conversation shown starts its walk there (found by its key, the main view's first); another is shown alone.
-image_view_open :: proc(app: ^App, ref: Image_Ref) {
+image_view_open :: proc(app: ^App, ref: Image_Ref, source: ^Chat_Pane = nil) {
 	for i in 0..<PANES_MAX {
 		if !pane_open(app, i) { continue }
 		pane := &app.panes[i]
+		if source != nil && pane != source { continue }
 		media_sync(pane)
 		l := &pane.chat.media
 
 		for w, k in to_slice(l.walk) {
 			if it := &to_slice(l.items)[w]; it.kind == .Image && it.image.key == ref.key {
 				viewer_walk_set(app, i, k)
-				ui.view_open(&app.program_views, IMAGE_VIEW, app)
+				viewer_open_for(app, pane)
 				return
 			}
 		}
@@ -313,7 +314,7 @@ image_view_open :: proc(app: ^App, ref: Image_Ref) {
 
 	viewer_alone(app)
 	viewer_show(app, ref)
-	ui.view_open(&app.program_views, IMAGE_VIEW, app)
+	viewer_open_for(app, source != nil ?source: main_pane(app))
 }
 
 // The viewer on item `i` of `pane`'s media (an image or a video): its walk starts there.
@@ -323,9 +324,27 @@ image_view_walk :: proc(app: ^App, pane: ^Chat_Pane, i: int) {
 	for w, k in to_slice(l.walk) {
 		if w != i { continue }
 		viewer_walk_set(app, pane_index(app, pane), k)
-		ui.view_open(&app.program_views, IMAGE_VIEW, app)
+		viewer_open_for(app, pane)
 		return
 	}
+}
+
+@(private = "file")
+viewer_open_for :: proc(app: ^App, pane: ^Chat_Pane) {
+	delete(app.viewer.source_chat)
+	app.viewer.source_chat   = (strings.clone(pane.chat.id, context.allocator) or_else "")
+	app.viewer.source_pane   = pane_index(app, pane)
+	app.viewer.source_server = app.conn != nil ?app.conn.number: 0
+	owner := ui.view_window_state(&app.program_views, SESSION_WINDOW_VIEW, pane.chat.id)
+	ui.view_open(&app.program_views, IMAGE_VIEW, app, owner = owner != nil ?owner: built_state(app))
+}
+
+viewer_pane :: proc(app: ^App) -> ^Chat_Pane {
+	server := app.conn != nil ?app.conn.number: 0
+	if server != app.viewer.source_server { return nil }
+	i := app.viewer.source_pane
+	if !pane_is_shown(app, i) || app.panes[i].chat.id != app.viewer.source_chat { return nil }
+	return &app.panes[i]
 }
 
 // `ref` is what the viewer shows now (none: a video's card): a new opening, sized anew.
@@ -439,19 +458,23 @@ viewer_ahead :: proc(app: ^App, l: ^Media_List) {
 viewer_side :: proc(app: ^App, l: ^Media_List, id, icon, name: string, k: int, side: f32) {
 	em := ui.font_size()
 	ui.next({width = ui.px(side), height = ui.fill()})
-	if ui.column(.Center, id = fmt.temp("###{}_col", id)) {
+	if ui.column(.Center, { .Clip }, id = fmt.temp("###{}_col", id)) {
 		ui.spacer(ui.fill())
 		ui.a11y({role = .Button, name = name})
-		if ui.button(id, "", icon, { height = math.round(em * 2.4), disabled = k < 0 || k >= l.walk.count }).clicked { viewer_step(app, l, k) }
+		ui.next({width = ui.pct(1), height = ui.px(math.round(em * 2.4), 0)})
+		if ui.button(id, "", icon, { disabled = k < 0 || k >= l.walk.count }).clicked { viewer_step(app, l, k) }
 		ui.spacer(ui.fill())
 	}
 }
 
 // "3 / 12": where the walk is, once, at the bar's start.
 @(private = "file")
-viewer_counter :: proc(app: ^App, l: ^Media_List, em: f32) {
+viewer_counter :: proc(app: ^App, l: ^Media_List, em: f32, room: f32 = -1) {
 	if l == nil { return }
-	text("view_count", fmt.temp(i18n.tr("{} / {}"), app.viewer.walk_at + 1, l.walk.count), ui.theme_color("soft text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
+	count := fmt.temp(i18n.tr("{} / {}"), app.viewer.walk_at + 1, l.walk.count)
+	size  := math.round(em * FS_SMALL)
+	if room >= 0 && math.ceiling(ui.text_width(app.mono, size, count)) + math.round(em * ui.SPACE_3) > room { return }
+	text("view_count", count, ui.theme_color("soft text"), ui.Style_Mod {font = app.mono, font_size = size})
 	ui.space(ui.SPACE_3)
 }
 
@@ -464,7 +487,7 @@ VIEWER_SIDE_EM :: 3 // the column of a side's step button
 @(private = "file")
 viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why: string) {
 	em := ui.font_size()
-	ui.view_title(v, ellipsize(media_name(it), IMAGE_NAME_CHARS))
+	ui.view_title(v, media_name(it))
 	bar  := math.round(em * VIEWER_BAR_EM)
 	side := math.round(em * VIEWER_SIDE_EM)
 	if v.presentation == .Dialog {
@@ -506,10 +529,10 @@ viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why
 
 image_view_shown :: proc(app: ^App) -> bool { return ui.view_is_open(&app.program_views, IMAGE_VIEW) }
 
-IMAGE_NAME_CHARS :: 80
 VIEWER_PAD_EM :: 0.5 // around the picture (the edges' grips are there)
 VIEWER_BAR_EM :: 2.6 // the size and the buttons, under the picture (the name is the header's)
 VIEWER_MIN_W_EM :: 26 // its least before a bar was laid out (then viewer_bar_need's measure, if wider, is the least)
+VIEWER_MIN_H_EM :: 8.5 // the header, the bar and room for the picture
 VIEWER_SCALE_MIN :: 0.2 // the smallest viewer, of the most the window gives a picture (conversation.image_viewer_size)
 VIEW_NATIVE_MAX :: 8 // times the image's pixels at the interface's scale (ui.preview's zoom_max)
 
@@ -590,7 +613,12 @@ Image_Viewer :: struct {
 	grown:  bool, // the person sized the dialog since it opened: it keeps their size, no longer the picture's
 	asked:  [2]f32, // the size last asked of ui.view_size (em): grown, it is asked again with the least alone moving
 	opened: bool, // a picture was just given to it: the size the person gave the last one goes (image_view)
-	start:  Image_Ref, // --image=<file>: opened in the viewer once it is decoded (its data owned)
+	bar_width_em:  f32, // the full bar's width, retained while compact
+	bar_compact:   bool,
+	source_pane:   int,
+	source_chat:   string, // owned; the pane can show a different session after the viewer opens
+	source_server: u64,
+	start:         Image_Ref, // --image=<file>: opened in the viewer once it is decoded (its data owned)
 	// the session's media it walks (session-media.md): the pane (-1: the picture alone), the step, the list's version it was
 	// found in, and the item by its place in the conversation (to find it again in a list made again)
 	walk_pane:    int,
@@ -629,22 +657,29 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 		return
 	}
 	name := app.viewer.ref.name != "" ?app.viewer.ref.name: i18n.tr("image")
-	ui.view_title(v, ellipsize(name, IMAGE_NAME_CHARS))
+	ui.view_title(v, name)
 	if e.state == .Pending {
 		// (it opens around its picture: not at the kind's size with "Opening the image…", then around it)
 		ui.view_not_ready(v)
 		image_viewer_wait(app, em)
 		return
 	}
-	source   := [2]f32 {f32(e.size.x), f32(e.size.y)}
-	pad, bar := math.round(em * VIEWER_PAD_EM), math.round(em * VIEWER_BAR_EM)
+	source      := [2]f32 {f32(e.size.x), f32(e.size.y)}
+	attach_pane := viewer_pane(app)
+	can_attach  := attach_pane != nil && caps_has(app, .Attachments)
+	pad, bar    := math.round(em * VIEWER_PAD_EM), math.round(em * VIEWER_BAR_EM)
+	bar_h       := bar
+	bh       := math.round(em * BUTTON_SMALL_H_EM)
+	button_w := bh
+	compact  := false
+	counter_room := f32(-1)
 	// (walking, a step button at each side of the picture in the padding's place)
 	side   := cur != nil ?math.round(em * VIEWER_SIDE_EM): pad
 	chrome := [2]f32 {2 * side, pad + bar}
 	if v.presentation == .Dialog {
 		// (the dialog hugs the picture: the share of the window the person chose, its pixels at most)
 		room := built_state(app).window_size - 2 * math.round(em * ui.MODAL_MARGIN_EM)
-		// (the view's header is the dialog's too: as tall as the last layout made it, its title wrapped or not)
+		// Measure the header because the window density can change.
 		head   := ui.prev_box("###view_header")
 		head_h := head != nil ?head.rect.max.y - head.rect.min.y: ui.dense(em * ui.DIALOG_HEADER_EM)
 		// (the dialog's border is inside its size: the toolkit's border_inset, private to it, for a panel that draws one.
@@ -653,8 +688,27 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 		frame_chrome := chrome + {2 * border, head_h + 2 * border}
 		// (as wide as the bar needs, as the last layout measured it, across the whole body: the dialog stays unseen while
 		// the size asked changes, so the guess before the first layout is never shown)
-		min_w := math.round(em * VIEWER_MIN_W_EM)
-		if need := viewer_bar_need(); need > 0 { min_w = max(min_w, need + 2 * border) }
+		if !app.viewer.bar_compact {
+			if need := viewer_bar_need(); need > 0 { app.viewer.bar_width_em = need / em }
+		}
+		min_w  := max(math.round(em * VIEWER_MIN_W_EM), math.round(app.viewer.bar_width_em * em) + 2 * border)
+		compact = room.x < min_w
+		panel  := ui.parent_box()
+		short  := panel.pref[.Y].value <= math.round(em * VIEWER_MIN_H_EM)
+		if compact {
+			body_w := panel.pref[.X].value - 2 * border
+			side    = min(side, max(pad, math.floor(panel.pref[.X].value / 6)))
+			// Keep the last action clear of the resize grip.
+			actions      := can_attach ?f32(6): f32(5)
+			actions_room := max(0, body_w - 2 * math.round(em * ui.SPACE_4) - actions * math.round(em * ui.SPACE_1))
+			button_w      = min(bh, math.floor(actions_room / actions))
+			counter_room  = actions_room - actions * button_w
+		}
+		if compact || short {
+			body_h := max(0, panel.pref[.Y].value - head_h - 2 * border)
+			bar_h   = min(bar, body_h, max(bh + math.round(em * 0.4), body_h - math.round(2 * em)))
+			pad     = min(pad, max(0, body_h - bar_h - math.round(2 * em)))
+		}
 		f     := viewer_frame(source, room, frame_chrome, sc, app.prefs.viewer_scale, min_w)
 		asked := f.panel / em
 		// (a size the person gave it with its grips wins, as the toolkit keeps it: asking for the hug again would take it
@@ -671,18 +725,19 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 		ui.view_size(v, app.viewer.asked.x, app.viewer.asked.y, least)
 		size := ui.view_dialog_size(&app.program_views, IMAGE_VIEW)
 		if size != {} && size != asked { app.viewer.grown = true }
-		if app.viewer.grown {
+		if app.viewer.grown && room.x >= min_w && room.y >= math.round(em * VIEWER_MIN_H_EM) {
 			app.prefs.viewer_scale = viewer_scale_of(size * em - frame_chrome, f.full)
 			viewer_resize_end(app)
 		}
 	}
+	app.viewer.bar_compact = compact
 	// (what fits, device pixels per image pixel: the preview's, from its area as laid out)
 	fit     := f32(1)
 	closing := false
 	{
 		// a press around the picture closes the viewer, as one outside the dialog does (the buttons and the grips are over it)
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
-		around := ui.build_box({.Clickable}, "###view_around")
+		around := ui.build_box({.Clickable, .Clip, .Fits_Width}, "###view_around")
 		if ui.signal(around).pressed { closing = true }
 		if ui.parent(around) {
 			ui.spacer(ui.px(pad))
@@ -728,37 +783,56 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 			}
 			// (a stable key: viewer_bar_need reads its last layout. Clipped: a window narrower than the bar's need holds the
 			// dialog under its least, and nothing draws past the dialog's edge)
-			ui.next({width = ui.fill(), height = ui.px(bar), axis = .X, cross = .Center})
-			if ui.row(.Center, { .Clip }, "###view_bar") {
-				ui.space(ui.SPACE_4)
-				viewer_counter(app, l, em)
-				// (no name: the header says it. The size is the bar's one part that gives way in a window narrower than
-				// the bar, after the empty space before the buttons: the buttons stay whole and inside)
-				zoom := fit * app.viewer.view.zoom / sc * 100
-				dims_of :: proc(source: [2]f32, zoom: f32) -> string {
-					return fmt.temp("{} × {}  ·  {}", int(source.x), int(source.y), i18n.percent(f64(zoom) / 100))
+			ui.next({width = ui.fill(), height = ui.px(bar_h), axis = .X, cross = .Center})
+			if ui.row(.Center, { .Clip, .Fits_Width }, "###view_bar") {
+				if bar_h >= bh && button_w >= em {
+					margin := ui.SPACE_4
+					gap    := compact ?ui.SPACE_1: ui.SPACE_3
+					ui.space(margin)
+					viewer_counter(app, l, em, counter_room)
+					// The header names the picture. The compact bar keeps only the zoom beside its actions.
+					zoom := fit * app.viewer.view.zoom / sc * 100
+					dims_of :: proc(source: [2]f32, zoom: f32) -> string {
+						return fmt.temp("{} × {}  ·  {}", int(source.x), int(source.y), i18n.percent(f64(zoom) / 100))
+					}
+					dims := compact ?i18n.percent(f64(zoom) / 100): dims_of(source, zoom)
+					// (as wide as at its most zoom, VIEW_NATIVE_MAX times its pixels: a zoom of more digits changes neither the
+					// width the bar needs, which would resize the dialog under the person's zoom, nor where the buttons are)
+					dims_font := math.round(em * FS_SMALL)
+					max_dims  := compact ?i18n.percent(f64(VIEW_NATIVE_MAX)): dims_of(source, VIEW_NATIVE_MAX * 100)
+					dims_w    := math.ceiling(max(ui.text_width(app.mono, dims_font, max_dims), ui.text_width(app.mono, dims_font, dims)))
+					text("view_dims", dims, ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = dims_font}, ui.px(dims_w, 0))
+					ui.spacer(ui.fill())
+					ui.space(gap)
+					button :: proc(id, label, icon, compact_icon: string, h, w: f32, compact: bool, busy := false, hint: string = "") -> bool {
+						if compact {
+							return ui.button(id, icon = compact_icon, o = {width = ui.px(w), height = h, tip = hint != "" ?hint: label, busy = busy}).clicked
+						}
+						return ui.button(id, label, icon, {height = h, busy = busy}).clicked
+					}
+					// (the picture shown in the mark editor; its result goes to the composer: draw-on-images.md)
+					if button("view_draw", i18n.tr("Draw"), lucide.PENCIL, lucide.PENCIL, bh, button_w, compact, draw_asking(app, app.viewer.ref.key)) { draw_start(app, draw_viewer_pane(app), app.viewer.ref, true) }
+					ui.space(gap)
+					if can_attach {
+						name := i18n.tr("Attach to message")
+						face := compact ?ui.Button_Face.Ghost: ui.Button_Face.Raised
+						if ui.button("view_attach", icon = lucide.PAPERCLIP, o = { width = ui.px(button_w), height = bh, face = face, tip = name }).clicked {
+							attach_image(app, attach_pane, app.viewer.ref)
+							attach_pane.composer.focus_next = true
+							ui.view_end(v, ui.VIEW_CANCELLED)
+						}
+						ui.space(gap)
+					}
+					most := max(1, VIEW_NATIVE_MAX * sc / fit) // (as ui.preview's: its zoom_max over what fits)
+					if button("zoom_out", "−", "", lucide.MINUS, bh, button_w, compact, hint = i18n.tr("Zoom out")) { ui.preview_zoom_to(&app.viewer.view, app.viewer.view.zoom / ui.PREVIEW_ZOOM_STEP, ui.PREVIEW_ZOOM_MIN, most, {}) }
+					ui.space(ui.SPACE_1)
+					if button("zoom_in", "+", "", lucide.PLUS, bh, button_w, compact, hint = i18n.tr("Zoom in")) { ui.preview_zoom_to(&app.viewer.view, app.viewer.view.zoom * ui.PREVIEW_ZOOM_STEP, ui.PREVIEW_ZOOM_MIN, most, {}) }
+					ui.space(ui.SPACE_1)
+					if button("zoom_fit", i18n.tr("Fit"), "", lucide.SCAN, bh, button_w, compact) { ui.preview_reset(&app.viewer.view) }
+					ui.space(gap)
+					if button("close", i18n.tr("Close"), lucide.X, lucide.X, bh, button_w, compact) { ui.view_end(v, ui.VIEW_CANCELLED) }
+					ui.space(margin)
 				}
-				dims := dims_of(source, zoom)
-				// (as wide as at its most zoom, VIEW_NATIVE_MAX times its pixels: a zoom of more digits changes neither the
-				// width the bar needs, which would resize the dialog under the person's zoom, nor where the buttons are)
-				dims_font := math.round(em * FS_SMALL)
-				dims_w    := math.ceiling(max(ui.text_width(app.mono, dims_font, dims_of(source, VIEW_NATIVE_MAX * 100)), ui.text_width(app.mono, dims_font, dims)))
-				text("view_dims", dims, ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = dims_font}, ui.px(dims_w, 0))
-				ui.spacer(ui.fill())
-				ui.space(ui.SPACE_3)
-				bh := math.round(em * BUTTON_SMALL_H_EM)
-				// (the picture shown in the mark editor; its result goes to the composer: draw-on-images.md)
-				if ui.button("view_draw", i18n.tr("Draw"), lucide.PENCIL, { height = bh, busy = draw_asking(app, app.viewer.ref.key) }).clicked { draw_start(app, draw_viewer_pane(app), app.viewer.ref, true) }
-				ui.space(ui.SPACE_3)
-				most := max(1, VIEW_NATIVE_MAX * sc / fit) // (as ui.preview's: its zoom_max over what fits)
-				if ui.button("zoom_out", "−", o = { height = bh }).clicked { ui.preview_zoom_to(&app.viewer.view, app.viewer.view.zoom / ui.PREVIEW_ZOOM_STEP, ui.PREVIEW_ZOOM_MIN, most, {}) }
-				ui.space(ui.SPACE_1)
-				if ui.button("zoom_in", "+", o = { height = bh }).clicked { ui.preview_zoom_to(&app.viewer.view, app.viewer.view.zoom * ui.PREVIEW_ZOOM_STEP, ui.PREVIEW_ZOOM_MIN, most, {}) }
-				ui.space(ui.SPACE_1)
-				if ui.button("zoom_fit", i18n.tr("Fit"), o = { height = bh }).clicked { ui.preview_reset(&app.viewer.view) }
-				ui.space(ui.SPACE_3)
-				if ui.button("close", i18n.tr("Close"), lucide.X, { height = bh }).clicked { ui.view_end(v, ui.VIEW_CANCELLED) }
-				ui.space(ui.SPACE_4)
 			}
 		}
 	}

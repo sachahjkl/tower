@@ -199,8 +199,9 @@ picture's area is all the body leaves above the bar, and the picture fits it (`u
 - **Refused: the picture's own box, sized from the share.** Its box kept its height when the person made the dialog
   taller, and ran past the dialog's edge when the share made it wider than the dialog: the two sizes disagreed as soon
   as the share reached its most and the person kept dragging.
-- **The name is the header's, once.** The header shows the file name (`ui.view_title`). The bar does not repeat it:
-  it holds the size ("W × H · zoom") and −, +, Fit and Close. The picture's accessible name stays the file name.
+- **The header names the picture once.** Keep the title on one line. A wrapped name can take the entire body
+  of a short dialog. Trame adds an ellipsis when needed and keeps the full accessible name.
+  The bar holds the size ("W × H · zoom") and the actions.
 - **The dialog is as wide as its bar needs, measured.** The need is read from the last layout (`viewer_bar_need`):
   every part as wide as it asks, plus the border. A picture narrower than that gets room on its sides. The size asked
   changes while the measure settles, so the dialog stays unseen until it is right. `VIEWER_MIN_W_EM` is only the width
@@ -213,8 +214,16 @@ picture's area is all the body leaves above the bar, and the picture fits it (`u
   trame 0.324), asked at each build: a grown dialog asks its last size again (`Image_Viewer.asked`), so a new
   least alone keeps the person's size. Before, the least was the kind's, fixed at registration, and the grips went
   under the need.
-- **A window narrower than the bar.** The window's edge still holds the dialog under its least. Then the empty space
-  before the buttons gives way first, then the size text, the only part of the bar that shrinks. The buttons stay
-  whole, and the bar clips. This is the only reason for both now.
+- **Keep room for the picture.** The height minimum leaves space for the picture between the header and the bar.
+  The window bounds still take precedence over both minimums. When the body is short, the padding gives way
+  and the bar stays inside the body. If even the controls cannot fit, the header remains the way to close.
+- **A window narrower than the bar.** Use labelled icons for the actions so they take less space, with the same
+  keyboard and pointer actions. The compact bar keeps the zoom percentage and omits the image dimensions.
+  The counter and zoom give way before the buttons. Keep the full bar's measured width as the dialog minimum
+  so a grip cannot switch to the compact bar while the window has room for the full bar.
+- **Attach to message returns to the source draft.** The paperclip keeps the original file and leaves the text
+  and other attachments intact. The viewer remembers the source pane and session when it opens, even for an
+  image outside the media list. Prepare the attachment on a worker and use the normal draft routing when it
+  finishes. Attach one copy per draft. The action requires attachment support and does not apply to videos.
 - **A new picture is a new opening.** The record of a viewer still open keeps the person's size; the first build after
   `image_view_open` asks for the kind's size once, so the asked size changes and the person's size goes.

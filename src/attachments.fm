@@ -15,20 +15,23 @@ fmt :: #import "std:format"
 #import "std:os"
 filepath :: #import "std:path"
 #import "std:strings"
+#import "std:slice"
 #import "std:sync"
 utf8 :: #import "std:text/utf8"
 #import "std:text/ascii"
 tasks :: #import "trame:tasks"
 #import "trame:platform"
+#import "trame:image"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
 
 Attachment :: struct {
-	name: string, // (owned)
-	uri:  string, // data:<mime>;base64,... (owned)
-	size: int, // of the file, in bytes
-	ref:  Image_Ref, // an image's thumbnail (zero: not an image)
+	name:   string, // (owned)
+	uri:    string, // data:<mime>;base64,... (owned)
+	size:   int, // of the file, in bytes
+	ref:    Image_Ref, // an image's thumbnail (zero: not an image)
+	serial: u64, // identifies the image checked by an attachment worker
 }
 
 // A file on its way to a composer: read, typed and encoded on a thread of its own, its attachment posted back (attach_done).
@@ -43,10 +46,19 @@ Attach_Job :: struct {
 	data:   []u8, // (owned)
 	image:  platform.Clipboard_Image, // pasted: encoded as PNG first (owned)
 	decode: string, // `data` is a clipboard's image of this type (BMP, a DIB): decoded, then encoded as PNG (owned)
+	source: Image_Ref, // the image viewer's original file (owned)
+	conn:   ^Conn, // the viewer's server, held until the job finishes
+	checks: collections.Array(Attach_Check),
 	// what came of it
 	outcome: Attach_Outcome,
 	uri:     string, // the data URL (owned)
 	size:    int, // of the file, in bytes
+}
+
+Attach_Check :: struct {
+	serial: u64,
+	ref:    Image_Ref, // owned until the worker compares the files
+	same:   bool,
 }
 
 Attach_Outcome :: enum u8 {
@@ -86,6 +98,15 @@ attach_bytes :: proc(app: ^App, pane: ^Chat_Pane, data: []u8, mime, name: string
 	attach_start(app, pane, job)
 }
 
+attach_image :: proc(app: ^App, pane: ^Chat_Pane, ref: Image_Ref) {
+	h   := os.heap_allocator()
+	job := (memory.new(Attach_Job, h) or_else nil)
+	job^ = {name = (strings.clone(ref.name != "" ?ref.name: "image", h) or_else ""), source = image_ref_clone(ref, h), conn = app.conn}
+	job.checks.allocator = h
+	if job.conn != nil { conn_hold(job.conn) }
+	attach_start(app, pane, job)
+}
+
 @(private = "file")
 slice_clone :: proc(data: []u8, allocator: Allocator) -> []u8 {
 	out := (memory.make_slice(u8, int(len(data)), allocator) or_else nil)
@@ -100,6 +121,21 @@ attach_run :: proc(data: rawptr) {
 	h   := os.heap_allocator()
 	defer memory.free_all(context.temp_allocator)
 	switch {
+	case job.source.key != 0:
+		bytes, owned := image_bytes(job.source, h)
+		if !owned {
+			if job.source.encoding != .Bytes { job.outcome = .Bad_Image; break }
+			job.source.data = ""
+		}
+		job.data = bytes
+		switch image.file_format(bytes) {
+		case .Png: job.mime = "image/png"
+		case .Jpeg: job.mime = "image/jpeg"
+		case .Webp: job.mime = "image/webp"
+		case .Bmp: job.mime = "image/bmp"
+		case .Gif: job.mime = "image/gif"
+		case .Unknown: job.outcome = .Bad_Image
+		}
 	case job.path != "":
 		if os.is_dir(job.path) { job.outcome = .Unread; break }
 		data, err := read_file_bytes(h, job.path)
@@ -129,11 +165,19 @@ attach_run :: proc(data: rawptr) {
 			job.uri  = (strings.concatenate({"data:", job.mime, ";base64,", b64}, h) or_else "")
 			job.size = len(job.data)
 			delete(b64, h)
+			if job.uri == "" { job.outcome = .Failed }
 		}
 	}
 	delete(job.data, h)
 	job.data = nil
-	if !ui.post(&job.app.state, attach_done, job) { attach_job_free(job) }
+	attach_post(job)
+}
+
+@(private = "file")
+attach_post :: proc(job: ^Attach_Job) {
+	if ui.post(&job.app.state, attach_done, job) { return }
+	if job.conn != nil { conn_release_post(job.conn) }
+	attach_job_free(job)
 }
 
 @(private = "file")
@@ -145,6 +189,11 @@ attach_job_free :: proc(job: ^Attach_Job) {
 	delete(job.data, h)
 	delete(job.uri, h)
 	delete(job.decode, h)
+	image_ref_delete(&job.source, h)
+
+	for &check in to_slice(job.checks) { image_ref_delete(&check.ref, h) }
+
+	delete(job.checks)
 	platform.clipboard_image_destroy(&job.image, h)
 	memory.free(job, h)
 }
@@ -152,13 +201,34 @@ attach_job_free :: proc(job: ^Attach_Job) {
 // On the interface's thread: the attachment goes to the composer of its session, or what is said of the file.
 @(private = "file")
 attach_done :: proc(data: rawptr, word: u64) {
-	app := the_app
 	job := (^Attach_Job)(data)
-	defer attach_job_free(job)
-	intrinsics.atomic_sub(&app.pending, 1)
+	app := job.app
+	if job.source.key != 0 && !world_enter(app, job.conn) {
+		attach_finish(job)
+		return
+	}
+	conn     := job.conn
+	finished := true
+	defer {
+		if conn != nil { world_leave(app, conn) }
+		if finished { attach_finish(job) }
+	}
 	pane := &app.panes[job.pane]
 
+	duplicate := false
+	if job.source.key != 0 && job.outcome == .Attached {
+		pending: bool
+		pending, duplicate = attach_checks(job, pane)
+		if pending {
+			finished = false
+			tasks.add(ui.chores(), attach_compare, job)
+			return
+		}
+	}
+
 	for j, i in to_slice(pane.composer.attaching) { if j == job { collections.ordered_remove(&pane.composer.attaching, i); break } }
+
+	if duplicate { return }
 
 	switch job.outcome {
 	case .Attached:
@@ -177,6 +247,60 @@ attach_done :: proc(data: rawptr, word: u64) {
 		ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be read"))
 	case .Failed:
 	}
+}
+
+@(private = "file")
+attach_finish :: proc(job: ^Attach_Job) {
+	intrinsics.atomic_sub(&job.app.pending, 1)
+	if job.conn != nil { conn_release(job.app, job.conn) }
+	attach_job_free(job)
+}
+
+// Only a comparison against an attachment still in the destination draft counts.
+@(private = "file")
+attach_checks :: proc(job: ^Attach_Job, pane: ^Chat_Pane) -> (pending, duplicate: bool) {
+	app := job.app
+
+	for &a in composer_attachments(app, pane, job.chat) {
+		if a.ref.key == 0 { continue }
+		known := false
+
+		for check in to_slice(job.checks) {
+			if check.serial != a.serial { continue }
+			if check.same { return false, true }
+			known = true
+			break
+		}
+
+		if known { continue }
+		if a.serial == 0 {
+			app.attachment_serial += 1
+			a.serial = app.attachment_serial
+		}
+		collections.append(&job.checks, {serial = a.serial, ref = image_ref_clone(a.ref, os.heap_allocator())})
+		pending = true
+	}
+
+	return
+}
+
+@(private = "file")
+attach_compare :: proc(data: rawptr) {
+	job := (^Attach_Job)(data)
+	h   := os.heap_allocator()
+	defer memory.free_all(context.temp_allocator)
+	file, owned := image_bytes({data = job.uri, encoding = .Data_Url}, h)
+	defer if owned { delete(file, h) }
+
+	for &check in to_slice(job.checks) {
+		if check.ref.key == 0 { continue }
+		existing, copied := image_bytes(check.ref, h)
+		check.same        = slice.equal(file, existing)
+		if copied { delete(existing, h) }
+		image_ref_delete(&check.ref, h)
+	}
+
+	attach_post(job)
 }
 
 // An image's type by its extension, among those this program shows ("": none of them).
