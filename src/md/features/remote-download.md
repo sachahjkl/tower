@@ -5,8 +5,10 @@ agents read and write are there, not here.
 
 ## Links in replies
 
-Resolve Markdown file links on the connection of the pane that rendered them. Ask for the local destination
-before reading any bytes. A file URL never launches an application. Keep web and session links on their own routes.
+Resolve Markdown file links on the connection of the pane that rendered them.
+A click reads a bounded preview on a worker. See [File links in Markdown replies](file-links.md).
+Download asks for a local destination before starting its separate transfer.
+A file URL never launches an application. Keep web and session links on their own routes.
 
 ## Where a person asks for it
 

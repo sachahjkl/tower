@@ -1,0 +1,14 @@
+# File links in Markdown replies
+
+A file link names a file on the conversation's server. Resolve it from the pane's folder and capture its connection
+when the person clicks. Never substitute the active server after the click, or read a remote path from the local disk.
+The menu copies the original target, including escapes. The read uses the decoded path.
+
+A click opens a preview. Fetch bounded bytes on a worker and treat them as data. Use the image viewer for pictures
+and show text as selectable text, with no navigation or execution. If the file cannot be previewed, show why.
+Only the separate Download action asks where to save a copy.
+
+The preview stays visible and can close while the worker reads. The title occupies one line so a long file name
+cannot move the header controls. Copy link and Download stay in the header across preview states.
+The text scrolls inside page margins. Ctrl+A selects the preview text. Ctrl+C and the text context menu copy
+the selection as it was read, including line breaks.

@@ -1,0 +1,402 @@
+#module tower
+
+#import "std:collections"
+#import "std:math"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:text/utf8"
+#import "base:target"
+fmt :: #import "std:format"
+time :: #import "std:temporal"
+fsx :: #import "trame:fsx"
+img :: #import "trame:image"
+tk_http :: #import "trame:http"
+tasks :: #import "trame:tasks"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:platform"
+#import "trame:ui"
+
+FILE_LINK_VIEW :: "file_link_preview"
+FILE_LINK_CHUNK :: 16 * 1024
+FILE_LINK_TEXT_MENU :: "file_link_text_menu"
+
+File_Link_Target :: struct {
+	original, path, dir: string,
+	server: u64,
+	local:  bool,
+}
+
+file_link_target :: proc(app: ^App, pane: ^Chat_Pane, original, path: string) -> File_Link_Target {
+	server := app.conn != nil ?app.conn.number: 0
+	local := app.conn != nil && (app.conn.acp != nil ||
+		(app.conn.server >= 0 && app.conn.server < app.servers.count &&
+			to_slice(app.servers)[app.conn.server].local && folders_are_here(app)))
+	return {original, path, pane_dir(app, pane), server, local}
+}
+
+file_link_clone :: proc(t: File_Link_Target) -> File_Link_Target {
+	a := os.heap_allocator()
+	return {(strings.clone(t.original, a) or_else ""), (strings.clone(t.path, a) or_else ""), (strings.clone(t.dir, a) or_else ""), t.server, t.local}
+}
+
+file_link_free :: proc(t: ^File_Link_Target) {
+	a := os.heap_allocator()
+	delete(t.original, a)
+	delete(t.path, a)
+	delete(t.dir, a)
+	t^ = {}
+}
+
+// A menu can outlive a server switch. Its operations still use the server that supplied the link.
+file_link_conn :: proc(app: ^App, t: File_Link_Target) -> ^Conn {
+	for c in to_slice(app.cx.conns) {
+		if c.number == t.server && !conn_stopped(c) && c.transport.receive != nil { return c }
+	}
+
+	return nil
+}
+
+file_link_read_path :: proc(t: File_Link_Target) -> string {
+	p      := path_clean(t.path)
+	d      := download_directory(t.dir)
+	rooted := strings.has_prefix(p, "/")
+	drive  := len(p) >= 3 && p[1] == ':' && p[2] == '/'
+	if !rooted && !drive && d == "" { return "" }
+	if !t.local { return download_read_path(d, p) }
+	#if target.OS == .Windows {
+		if rooted || (!drive && !(len(d) >= 3 && d[1] == ':' && d[2] == '/')) { return "" }
+	} else {
+		if drive || (!rooted && !strings.has_prefix(d, "/")) { return "" }
+	}
+	if rooted || drive { return p }
+	return fsx.path_join(d, p, sep = '/')
+}
+
+file_link_download :: proc(app: ^App, t: File_Link_Target) {
+	c    := file_link_conn(app, t)
+	read := file_link_read_path(t)
+	if read == "" || (!t.local && c == nil) {
+		ui.announce(&app.announcer, .Warn, i18n.tr("Cannot locate this file"))
+		return
+	}
+	download_ask_source(app, c, download_name(t.path), read, local = t.local, preview_link = true)
+}
+
+File_Link_Status :: enum u8 { Loading, Text, Image, Unsupported, Too_Large, Unread }
+
+File_Link_Preview :: struct {
+	target:    File_Link_Target,
+	data:      collections.Array(u8),
+	status:    File_Link_Status,
+	truncated: bool,
+	serial:    u64,
+	image_key: u64,
+	pool:      tasks.Pool,
+	started:   bool,
+	active:    ^File_Link_Job,
+	jobs:      collections.Array(^File_Link_Job),
+}
+
+File_Link_Job :: struct {
+	app:   ^App,
+	conn:  ^Conn,
+	local: bool,
+	read, name, mime: string,
+	data:      collections.Array(u8),
+	status:    File_Link_Status,
+	limit:     int,
+	truncated: bool,
+	serial:    u64,
+	stop:      tk_http.Stop,
+}
+
+file_link_preview_clear :: proc(app: ^App) {
+	p := &app.file_preview
+	if p.active != nil { tk_http.stop_ask(&p.active.stop); p.active = nil }
+	file_link_free(&p.target)
+	collections.destroy(&p.data)
+	p.image_key = 0
+	p.serial   += 1
+}
+
+file_link_preview_open :: proc(app: ^App, t: File_Link_Target) {
+	fresh := file_link_clone(t)
+	file_link_preview_clear(app)
+	p       := &app.file_preview
+	p.target = fresh
+	p.status, p.truncated = .Loading, false
+	ui.clear_selection(built_state(app))
+	ui.view_open(&app.program_views, FILE_LINK_VIEW, app)
+	ui.view_present(&app.program_views, FILE_LINK_VIEW, .Dialog)
+	read := file_link_read_path(fresh)
+	c    := file_link_conn(app, fresh)
+	if read == "" || (!fresh.local && c == nil) {
+		p.status = .Unread
+		return
+	}
+	a    := os.heap_allocator()
+	j    := (memory.new(File_Link_Job, a) or_else nil)
+	name := download_name(fresh.path)
+	mime := image_mime(name)
+	j^ = {
+		app = app, conn = fresh.local ? nil: c, local = fresh.local,
+		read = (strings.clone(read, a) or_else ""), name = (strings.clone(name, a) or_else ""),
+		mime = mime, serial = p.serial,
+		limit = mime == "" ?ui.FILE_PREVIEW_BYTES: ui.FILE_PREVIEW_IMAGE_BYTES,
+		data  = collections.array_make(u8, 0, a),
+	}
+	if j.conn != nil { conn_hold(j.conn) }
+	if !p.started {
+		tasks.start(&p.pool, {threads = 2})
+		p.started = true
+	}
+	p.active = j
+	collections.append(&p.jobs, j)
+	if !tasks.add(&p.pool, file_link_run, j) {
+		j.status = .Unread
+		file_link_done(j, 0)
+	}
+}
+
+// The metadata test avoids opening a special file. Check the opened file too in case its path changed.
+file_link_open_regular :: proc(path: string) -> (os.File, bool) {
+	if !compat_is_file(path) { return {}, false }
+	f, err := os.open(path, {.Read, .Non_Blocking})
+	if err != .None { return {}, false }
+	info, stat_err := os.fstat(f, context.temp_allocator)
+	if stat_err == .None && info.type == .Regular { return f, true }
+	_ = os.close(f)
+	return {}, false
+}
+
+@(private = "file")
+file_link_run :: proc(data: rawptr) {
+	j := (^File_Link_Job)(data)
+	defer memory.free_all(context.temp_allocator)
+	if !j.stop.asked.load(.Acquire) { file_link_work(j) }
+	_ = ui.post(&j.app.state, file_link_done, j)
+}
+
+@(private = "file")
+file_link_work :: proc(data: rawptr) {
+	j  := (^File_Link_Job)(data)
+	ok := false
+	if j.local {
+		ok = file_link_read_local(j)
+	} else {
+		a := j.conn.transport.receive(j.conn, j.read, file_link_read_part, j, &j.stop)
+		ok = a.status >= 200 && a.status < 300 && (a.err == .None || (j.truncated && a.err == .Stopped))
+	}
+	if !ok { j.status = .Unread; return }
+	contents := to_slice(j.data)
+	if img.file_format(contents) != .Unknown || j.mime != "" {
+		switch {
+		case j.truncated: j.status = .Too_Large
+		case img.file_format(contents) == .Unknown: j.status = .Unsupported
+		case: j.status = .Image
+		}
+		return
+	}
+	if strings.has_prefix(string(contents), "%PDF-") {
+		j.status = .Unsupported
+		return
+	}
+
+	for b in contents {
+		if b < 0x20 && b != '\t' && b != '\r' && b != '\n' && b != '\f' {
+			j.status = .Unsupported
+			return
+		}
+	}
+
+	// A bounded read can end inside a UTF-8 character.
+	if j.truncated {
+		for i := len(contents) - 1; i >= max(0, len(contents) - 4); i -= 1 {
+			if contents[i] < 0x80 { break }
+			if contents[i] >= 0xc0 {
+				if !utf8.full_rune(contents[i:]) { j.data.count = i }
+				break
+			}
+		}
+	}
+	if !utf8.is_valid_string(string(to_slice(j.data))) {
+		j.status = .Unsupported
+		return
+	}
+	lines := 0
+
+	for b, i in to_slice(j.data) {
+		if b != '\n' { continue }
+		lines += 1
+		if lines == ui.FILE_PREVIEW_LINES && i + 1 < j.data.count {
+			j.data.count, j.truncated = i, true
+			break
+		}
+	}
+
+	j.status = .Text
+}
+
+@(private = "file")
+file_link_read_local :: proc(j: ^File_Link_Job) -> bool {
+	f, ok := file_link_open_regular(j.read)
+	if !ok { return false }
+	defer os.close(f)
+	buf: [FILE_LINK_CHUNK]u8
+
+	for !j.stop.asked.load(.Acquire) {
+		want   := min(len(buf), j.limit - j.data.count + 1)
+		n, err := os.read(f, buf[:want])
+		if n > 0 && !file_link_append(j, buf[:n]) { return true }
+		if err != .None && err != .EOF { return false }
+		if n == 0 || err == .EOF { return true }
+	}
+
+	return false
+}
+
+@(private = "file")
+file_link_read_part :: proc(user: rawptr, part: tk_http.Body_Part) -> tk_http.Keep_Going {
+	j := (^File_Link_Job)(user)
+	return file_link_append(j, part.bytes) ? .Continue: .Stop
+}
+
+@(private = "file")
+file_link_append :: proc(j: ^File_Link_Job, bytes: []u8) -> bool {
+	n := min(len(bytes), j.limit - j.data.count)
+	collections.append_slice(&j.data, bytes[:n])
+	j.truncated = n < len(bytes)
+	return !j.truncated
+}
+
+@(private = "file")
+file_link_job_free :: proc(j: ^File_Link_Job) {
+	a := os.heap_allocator()
+	delete(j.read, a)
+	delete(j.name, a)
+	collections.destroy(&j.data)
+	memory.free(j, a)
+}
+
+file_link_preview_stop :: proc(app: ^App) {
+	p := &app.file_preview
+	file_link_preview_clear(app)
+	file_link_free(&app.ctx_menu.target.file)
+	if !p.started { return }
+
+	for j in to_slice(p.jobs) { tk_http.stop_ask(&j.stop) }
+
+	if !tasks.stop(&p.pool, bound = 3 * time.Second) { return }
+
+	for j in to_slice(p.jobs) {
+		conn_release(app, j.conn)
+		file_link_job_free(j)
+	}
+
+	collections.destroy(&p.jobs)
+	p.started = false
+}
+
+@(private = "file")
+file_link_done :: proc(data: rawptr, _: u64) {
+	j := (^File_Link_Job)(data)
+	defer file_link_job_free(j)
+	app := j.app
+	if j.conn != nil { conn_release(app, j.conn) }
+	p := &app.file_preview
+
+	for x, i in to_slice(p.jobs) {
+		if x == j { collections.unordered_remove(&p.jobs, i); break }
+	}
+
+	if p.active == j { p.active = nil }
+	if p.serial != j.serial || !ui.view_is_open(&app.program_views, FILE_LINK_VIEW) { return }
+	p.status, p.truncated = j.status, j.truncated
+	switch j.status {
+	case .Text:
+		p.data, j.data = j.data, p.data
+	case .Image:
+		ui.view_close(&app.program_views, FILE_LINK_VIEW)
+		ref := image_ref(string(to_slice(j.data)), .Bytes, j.mime, j.name)
+		image_view_open(app, ref)
+		ui.view_present(&app.program_views, IMAGE_VIEW, .Dialog)
+		p.image_key = ref.key
+	case .Loading, .Unsupported, .Too_Large, .Unread:
+	}
+}
+
+file_link_view :: proc(v: ^ui.View, app: ^App) {
+	p    := &app.file_preview
+	name := download_name(p.target.path)
+	ui.view_title(v, name)
+	if ui.view_header_tools(v) {
+		// Trame gives the dialog header a heading role. Expose its buttons as children for assistive technology.
+		if v.presentation == .Dialog { ui.a11y_set(ui.parent_box().parent, { no_children = false }) }
+		if file_link_tool("file_link_copy", lucide.LINK, i18n.tr("Copy the link")) {
+			platform.set_clipboard(built_state(app).window, p.target.original)
+			ui.announce(&app.announcer, .Good, i18n.tr("Link copied"))
+		}
+		ui.space(ui.TOOL_GAP)
+		if file_link_tool("file_link_download", lucide.DOWNLOAD, i18n.tr("Download…")) {
+			file_link_download(app, p.target)
+		}
+	}
+	ui.space(ui.PAGE_MARGIN)
+	ui.next({width = ui.fill(), height = ui.fill()})
+	if ui.row(id = "###file_link_body") {
+		ui.space(ui.PAGE_MARGIN)
+		ui.next({width = ui.fill(), height = ui.fill()})
+		if ui.column(id = "###file_link_page") { file_link_page(app, p) }
+		ui.space(ui.PAGE_MARGIN)
+	}
+	ui.space(ui.PAGE_MARGIN)
+}
+
+@(private = "file")
+file_link_tool :: proc(id, glyph, label: string) -> bool {
+	em   := ui.font_size()
+	side := math.round(em * ui.VIEW_DETACH_EM)
+	ui.next({width = ui.px(side), height = ui.px(side), font_size = em * 0.85})
+	return ui.button(id, icon = glyph, o = {face = .Ghost, icon_font = ui.lucide_icons(), icon_color = ui.theme_color("weak text"), tip = label}).clicked
+}
+
+@(private = "file")
+file_link_page :: proc(app: ^App, p: ^File_Link_Preview) {
+	if p.status == .Text && p.data.count > 0 {
+		if p.truncated {
+			text("file_link_truncated", i18n.tr("Preview shows the start of the file"), ui.theme_color("weak text"))
+			ui.space(ui.LINE_GAP)
+		}
+		ui.next({width = ui.fill(), height = ui.fill()})
+		if ui.scroll_y("###file_link_text") {
+			runs := [1]ui.Rich_Run {{text = string(to_slice(p.data)), style = {font = app.mono}}}
+			ui.next({width = ui.fill(), text_pad = 0})
+			body := ui.rich_paragraph("###file_link_content", runs[:], version = p.serial)
+			file_link_text_actions(app, body.box)
+		}
+		return
+	}
+	icon, title: string
+	switch p.status {
+	case .Loading: icon, title = lucide.HOURGLASS, i18n.tr("Reading…")
+	case .Text: icon, title = lucide.FILE_TEXT, i18n.tr("This file is empty")
+	case .Too_Large: icon, title = lucide.FILE_X, i18n.tr("This file is too large to preview")
+	case .Unread: icon, title = lucide.FILE_X, i18n.tr("The file could not be read")
+	case .Image, .Unsupported: icon, title = lucide.FILE_QUESTION_MARK, i18n.tr("Preview is not available for this file")
+	}
+	_ = ui.empty_state("file_link_status", {icon = icon, title = title})
+}
+
+@(private = "file")
+file_link_text_actions :: proc(app: ^App, b: ^ui.Box) {
+	s := built_state(app)
+	if ui.key_press(.A, { .Ctrl }) { ui.select_box(s, b.key) }
+	if ui.context_take(b) { ui.menu_open(FILE_LINK_TEXT_MENU, ui.mouse_pos(), b.key) }
+	if ui.menu(FILE_LINK_TEXT_MENU) {
+		if ui.menu_item(i18n.tr("Copy"), "Ctrl+C", icon = lucide.COPY, disabled = !ui.has_selection(s)).clicked {
+			platform.set_clipboard(s.window, ui.selected_text(s, context.temp_allocator))
+		}
+	}
+}

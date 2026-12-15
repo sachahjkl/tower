@@ -15,7 +15,7 @@ fmt :: #import "std:format"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
 
-Ctx_Kind :: enum u8 { None, Message, Tool, Composer, Image, Diagram, Folder, Media }
+Ctx_Kind :: enum u8 { None, Message, Tool, Composer, Image, Diagram, Folder, Media, File_Link }
 
 Ctx_Target :: struct {
 	kind:  Ctx_Kind,
@@ -25,6 +25,7 @@ Ctx_Target :: struct {
 	pane:  int, // the slot of the pane it was opened in: its message, its composer (ctx_pane)
 	media: Media_Kind, // an item of the session's media: its kind, its link or its file's path in `link` (owned)
 	link:  string,
+	file:  File_Link_Target,
 }
 
 // The menu of a right click: what it is about (which block took the press: ui.context_take).
@@ -84,10 +85,16 @@ ctx_check :: proc(app: ^App, b: ^ui.Box, kind: Ctx_Kind, msg := "", part := 0, i
 ctx_open :: proc(app: ^App, kind: Ctx_Kind, msg := "", part := 0, image := Image_Ref {}, pane: ^Chat_Pane = nil) {
 	delete(app.ctx_menu.target.msg)
 	delete(app.ctx_menu.target.link)
+	file_link_free(&app.ctx_menu.target.file)
 	image_ref_delete(&app.ctx_menu.target.image)
 	app.ctx_menu.target = {kind = kind, msg = (strings.clone(msg, context.allocator) or_else ""), part = part, image = image_ref_clone(image), pane = pane_index(app, pane != nil ?pane: main_pane(app))}
 	app.ctx_menu.window = built_state(app)
 	ui.menu_open(CTX_MENU_KEY, ui.mouse_pos())
+}
+
+ctx_open_file_link :: proc(app: ^App, pane: ^Chat_Pane, t: File_Link_Target) {
+	ctx_open(app, .File_Link, pane = pane)
+	app.ctx_menu.target.file = file_link_clone(t)
 }
 
 // The menu of an item of the session's media, in `pane`.
@@ -283,6 +290,9 @@ context_menu :: proc(app: ^App, em: f32) {
 		case .None, .Composer:
 		case .Message:
 			if m := find_msg(pane, app.ctx_menu.target.msg); m != nil { message_menu(app, pane, m) }
+			if url := app.ctx_menu.target.link; url != "" {
+				if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.LINK).clicked { copied(url, i18n.tr("Link copied")) }
+			}
 		case .Tool:
 			if m := find_msg(pane, app.ctx_menu.target.msg); m != nil && app.ctx_menu.target.part < m.parts.count { tool_menu(app, pane, m, &to_slice(m.parts)[app.ctx_menu.target.part]) }
 		case .Image:
@@ -293,6 +303,18 @@ context_menu :: proc(app: ^App, em: f32) {
 			}
 			// (an attachment of that pane's composer is replaced by the drawing; another picture becomes one)
 			if ui.menu_item(i18n.tr("Draw on the image"), icon = lucide.PENCIL).clicked { draw_start(app, image_view_shown(app) ?draw_viewer_pane(app): pane, image, image_view_shown(app)) }
+			if image_view_shown(app) && image.key == app.file_preview.image_key {
+				ui.menu_separator()
+				file_link_menu(app, app.file_preview.target, false)
+			}
+		case .File_Link:
+			file_link_menu(app, app.ctx_menu.target.file, true)
+			if s := built_state(app); ui.has_selection(s) {
+				ui.menu_separator()
+				if ui.menu_item(i18n.tr("Copy the selection"), "Ctrl+C", icon = lucide.COPY).clicked {
+					copied(ui.selected_text(s, context.temp_allocator), i18n.tr("Selection copied"))
+				}
+			}
 		case .Media:
 			t := &app.ctx_menu.target
 			if ui.menu_item(i18n.tr("Go to message"), icon = lucide.LOCATE).clicked { media_go_to(app, pane, t.msg) }
@@ -317,6 +339,17 @@ context_menu :: proc(app: ^App, em: f32) {
 				if ui.menu_item(i18n.tr("Open in the viewer"), icon = lucide.ZOOM_IN).clicked { diagram_view_open(app, code) }
 			}
 		}
+	}
+}
+
+@(private = "file")
+file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool) {
+	if show_view {
+		if ui.menu_item(i18n.tr("View file"), icon = lucide.EYE).clicked { file_link_preview_open(app, t) }
+	}
+	if ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { file_link_download(app, t) }
+	if ui.menu_item(i18n.tr("Copy original link"), icon = lucide.LINK).clicked {
+		copied(t.original, i18n.tr("Link copied"))
 	}
 }
 

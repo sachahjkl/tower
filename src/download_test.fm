@@ -16,9 +16,11 @@ fmt :: #import "std:format"
 thread :: #import "std:threads"
 time :: #import "std:temporal"
 fsx :: #import "trame:fsx"
+#import "trame:font"
 tk_http :: #import "trame:http"
 #import "trame:host"
 #import "trame:platform"
+#import "trame:png"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
 session :: #import "trame:testkit/session"
@@ -43,7 +45,7 @@ markdown_table_and_remote_download :: proc(t: ^testing.T) {
 			app, s := bench_app(t)
 			_, f   := dl_fake_conn(app, "file contents")
 			defer { downloads_stop(app); app.conn = nil }
-			detail_load_page(t, app, s, `{"data":[{"id":"files","type":"assistant","content":[{"type":"text","text":"[Download](file:///srv/My%20report.pdf)\n\n| Stage | Time |\n| --- | --- |\n| Read | 2 ms |\n| Write | 5 ms |"}]}]}`)
+			detail_load_page(t, app, s, `{"data":[{"id":"files","type":"assistant","content":[{"type":"text","text":"[Report](file:///srv/My%20report.txt)\n\n| Stage | Time |\n| --- | --- |\n| Read | 2 ms |\n| Write | 5 ms |"}]}]}`)
 			frame := session.get(s, "files_0_b1")
 			testing.expect(t, frame.custom == nil && frame.radius == 0, "table has no raised or inset edges")
 			testing.expect(t, .Draw_Border in frame.flags && frame.border.a > 0, "a thin outline separates the table from the prose")
@@ -55,14 +57,174 @@ markdown_table_and_remote_download :: proc(t: ^testing.T) {
 			testing.expect_value(t, stripe.max.y, frame.rect.max.y - edge)
 			session.save_png(s, "flat-table.png")
 			link := session.get(s, "files_0_b0")
-			session.click_at(s, {link.rect.min.x + 14, session.center(link).y})
-			session.frames(s, 4)
-			if !testing.expect(t, ui.file_dialog_shown(&app.state), "Download asks for a local destination") { return }
-			testing.expect(t, session.find_text(s, "Download My report.pdf") != nil, "decoded file name")
+			at   := [2]f32 {link.rect.min.x + ui.scale() * 14, session.center(link).y}
+			session.click_at(s, at, .Right)
+			testing.expect_value(t, f.paths.count, 0)
+			session.click_at(s, session.center(session.wait_text(s, "Copy original link")))
+			testing.expect_value(t, session.clipboard(s), "file:///srv/My%20report.txt")
+			session.click_at(s, at, .Right)
+			session.click_at(s, session.center(session.wait_text(s, "Download…")))
+			testing.expect(t, ui.file_dialog_shown(&app.state), "Download asks for a local destination")
+			session.wait_text(s, "Download My report.txt")
 			session.key(s, .Escape)
-			session.frames(s, 3)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return !ui.file_dialog_shown(s.state) }, "the save dialog closes")
+			testing.expect_value(t, f.paths.count, 0)
+			session.click_at(s, at, .Right)
+			session.click_at(s, session.center(session.wait_text(s, "View file")))
+			if !testing.expect(t, !ui.file_dialog_shown(&app.state), "A file link opens an in-app preview") { return }
+			session.wait_text(s, "file contents")
+			testing.expect_value(t, f.paths.count, 1)
+			testing.expect_value(t, to_slice(f.paths)[0], "/api/fs/read/My%20report.txt?location[directory]=%2Fsrv")
+			session.key(s, .Escape)
+			session.wait_gone(s, "file_link_content")
+			session.click_at(s, at)
+			session.wait_text(s, "file contents")
+			testing.expect(t, !ui.file_dialog_shown(&app.state), "Left-click does not open Save As")
+		})
+}
+
+@(test)
+markdown_file_preview_geometry :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			app, s := bench_app(t)
+			CONTENTS :: "Résumé du build\n\nVérifications : réussies\nAvertissements : zéro\n"
+			_, f := dl_fake_conn(app, CONTENTS)
+			ui.a11y_capture(&app.state, true)
+			detail_load_page(t, app, s, `{"data":[{"id":"notes","type":"assistant","content":[{"type":"text","text":"[Build report](file:///srv/build%20report.txt)"}]}]}`)
+			link := session.get(s, "notes_0_b0")
+			at   := [2]f32 {link.rect.min.x + ui.scale() * 14, session.center(link).y}
+			session.click_at(s, at)
+			_ = session.wait_box(s, "file_link_content")
+			session.wait_idle(s)
+
+			scroll   := session.get(s, "file_link_text")
+			head     := session.get(s, "view_header")
+			panel    := session.get(s, "modal_view_file_link_preview")
+			detach   := session.get(s, "view_detach")
+			download := session.get(s, "file_link_download")
+			title    := session.get(s, "view_header_title", within = head)
+			testing.expect(t, .Text_Wrap not_in title.flags, "the file name stays on one line")
+			margin := math.round(scroll.font_size * ui.PAGE_MARGIN)
+			testing.expect(t, scroll.rect.min.x - panel.rect.min.x >= margin, "left page margin")
+			testing.expect(t, panel.rect.max.x - scroll.rect.max.x >= margin, "right page margin")
+			testing.expect(t, scroll.rect.min.y - head.rect.max.y >= margin, "top page margin")
+			testing.expect(t, panel.rect.max.y - scroll.rect.max.y >= margin, "bottom page margin")
+			testing.expect(t, abs(session.center(download).y - session.center(detach).y) <= 1, "download aligns with window controls")
+			copy_link := session.find(s, "file_link_copy")
+			if !testing.expect(t, copy_link != nil, "copy link is in the title") { return }
+			tree := ui.a11y_tree(&app.state)
+
+			for action in ([]struct { box: ^ui.Box, name: string } { { copy_link, "Copy the link" }, { download, "Download…" } }) {
+				index := ui.a11y_find(&app.state, action.box.key)
+				if testing.expectf(t, index >= 0, "{} is in the accessibility tree", action.name) {
+					testing.expect_value(t, platform.a11y_node_string(tree, index, .Label), action.name)
+				}
+			}
+
+			testing.expect(t, abs(session.center(copy_link).y - session.center(detach).y) <= 1, "copy aligns with window controls")
+			testing.expect(t, download.rect.max.x <= detach.rect.min.x, "header controls do not overlap")
+			testing.expect(t, session.find(s, "file_link_actions") == nil, "no action footer")
+			session.click_at(s, session.center(copy_link))
+			testing.expect_value(t, session.clipboard(s), "file:///srv/build%20report.txt")
+			session.click_at(s, session.center(download))
+			_ = session.wait_text(s, "Download build report.txt")
+			testing.expect(t, ui.file_dialog_shown(&app.state), "the header opens the save dialog")
+			session.key(s, .Escape)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return !ui.file_dialog_shown(s.state) }, "the save dialog closes")
+
+			content := session.get(s, "file_link_content")
+			start   := content.rect.min + {content.text_pad + 1, content.font_size * 0.6}
+			line    := font.metrics(&app.fonts, app.mono, content.font_size).line_height
+			session.drag(s, start, {start.x + content.font_size * 24, start.y + 2 * line})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "Résumé du build\n\nVérifications : réussies")
+			session.move(s, panel.rect.min + {2, head.rect.max.y - panel.rect.min.y + 2})
+			session.key(s, .A, {.Ctrl})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), CONTENTS)
+			session.set_clipboard(s, "")
+			session.click_at(s, start, .Right)
+			session.click_at(s, session.center(session.wait_text(s, "Copy")))
+			testing.expect_value(t, session.clipboard(s), CONTENTS)
+			session.key(s, .Escape)
+			session.wait_gone(s, "file_link_content")
+
+			f.hold_after = 0
+			chunks      := f.given.load(.Acquire)
+			defer sync.sema_post(&f.gate)
+			session.click_at(s, at)
+			_ = session.wait_text(s, "Reading…")
+			Blocked_Read :: struct { f: ^Fake_File, chunks: int }
+			session.wait_until(s, Blocked_Read { f, chunks }, proc(_: ^session.Session, state: Blocked_Read) -> bool {
+					return state.f.given.load(.Acquire) > state.chunks
+				}, "the server starts the blocked read")
+			session.click_at(s, session.center(session.get(s, "dialog_close")))
+			session.wait_gone(s, "modal_view_file_link_preview")
+			testing.expect(t, !ui.view_is_open(&app.program_views, FILE_LINK_VIEW), "close works before the server replies")
+		})
+}
+
+@(test)
+markdown_file_link_local_preview :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+			dir     := dl_dir(t, "file_link")
+			fixture := (memory.new(string, os.heap_allocator()) or_else nil)
+			fixture^ = dir
+			testing.cleanup(t, proc(p: rawptr) {
+					dir := (^string)(p)^
+					_    = fsx.remove_tree(dir)
+					delete(dir, os.heap_allocator())
+					memory.free((^string)(p), os.heap_allocator())
+				}, fixture)
+			rgba: [64 * 32 * 4]u8
+
+			for i in 0..<64 * 32 { rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3] = 62, 139, 192, 255 }
+
+			pixels := png.encode(rgba[:], 64, 32, allocator = context.temp_allocator)
+			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/my #image.png", dir), pixels), os.Error.None)
+			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/report.pdf", dir), transmute([]u8) string("%PDF-1.6")), os.Error.None)
+			app, s     := bench_app(t)
+			c, f       := dl_fake_conn(app, "not read from the connection")
+			c.http.base = "http://127.0.0.1:4096"
+			detail_load_page(t, app, s, `{"data":[{"id":"local","type":"assistant","content":[{"type":"text","text":"[Image](my%20%23image.png)\n\n[Report](report.pdf)"}]}]}`)
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, dir
+			link := session.get(s, "local_0_b0")
+			session.click_at(s, {link.rect.min.x + ui.scale() * 14, session.center(link).y})
+			picture := session.wait_box(s, "view")
+			testing.expect_value(t, ui.view_presentation(&app.program_views, IMAGE_VIEW), ui.View_Presentation.Dialog)
+			testing.expect(t, !ui.file_dialog_shown(&app.state), "the local image has no save dialog")
+			session.click_at(s, session.center(picture), .Right)
+			session.click_at(s, session.center(session.wait_text(s, "Copy original link")))
+			testing.expect_value(t, session.clipboard(s), "my%20%23image.png")
+			session.key(s, .Escape)
+			session.wait_gone(s, "view")
+			link = session.get(s, "local_0_b1")
+			session.click_at(s, {link.rect.min.x + ui.scale() * 14, session.center(link).y})
+			session.wait_text(s, "Preview is not available for this file")
+			testing.expect(t, session.find(s, "file_link_download") != nil, "the preview has an explicit download action")
 			testing.expect_value(t, f.paths.count, 0)
 		})
+}
+
+@(test)
+markdown_file_link_keeps_its_pane_and_server :: proc(t: ^testing.T) {
+	if true { _ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx }
+	app       := bench_new()
+	origin, _ := dl_fake_conn(app, "original server")
+	pane      := &app.panes[SESSION_WINDOWS_MAX + 1]
+	pane.chat.have_self, pane.chat.self.directory = true, "/srv/other project"
+	tgt     := file_link_target(app, pane, "out/a%23b.txt", "out/a#b.txt")
+	next, _ := dl_fake_conn(app, "another server")
+	testing.expect(t, origin != next && app.conn == next)
+	testing.expect_value(t, file_link_conn(app, tgt), origin)
+	testing.expect_value(t, file_link_read_path(tgt), "/api/fs/read/out/a%23b.txt?location[directory]=%2Fsrv%2Fother%20project")
+	conn_stop(origin)
+	testing.expect_value(t, file_link_conn(app, tgt), nil)
+	testing.expect_value(t, file_link_read_path({path = "a.txt"}), "")
+	testing.expect_value(t, download_read_path("/", "a.txt"), "/api/fs/read/a.txt?location[directory]=%2F")
 }
 
 // The bytes of one chunk the fake server gives.

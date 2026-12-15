@@ -44,12 +44,14 @@ Download_State :: enum u8 { Queued, Running, Done, Failed, Cancelled }
 Download_Note :: enum u8 { Off, Asking, Shown, Gone }
 
 Download :: struct {
-	app:    ^App,
-	conn:   ^Conn, // held until its end (download_ended): it goes by the server it was asked of
-	n:      int, // its number in this run
-	name:   string, // the file's name (owned)
-	read:   string, // the GET's path and query (owned)
-	target: string, // where it goes (heap). "" with `to_downloads`: its worker chooses it before it starts
+	app:   ^App,
+	conn:  ^Conn, // held until its end (download_ended): it goes by the server it was asked of
+	n:     int, // its number in this run
+	name:  string, // the file's name (owned)
+	read:  string, // the GET's path and query (owned)
+	local: bool, // read is a path on this computer
+	preview_link: bool, // a Markdown link only offers saving or revealing its copy
+	target:       string, // where it goes (heap). "" with `to_downloads`: its worker chooses it before it starts
 	to_downloads: bool, // the row action's: into this computer's Downloads, under a name not taken there
 	// (the interface's) only download_ended moves it to an end
 	state: Download_State,
@@ -94,13 +96,14 @@ download_io_hook: proc(path: string)
 // server has loaded), else from the file's own folder. The server reads an absolute path in the address as a relative one.
 download_read_path :: proc(dir, path: string) -> string {
 	p        := path_clean(path)
-	d        := path_clean(dir)
+	d        := download_directory(dir)
 	absolute := strings.has_prefix(p, "/") || (len(p) >= 3 && p[1] == ':' && p[2] == '/')
 	loc, rel := d, p
+	prefix   := strings.has_suffix(d, "/") ?d: fmt.temp("{}/", d)
 	switch {
 	case !absolute:
-	case d != "" && strings.has_prefix(p, d) && len(p) > len(d) && p[len(d)] == '/':
-		rel = p[len(d) + 1:]
+	case d != "" && strings.has_prefix(p, prefix):
+		rel = p[len(prefix):]
 	case:
 		cut     := strings.last_index_byte(p, '/')
 		loc, rel = p[:max(cut, 1)], p[cut + 1:] // ("/x": the root's)
@@ -108,6 +111,13 @@ download_read_path :: proc(dir, path: string) -> string {
 	}
 	q := location_query(loc)
 	return q != "" ?fmt.temp("/api/fs/read/{}?{}", path_escape(rel), q): fmt.temp("/api/fs/read/{}", path_escape(rel))
+}
+
+download_directory :: proc(dir: string) -> string {
+	d := path_clean(dir)
+	if d == "" && strings.has_prefix(dir, "/") { return "/" }
+	if len(d) == 2 && d[1] == ':' && len(dir) > 2 { return fmt.temp("{}/", d) }
+	return d
 }
 
 // What is shown of a path of the server: its last part, whatever its system's separators.
@@ -125,20 +135,21 @@ download_path_of :: proc(sel: string) -> (path: string, ok: bool) {
 	return s, true
 }
 
-// A reply names files on the session's server. Never pass a model's path to the OS.
+// The decoded path is for reading. The menu copies the original Markdown target.
 download_link_path :: proc(url: string) -> string {
-	raw, _, _ := strings.partition(url, "#")
+	target := url
+	if strings.has_prefix(target, "<") && strings.has_suffix(target, ">") { target = target[1:len(target) - 1] }
+	raw, _, _ := strings.partition(target, "#")
 	raw, _, _  = strings.partition(raw, "?")
 	switch {
 	case strings.has_prefix(raw, "file:///"): raw = raw[len("file://"):]
 	case strings.has_prefix(raw, "sandbox:/"): raw = raw[len("sandbox:"):]
 	case len(raw) >= 3 && raw[1] == ':' && (raw[2] == '/' || raw[2] == '\\'):
 	case strings.contains(raw, ":") || session_id_of(url) != "": return ""
-	case !strings.contains_any(raw, `/\.`): return ""
 	}
 	path, ok := percent_decode_alloc(raw)
 	if !ok || path == "" || strings.contains_any(path, "\x00\r\n\t") { return "" }
-	if strings.has_prefix(path, "//") || strings.has_prefix(path, `\\`) { return "" }
+	if p := path_clean(path); strings.has_prefix(p, "//") { return "" }
 	if strings.has_suffix(path, "/") || strings.has_suffix(path, `\`) { return "" }
 	if len(path) >= 4 && path[0] == '/' && path[2] == ':' && path[3] == '/' { path = path[1:] }
 	name := download_name(path)
@@ -162,6 +173,7 @@ Download_Ask :: struct {
 	conn: ^Conn, // held while the dialog asks
 	name: string, // (owned)
 	read: string, // (owned)
+	local, preview_link: bool,
 }
 
 // "Download…": where to put the file `path` of the server (absolute, or from `dir`) is asked, then it comes. The save
@@ -171,9 +183,13 @@ download_ask :: proc(app: ^App, path, dir: string) {
 	if c == nil { return }
 	name := download_name(path)
 	if name == "" { return }
+	download_ask_source(app, c, name, download_read_path(dir, path))
+}
+
+download_ask_source :: proc(app: ^App, c: ^Conn, name, read: string, local := false, preview_link := false) {
 	a := (memory.new(Download_Ask, context.allocator) or_else nil)
-	a^ = {app, c, (strings.clone(name, context.allocator) or_else ""), (strings.clone(download_read_path(dir, path), context.allocator) or_else "")}
-	conn_hold(c)
+	a^ = {app, c, (strings.clone(name, context.allocator) or_else ""), (strings.clone(read, context.allocator) or_else ""), local, preview_link}
+	if c != nil { conn_hold(c) }
 	ui.file_dialog(&app.state, .Save, { owner = app.win, title = fmt.temp(i18n.tr("Download {}"), a.name), start_known = .Downloads, suggested_name = a.name, remember_id = "download", overwrite_prompt = true, act = i18n.tr("Download") }, proc(r: platform.Dialog_Result, user: rawptr) {
 			a := (^Download_Ask)(user)
 			defer {
@@ -182,7 +198,7 @@ download_ask :: proc(app: ^App, path, dir: string) {
 				memory.free(a, context.allocator)
 			}
 			if r.status != .Chosen || len(r.paths) == 0 { return }
-			download_start(a.app, a.conn, a.read, a.name, r.paths[0])
+			download_start(a.app, a.conn, a.read, a.name, r.paths[0], a.local, a.preview_link)
 		}, a)
 }
 
@@ -218,7 +234,7 @@ download_pick :: proc(app: ^App) {
 }
 
 // The download, on its way: `c` is held for it until its end. `target` "": into this computer's Downloads.
-download_start :: proc(app: ^App, c: ^Conn, read, name, target: string) -> ^Download {
+download_start :: proc(app: ^App, c: ^Conn, read, name, target: string, local := false, preview_link := false) -> ^Download {
 	ds := &app.downloads
 	if !ds.started {
 		tasks.start(&ds.pool, {threads = DOWNLOAD_WORKERS})
@@ -228,8 +244,9 @@ download_start :: proc(app: ^App, c: ^Conn, read, name, target: string) -> ^Down
 	h      := os.heap_allocator()
 	d      := (memory.new(Download, context.allocator) or_else nil)
 	d^      = {app = app, conn = c, n = ds.seq, name = (strings.clone(name, context.allocator) or_else ""), read = (strings.clone(read, context.allocator) or_else ""), target = (strings.clone(target, h) or_else ""), to_downloads = target == ""}
+	d.local, d.preview_link = local, preview_link
 	d.total.store(-1, .Relaxed)
-	conn_hold(c)
+	if c != nil { conn_hold(c) }
 	collections.append(&ds.list, d)
 	// (a system's notification when the person's messages go to the system; else the pill)
 	if app.win != nil && app.announcer.mode == .System && !app.announcer.missing {
@@ -333,7 +350,7 @@ download_transfer :: proc(d: ^Download) -> Download_State {
 		d.target = fsx.path_join(folder, d.name, allocator = os.heap_allocator())
 	}
 	s := Download_Sink {d = d}
-	a := d.conn.transport.receive(d.conn, d.read, download_part, &s, &d.stop)
+	a := d.local ?download_local_receive(d, &s): d.conn.transport.receive(d.conn, d.read, download_part, &s, &d.stop)
 	got, total := d.got.load(.Acquire), d.total.load(.Acquire)
 	end        := Download_State.Done
 	why        := ""
@@ -390,6 +407,31 @@ download_part :: proc(user: rawptr, part: tk_http.Body_Part) -> tk_http.Keep_Goi
 	d.got.store(part.received, .Release)
 	download_wake(d)
 	return .Continue
+}
+
+@(private = "file")
+download_local_receive :: proc(d: ^Download, s: ^Download_Sink) -> Receive_Answer {
+	f, ok := file_link_open_regular(d.read)
+	if !ok {
+		s.why = i18n.tr("The file could not be read")
+		return {}
+	}
+	defer os.close(f)
+	buf: [FILE_LINK_CHUNK]u8
+	total: i64
+
+	for !d.stop.asked.load(.Acquire) {
+		n, err := os.read(f, buf[:])
+		total  += i64(n)
+		if n > 0 && download_part(s, { bytes = buf[:n], received = total, length = -1 }) == .Stop { break }
+		if err != .None && err != .EOF {
+			s.why = i18n.tr("The file could not be read")
+			break
+		}
+		if n == 0 || err == .EOF { break }
+	}
+
+	return {status = 200}
 }
 
 // The writer opened beside the target, its temp's name published for the program's end. False: it cannot be made, or
@@ -572,6 +614,7 @@ download_notification :: proc(d: ^Download) -> platform.Notification {
 	case .Done:
 		acts := (memory.make_slice(platform.Notification_Action, int(2), context.temp_allocator) or_else nil)
 		acts[0], acts[1] = {DOWNLOAD_ACT_OPEN, i18n.tr("Open")}, {DOWNLOAD_ACT_SHOW, i18n.tr("Show in folder")}
+		if d.preview_link { acts = acts[1:] }
 		return {title = fmt.temp(i18n.tr("Downloaded {}"), d.name), body = d.target, actions = acts, replace = d.note_id}
 	case .Failed:
 		return {title = fmt.temp(i18n.tr("{} was not downloaded"), d.name), body = d.why, replace = d.note_id}
@@ -624,7 +667,7 @@ downloads_notification_event :: proc(app: ^App, e: platform.Event) -> bool {
 	case .Notification_Action:
 		switch e.notification.action {
 		case DOWNLOAD_ACT_CANCEL: download_cancel(d)
-		case DOWNLOAD_ACT_OPEN: if d.state == .Done { system_open(d.target, .Path) }
+		case DOWNLOAD_ACT_OPEN: if d.state == .Done && !d.preview_link { system_open(d.target, .Path) }
 		case DOWNLOAD_ACT_SHOW: if d.state == .Done { reveal_path(d.target) }
 		}
 	case .Notification_Click:
@@ -696,7 +739,9 @@ downloads_menu :: proc(app: ^App) {
 			if ui.menu_item(fmt.temp(i18n.tr("Cancel {}, {}"), d.name, download_progress_words(d)), icon = lucide.X, keep_open = true).clicked { download_cancel(d) }
 		case .Done:
 			finished += 1
-			if ui.menu_item(fmt.temp(i18n.tr("Open {}"), d.name), icon = lucide.FILE).clicked { system_open(d.target, .Path) }
+			if !d.preview_link {
+				if ui.menu_item(fmt.temp(i18n.tr("Open {}"), d.name), icon = lucide.FILE).clicked { system_open(d.target, .Path) }
+			}
 			if ui.menu_item(fmt.temp(i18n.tr("Show {} in its folder"), d.name), icon = lucide.FOLDER).clicked { reveal_path(d.target) }
 		case .Failed:
 			finished += 1
