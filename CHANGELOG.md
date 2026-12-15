@@ -4,6 +4,20 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.109.4] - 2026-12-15 18:12
+
+### Changed
+- **Subagent cards.** Hovering over a card highlights Open and the chevron without adding a second background.
+- **Smaller Nix installation.** Tower needs fewer system libraries for windows, fonts and notifications.
+- **Main view icon.** Side conversations and Swarm now use a panel icon to distinguish opening a session from enlarging the panel.
+- **Detached window outline.** A single grey line frames the session on all four sides. The title keeps its lower separator.
+
+### Fixed
+- **Screenshot capture.** The screenshot and live tools now keep the connection to the window they start.
+- **Session mail.** Messages from a subagent now show its session title when it has no alias. Hover over a shortened name to read the full title.
+- **SVG project logos.** Tower now shows embedded SVG logos in the session list, title bars and drag previews.
+- **Session dragging.** Drag the six-dot handle or the title to return a detached session to the list. Both show the same card. Hover over the list to see where the session will return.
+
 ## [0.109.3] - 2026-12-15 16:24
 
 ### Fixed
@@ -2418,6 +2432,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.109.4]: https://github.com/sachahjkl/tower/releases/tag/v0.109.4
 [0.109.3]: https://github.com/sachahjkl/tower/releases/tag/v0.109.3
 [0.109.2]: https://github.com/sachahjkl/tower/releases/tag/v0.109.2
 [0.109.1]: https://github.com/sachahjkl/tower/releases/tag/v0.109.1
