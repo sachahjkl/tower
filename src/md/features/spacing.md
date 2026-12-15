@@ -15,6 +15,7 @@ program keeps no spacing constant of its own for these.
   no inset of its own. Inside, they use `ICON_GAP`, `CONTROL_GAP` and `LINE_GAP`; `ITEM_GAP` follows a dock's card.
 - **A list is one card.** The MCP servers of the settings are a `list_card` with a row each, split by hairlines, not a
   plate per server with gaps between.
+- **An inline diff has a flat surface.** The coloured rows and the Full view link share a square background without an outline or inset shading.
 - **Dialogs and panels** (servers, schedules, artifacts, session tools, statistics) use `PAGE_MARGIN` at their sides;
   the tray under the composer uses `CARD_PAD`; a sub-agent's card uses `ICON_GAP` on its first line.
 
@@ -31,9 +32,8 @@ program keeps no spacing constant of its own for these.
 
 ## Left as they are
 
-- **Code listings with a gutter** (a read file, a search's matches, a diff): their line numbers are a column that starts
-  at the well's edge, and a diff's rows are the toolkit's `diff.lines_view`. A well's `pad` would move the gutter in.
-  The diff's `gap_height` and `indent` (`diff_options`) are its rows' geometry.
+- **Code listings with a gutter** (a read file, a search's matches, a diff): the gutter starts at the edge of the listing.
+  The toolkit's `diff.lines_view` draws diff rows. The `diff_options` set their gap height and indent.
 - **Sizes that are no gap**: the terminal's pixel inset (`TERM_PAD`, part of the grid's size in cells), the image and
   diagram viewers' grips (`VIEWER_PAD_EM`), the home page's top (`HOME_TOP_EM`), the space under the last message
   (`CHAT_FOOT_EM`, a run's line lives in it), and the scroll margins (`PROMPT_RAIL_MARGIN_EM`, `OLDER_MARGIN`).
