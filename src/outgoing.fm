@@ -38,6 +38,7 @@ Outgoing :: struct {
 	stage:      Out_Stage,
 	session:    string, // "": not made yet, or the home page's (owned)
 	text:       string, // as it comes back to the composer (owned)
+	hex:        bool,
 	files:      collections.Array(Attachment),
 	mentions:   collections.Array(Mention),
 	path, body: string, // what goes when it is not a prompt of the composer: a command, one out of the inbox (owned, "": built)
@@ -100,6 +101,7 @@ outgoing_free :: proc(app: ^App, o: ^Outgoing) {
 // What is in the composer leaves it for good: from here on it is the prompt's.
 @(private = "file")
 outgoing_takes_composer :: proc(app: ^App, pane: ^Chat_Pane, o: ^Outgoing) {
+	o.hex = composer_has_hex(&pane.composer) && o.text != ""
 	collections.append_slice(&o.files, to_slice(pane.composer.attachments))
 	clear(&pane.composer.attachments)
 	collections.append_slice(&o.mentions, to_slice(pane.composer.mentions.chosen))
@@ -113,7 +115,7 @@ outgoing_send :: proc(app: ^App, o: ^Outgoing) {
 	o.stage = .Sending
 	path   := o.path != "" ?o.path: fmt.temp("/api/session/{}/prompt", o.session)
 	if o.body != "" { request(app, .Prompt, "POST", path, o.body, o.session, out = o.id, pane = &app.panes[o.pane]); return }
-	request(app, .Prompt, "POST", path, tag = o.session, out = o.id, prompt = Prompt_Parts {o.text, to_slice(o.files), to_slice(o.mentions), o.fields}, pane = &app.panes[o.pane])
+	request(app, .Prompt, "POST", path, tag = o.session, out = o.id, prompt = Prompt_Parts {o.text, to_slice(o.files), to_slice(o.mentions), o.fields, o.hex}, pane = &app.panes[o.pane])
 }
 
 // What a prompt's body is made of (the Outgoing's, not copied: outgoing_send).
@@ -122,6 +124,7 @@ Prompt_Parts :: struct {
 	files:    []Attachment,
 	mentions: []Mention,
 	fields:   string,
+	hex:      bool,
 }
 
 // The bytes of a body past its texts: its keys, its quotes and a few escapes, before the builder grows.
@@ -131,13 +134,23 @@ Prompt_Parts :: struct {
 // A prompt's JSON: its text, what goes with it, how it is delivered. (On its request's thread: request.)
 prompt_body :: proc(p: Prompt_Parts, allocator := context.allocator) -> string {
 	size := len(p.text) + len(p.fields) + PROMPT_BODY_SPARE_BYTES
+	text := p.text
+	mention_offset := 0
+	metadata := ""
+	if p.hex {
+		text = (strings.concatenate({HEX_VOICE_PREFIX, p.text}, context.temp_allocator) or_else p.text)
+		mention_offset = utf16_len(HEX_VOICE_PREFIX)
+		metadata = `,"metadata":{"tower":{"dictation":"hex"}}`
+		size += len(HEX_VOICE_PREFIX) + len(metadata)
+	}
 
 	for a in p.files { size += len(a.uri) + len(a.name) + PROMPT_FILE_SPARE_BYTES }
 
 	b := strings.builder_make(size, allocator)
 	strings.builder_write_string(&b, `{"text":`)
-	json.quote_into(&b, p.text)
-	prompt_fields_into(&b, p.files, p.mentions, p.text)
+	json.quote_into(&b, text)
+	prompt_fields_into(&b, p.files, p.mentions, p.text, mention_offset)
+	strings.builder_write_string(&b, metadata)
 	strings.builder_write_string(&b, p.fields)
 	strings.builder_write_byte(&b, '}')
 	return strings.to_string(&b)
@@ -406,8 +419,10 @@ outgoing_catalog :: proc(app: ^App) {
 
 // A prompt out of the inbox (queue module inbox_take_on_ok): `body` goes as it is, what it says is what would come back.
 outgoing_inbox :: proc(app: ^App, pane: ^Chat_Pane, session, body: string) {
-	v     := json_of_own(app, "inbox prompt", body)
-	o     := outgoing_new(app, pane, .Sending, session, json.text(v, "text"))
+	v := json_of_own(app, "inbox prompt", body)
+	text, hex := hex_voice_text(v)
+	o := outgoing_new(app, pane, .Sending, session, text)
+	o.hex = hex
 	o.body = (strings.clone(body, context.allocator) or_else "")
 	prompt_parts(v, &o.files, &o.mentions)
 	outgoing_send(app, o)
@@ -524,12 +539,15 @@ outgoing_return_shown :: proc(app: ^App) {
 
 // What failed for the session the pane now shows comes back to its composer, the oldest first. (A session opened, the home page reached.)
 outgoing_return :: proc(app: ^App, pane: ^Chat_Pane) {
+	// A failed prompt belongs to the draft, which comes back when the queue edit ends.
+	if queue_editing(app, pane) { return }
 	list := &app.cx.outgoing
 
 	for i := list.count - 1; i >= 0; i -= 1 {
 		o := to_slice(list^)[i]
 		if o.stage != .Returned || o.session != pane.chat.id { continue }
-		prompt_restore(app, pane, o.text)
+		history_leave(app, pane, true)
+		prompt_restore(app, pane, o.text, o.hex)
 		collections.append_slice(&pane.composer.attachments, to_slice(o.files))
 		clear(&o.files)
 		collections.append_slice(&pane.composer.mentions.chosen, to_slice(o.mentions))

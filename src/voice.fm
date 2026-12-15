@@ -1,0 +1,72 @@
+#module tower
+
+#import "std:encoding/json"
+#import "std:memory"
+#import "std:strings"
+
+// OpenCode stores metadata for clients but does not pass it to the model.
+HEX_VOICE_PREFIX :: "This message includes voice dictation. Allow for transcription errors and hesitations.\n\n"
+
+Voice_Source :: enum u8 { None, Android, Hex }
+
+Voice_Info :: struct {
+	source: Voice_Source,
+	summary: string,
+	transcript: string,
+}
+
+hex_voice_text :: proc(payload: json.Value) -> (string, bool) {
+	text := json.text(payload, "text")
+	if json.text(payload, "metadata", "tower", "dictation") != "hex" { return text, false }
+	if strings.has_prefix(text, HEX_VOICE_PREFIX) { text = text[len(HEX_VOICE_PREFIX):] }
+	return text, true
+}
+
+// Only the first delegation carries the full explanation. Never unwrap a quoted example.
+android_voice :: proc(text: string, a: Allocator) -> (string, Voice_Info) {
+	if !strings.has_prefix(text, "Voice delegation") { return text, {} }
+	line := strings.index_any(text, "\n")
+	if line < 0 { return text, {} }
+	header := strings.trim_space(text[:line])
+	if header != "Voice delegation (continued). Same fields as before." &&
+	   !strings.has_prefix(header, "Voice delegation. The user is on a voice call with a voice agent,") { return text, {} }
+	body := strings.trim_space(text[line:])
+	v, err := json.parse(transmute([]u8)(body), allocator = context.temp_allocator)
+	if err != nil { return text, {} }
+	instruction := json.text(v, "instruction")
+	delta, ok := (json.path(v, "transcript_delta") or_else nil).(json.Array)
+	if !ok || strings.trim_space(instruction) == "" { return text, {} }
+	lines := (memory.make_slice(string, int(len(jarr_slice(delta))), context.temp_allocator) or_else nil)
+	for entry, i in jarr_slice(delta) {
+		part, is_text := entry.(string)
+		if !is_text { return text, {} }
+		lines[i] = string(part)
+	}
+	if len(lines) == 1 {
+		line := lines[0]
+		if strings.has_prefix(line, "user: ") { line = line[len("user: "):] }
+		if line == instruction { lines = nil }
+	}
+	summary := ""
+	if raw, present := json.path(v, "voice"); present && raw != nil {
+		value, is_text := raw.(string)
+		if !is_text { return text, {} }
+		if string(value) != instruction { summary = string(value) }
+	}
+	return instruction, Voice_Info{
+		source = .Android,
+		summary = (strings.clone(summary, a) or_else ""),
+		transcript = (strings.join(lines, "\n", a) or_else ""),
+	}
+}
+
+user_content :: proc(m: ^Message, payload: json.Value, a: Allocator) {
+	text, dictated := hex_voice_text(payload)
+	if dictated {
+		m.voice.source = .Hex
+	} else {
+		text, m.voice = android_voice(text, a)
+	}
+	m.text = (strings.clone(text, a) or_else "")
+	message_files(m, json.array(payload, "files"), a)
+}

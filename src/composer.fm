@@ -15,19 +15,21 @@ i18n :: #import "trame:i18n"
 
 // The composer: its text and focus, what goes with the prompt, and what each session's composer keeps while another is shown.
 Composer :: struct {
-	area:        ui.Text_Edit,
-	focused:     bool,
-	focus_next:  bool, // the composer takes the focus at its next build
-	edit_key:    ui.Key, // the editor's box: what a paste of its menu (ui.edit_menu) answers to
-	history:     History, // Up and Down: the session's prompts
-	mentions:    Mentions, // @
-	slash_pick:  Slash_Pick, // /
-	attachments: collections.Array(Attachment), // what goes with the prompt
-	attaching:   collections.Array(^Attach_Job), // files being read and encoded for a composer, on threads (attach_done takes them out)
-	fork_prompt: string, // the prompt a fork left out, for the composer of the new session (owned)
-	drafts_seen: string, // the composer's text when drafts_track last looked (owned)
-	model_label: Model_Label_Cache, // what the model tool says (composer_model_label)
-	hint:        struct { shown: bool, width: f32 }, // the keys' hint in this build, and its room when it last showed
+	area:            ui.Text_Edit,
+	hex:             bool,
+	focused:         bool,
+	focus_next:      bool, // the composer takes the focus at its next build
+	edit_key:        ui.Key, // the editor's box: what a paste of its menu (ui.edit_menu) answers to
+	history:         History, // Up and Down: the session's prompts
+	mentions:        Mentions, // @
+	slash_pick:      Slash_Pick, // /
+	attachments:     collections.Array(Attachment), // what goes with the prompt
+	attaching:       collections.Array(^Attach_Job), // files being read and encoded for a composer, on threads (attach_done takes them out)
+	fork_prompt:     string, // the prompt a fork left out, for the composer of the new session (owned)
+	drafts_seen:     string, // the composer's text when drafts_track last looked (owned)
+	drafts_seen_hex: bool,
+	model_label:     Model_Label_Cache, // what the model tool says (composer_model_label)
+	hint:            struct { shown: bool, width: f32 }, // the keys' hint in this build, and its room when it last showed
 }
 
 // The model tool's label and name, found in the server's list when the model or the list changes, not at each frame.
@@ -113,7 +115,7 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	if queue_editing(app, pane) && !overlay_open(app) && !history_browsing(app, pane) && !mention_takes_escape(app, pane) && ui.key_press(.Escape) { queue_edit_end(app, pane, .Cancel) }
 	if pane.composer.focused && !app.prefs.ctrl_enter { // (Ctrl+Enter mode: Enter breaks the line, the editor commits on Ctrl+Enter)
 		if ui.key_press(.Return) { submit = true }
-		if ui.key_press(.Return, { .Shift }) { area_insert(&pane.composer.area, "\n") }
+		if ui.key_press(.Return, { .Shift }) { composer_insert(&pane.composer, "\n") }
 	}
 	if pane.composer.focused && app.prefs.ctrl_enter && ui.key_press(.Return, { .Ctrl, .Shift }) { submit, other = true, true }
 	// Alt+Enter: queued first while a turn runs (queue_first_start), in either mode. Not while @ or / proposes: their Enter
@@ -166,7 +168,9 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 				// (own_menu: the menu is the whole card's, ctx_check below; it is ui.edit_menu on this area)
 				// (a paste may give files or an image: the editor takes text, the composer attaches the rest, the toolkit's one
 				// answer; Ctrl+V, Shift+Insert and its menu's Paste alike)
+				pane.composer.hex = composer_has_hex(&pane.composer)
 				res := ui.text_edit("###composer", &pane.composer.area, {placeholder = i18n.tr("Ask anything…"), wrap = true, auto_height = true, min_lines = 2, max_lines = COMPOSER_MAX_LINES, own_menu = true, paste = COMPOSER_PASTE})
+				pane.composer.hex = composer_has_hex(&pane.composer)
 				pane.composer.focused  = res.focused
 				pane.composer.edit_key = res.box.key
 				if a, ok := ui.paste_answer(res.box.key, { .Files, .Image }); ok { composer_paste_take(app, pane, a) }
@@ -462,7 +466,9 @@ composer_on_first_line :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 	return a.scroll.y < 1 && caret.min.y - b.rect.min.y < b.text_pad + (caret.max.y - caret.min.y) * 0.75
 }
 
-area_insert :: proc(a: ^ui.Text_Edit, s: string) {
+composer_insert :: proc(c: ^Composer, s: string) {
+	c.hex = composer_has_hex(c)
+	a := &c.area
 	lo, hi := min(a.cursor, a.mark), max(a.cursor, a.mark)
 	collections.remove_range(&a.buf, lo, hi)
 	array_inject_slice(&a.buf, lo, transmute([]u8) s)
@@ -470,11 +476,21 @@ area_insert :: proc(a: ^ui.Text_Edit, s: string) {
 	a.mark   = a.cursor
 }
 
+composer_has_hex :: proc(c: ^Composer) -> bool {
+	return c.hex && strings.trim_space(ui.text_edit_string(&c.area)) != ""
+}
+
+composer_set :: proc(c: ^Composer, text: string, hex := false) {
+	ui.text_edit_set(&c.area, text)
+	c.hex = hex && strings.trim_space(text) != ""
+}
+
 // A prompt that did not reach the server comes back to the composer, ahead of what was typed since.
-prompt_restore :: proc(app: ^App, pane: ^Chat_Pane, text: string) {
+prompt_restore :: proc(app: ^App, pane: ^Chat_Pane, text: string, hex := false) {
 	if text == "" { return } // (an image alone)
-	typed := ui.text_edit_string(&pane.composer.area)
-	ui.text_edit_set(&pane.composer.area, strings.trim_space(typed) == "" ?text: fmt.temp("{}\n{}", text, typed))
+	c := &pane.composer
+	typed := ui.text_edit_string(&c.area)
+	composer_set(c, strings.trim_space(typed) == "" ?text: fmt.temp("{}\n{}", text, typed), hex || composer_has_hex(c))
 }
 
 // Enter, or Send. While the session it would go to is starting it stays in the composer: nothing is lost, the button says it. While a
@@ -482,6 +498,7 @@ prompt_restore :: proc(app: ^App, pane: ^Chat_Pane, text: string) {
 // `first` (Alt+Enter): while a turn runs it is queued first (queue_first_start); otherwise it is Enter.
 submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := false) {
 	t     := (strings.clone(strings.trim_space(ui.text_edit_string(&pane.composer.area)), context.temp_allocator) or_else "")
+	pane.composer.hex = pane.composer.hex && t != ""
 	empty := t == "" && pane.composer.attachments.count == 0
 	// (the other way, nothing written, while a run works: the first queued prompt is steered into it, as opencode 2.3.0's
 	// desktop does)
@@ -489,22 +506,22 @@ submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := fals
 	if empty || !online(app) || composer_held(app, pane) { return }
 	history_leave(app, pane, false)
 	if queue_editing(app, pane) { queue_edit_commit(app, pane, t); return }
-	// (a command of this program, before the server's: slash module CLIENT_COMMANDS)
-	if client_command_run(app, pane, t) { return }
+	// Dictation can turn speech into a leading slash. Only typed prompts can run commands.
+	if !pane.composer.hex && client_command_run(app, pane, t) { return }
 	if first && composer_send_as(app, pane) != .Idle {
 		fields := send_as_fields(.Queue)
 		// (a command is not a prompt the inbox can admit again: it goes queued, where it falls)
-		if !slash_send(app, pane, t, fields) {
+		if pane.composer.hex || !slash_send(app, pane, t, fields) {
 			outgoing_composer(app, pane, t, pane.chat.new_dir, fields)
 			queue_first_await(app, pane, app.cx.outgoing_last)
 		}
-		ui.text_edit_set(&pane.composer.area, "")
+		composer_set(&pane.composer, "")
 		return
 	}
 	as     := composer_send_as(app, pane, other)
 	fields := send_as_fields(as)
-	if pane.chat.id == "" || !slash_send(app, pane, t, fields) { outgoing_composer(app, pane, t, pane.chat.new_dir, fields) }
-	ui.text_edit_set(&pane.composer.area, "")
+	if pane.chat.id == "" || pane.composer.hex || !slash_send(app, pane, t, fields) { outgoing_composer(app, pane, t, pane.chat.new_dir, fields) }
+	composer_set(&pane.composer, "")
 	if as == .Idle { chat_scroll_event(pane, Scroll_Signal.Go_Bottom) } // (what waits shows over the composer: the conversation stays where it is)
 }
 

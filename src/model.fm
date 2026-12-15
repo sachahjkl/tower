@@ -124,6 +124,7 @@ Message :: struct {
 	previous:  string, // a switch: what it was ("": not said)
 	switched:  Switch_What,
 	shell_id:  string, // shell: its command on the server
+	voice:     Voice_Info,
 	text_runs: Link_Runs, // user: its text with its addresses as links, kept with it
 	parts:     collections.Array(Part),
 	tokens_in, tokens_out, reasoning, cache_read: f64,
@@ -1072,8 +1073,7 @@ message_from_json :: proc(it: json.Value, a: Allocator) -> Message {
 	switch json.text(it, "type") {
 	case "user":
 		m.kind = .User
-		m.text = (strings.clone(json.text(it, "text"), a) or_else "")
-		message_files(&m, json.array(it, "files"), a)
+		user_content(&m, it, a)
 	case "assistant":
 		m.kind        = .Assistant
 		m.agent       = (strings.clone(json.text(it, "agent"), a) or_else "")
@@ -1585,10 +1585,11 @@ queue_shown_as_sent :: proc(app: ^App, pane: ^Chat_Pane, id: string) -> bool {
 
 // A message as the stream says it, before the stored page.
 @(private = "file")
-user_message_add :: proc(c: ^Chat, id, text: string, files: json.Array, created: f64) {
+user_message_add :: proc(c: ^Chat, id: string, payload: json.Value, created: f64) {
 	a := c.alloc
-	collections.append(&c.messages, Message {id = (strings.clone(id, a) or_else ""), kind = .User, text = (strings.clone(text, a) or_else ""), created = created, parts = collections.array_make(Part, allocator = a), touched = c.seq})
-	message_files(&to_slice(c.messages)[c.messages.count - 1], files, a)
+	m := Message {id = (strings.clone(id, a) or_else ""), kind = .User, created = created, parts = collections.array_make(Part, allocator = a), touched = c.seq}
+	user_content(&m, payload, a)
+	collections.append(&c.messages, m)
 }
 
 // A synthetic item of the inbox, as the stored message will be (its id is the item's). A report changes what is known of a
@@ -1608,7 +1609,7 @@ queue_delivered :: proc(app: ^App, pane: ^Chat_Pane, id: string, created: f64) {
 	c := &pane.chat
 	if it := queue_find(app, pane, id); it != nil && find_message(c, id) == nil {
 		v := json_of_own(app, "queued payload", it.payload)
-		user_message_add(c, id, it.text, json.array(v, "files"), created)
+		user_message_add(c, id, v, created)
 	}
 	queue_gone(app, pane, id, true, c.seq)
 }
@@ -1862,7 +1863,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		if json.text(item, "type") == "user" {
 			if (!c.busy || !caps_has(app, .Queue)) && delivery_of(json.text(item, "delivery")) == .Steer {
 				// (nothing runs, or this backend has no inbox queue: it goes straight to the conversation)
-				if find_message(c, id) == nil { user_message_add(c, id, json.text(item, "payload", "text"), json.array(item, "payload", "files"), json.number(ev, "created")) }
+				if find_message(c, id) == nil { user_message_add(c, id, (json.path(item, "payload") or_else nil), json.number(ev, "created")) }
 			} else {
 				queue_add(app, pane, id, item, c.seq)
 			}

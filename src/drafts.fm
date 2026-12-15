@@ -2,10 +2,8 @@
 // there while another is shown, and comes back with it. The home page has its own, under the empty id. A prompt being edited
 // from the inbox, or a step through the history, gives the composer back its own text first.
 //
-// The texts are kept on disk too (drafts.json, beside the preferences), a second after the typing stops (at most every
-// DRAFTS_SAVE_MOST_MS while it goes on), and when the program closes: a crash loses that second at most. The file is read at
-// the start and written by a worker (app.stores.drafts). Only the texts: an attachment is an image's data, and
-// a mention's file is the server's; they live as long as the program.
+// drafts.json keeps the text and its dictation origin between runs. A worker saves it after typing stops and at shutdown.
+// Attachments and mentions live only as long as the program.
 #module tower
 
 #import "std:collections"
@@ -24,26 +22,39 @@ drafts_save_soon :: proc(app: ^App) { ui.deferred_ask(&app.cx.due[.Drafts], DRAF
 // Each frame the composer is built: what it holds against what it held, so that whatever changed it (a key, a prompt sent and
 // the composer emptied, a prompt that came back) reaches the disk. (A sent prompt left on disk came back at the next start.)
 drafts_track :: proc(app: ^App, pane: ^Chat_Pane) {
-	text := ui.text_edit_string(&pane.composer.area)
-	if text == pane.composer.drafts_seen { return }
+	pane.composer.hex = composer_has_hex(&pane.composer)
+	text, hex := draft_visible(app, pane)
+	if text == pane.composer.drafts_seen && hex == pane.composer.drafts_seen_hex { return }
 	delete(pane.composer.drafts_seen)
 	pane.composer.drafts_seen = (strings.clone(text, context.allocator) or_else "")
+	pane.composer.drafts_seen_hex = hex
 	drafts_save_soon(app)
 }
 
-// Every session's text, those shown from their pane's composer, as JSON: {"<session id>": "<text>", ...} ("" is the home page).
+@(private = "file")
+draft_visible :: proc(app: ^App, pane: ^Chat_Pane) -> (string, bool) {
+	if queue_editing(app, pane) { return pane.queue.edit.draft, pane.queue.edit.draft_hex }
+	c := &pane.composer
+	if history_browsing(app, pane) { return c.history.draft, c.history.draft_hex }
+	return ui.text_edit_string(&c.area), composer_has_hex(c)
+}
+
+// Each session's draft. Ordinary drafts are strings; dictated drafts also store their origin.
 drafts_json :: proc(app: ^App) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	strings.builder_write_byte(&b, '{')
 	n := 0
-	put :: proc(b: ^strings.Builder, n: ^int, id, text: string) {
+	put :: proc(b: ^strings.Builder, n: ^int, id, text: string, hex: bool) {
 		if strings.trim_space(text) == "" { return }
 		if n^ > 0 { strings.builder_write_byte(b, ',') }
-		fmt.write(b, "{}:{}", (json.quote(id, context.temp_allocator) or_else `""`), (json.quote(text, context.temp_allocator) or_else `""`))
+		fmt.write(b, "{}:", (json.quote(id, context.temp_allocator) or_else `""`))
+		if hex { strings.builder_write_string(b, `{"dictation":"hex","text":`) }
+		json.quote_into(b, text)
+		if hex { strings.builder_write_byte(b, '}') }
 		n^ += 1
 	}
 
-	for _me in app.drafts.entries { if _me.state != .Occupied { continue }; id, d := _me.key, _me.value; if !pane_shows_draft(app, id) { put(&b, &n, id, d.text) } }
+	for _me in app.drafts.entries { if _me.state != .Occupied { continue }; id, d := _me.key, _me.value; if !pane_shows_draft(app, id) { put(&b, &n, id, d.text, d.hex) } }
 
 	// (a session in two panes: a key is said once, with the texts of both joined, as they are when one pane leaves)
 	for &pane, i in app.panes {
@@ -53,13 +64,16 @@ drafts_json :: proc(app: ^App) -> string {
 		for &other, j in app.panes[:i] { if pane_is_shown(app, j) && other.chat.id == pane.chat.id { first = false } }
 
 		if !first { continue }
-		text := ui.text_edit_string(&pane.composer.area)
+		text, hex := draft_visible(app, &pane)
 
 		for k := i + 1; k < len(app.panes); k += 1 {
-			if pane_is_shown(app, k) && app.panes[k].chat.id == pane.chat.id { text = drafts_join(text, ui.text_edit_string(&app.panes[k].composer.area), context.temp_allocator) }
+			if !pane_is_shown(app, k) || app.panes[k].chat.id != pane.chat.id { continue }
+			other, other_hex := draft_visible(app, &app.panes[k])
+			text = drafts_join(text, other, context.temp_allocator)
+			hex = hex || other_hex
 		}
 
-		put(&b, &n, pane.chat.id, text)
+		put(&b, &n, pane.chat.id, text, hex)
 	}
 
 	strings.builder_write_byte(&b, '}')
@@ -89,9 +103,11 @@ drafts_load_json :: proc(app: ^App, text: string) {
 
 	for _me in json.object_entries(&obj) { if _me.state != .Occupied { continue }; id, t := _me.key, _me.value;
 		s, is_text := t.(string)
-		if !is_text || strings.trim_space(string(s)) == "" { continue }
+		hex := !is_text && json.text(t, "dictation") == "hex"
+		if hex { s = json.text(t, "text") }
+		if strings.trim_space(s) == "" { continue }
 		if collections.has(&app.drafts, id) { continue }
-		collections.set(&app.drafts, (strings.clone(id, context.allocator) or_else ""), Draft {text = (strings.clone(string(s), context.allocator) or_else "")})
+		collections.set(&app.drafts, (strings.clone(id, context.allocator) or_else ""), Draft {text = (strings.clone(s, context.allocator) or_else ""), hex = hex})
 	}
 
 	for &pane, i in app.panes { if pane_is_shown(app, i) { draft_enter(app, &pane) } }
@@ -107,6 +123,7 @@ pane_shows_draft :: proc(app: ^App, id: string) -> bool {
 
 Draft :: struct {
 	text:        string, // (owned)
+	hex:         bool,
 	attachments: collections.Array(Attachment),
 	mentions:    collections.Array(Mention),
 }
@@ -118,10 +135,10 @@ draft_leave :: proc(app: ^App, pane: ^Chat_Pane) {
 	if queue_editing(app, pane) { queue_edit_end(app, pane, .Cancel) } // (the inbox's prompt goes back: the composer gets its own text)
 	history_leave(app, pane, true)
 	c := &pane.composer
-	if other := pane_also_showing(app, pane); other != nil { composer_give(app, pane, other); return }
+	if other := pane_also_showing(app, pane, pane.chat.id); other != nil { composer_give(app, pane, other); return }
 	text  := ui.text_edit_string(&pane.composer.area)
 	empty := strings.trim_space(text) == "" && c.attachments.count == 0 && c.mentions.chosen.count == 0
-	if empty { draft_drop(app, pane.chat.id); return }
+	if empty { draft_drop(app, pane.chat.id); composer_set(c, ""); return }
 	d := collections.get_ptr(&app.drafts, pane.chat.id)
 	if d == nil {
 		collections.set(&app.drafts, (strings.clone(pane.chat.id, context.allocator) or_else ""), {})
@@ -131,11 +148,12 @@ draft_leave :: proc(app: ^App, pane: ^Chat_Pane) {
 	joined := drafts_join(d.text, text)
 	delete(d.text)
 	d.text = joined
+	d.hex = d.hex || composer_has_hex(c)
 	collections.append_slice(&d.attachments, to_slice(c.attachments))
 	clear(&c.attachments)
 	collections.append_slice(&d.mentions, to_slice(c.mentions.chosen))
 	clear(&c.mentions.chosen)
-	ui.text_edit_set(&pane.composer.area, "")
+	composer_set(c, "")
 	drafts_save_soon(app)
 }
 
@@ -145,23 +163,21 @@ composer_give :: proc(app: ^App, pane, to: ^Chat_Pane) {
 	text := ui.text_edit_string(&c.area)
 	if strings.trim_space(text) != "" || c.attachments.count > 0 || c.mentions.chosen.count > 0 {
 		oc := &to.composer
-		composer_append(&oc.area, text)
+		composer_append(oc, text, composer_has_hex(c))
 		collections.append_slice(&oc.attachments, to_slice(c.attachments))
 		collections.append_slice(&oc.mentions.chosen, to_slice(c.mentions.chosen))
 		clear(&c.attachments)
 		clear(&c.mentions.chosen)
 		drafts_save_soon(app)
 	}
-	ui.text_edit_set(&c.area, "")
+	composer_set(c, "")
 }
 
-// Another shown pane on the session `pane` shows, or nil.
+// Another shown pane on this session, or nil.
 @(private = "file")
-pane_also_showing :: proc(app: ^App, pane: ^Chat_Pane, chat := "") -> ^Chat_Pane {
-	id := chat != "" ?chat: pane.chat.id
-
+pane_also_showing :: proc(app: ^App, pane: ^Chat_Pane, chat: string) -> ^Chat_Pane {
 	for &other, i in app.panes {
-		if &other != pane && pane_is_shown(app, i) && other.chat.id == id { return &other }
+		if &other != pane && pane_is_shown(app, i) && other.chat.id == chat { return &other }
 	}
 
 	return nil
@@ -180,12 +196,13 @@ drafts_join :: proc(a, b: string, allocator := context.allocator) -> string {
 // `text` after what a composer holds, its caret and its selection where they were: the person may be typing in it. (Its undo
 // starts over, as for a prompt that comes back: the steps before would take the text away again.)
 @(private = "file")
-composer_append :: proc(area: ^ui.Text_Edit, text: string) {
+composer_append :: proc(c: ^Composer, text: string, hex: bool) {
+	area := &c.area
 	had := ui.text_edit_string(area)
-	if strings.trim_space(had) == "" { ui.text_edit_set(area, text); return }
+	if strings.trim_space(had) == "" { composer_set(c, text, hex); return }
 	keep         := len(strings.trim_right_space(had))
 	cursor, mark := min(area.cursor, keep), min(area.mark, keep)
-	ui.text_edit_set(area, drafts_join(had, text, context.temp_allocator))
+	composer_set(c, drafts_join(had, text, context.temp_allocator), c.hex || hex)
 	area.cursor, area.mark = cursor, mark
 }
 
@@ -194,7 +211,7 @@ draft_enter :: proc(app: ^App, pane: ^Chat_Pane) {
 	c := &pane.composer
 	d := collections.get_ptr(&app.drafts, pane.chat.id)
 	if d == nil { return }
-	ui.text_edit_set(&pane.composer.area, d.text)
+	composer_set(c, d.text, d.hex)
 	collections.append_slice(&c.attachments, to_slice(d.attachments))
 	collections.append_slice(&c.mentions.chosen, to_slice(d.mentions))
 	clear(&d.attachments)
@@ -205,16 +222,21 @@ draft_enter :: proc(app: ^App, pane: ^Chat_Pane) {
 // What came for the composer of session `chat` in `pane` (an attachment read on its thread, a file's path for the text): in
 // that composer while the pane still shows that session, else in another pane's that shows it (its draft is there), else in the
 // session's draft, which a composer gets when it shows it again.
-composer_take :: proc(app: ^App, pane: ^Chat_Pane, chat: string, a: Maybe(Attachment), text: string, append_text := false) {
+composer_take :: proc(app: ^App, pane: ^Chat_Pane, chat: string, a: Maybe(Attachment), text: string, hex := false) {
 	pane := pane
-	if chat != pane.chat.id {
+	if chat != pane.chat.id || !pane_is_shown(app, pane_index(app, pane)) {
 		if other := pane_also_showing(app, pane, chat); other != nil { pane = other }
 	}
 	c := &pane.composer
 	if chat == pane.chat.id && pane_is_shown(app, pane_index(app, pane)) {
 		if x, ok := a.?; ok { collections.append(&c.attachments, x) }
-		if append_text { composer_append(&c.area, text); drafts_save_soon(app) }
-		else if text != "" { area_insert(&pane.composer.area, text) }
+		if hex {
+			history_leave(app, pane, true)
+			composer_append(c, text, true)
+			drafts_save_soon(app)
+		} else if text != "" {
+			composer_insert(c, text)
+		}
 		return
 	}
 	d := collections.get_ptr(&app.drafts, chat)
@@ -224,9 +246,10 @@ composer_take :: proc(app: ^App, pane: ^Chat_Pane, chat: string, a: Maybe(Attach
 	}
 	if x, ok := a.?; ok { collections.append(&d.attachments, x) }
 	if text != "" {
-		joined := append_text ?drafts_join(d.text, text): (strings.concatenate({d.text, text}, context.allocator) or_else "")
+		joined := hex ?drafts_join(d.text, text): (strings.concatenate({d.text, text}, context.allocator) or_else "")
 		delete(d.text)
 		d.text = joined
+		d.hex = d.hex || hex
 	}
 	drafts_save_soon(app)
 }

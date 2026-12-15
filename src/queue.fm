@@ -47,10 +47,11 @@ Queue_Item :: struct {
 
 // The item that the composer holds, and what the composer held before it (owned, id "": none).
 Queue_Edit :: struct {
-	id:       string,
-	draft:    string,
-	files:    collections.Array(Attachment),
-	mentions: collections.Array(Mention),
+	id:        string,
+	draft:     string,
+	draft_hex: bool,
+	files:     collections.Array(Attachment),
+	mentions:  collections.Array(Mention),
 }
 
 Queue :: struct {
@@ -138,8 +139,9 @@ item_free :: proc(it: Queue_Item) { delete(it.id); delete(it.text); delete(it.pa
 @(private = "file")
 item_of :: proc(id: string, v: json.Value, born: Seq) -> Queue_Item {
 	payload := (json.path(v, "payload") or_else nil)
+	text, _ := hex_voice_text(payload)
 	return {
-		id = (strings.clone(id, context.allocator) or_else ""), text = (strings.clone(json.text(payload, "text"), context.allocator) or_else ""), payload = (strings.clone((json.marshal_string(payload, {sort_keys = true}, context.temp_allocator) or_else ""), context.allocator) or_else ""),
+		id = (strings.clone(id, context.allocator) or_else ""), text = (strings.clone(text, context.allocator) or_else ""), payload = (strings.clone((json.marshal_string(payload, {sort_keys = true}, context.temp_allocator) or_else ""), context.allocator) or_else ""),
 		delivery = delivery_of(json.text(v, "delivery")), files = json.array(payload, "files").items.count, skills = json.array(payload, "skills").items.count > 0, born = born,
 	}
 }
@@ -374,6 +376,7 @@ queue_edit :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	e      := &q.edit
 	e.id    = (strings.clone(id, context.allocator) or_else "")
 	e.draft = (strings.clone(ui.text_edit_string(&pane.composer.area), context.allocator) or_else "")
+	e.draft_hex = composer_has_hex(&pane.composer)
 	collections.append_slice(&e.files, to_slice(pane.composer.attachments))
 	clear(&pane.composer.attachments)
 	collections.append_slice(&e.mentions, to_slice(pane.composer.mentions.chosen))
@@ -381,7 +384,8 @@ queue_edit :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	v    := json_of_own(app, "queued payload", it.payload)
 	body := json_of_own(app, "queued prompt", prompt_of_payload(v))
 	prompt_parts(body, &pane.composer.attachments, &pane.composer.mentions.chosen)
-	ui.text_edit_set(&pane.composer.area, it.text)
+	_, hex := hex_voice_text(v)
+	composer_set(&pane.composer, it.text, hex)
 	pane.composer.focus_next = true
 	activity_close(app)
 }
@@ -389,20 +393,22 @@ queue_edit :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 queue_edit_end :: proc(app: ^App, pane: ^Chat_Pane, how: Edit_End) {
 	e := &pane.queue.edit
 	if e.id == "" { return }
+	history_leave(app, pane, how == .Lost)
 	if how == .Cancel {
 		for a in to_slice(pane.composer.attachments) { delete(a.name); delete(a.uri) }
 
 		clear(&pane.composer.attachments)
 		mentions_clear(app, pane)
-		ui.text_edit_set(&pane.composer.area, "")
+		composer_set(&pane.composer, "")
 	}
-	prompt_restore(app, pane, e.draft)
+	prompt_restore(app, pane, e.draft, e.draft_hex)
 	collections.append_slice(&pane.composer.attachments, to_slice(e.files))
 	clear(&e.files)
 	collections.append_slice(&pane.composer.mentions.chosen, to_slice(e.mentions))
 	clear(&e.mentions)
 	delete(e.id); delete(e.draft)
-	e.id, e.draft = "", ""
+	e.id, e.draft, e.draft_hex = "", "", false
+	outgoing_return(app, pane)
 }
 
 // Enter: the item gives way to what the composer says. Out first, so that it cannot go twice; the prompt goes when it is out, with the
@@ -413,7 +419,7 @@ queue_edit_commit :: proc(app: ^App, pane: ^Chat_Pane, text: string) {
 	if it == nil { queue_edit_end(app, pane, .Lost); return }
 	it.act = .Replacing
 	outgoing_replace(app, pane, text, it.id, it.delivery == .Queue ?`,"delivery":"queue","resume":false`: `,"delivery":"steer"`)
-	ui.text_edit_set(&pane.composer.area, "")
+	composer_set(&pane.composer, "")
 	queue_edit_end(app, pane, .Done)
 }
 

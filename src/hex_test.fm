@@ -1,6 +1,9 @@
 #module tower
 
 #import "std:os"
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
 #import "std:testing"
 #import "std:strings"
 #import "trame:ui"
@@ -61,4 +64,208 @@ hex_dictation_follows_draft :: proc(t: ^testing.T) {
 			session.frames(s, 3)
 			testing.expect(t, session.find(s, "hex_mic") == nil, "disabled")
 		})
+}
+
+@(private = "file")
+hex_test_finish :: proc(app: ^App, pane: ^Chat_Pane) {
+	h := &app.hex
+	h.conn, h.slot, h.phase = app.conn, pane_index(app, pane), .Finishing
+	if h.conn != nil { conn_hold(h.conn) }
+	h.chat = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
+}
+
+@(private = "file")
+hex_test_result :: proc(app: ^App, pane: ^Chat_Pane, text: string) {
+	hex_test_finish(app, pane)
+	hex_receive(app, .Result, text)
+}
+
+@(private = "file")
+hex_test_open :: proc(app: ^App, id: string) {
+	open_chat(app, id)
+	bench_clear(app)
+}
+
+@(test)
+hex_origin_follows_a_draft_across_sessions_and_restart :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app  := bench_new()
+	pane := main_pane(app)
+	hex_test_open(app, "a")
+	ui.text_edit_set(&pane.composer.area, "Typed")
+	hex_test_finish(app, pane)
+	hex_test_open(app, "b")
+	hex_receive(app, .Result, "Dictated")
+	ui.text_edit_set(&pane.composer.area, "Another session")
+	submit_prompt(app, pane)
+	r := bench_take(t, .Prompt)
+	v := json_of_own(app, "ordinary prompt", r.body)
+	testing.expect_value(t, json.text(v, "text"), "Another session")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "")
+	bench_answer(app, r, 200, "{}")
+
+	saved := drafts_json(app)
+	again := bench_new()
+	drafts_load_json(again, saved)
+	hex_test_open(again, "a")
+	pane = main_pane(again)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Typed\n\nDictated")
+	submit_prompt(again, pane)
+	r = bench_take(t, .Prompt)
+	v = json_of_own(again, "dictated prompt", r.body)
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "hex")
+	testing.expect_value(t, json.text(v, "text"), HEX_VOICE_PREFIX + "Typed\n\nDictated")
+	bench_answer(again, r, 200, "{}")
+	ui.text_edit_set(&pane.composer.area, "Typed after sending")
+	submit_prompt(again, pane)
+	r = bench_take(t, .Prompt)
+	v = json_of_own(again, "ordinary prompt", r.body)
+	testing.expect_value(t, json.text(v, "text"), "Typed after sending")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "")
+	bench_answer(again, r, 200, "{}")
+}
+
+@(test)
+hex_origin_returns_with_failed_send_and_resets_after_clear :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app  := bench_new()
+	pane := main_pane(app)
+	hex_test_open(app, "a")
+	hex_test_result(app, pane, "/literal from dictation")
+	submit_prompt(app, pane)
+	r := bench_take(t, .Prompt)
+	hex_test_open(app, "b")
+	bench_lost(app, r)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	hex_test_open(app, "a")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/literal from dictation")
+	submit_prompt(app, pane)
+	r = bench_take(t, .Prompt)
+	v := json_of_own(app, "retried prompt", r.body)
+	testing.expect_value(t, json.text(v, "text"), HEX_VOICE_PREFIX + "/literal from dictation")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "hex")
+	bench_answer(app, r, 200, "{}")
+
+	hex_test_result(app, pane, "Discarded")
+	ui.text_edit_set(&pane.composer.area, "")
+	drafts_track(app, pane)
+	ui.text_edit_set(&pane.composer.area, "Typed after clearing")
+	submit_prompt(app, pane)
+	r = bench_take(t, .Prompt)
+	v = json_of_own(app, "ordinary prompt", r.body)
+	testing.expect_value(t, json.text(v, "text"), "Typed after clearing")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "")
+	bench_answer(app, r, 200, "{}")
+}
+
+@(test)
+hex_origin_keeps_queue_edits_and_mention_offsets :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app  := bench_new()
+	pane := main_pane(app)
+	hex_test_open(app, "s")
+	bench_event(app, `{"type":"session.execution.started","data":{"sessionID":"s"}}`)
+	hex_test_result(app, pane, "😀 @helper")
+	collections.append(&pane.composer.mentions.chosen, Mention {
+		.Agent, (strings.clone("@helper", context.allocator) or_else ""),
+		(strings.clone("helper", context.allocator) or_else ""), "",
+	})
+	submit_prompt(app, pane, true)
+	r := bench_take(t, .Prompt)
+	v := json_of_own(app, "queued prompt", r.body)
+	text := json.text(v, "text")
+	testing.expect_value(t, text, HEX_VOICE_PREFIX + "😀 @helper")
+	agents := to_slice(json.array(v, "agents"))
+	if len(agents) == 1 {
+		testing.expect_value(t, int(json.number(agents[0], "mention", "start")), utf16_len(text) - len("@helper"))
+		testing.expect_value(t, int(json.number(agents[0], "mention", "end")), utf16_len(text))
+	} else { testing.expect(t, false, "agent mention missing") }
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "hex")
+
+	item := json_of_own(app, "queued item",
+		fmt.temp(`{{"type":"user","delivery":"queue","payload":{}}}`, r.body))
+	queue_add(app, pane, "i", item, app.cx.stream_seq)
+	resend := ""
+	if it := queue_find(app, pane, "i"); it != nil {
+		testing.expect_value(t, it.text, "😀 @helper")
+		payload := json_of_own(app, "queued payload", it.payload)
+		resend = prompt_of_payload(payload)
+		copy := json_of_own(app, "resend body", resend)
+		testing.expect_value(t, json.text(copy, "text"), text)
+		testing.expect_value(t, json.text(copy, "metadata", "tower", "dictation"), "hex")
+	} else { testing.expect(t, false, "queued item missing") }
+	bench_answer(app, r, 200, "{}")
+
+	ui.text_edit_set(&pane.composer.area, "Parked ordinary draft")
+	queue_edit(app, pane, "i")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "😀 @helper")
+	ui.text_edit_set(&pane.composer.area, "Edited 😀 @helper")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Parked ordinary draft")
+	bench_answer(app, bench_take(t, .Queue_Replace), 204, "")
+	bench_answer(app, bench_take(t, .Queue_Check), 404, `{"_tag":"MessageNotFoundError"}`)
+	r = bench_take(t, .Prompt)
+	v = json_of_own(app, "replacement prompt", r.body)
+	testing.expect_value(t, json.text(v, "text"), HEX_VOICE_PREFIX + "Edited 😀 @helper")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "hex")
+	agents = to_slice(json.array(v, "agents"))
+	if len(agents) == 1 {
+		testing.expect_value(t, int(json.number(agents[0], "mention", "start")), utf16_len(HEX_VOICE_PREFIX + "Edited 😀 "))
+	} else { testing.expect(t, false, "agent mention missing after edit") }
+	bench_answer(app, r, 200, "{}")
+	submit_prompt(app, pane)
+	r = bench_take(t, .Prompt)
+	v = json_of_own(app, "parked ordinary draft", r.body)
+	testing.expect_value(t, json.text(v, "text"), "Parked ordinary draft")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "")
+	bench_answer(app, r, 200, "{}")
+
+	outgoing_inbox(app, pane, "s", resend)
+	r = bench_take(t, .Prompt)
+	testing.expect_value(t, r.body, resend)
+	bench_lost(app, r)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "😀 @helper")
+	submit_prompt(app, pane)
+	r = bench_take(t, .Prompt)
+	v = json_of_own(app, "retried inbox prompt", r.body)
+	testing.expect_value(t, json.text(v, "text"), HEX_VOICE_PREFIX + "😀 @helper")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "hex")
+	bench_answer(app, r, 200, "{}")
+}
+
+@(test)
+hex_origin_stays_with_a_parked_draft_and_the_first_prompt :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app  := bench_new()
+	pane := main_pane(app)
+	hex_test_open(app, "s")
+	hex_test_result(app, pane, "Failed dictation")
+	submit_prompt(app, pane)
+	failed := bench_take(t, .Prompt)
+	hex_test_result(app, pane, "Parked dictation")
+	bench_event(app, `{"type":"session.inbox.enqueued","created":5,"data":{"sessionID":"s","inboxID":"i","item":{"type":"user","delivery":"queue","payload":{"text":"Ordinary item"}}}}`)
+	queue_edit(app, pane, "i")
+	bench_lost(app, failed)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Ordinary item")
+	saved := drafts_json(app)
+	testing.expect(t, strings.contains(saved, "Parked dictation"))
+	testing.expect(t, !strings.contains(saved, "Ordinary item"))
+	queue_edit_end(app, pane, .Cancel)
+	submit_prompt(app, pane)
+	r := bench_take(t, .Prompt)
+	v := json_of_own(app, "parked dictation", r.body)
+	testing.expect_value(t, json.text(v, "text"), HEX_VOICE_PREFIX + "Failed dictation\nParked dictation")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "hex")
+	bench_answer(app, r, 200, "{}")
+
+	hex_test_open(app, "")
+	hex_test_result(app, pane, "/literal from dictation")
+	submit_prompt(app, pane)
+	bench_answer(app, bench_take(t, .Created), 200, `{"data":{"id":"new"}}`)
+	r = bench_take(t, .Prompt)
+	v = json_of_own(app, "first prompt", r.body)
+	testing.expect_value(t, r.path, "/api/session/new/prompt")
+	testing.expect_value(t, json.text(v, "text"), HEX_VOICE_PREFIX + "/literal from dictation")
+	testing.expect_value(t, json.text(v, "metadata", "tower", "dictation"), "hex")
+	bench_answer(app, r, 200, "{}")
 }

@@ -21,6 +21,13 @@ Only a running local instance with serviceCapture gets a microphone. The control
 ten-second lease independently of frames. Levels and partial text use separate event streams so
 silence cannot block Finish. Cancel on shutdown and when the preference is turned off.
 
+Keep the origin on the draft. Only a final Hex result marks the draft. Send the origin as message metadata.
+The model cannot read metadata, so prefix the sent text with a short transcription hint. Keep this hint
+out of the editor and strip it from the displayed message only when its origin matches.
+Android voice delegations already include a structured instruction and conversation context.
+Read those fields once when the message arrives. Show the instruction first and keep the context folded.
+A malformed envelope or a quotation inside an ordinary message stays literal.
+
 ## Conversation tables
 
 A thin square outline separates the table from the prose. The header rule and subtle stripes meet the outline without a gutter.
