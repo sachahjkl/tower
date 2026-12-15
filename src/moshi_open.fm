@@ -1,0 +1,283 @@
+#module tower
+
+#import "base:target"
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+utf8 :: #import "std:text/utf8"
+tk_http :: #import "trame:http"
+i18n :: #import "trame:i18n"
+tasks :: #import "trame:tasks"
+#import "trame:ui"
+
+MOSHI_VISUAL_LIMIT :: 512 * 1024
+MOSHI_VISUAL_DIRECTORY :: "/.moshi/visuals"
+MOSHI_VISUAL_COPIES :: 16
+
+Moshi_Visual_Status :: enum u8 { Unread, Too_Large, Invalid_Text, Cannot_Save, Ready }
+
+Moshi_Visual_Load :: struct {
+	pool:    tasks.Pool,
+	started: bool,
+	active, pending: ^Moshi_Visual_Job,
+	// Only the worker changes the copies. Each live URL has its own file.
+	directory: string,
+	copies:    [MOSHI_VISUAL_COPIES]u64,
+	serial:    u64,
+}
+
+Moshi_Visual_Job :: struct {
+	app:         ^App,
+	origin:      File_Link_Origin,
+	conn:        ^Conn,
+	local:       bool,
+	path, title: string,
+	stop:        tk_http.Stop,
+	finished:    Atomic(bool),
+	status:      Moshi_Visual_Status,
+	copy:        u64,
+}
+
+moshi_visual_open :: proc(app: ^App, pane: ^Chat_Pane, path, title: string) {
+	if pane == nil || app.visiting != nil { return }
+	if app.conn == nil || conn_stopped(app.conn) { moshi_visual_error(app, .Unread); return }
+	link   := file_link_target(app, pane, path, path)
+	clean  := path_clean(link.path)
+	parent := moshi_visual_parent(clean)
+	drive  := len(clean) >= 3 && clean[1] == ':' && clean[2] == '/'
+	if parent == "" || !strings.has_suffix(parent, MOSHI_VISUAL_DIRECTORY) ||
+	!(drive || strings.has_prefix(clean, "/")) || strings.has_prefix(clean, "//") ||
+	(!link.local && (.Files not_in app.conn.caps || app.conn.transport.receive_inline == nil)) {
+		moshi_visual_error(app, .Unread)
+		return
+	}
+	// A remote path supplies its own directory. A local path must fit this OS.
+	read := link.local ?file_link_read_path(link): download_read_path("", clean)
+	if read == "" { moshi_visual_error(app, .Unread); return }
+	h := os.heap_allocator()
+	j := memory.new(Moshi_Visual_Job, h) or_else nil
+	if j == nil { moshi_visual_error(app, .Unread); return }
+	j^ = {
+		app = app, conn = app.conn, origin = file_link_origin(app, link),
+		local = link.local, path = (strings.clone(read, h) or_else ""),
+		title = (strings.clone(title != "" ?title: clean[len(parent) + 1:], h) or_else ""),
+	}
+	conn_hold(j.conn)
+	load := &app.moshi_visual
+	if load.active != nil { tk_http.stop_ask(&load.active.stop) }
+	if load.pending != nil { moshi_visual_job_free(load.pending) }
+	load.pending = j
+	moshi_visual_start(app)
+}
+
+moshi_visual_check :: proc(app: ^App) {
+	load := &app.moshi_visual
+	if j := load.active; j != nil && !moshi_visual_current(j) { tk_http.stop_ask(&j.stop) }
+	if j := load.pending; j != nil && !moshi_visual_current(j) {
+		load.pending = nil
+		moshi_visual_job_free(j)
+	}
+	if j := load.active; j != nil && j.finished.load(.Acquire) { moshi_visual_done(app, j) }
+	moshi_visual_start(app)
+}
+
+@(private = "file")
+moshi_visual_current :: proc(j: ^Moshi_Visual_Job) -> bool {
+	return j.app.conn == j.conn && file_link_origin_current(j.app, j.origin)
+}
+
+@(private = "file")
+moshi_visual_start :: proc(app: ^App) {
+	load := &app.moshi_visual
+	if load.active != nil || load.pending == nil { return }
+	if !load.started {
+		tasks.start(&load.pool, {threads = 1})
+		load.started = true
+	}
+	load.active, load.pending = load.pending, nil
+	if !tasks.add(&load.pool, moshi_visual_run, load.active) {
+		moshi_visual_job_free(load.active)
+		load.active = nil
+		moshi_visual_error(app, .Unread)
+	}
+}
+
+@(private = "file")
+moshi_visual_run :: proc(data: rawptr) {
+	j   := (^Moshi_Visual_Job)(data)
+	app := j.app
+	if !j.stop.asked.load(.Acquire) { j.status = moshi_visual_work(j) }
+	j.finished.store(true, .Release)
+	// The after-frame check runs after navigation has applied the new session.
+	_ = ui.post(&app.state, proc(_: rawptr, _: u64) {}, nil)
+}
+
+@(private = "file")
+moshi_visual_done :: proc(app: ^App, j: ^Moshi_Visual_Job) {
+	load       := &app.moshi_visual
+	load.active = nil
+	if !j.stop.asked.load(.Acquire) && moshi_visual_current(j) {
+		if j.status == .Ready {
+			preview_open(app, file_uri_path(moshi_visual_copy_path(load, j.copy)), file_fallback = j.origin)
+		} else {
+			moshi_visual_error(app, j.status)
+		}
+		moshi_visual_job_free(j)
+	} else if j.copy != 0 {
+		moshi_visual_release(j)
+		if !tasks.add(&load.pool, moshi_visual_discard, j) { memory.free(j, os.heap_allocator()) }
+	} else {
+		moshi_visual_job_free(j)
+	}
+}
+
+@(private = "file")
+moshi_visual_error :: proc(app: ^App, status: Moshi_Visual_Status) {
+	message: string
+	switch status {
+	case .Unread: message = i18n.tr("Could not read the Moshi visual")
+	case .Too_Large: message = i18n.tr("The Moshi visual exceeds 512 KiB")
+	case .Invalid_Text: message = i18n.tr("The Moshi visual is not valid UTF-8")
+	case .Cannot_Save: message = i18n.tr("Could not save a copy of the Moshi visual")
+	case .Ready: return
+	}
+	ui.announce(&app.announcer, .Warn, message)
+}
+
+@(private = "file")
+moshi_visual_release :: proc(j: ^Moshi_Visual_Job) {
+	conn_release(j.app, j.conn)
+	delete(j.path, os.heap_allocator())
+	delete(j.title, os.heap_allocator())
+}
+
+@(private = "file")
+moshi_visual_job_free :: proc(j: ^Moshi_Visual_Job) {
+	moshi_visual_release(j)
+	memory.free(j, os.heap_allocator())
+}
+
+moshi_visual_stop :: proc(app: ^App, bound := 3 * time.Second) {
+	load := &app.moshi_visual
+	if !load.started { return }
+	if load.active != nil { tk_http.stop_ask(&load.active.stop) }
+	if load.pending != nil { moshi_visual_job_free(load.pending); load.pending = nil }
+	_ = tasks.add(&load.pool, moshi_visual_remove_copies, load)
+	if !tasks.stop(&load.pool, bound = bound) { return }
+	if load.active != nil { moshi_visual_job_free(load.active) }
+	load^ = {}
+}
+
+@(private = "file")
+moshi_visual_work :: proc(j: ^Moshi_Visual_Job) -> Moshi_Visual_Status {
+	buffer := File_Link_Job {read = j.path, limit = MOSHI_VISUAL_LIMIT, data = collections.array_make(u8, 0, context.temp_allocator)}
+	if j.local {
+		home  := os.user_home_dir(context.temp_allocator) or_else ""
+		f, ok := moshi_visual_open_local(home, j.path)
+		if !ok { return .Unread }
+		defer os.close(f)
+		if !file_link_read_open(&buffer, f, &j.stop) { return .Unread }
+		if buffer.truncated { return .Too_Large }
+	} else {
+		status: Server_File_Read_Status
+		buffer.data, status = server_file_read_buffer(j.conn, j.path, MOSHI_VISUAL_LIMIT, context.temp_allocator, &j.stop, inline_file = true)
+		if status == .Failed { return .Unread }
+		if status == .Truncated { return .Too_Large }
+	}
+	if j.stop.asked.load(.Acquire) { return .Unread }
+	text := string(to_slice(buffer.data))
+	if !utf8.is_valid_string(text) { return .Invalid_Text }
+	html := moshi_visual_html(text, j.title)
+	if j.stop.asked.load(.Acquire) { return .Unread }
+	j.copy = moshi_visual_write(&j.app.moshi_visual, html)
+	return j.copy != 0 ? .Ready: .Cannot_Save
+}
+
+@(private = "file")
+moshi_visual_parent :: proc(path: string) -> string {
+	at := strings.last_index_byte(path, '/')
+	return at > 0 && at + 1 < len(path) ?path[:at]: ""
+}
+
+moshi_visual_open_local :: proc(home, read: string) -> (os.File, bool) {
+	canonical := file_resolved_path(home)
+	if canonical == "" { return {}, false }
+	root   := fmt.temp("{}{}", strings.trim_suffix(canonical, "/"), MOSHI_VISUAL_DIRECTORY)
+	parent := moshi_visual_parent(read)
+	if file_resolved_path(parent) != root { return {}, false }
+
+	path := file_resolved_path(read)
+	if moshi_visual_parent(path) != root || strings.contains(path[len(root) + 1:], ":") { return {}, false }
+	f, ok := file_link_open_regular(path)
+	if !ok { return {}, false }
+	if moshi_visual_parent(file_opened_path(f)) == root { return f, true }
+	_ = os.close(f)
+	return {}, false
+}
+
+@(private = "file")
+moshi_visual_copy_path :: proc(load: ^Moshi_Visual_Load, serial: u64) -> string {
+	path := fmt.temp("{}/visual-{}.html", load.directory, serial)
+	#if target.OS == .Windows { return path_clean(path) }
+	return path
+}
+
+@(private = "file")
+moshi_visual_write :: proc(load: ^Moshi_Visual_Load, html: string) -> u64 {
+	if load.directory == "" {
+		base := file_resolved_path(moshi_visual_temp_base())
+		if base == "" { return 0 }
+		load.directory = os.make_directory_temp(base, "tower-moshi-*", os.heap_allocator()) or_else ""
+		if load.directory == "" { return 0 }
+	}
+	serial := load.serial + 1
+	slot   := int(serial % MOSHI_VISUAL_COPIES)
+	if old := load.copies[slot]; old != 0 {
+		err := os.remove(moshi_visual_copy_path(load, old))
+		if err != .None && err != .Not_Found { return 0 }
+		load.copies[slot] = 0
+	}
+	load.serial = serial
+	path       := moshi_visual_copy_path(load, serial)
+	f := os.open(path, { .Write, .Create, .Excl }, { .Read_User, .Write_User }) or { return 0 }
+	// Keep the slot even if an interrupted write leaves a file that cannot yet be deleted.
+	load.copies[slot] = serial
+	rest := transmute([]u8) html
+
+	for len(rest) > 0 {
+		n, err := os.write(f, rest)
+		if err != .None || n <= 0 { break }
+		rest = rest[n:]
+	}
+
+	if os.close(f) != .None || len(rest) > 0 { return 0 }
+	return serial
+}
+
+@(private = "file")
+moshi_visual_discard :: proc(data: rawptr) {
+	j := (^Moshi_Visual_Job)(data)
+	defer memory.free(j, os.heap_allocator())
+	load := &j.app.moshi_visual
+	slot := int(j.copy % MOSHI_VISUAL_COPIES)
+	if load.copies[slot] != j.copy { return }
+	err := os.remove(moshi_visual_copy_path(load, j.copy))
+	if err == .None || err == .Not_Found { load.copies[slot] = 0 }
+}
+
+@(private = "file")
+moshi_visual_remove_copies :: proc(data: rawptr) {
+	load := (^Moshi_Visual_Load)(data)
+	if load.directory == "" { return }
+
+	for serial in load.copies {
+		if serial != 0 { _ = os.remove(moshi_visual_copy_path(load, serial)) }
+	}
+
+	_ = os.remove(load.directory)
+	delete(load.directory, os.heap_allocator())
+	load.directory = ""
+}

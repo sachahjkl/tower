@@ -1,0 +1,95 @@
+#module tower
+
+#import "./moshi"
+#import "std:strings"
+#import "std:testing"
+#import "trame:markdown"
+#import "trame:ui"
+
+@(test)
+moshi_visual_directive_syntax :: proc(t: ^testing.T) {
+	line :: `  ::moshi-visual { title = "Cadre i3 · \"flottant\" [é]"  file = "/home/sacha/.moshi/visuals/aperçu #1.html" }  `
+	v, ok := moshi.parse(line)
+	testing.expect(t, ok)
+	testing.expect_value(t, v.title, `Cadre i3 · "flottant" [é]`)
+	testing.expect_value(t, v.path, "/home/sacha/.moshi/visuals/aperçu #1.html")
+	w, windows := moshi.parse(`::moshi-visual{file="C:\\Users\\Sacha\\.moshi\\visuals\\preview.html"}`)
+	testing.expect(t, windows)
+	testing.expect_value(t, w.title, "preview.html")
+	testing.expect_value(t, w.path, `C:\Users\Sacha\.moshi\visuals\preview.html`)
+	_, forward := moshi.parse(`::moshi-visual{file="C:/Users/Sacha/.moshi/visuals/preview.html"}`)
+	testing.expect(t, forward)
+
+	for bad in ([]string {
+			`::moshi-visual{file="file:///home/sacha/.moshi/visuals/ok.html"}`,
+			`::moshi-visual{file="https://host/.moshi/visuals/ok.html"}`,
+			`::moshi-visual{file="home/.moshi/visuals/ok.html"}`,
+			`::moshi-visual{file="//host/.moshi/visuals/ok.html"}`,
+			`::moshi-visual{file="/home/../.moshi/visuals/ok.html"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/sub/ok.html"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/../ok.html"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.htm"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.html?url=x"}`,
+			`::moshi-visual{file="C:/Users/.. /.moshi/visuals/ok.html"}`,
+			`::moshi-visual{file="C:/Users/a/.moshi/visuals/ok:stream.html"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.html"title="stuck"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.html" name="unknown"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.html" file="/x/.moshi/visuals/other.html"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.html" title="bad\n"}`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.html" title="bad`,
+			`::moshi-visual{file="/home/.moshi/visuals/ok.html"} tail`,
+			`\::moshi-visual{file="/home/.moshi/visuals/ok.html"}`,
+			"::moshi-visual{file=\"/home/.moshi/visuals/quo\x7fte.html\"}",
+			"::moshi-visual{file=\"/home/.moshi/visuals/ok.html\" title=\"\u0085\"}",
+		}) {
+		_, valid := moshi.parse(bad)
+		testing.expectf(t, !valid, "must stay literal: {}", bad)
+	}
+}
+
+@(test)
+moshi_visual_copy_and_find_use_the_visible_title :: proc(t: ^testing.T) {
+	visual :: `::moshi-visual{file="/home/sacha/.moshi/visuals/preview.html" title="A [title] · test"}`
+	second :: `::moshi-visual{file="/home/sacha/.moshi/visuals/another.html"}`
+
+	for whole in ([]bool { false, true }) {
+		copy := Copy_Text {b = strings.builder_make(allocator = context.temp_allocator), reveal = -1, whole = whole}
+		md_text(&copy, nil, "response", "**Before**\n" + visual + "\n" + second + "\n[After](https://example.com)", visuals = true)
+		testing.expect_value(t, strings.to_string(&copy.b), "Before\n\nA [title] · test\n\nanother.html\n\nAfter")
+	}
+
+	for source in ([]string { "```moshi\n" + visual + "\n```", "``\n" + visual + "\n``" }) {
+		copy := Copy_Text {b = strings.builder_make(allocator = context.temp_allocator), reveal = -1, whole = true}
+		md_text(&copy, nil, "example", source, visuals = true)
+		testing.expect(t, strings.contains(strings.to_string(&copy.b), visual))
+	}
+
+	for literal in ([]string { visual[:len(visual) - 1], "\\" + visual, `::moshi-unknown{title="Keep *these* marks"}` }) {
+		copy := Copy_Text {b = strings.builder_make(allocator = context.temp_allocator), reveal = -1, whole = true}
+		md_text(&copy, nil, "literal", literal, visuals = true)
+		testing.expect_value(t, strings.to_string(&copy.b), literal)
+	}
+
+	source :: "Before\n" + visual + "\nAfter"
+	partial_end :: len("Before\n" + visual) - 1
+	doc := markdown.Doc {alloc = context.temp_allocator, match_block = moshi.match_block}
+	markdown.read(&doc, source[:partial_end])
+	if !testing.expect(t, doc.blocks.count == 2, "the incomplete directive has its own literal block") { return }
+	testing.expect_value(t, ui.rich_text(markdown.block_runs(&doc, 1, {})), visual[:len(visual) - 1])
+	markdown.read(&doc, source)
+	if !testing.expect(t, doc.blocks.count == 3, "the completed visual keeps the surrounding prose") { return }
+	testing.expect_value(t, ui.rich_text(markdown.block_runs(&doc, 1, {})), "A [title] · test")
+	testing.expect_value(t, markdown.block_lines(&doc, 1)[0], visual)
+	testing.expect_value(t, ui.rich_text(markdown.block_runs(&doc, 2, {})), "After")
+	markdown.read(&doc, "[Ordinary link](/home/sacha/.moshi/visuals/preview.html)")
+	testing.expect(t, !doc.blocks.data[0].custom, "an ordinary link never becomes a visual")
+
+	tick :: "::moshi-visual{file=\"/home/sacha/.moshi/visuals/tick.html\" title=\"A literal ` in the title\"}"
+	markdown.read(&doc, tick + "\n`\n" + visual + "\n`")
+	matched := 0
+
+	for block in to_slice(doc.blocks) { if block.custom { matched += 1 } }
+
+	testing.expect_value(t, matched, 1)
+	testing.expect_value(t, doc.blocks.data[0].custom_block.text, "A literal ` in the title")
+}

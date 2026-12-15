@@ -135,12 +135,18 @@ fn hook(view: &ICoreWebView2, controller: &ICoreWebView2Controller, sink: Sink) 
     Ok(())
 }
 
-fn made(inner: &Rc<RefCell<Inner>>, controller: ICoreWebView2Controller, sink: Sink) -> windows::core::Result<()> {
+fn made(inner: &Rc<RefCell<Inner>>, controller: &ICoreWebView2Controller, sink: Sink) -> windows::core::Result<()> {
     if inner.borrow().closed {
         return unsafe { controller.Close() };
     }
     let view = unsafe { controller.CoreWebView2()? };
-    hook(&view, &controller, sink)?;
+    unsafe {
+        // Preview pages never need access to the application through WebView2.
+        let settings = view.Settings()?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetIsWebMessageEnabled(false)?;
+    }
+    hook(&view, controller, sink)?;
     let (bounds, visible, pending) = {
         let mut i = inner.borrow_mut();
         (i.bounds, i.visible, i.pending.take())
@@ -153,7 +159,7 @@ fn made(inner: &Rc<RefCell<Inner>>, controller: ICoreWebView2Controller, sink: S
         }
     }
     let mut i = inner.borrow_mut();
-    i.controller = Some(controller);
+    i.controller = Some(controller.clone());
     i.view = Some(view);
     drop(i);
     sink.send(EV_READY, 0, &[]);
@@ -186,7 +192,8 @@ pub fn create(parent: isize, data: &str, cb: Callback, user: *mut c_void) -> Opt
             let closed = inner.borrow().closed;
             match (result, controller) {
                 (Ok(()), Some(c)) => {
-                    if let Err(e) = made(&inner, c, sink) {
+                    if let Err(e) = made(&inner, &c, sink) {
+                        let _ = unsafe { c.Close() };
                         sink.send(EV_FAILED, 0, format!("{e:?}").as_bytes());
                     }
                 }
@@ -195,7 +202,10 @@ pub fn create(parent: isize, data: &str, cb: Callback, user: *mut c_void) -> Opt
             }
             Ok(())
         }));
-        unsafe { env.CreateCoreWebView2Controller(hwnd, &made_handler) }
+        if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &made_handler) } {
+            sink.send(EV_FAILED, 0, format!("{e:?}").as_bytes());
+        }
+        Ok(())
     }));
     let r = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, None, &handler) };
     if r.is_err() {
@@ -241,8 +251,10 @@ impl Web {
     pub fn navigate(&self, url: &str) {
         let mut i = self.inner.borrow_mut();
         if let Some(v) = &i.view {
-            unsafe {
-                let _ = v.Navigate(&HSTRING::from(url));
+            let result = unsafe { v.Navigate(&HSTRING::from(url)) };
+            drop(i);
+            if let Err(e) = result {
+                self.sink().send(EV_FAILED, 0, format!("{e:?}").as_bytes());
             }
         } else {
             i.pending = Some(url.to_string());

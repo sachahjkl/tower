@@ -1,0 +1,49 @@
+#module tower
+
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+moshi_visual_opens_from_the_reply :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			app.previews.host = bench_web_host(present = true)
+			c, server        := dl_fake_conn(app, `<!doctype html><title>Desktop</title><p>Desktop, Tiling et flottant</p>`)
+			c.http.base       = "http://127.0.0.1:4096"
+			c.transport.receive_inline = c.transport.receive
+			to_slice(app.servers)[c.server].local = false
+			detail_load_page(t, app, s, `{"data":[{"id":"visual","type":"assistant","content":[{"type":"text","text":"Avant\n\n::moshi-visual{file=\"/home/artist/.moshi/visuals/cadre.html\" title=\"Cadre i3 · Desktop, Tiling et flottant\"}\n\nAprès"}]}]}`)
+			body, _ := message_text(main_pane(app), 0, context.temp_allocator, false)
+			testing.expect_value(t, body, "Avant\n\nCadre i3 · Desktop, Tiling et flottant\n\nAprès")
+			if strings.contains(body, "::moshi-visual") { return }
+			before := session.get(s, "visual_0_b0")
+			after  := session.get(s, "visual_0_b2")
+			session.drag(s, {before.rect.min.x + 1, session.center(before).y}, {after.rect.max.x - 1, session.center(after).y})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "Avant\n\nCadre i3 · Desktop, Tiling et flottant\n\nAprès")
+			link := session.wait_text(s, "Cadre i3 · Desktop, Tiling et flottant")
+			at   := [2]f32 {link.rect.min.x + ui.scale() * 14, session.center(link).y}
+			session.click_at(s, at, .Right)
+			testing.expect(t, session.find_text(s, "Download…") != nil, "the menu can download the original file")
+			session.click_text(s, "Copy the path")
+			testing.expect_value(t, session.clipboard(s), "/home/artist/.moshi/visuals/cadre.html")
+			testing.expect_value(t, server.given.load(.Acquire), 0)
+			testing.expect(t, !app.preview.open, "the menu does not run the visual")
+			session.click_at(s, at)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					tab := preview_front(&app.preview)
+					return app.preview.open && tab != nil && tab.view != nil && (^Bench_View)(tab.view.native).urls.count > 0
+				}, "the visual opens in the browser panel")
+			tab  := preview_front(&app.preview)
+			urls := to_slice((^Bench_View)(tab.view.native).urls)
+			testing.expect(t, strings.has_prefix(urls[len(urls) - 1], "file:///"), "the browser receives a local copy")
+			if !testing.expect(t, server.paths.count == 1, "one read on the session's connection") { return }
+			testing.expect_value(t, to_slice(server.paths)[0], "/api/fs/read/cadre.html?location[directory]=%2Fhome%2Fartist%2F.moshi%2Fvisuals")
+		})
+}

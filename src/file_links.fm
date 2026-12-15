@@ -29,6 +29,21 @@ File_Link_Target :: struct {
 	local: bool,
 }
 
+File_Link_Origin :: struct {
+	connection: File_Pick_Origin,
+	pane:       int,
+	generation: u64,
+}
+
+file_link_origin :: proc(app: ^App, link: File_Link_Target) -> File_Link_Origin {
+	return {{link.server, app.shown_seq}, link.pane, link.generation}
+}
+
+file_link_origin_current :: proc(app: ^App, origin: File_Link_Origin) -> bool {
+	return app.visiting == nil && file_pick_current(app, origin.connection) &&
+	pane_is_shown(app, origin.pane) && app.panes[origin.pane].chat.gen == origin.generation
+}
+
 file_link_target :: proc(app: ^App, pane: ^Chat_Pane, original, path: string) -> File_Link_Target {
 	server := app.conn != nil ?app.conn.number: 0
 	local  := file_source_local(app)
@@ -163,17 +178,6 @@ file_link_preview_open :: proc(app: ^App, t: File_Link_Target) {
 	}
 }
 
-// The metadata test avoids opening a special file. Check the opened file too in case its path changed.
-file_link_open_regular :: proc(path: string) -> (os.File, bool) {
-	if !compat_is_file(path) { return {}, false }
-	f, err := os.open(path, {.Read, .Non_Blocking})
-	if err != .None { return {}, false }
-	info, stat_err := os.fstat(f, context.temp_allocator)
-	if stat_err == .None && info.type == .Regular { return f, true }
-	_ = os.close(f)
-	return {}, false
-}
-
 @(private = "file")
 file_link_run :: proc(data: rawptr) {
 	j := (^File_Link_Job)(data)
@@ -251,10 +255,11 @@ file_link_read_local :: proc(j: ^File_Link_Job) -> bool {
 	return file_link_read_open(j, f)
 }
 
-file_link_read_open :: proc(j: ^File_Link_Job, f: os.File) -> bool {
+file_link_read_open :: proc(j: ^File_Link_Job, f: os.File, stop: ^tk_http.Stop = nil) -> bool {
 	buf: [FILE_LINK_CHUNK]u8
+	signal := stop != nil ?stop: &j.stop
 
-	for !j.stop.asked.load(.Acquire) {
+	for !signal.asked.load(.Acquire) {
 		want   := min(len(buf), j.limit - j.data.count + 1)
 		n, err := os.read(f, buf[:want])
 		if n > 0 && !file_link_append(j, buf[:n]) { return true }

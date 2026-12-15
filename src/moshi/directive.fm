@@ -1,0 +1,116 @@
+#module moshi
+
+#import "std:memory"
+#import "std:strings"
+#import "std:text/utf8"
+#import "trame:markdown"
+
+@(private) MARKER_PREFIX :: "::moshi-"
+@(private) VISUAL_MARKER :: MARKER_PREFIX + "visual"
+
+Visual :: struct { path, title: string }
+
+match_block :: proc(line: string, allocator: Allocator) -> (markdown.Custom_Block, bool) {
+	if !strings.has_prefix(strings.trim_left(line, " \t\\"), MARKER_PREFIX) { return {}, false }
+	if visual, ok := parse(line, allocator); ok { return { text = visual.title, target = visual.path }, true }
+	literal, err := strings.clone(line, allocator)
+	return {text = literal}, err == nil
+}
+
+// The quoted values are decoded before they are validated or shown.
+parse :: proc(line: string, allocator := context.temp_allocator) -> (Visual, bool) {
+	s := strings.trim(line, " \t")
+	if !strings.has_prefix(s, VISUAL_MARKER) { return {}, false }
+	s = strings.trim_left(s[len(VISUAL_MARKER):], " \t")
+	if !strings.has_prefix(s, "{") { return {}, false }
+	s = strings.trim_left(s[1:], " \t")
+	v: Visual
+	seen_file, seen_title := false, false
+
+	for s != "}" {
+		name_end := strings.index_any(s, " \t=")
+		if name_end < 0 { return {}, false }
+		name := s[:name_end]
+		s     = strings.trim_left(s[name_end:], " \t")
+		if !strings.has_prefix(s, "=") { return {}, false }
+		value, rest, ok := quoted(strings.trim_left(s[1:], " \t"))
+		if !ok || (rest != "}" && len(rest) == len(strings.trim_left(rest, " \t"))) { return {}, false }
+		s = strings.trim_left(rest, " \t")
+		switch name {
+		case "file":
+			if seen_file { return {}, false }
+			v.path, seen_file = value, true
+		case "title":
+			if seen_title || strings.trim_space(value) == "" { return {}, false }
+			v.title, seen_title = value, true
+		case: return {}, false
+		}
+	}
+
+	name := path_name(v.path)
+	if name == "" { return {}, false }
+	if !seen_title { v.title = name }
+	path, path_err := strings.clone(v.path, allocator)
+	if path_err != nil { return {}, false }
+	title, title_err := strings.clone(v.title, allocator)
+	if title_err != nil { memory.free(path, allocator); return {}, false }
+	return {path, title}, true
+}
+
+@(private)
+quoted :: proc(s: string) -> (string, string, bool) {
+	if !strings.has_prefix(s, `"`) { return "", "", false }
+	b := strings.builder_make(allocator = context.temp_allocator)
+
+	for i := 1; i < len(s); i += 1 {
+		c := s[i]
+		if c == '"' {
+			value := strings.to_string(&b)
+			return value, s[i + 1:], printable(value)
+		}
+		if c == '\\' {
+			i += 1
+			if i == len(s) || (s[i] != '\\' && s[i] != '"') { break }
+			c = s[i]
+		}
+		strings.builder_write_byte(&b, c)
+	}
+
+	return "", "", false
+}
+
+@(private)
+printable :: proc(s: string) -> bool {
+	if !utf8.is_valid_string(s) { return false }
+
+	for ch in s {
+		if ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == 0x2028 || ch == 0x2029 { return false }
+	}
+
+	return true
+}
+
+// Return the file name of a valid path. Windows drive paths accept either separator.
+path_name :: proc(path: string) -> string {
+	if !printable(path) || len(path) == 0 { return "" }
+	letter  := (path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z')
+	windows := len(path) >= 3 && letter && path[1] == ':' && (path[2] == '/' || path[2] == '\\')
+	if !windows && path[0] != '/' { return "" }
+	root := windows ?3: 1
+	s    := path[root:]
+	separators := windows ?"/\\": "/"
+	if strings.index_any(s, windows ?`:?"<>|*`: `\:?`) >= 0 { return "" }
+	parent, folder: string
+
+	for {
+		end  := strings.index_any(s, separators)
+		part := end >= 0 ?s[:end]: s
+		if part == "" || part == "." || part == ".." { return "" }
+		if windows && (strings.has_suffix(part, ".") || strings.has_suffix(part, " ")) { return "" }
+		if end < 0 {
+			if parent == ".moshi" && folder == "visuals" && len(part) > len(".html") && strings.has_suffix(part, ".html") { return part }
+			return ""
+		}
+		parent, folder, s = folder, part, s[end + 1:]
+	}
+}

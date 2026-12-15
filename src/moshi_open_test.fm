@@ -1,0 +1,203 @@
+#module tower
+
+#import "base:target"
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:sync"
+#import "std:testing"
+thread :: #import "std:threads"
+time :: #import "std:temporal"
+#import "trame:platform"
+tk_http :: #import "trame:http"
+#import "trame:ui"
+
+@(private = "file", thread_local)
+moshi_visual_test_interface: bool
+
+@(test)
+moshi_visual_isolates_html :: proc(t: ^testing.T) {
+	source := `<!doctype html><button onclick="this.textContent='clicked'">A&amp;B</button><script>window.ok = 1;</script>`
+	title  := `A "</title><script>top.bad = 1;</script>&`
+	html   := moshi_visual_html(source, title)
+	testing.expect(t, strings.contains(html, `<iframe sandbox="allow-scripts"`))
+	testing.expect(t, !strings.contains(html, "allow-same-origin"))
+	testing.expect(t, !strings.contains(html, "<script>"))
+	testing.expect(t, strings.contains(html, "A&amp;amp;B"))
+	testing.expect(t, strings.contains(html, "connect-src 'none'"))
+	testing.expect(t, strings.contains(html, "form-action 'none'"))
+	testing.expect(t, strings.contains(html, "--chart-5:"))
+}
+
+@(test)
+moshi_visual_opens_on_remote_loopback :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app := bench_new()
+	defer moshi_visual_stop(app, bound = 0)
+	source     := "<p>Moshi fixture</p>"
+	c, server  := dl_fake_conn(app, source)
+	c.http.base = "http://127.0.0.1:4096"
+	collections.append(&app.servers, Server {url = c.http.base})
+	moshi_visual_test_interface = true
+	defer moshi_visual_test_interface = false
+	c.transport.receive_inline = proc(c: ^Conn, path: string, callback: tk_http.Part_Proc, data: rawptr, stop: ^tk_http.Stop) -> Receive_Answer {
+		if moshi_visual_test_interface { return { status = 500 } }
+		return c.transport.receive(c, path, callback, data, stop)
+	}
+	holds := c.holders
+	pane  := main_pane(app)
+	pane.chat.have_self, pane.chat.self.directory = true, "/srv/project"
+	moshi_visual_open(app, pane, "/home/artist/.moshi/visuals/résumé #1.html", "Moshi")
+	if !testing.expect(t, moshi_visual_test_drain(app)) { return }
+	testing.expect_value(t, c.holders, holds)
+	if !testing.expect_value(t, server.paths.count, 1) { return }
+	testing.expect_value(t, to_slice(server.paths)[0], "/api/fs/read/r%C3%A9sum%C3%A9%20%231.html?location[directory]=%2Fhome%2Fartist%2F.moshi%2Fvisuals")
+	if !testing.expect_value(t, bench_opened.count, 1) { return }
+	url := to_slice(bench_opened)[0]
+	testing.expect_value(t, to_slice(bench_opened_kinds)[0], .Url)
+	testing.expect(t, strings.has_prefix(url, "file:///") && strings.has_suffix(url, ".html"))
+	file     := download_link_path(url)
+	doc, err := os.read_entire_file(file, context.temp_allocator)
+	testing.expect_value(t, err, .None)
+	testing.expect_value(t, string(doc), moshi_visual_html(source, "Moshi"))
+	moshi_visual_open(app, pane, "/home/artist/.moshi/visuals/résumé #1.html", "Moshi")
+	if !testing.expect(t, moshi_visual_test_drain(app)) { return }
+	if !testing.expect_value(t, bench_opened.count, 2) { return }
+	second := download_link_path(to_slice(bench_opened)[1])
+	testing.expect(t, second != file && os.is_file(file) && os.is_file(second), "each click wrote its own file")
+	moshi_visual_stop(app, bound = 0)
+	testing.expect(t, !os.is_file(file) && !os.is_file(second), "shutdown removed both copies")
+}
+
+@(test)
+moshi_visual_rejects_stale_session_and_server :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+
+	for change_server in ([]bool { false, true }) {
+		app := bench_new()
+		defer moshi_visual_stop(app, bound = 0)
+		c, server := dl_fake_conn(app, "file")
+		c.transport.receive_inline = c.transport.receive
+		server.hold_after = 0
+		holds := c.holders
+		pane  := main_pane(app)
+		moshi_visual_open(app, pane, "/home/artist/.moshi/visuals/report.html", "")
+		start := time.monotonic_now()
+
+		for server.given.load(.Acquire) == 0 && time.monotonic_since(start) < 5 * time.Second { thread.yield() }
+
+		entered := server.given.load(.Acquire) > 0
+		if change_server { _, _ = dl_fake_conn(app, "another server") } else { pane.chat.gen += 1 }
+		moshi_visual_check(app)
+		sync.sema_post(&server.gate)
+		testing.expect(t, entered, "the reader reached the transport")
+		testing.expect(t, moshi_visual_test_drain(app))
+		testing.expect_value(t, c.holders, holds)
+		testing.expect_value(t, bench_opened.count, 0)
+	}
+}
+
+@(test)
+moshi_visual_missing_and_oversize :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app := bench_new()
+	defer moshi_visual_stop(app, bound = 0)
+	c, server := dl_fake_conn(app, strings.repeat("a", MOSHI_VISUAL_LIMIT + 1, context.temp_allocator) or_else "")
+	c.transport.receive_inline = c.transport.receive
+	home, err := os.make_directory_temp("", "tower-moshi-test-*", context.temp_allocator)
+	if !testing.expect_value(t, err, .None) { return }
+	defer os.remove_all(home)
+	root := fmt.temp("{}/.moshi/visuals", path_clean(home))
+	if !testing.expect_value(t, os.make_directory_all(root), .None) { return }
+	path := fmt.temp("{}/report.html", root)
+	if !testing.expect_value(t, os.write_entire_file(path, transmute([]u8) "<p>Other computer</p>"), .None) { return }
+
+	for status in ([]int { 404, 302, 0 }) {
+		server.status = status
+		moshi_visual_open(app, main_pane(app), path, "Moshi")
+		if !testing.expect(t, moshi_visual_test_drain(app)) { return }
+		testing.expect_value(t, bench_opened.count, 0)
+	}
+
+	testing.expect_value(t, server.paths.count, 3)
+}
+
+@(test)
+moshi_visual_resolves_only_files_in_local_home :: proc(t: ^testing.T) {
+	home, err := os.make_directory_temp("", "tower-moshi-test-*", context.temp_allocator)
+	if !testing.expect_value(t, err, .None) { return }
+	defer os.remove_all(home)
+	root := fmt.temp("{}/.moshi/visuals", path_clean(home))
+	if !testing.expect_value(t, os.make_directory_all(root), .None) { return }
+	path       := fmt.temp("{}/report.html", root)
+	_, missing := moshi_visual_open_local(home, path)
+	testing.expect(t, !missing)
+	if !testing.expect_value(t, os.write_entire_file(path, transmute([]u8) "file"), .None) { return }
+	f, ok := moshi_visual_open_local(home, path)
+	testing.expect(t, ok)
+	if ok { _ = os.close(f) }
+	dir := fmt.temp("{}/directory.html", root)
+	_    = os.make_directory(dir)
+	_, directory := moshi_visual_open_local(home, dir)
+	testing.expect(t, !directory)
+	#if target.OS == .Linux {
+		link := fmt.temp("{}/device.html", root)
+		if !testing.expect_value(t, os.symlink("/dev/null", link), .None) { return }
+		_, device := moshi_visual_open_local(home, link)
+		testing.expect(t, !device)
+		outside := fmt.temp("{}/outside.html", home)
+		if !testing.expect_value(t, os.write_entire_file(outside, transmute([]u8) "outside"), .None) { return }
+		link = fmt.temp("{}/escape.html", root)
+		if !testing.expect_value(t, os.symlink(outside, link), .None) { return }
+		_, escaped := moshi_visual_open_local(home, link)
+		testing.expect(t, !escaped)
+	}
+}
+
+@(test)
+moshi_visual_falls_back_when_webview_fails :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app    := bench_new()
+	url    := "file:///tmp/Moshi%20%23.html"
+	pane   := main_pane(app)
+	origin := file_link_origin(app, file_link_target(app, pane, url, ""))
+	app.previews.host = bench_web_host(true)
+	preview_open(app, url, file_fallback = origin)
+	tab := preview_front(&app.preview)
+	if !testing.expect(t, tab != nil && tab.view != nil) { return }
+	testing.expect_value(t, to_slice((^Bench_View)(tab.view.native).urls)[0], url)
+	testing.expect_value(t, bench_opened.count, 0)
+	web_event_add(tab.view, .Nav_Start, 41, nil)
+	web_event_add(tab.view, .Loaded, 41, []u8 {0})
+	web_events_drain(app)
+	if !testing.expect_value(t, bench_opened.count, 1) { return }
+	testing.expect_value(t, to_slice(bench_opened)[0], url)
+	preview_open(app, url, file_fallback = origin)
+	tab = preview_front(&app.preview)
+	web_event_add(tab.view, .Failed, 0, nil)
+	web_events_drain(app)
+	testing.expect_value(t, bench_opened.count, 2)
+	preview_open(app, url, file_fallback = origin)
+	tab = preview_front(&app.preview)
+	pane.chat.gen += 1
+	web_event_add(tab.view, .Failed, 0, nil)
+	web_events_drain(app)
+	testing.expect_value(t, bench_opened.count, 2)
+	origin = file_link_origin(app, file_link_target(app, pane, url, ""))
+	app.previews.host.open = proc(_: ^App, _: ^Web_View, _: ^platform.Window) -> rawptr { return nil }
+	preview_open(app, url, file_fallback = origin)
+	testing.expect_value(t, bench_opened.count, 3)
+}
+
+@(private = "file")
+moshi_visual_test_drain :: proc(app: ^App) -> bool {
+	start := time.monotonic_now()
+
+	for app.moshi_visual.active != nil && time.monotonic_since(start) < 5 * time.Second {
+		if ui.posts_pending(&app.state) { bench_drain(app) } else { thread.yield() }
+		moshi_visual_check(app)
+	}
+
+	return app.moshi_visual.active == nil
+}

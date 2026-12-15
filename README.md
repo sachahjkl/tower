@@ -70,6 +70,9 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   output in wells), tokens and cost. Switching sessions lands on the bottom at once. Scrolling up reads earlier messages by itself, a line
   showing the ones on their way if you get there first; Page Up and Page Down scroll it from anywhere, the arrows, Home and
   End when no field has the keyboard.
+- **[Moshi visuals](https://getmoshi.app/docs/inline-visuals)**: click the title in a reply to open the interactive page.
+  Tower reads up to 512 KiB from the session's computer and opens an isolated copy in Preview or your default browser.
+  Right-click the title to copy the path or download the original HTML file.
 - **Images**: those attached to prompts and those tools hand back (screenshots, images read) as thumbnails, opened in
   a viewer as large as the picture (resized by its edges, its size kept) that zooms where the pointer is and moves by a drag
   or the arrows, within limits, and copies the image (right click, Ctrl+C); Left and Right step through the session's

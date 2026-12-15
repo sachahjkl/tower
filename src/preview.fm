@@ -45,17 +45,24 @@ Web_Event :: struct { kind: Web_Event_Kind, id: u64, data: []u8, ctrl: bool } //
 
 VK_F1 :: 0x70
 
+Preview_File_Fallback :: struct {
+	url:    string, // owned until the initial navigation ends
+	nav:    Maybe(u64),
+	origin: File_Link_Origin,
+}
+
 // A page of a session's browser.
 Preview_Tab :: struct {
-	app:        ^App,
-	serial:     u64,
-	window:     Preview_Window,
-	id:         string, // what the agents call it: the same for its whole life (owned)
-	field:      ui.Line_Edit, // the address
-	url:        string, // what the page shows (owned)
-	mapped:     string, // the loopback host its last navigation translated to the server's ("": none; owned)
-	title:      string, // (owned)
-	navs:       collections.Array(u64), // the navigations under way: one can begin before the last ends
+	app:    ^App,
+	serial: u64,
+	window: Preview_Window,
+	id:     string, // what the agents call it: the same for its whole life (owned)
+	field:  ui.Line_Edit, // the address
+	url:    string, // what the page shows (owned)
+	mapped: string, // the loopback host its last navigation translated to the server's ("": none; owned)
+	title:  string, // (owned)
+	navs:   collections.Array(u64), // the navigations under way: one can begin before the last ends
+	file_fallback: Preview_File_Fallback,
 	web:        Web_State,
 	view:       ^Web_View, // its web view (nil: none, not asked for, or the limit took it: preview_trim)
 	asked:      bool, // it was given an address, which may not have come yet
@@ -137,11 +144,37 @@ preview_show_in :: proc(app: ^App, p: ^Preview, by: Asked_By) {
 }
 
 // A link: in the panel where there is one, else in the system's browser.
-preview_open :: proc(app: ^App, url: string, by := Asked_By.User) {
+preview_open :: proc(app: ^App, url: string, by := Asked_By.User, file_fallback: Maybe(File_Link_Origin) = nil) {
+	origin, fallback := file_fallback.?
+	if fallback && !file_link_origin_current(app, origin) { return }
 	if !preview_available(app) { system_open(url, .Url); return }
 	p := &app.preview
+	if !fallback {
+		if !p.open { preview_show(app, by) }
+		preview_go(app, preview_front_made(app, p), url)
+		return
+	}
+	t := preview_front_made(app, p)
+	if !preview_tab_blank(t) { t = preview_tab_add(app, p) }
+	preview_go(app, t, url)
+	if t.view == nil { system_open(url, .Url); return }
+	t.file_fallback = {url = (strings.clone(url, context.allocator) or_else ""), origin = origin}
 	if !p.open { preview_show(app, by) }
-	preview_go(app, preview_front_made(app, p), url)
+}
+
+preview_file_fallback_clear :: proc(t: ^Preview_Tab) {
+	delete(t.file_fallback.url)
+	t.file_fallback = {}
+}
+
+@(private = "file")
+preview_file_fallback_finish :: proc(app: ^App, t: ^Preview_Tab, ok: bool) {
+	fallback := t.file_fallback
+	if !ok && fallback.url != "" && app.preview.open && preview_tab_shown(app, t) &&
+	file_link_origin_current(app, fallback.origin) {
+		system_open(fallback.url, .Url)
+	}
+	preview_file_fallback_clear(t)
 }
 
 // (What is not on the screen stays where it is: an agent's page does not take the panel from what the user reads.)
@@ -224,6 +257,7 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 		web_state_set(t, Web_Failed {(strings.clone(s, context.allocator) or_else "")})
 		clear(&t.navs)
 		browser_calls_fail(app, v, s)
+		preview_file_fallback_finish(app, t, false)
 	case .Source: preview_set_url(app, t, s)
 	case .Title: preview_set_title(t, s)
 	case .Nav_Start: preview_nav_started(app, t, e.id)
@@ -244,6 +278,13 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
 	for n in to_slice(t.navs) { if n == nav { return } }
 
+	if t.file_fallback.url != "" {
+		if _, tracking := t.file_fallback.nav.?; tracking {
+			preview_file_fallback_clear(t)
+		} else {
+			t.file_fallback.nav = nav
+		}
+	}
 	collections.append(&t.navs, nav)
 	browser_nav_started(app, t.view, nav)
 }
@@ -252,6 +293,7 @@ preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
 preview_nav_ended :: proc(app: ^App, t: ^Preview_Tab, nav: u64, ok: bool) {
 	for n, i in to_slice(t.navs) { if n == nav { collections.ordered_remove(&t.navs, i); break } }
 
+	if tracked, tracking := t.file_fallback.nav.?; tracking && tracked == nav { preview_file_fallback_finish(app, t, ok) }
 	preview_page_focus(app, t)
 	browser_page_loaded(app, t, nav, ok)
 }

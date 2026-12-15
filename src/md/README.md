@@ -67,6 +67,7 @@ purpose, the decisions, what was refused.
 - [features/session-links.md](features/session-links.md): a session's id in a message is a link that opens it, with
   Back.
 - [features/file-links.md](features/file-links.md): preview and download files named in a Markdown reply.
+- [features/moshi.md](features/moshi.md): recognise a Moshi visual and open its isolated HTML page on request.
 - [features/session-jump.md](features/session-jump.md): a session's id pasted in the palette, or an
   `opencode://session/<id>` link, opens it on whichever server has it: the list, the rosters, then a read on each live
   connection (opencode 2.4.4).
