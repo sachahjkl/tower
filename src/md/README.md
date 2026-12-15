@@ -101,6 +101,8 @@ purpose, the decisions, what was refused.
   command line to the window that runs; `--quit` ends it as Quit does; the starts that stay on their own.
 - [features/images.md](features/images.md): the images and logos over the toolkit's picture cache; which bytes an
   image is; base64 decoded at a miss only.
+- [features/composer-attachments.md](features/composer-attachments.md): how attachment names give room to their size
+  and remove button.
 - [features/logo.md](features/logo.md): the logo drawn by the tool in the suite's machined family; Tower's three
   designs (A shipped; B and C kept in the tool for the record) and why.
 - [features/rename-to-tower.md](features/rename-to-tower.md): Opencode Native becomes Tower: what moved, the two update

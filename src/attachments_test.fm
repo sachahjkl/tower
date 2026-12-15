@@ -1,0 +1,71 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+fmt :: #import "std:format"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+composer_attachment_names_fit_after_resize :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			pane   := main_pane(app)
+			ui.view_close(&app.program_views, SIDEBAR_VIEW)
+			path  := "/archives/élève/measurement_export_2026-12-15T13-40-09Z_東京_batch_abcdefghijklmnopqrstuvwxy0123456789.json"
+			names := []string {path, "été.png", "notes.txt"}
+			png   := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+			collections.append(&pane.composer.attachments, attachment_of("data:text/plain;base64,QQ==", path))
+			collections.append(&pane.composer.attachments, attachment_of(png, names[1]))
+			collections.append(&pane.composer.attachments, attachment_of("data:text/plain;base64,Qg==", names[2]))
+			session.wait_idle(s)
+			testing.expect(t, session.get(s, "n", within = session.get(s, "att0")).ellipsis == {}, "wide: the full name fits")
+
+			session.resize(s, {330, 420})
+			session.set_dpi(s, 5)
+			session.wait_idle(s)
+			flow := session.get(s, "att_names")
+			long := session.get(s, "att0")
+			if !testing.expect(t, long.rect.max.x <= flow.rect.max.x, "narrow: a long name cannot push its row past the composer") { return }
+			label := session.get(s, "n", within = long)
+			if !testing.expect(t, label.ellipsis != {}, "narrow: Trame draws the ellipsis") { return }
+			testing.expect(t, session.find(s, "img1") != nil, "the image still has its thumbnail")
+
+			for name, i in names {
+				row  := session.get(s, fmt.temp("att{}", i), within = flow)
+				file := session.get(s, "n", within = row)
+				size := session.get(s, "size", within = row)
+				x    := session.get(s, "x", within = row)
+				testing.expect_value(t, file.text, name)
+				testing.expect(t, size.text_dim.x <= size.rect.max.x - size.rect.min.x, "the file size fits")
+				testing.expect(t, file.rect.max.x <= size.rect.min.x && size.rect.max.x <= x.rect.min.x && x.rect.max.x <= flow.rect.max.x, "name, size, and remove button do not overlap")
+				testing.expect(t, abs(session.center(size).y - session.center(x).y) <= 1, "size and remove button align")
+			}
+
+			session.move(s, session.center(label))
+			tip := session.wait_box(s, "tooltip_text")
+			testing.expect_value(t, tip.text, path)
+			testing.expect(t, tip.text_dim.y > label.text_dim.y, "the path without spaces wraps in the tooltip")
+			testing.expect(t, tip.rect.min.x >= 0 && tip.rect.max.x <= app.state.window_size.x, "the tooltip fits the window")
+			testing.expect(t, tip.parent.rect.max.y <= flow.rect.min.y || tip.parent.rect.min.y >= flow.rect.max.y, "the tooltip leaves the attachment rows visible")
+			session.move(s, session.center(session.get(s, "n", within = session.get(s, "att1"))))
+			session.wait_gone(s, "tooltip_text")
+
+			session.resize(s, {2150, 2100})
+			session.wait_idle(s)
+			flow  = session.get(s, "att_names")
+			long  = session.get(s, "att0")
+			x    := session.get(s, "x", within = long)
+			size := session.get(s, "size", within = long)
+			label = session.get(s, "n", within = long)
+			testing.expect(t, label.rect.max.x <= size.rect.min.x && size.rect.max.x <= x.rect.min.x && x.rect.max.x <= flow.rect.max.x, "the resized row still fits")
+			testing.expect(t, strings.contains(prompt_fields(to_slice(pane.composer.attachments), nil, ""), path), "the prompt still uses the full path")
+			session.click_at(s, session.center(x))
+			testing.expect_value(t, pane.composer.attachments.count, 2)
+			testing.expect_value(t, to_slice(pane.composer.attachments)[0].name, names[1])
+		})
+}
