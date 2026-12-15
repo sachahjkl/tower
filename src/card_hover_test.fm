@@ -1,0 +1,69 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:testing"
+#import "trame:lucide"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+subagent_card_hover_only_lights_its_actions :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pref_set(app, "appearance.theme", "OpenCode")
+			pref_set(app, "appearance.mode", "dark")
+			scale := os.lookup_env("TOWER_HOVER_CAPTURE_SCALE", context.temp_allocator) or_else ""
+			if scale == "500" {
+				app.scale = 5
+				session.resize(s, {6000, 3200})
+			}
+			detail_load_page(t, app, s, `{"data":[
+				{"id":"answer","type":"assistant","agent":"build","time":{"created":1797163210000},"content":[
+					{"type":"tool","id":"hover_agent","name":"subagent","state":{"status":"completed",
+						"input":{"agent":"general","description":"Review the PNG decoder","prompt":"Check the test coverage."},
+						"metadata":{"sessionID":"ses_3"},"content":[{"type":"text","text":"The decoder tests cover all supported formats."}]},
+						"time":{"created":1797163210000,"completed":1797163222000}}
+				]},
+				{"id":"ask","type":"user","time":{"created":1797163200000},"text":"Check the image tests."}
+			]}`)
+			label        := session.wait_box(s, "ds")
+			head         := label.parent.parent
+			open         := session.get(s, "open", within = head)
+			chevron      := session.get(s, fmt.temp("glyph_{}", lucide.CHEVRON_RIGHT), within = head)
+			open_rect    := open.rect
+			rest_open    := session.get(s, "t", within = open).text_color
+			rest_chevron := chevron.text_color
+			at   := [2]f32 {head.rect.min.x + 12 * ui.scale(), head.rect.max.y - 2 * ui.scale()}
+			rest := session.pixel(session.capture(s), int(at.x), int(at.y))
+			session.move(s, session.center(label))
+			session.wait_idle(s)
+			hover      := session.pixel(session.capture(s), int(at.x), int(at.y))
+			hover_open := session.get(s, "t", within = open).text_color
+			testing.expect(t, hover == rest && head.custom == nil, "the card keeps one surface on hover")
+			testing.expect(t, ui.contrast(hover_open, head.parent.bg) > ui.contrast(rest_open, head.parent.bg), "Open brightens with the header")
+			testing.expect(t, ui.contrast(chevron.text_color, head.parent.bg) > ui.contrast(rest_chevron, head.parent.bg), "the chevron brightens with the header")
+			session.move(s, session.center(open))
+			session.wait_idle(s)
+			testing.expect(t, .Draw_Background not_in open.flags && open.border == {}, "Open has no hover face")
+			testing.expect(t, open.rect == open_rect, "Open keeps its hit area on hover")
+			if scale != "" { session.save_png(s, fmt.temp("subagent-hover-{}.png", scale)) }
+
+			// Tab back from Open to the header, then expand it with the keyboard.
+			session.click_at(s, session.center(label))
+			testing.expect(t, session.find(s, "body", within = head.parent) != nil, "the header click expands the card")
+			session.key(s, .Tab)
+			testing.expect(t, s.state.focus_key == open.key, "Open has its own Tab stop")
+			session.key(s, .Tab, {.Shift})
+			testing.expect(t, s.state.focus_key == head.key, "the header has its own Tab stop")
+			session.key(s, .Space)
+			testing.expect(t, session.find(s, "body", within = head.parent) == nil, "Space folds the focused header")
+			session.key(s, .Tab)
+			session.key(s, .Return)
+			testing.expect(t, main_pane(app).chat.id == "ses_3", "Enter on Open drills into the child")
+		})
+}

@@ -86,6 +86,7 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
 - The fork opens in a pane presented as a right panel (`BTW_VIEW`, the toolkit's views: it can float or have a window
   of its own). The main composer keeps the keyboard; a click in the panel continues there.
 - Closing the panel closes the pane; the fork stays in the sidebar. "Open in the main view" shows it on the left.
+  Use the left-panel icon for this transfer so the control is distinct from the dock's maximise control.
 
 ## Refused
 

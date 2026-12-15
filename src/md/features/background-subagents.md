@@ -43,6 +43,8 @@ read the end of the call as the end of the child: a launch showed as "done" a se
   its place; `session.inbox.cancelled` drops it (`queue_shown_as_sent`, `chat_drop`).
 - **Each report is its own row**, as on the desktop: the call's card shows the last one, the conversation shows them
   all. A row of a "still running" report has a quiet mark, not a lamp: it is a past event, the card says the present.
+- **The launch card uses one surface.** When the pointer enters its header, only Open and the chevron brighten.
+  The header and Open keep separate keyboard focus and actions.
 - **What runs is kept, not computed per frame.** `sub_running` makes the list of running children again only when
   the index (`subs_seq`), what runs (`marks_ver`) or the list of children (`children_ver`) changed. The header's button,
   the chips over the composer and the activity tray read it. A child that a call names but that the children list

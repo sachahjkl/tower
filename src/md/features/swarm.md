@@ -234,8 +234,8 @@ graph and the keys read: the arrows walk what shows.
 - **Slim action mini-bar**: when a node is selected, a single compact row at the top of the pane shows its elided title
   (not repeating agent, model, state, or duration) and action icons to extract the view: "Open in side panel" opens the
   session in `BTW_VIEW` (Aside) so it can be docked, floated, or popped out to its own window independently of Swarm;
-  "Open in the main view" drills into that session in the main view; a shell shows "Show the output"; in `.Overlap`,
-  a `×` button closes the drawer.
+  "Open in the main view" uses the left-panel icon, as in /btw, and drills into that session in the main view.
+  A shell shows "Show the output". In `.Overlap`, a `×` button closes the drawer.
 - **The split is the toolkit's** (`ui.pane_split`, `Swarm_View.split`): `ui.Pane` stores an independent size per
   axis (`.X` for `.Side` and `.Overlap` width, `.Y` for `.Bottom` height), kept while Tower runs; folded to its
   strip, the graph alone.
