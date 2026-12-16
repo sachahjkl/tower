@@ -1,0 +1,290 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:strings"
+tk_http :: #import "trame:http"
+i18n :: #import "trame:i18n"
+#import "trame:ui"
+
+EXECUTE_TURN_DIFF_BYTES :: 2 << 20
+EXECUTE_CHILD_PATH_BYTES :: 4096
+EXECUTE_TURN_OPEN_FILES :: 16
+
+Execute_Turn_Files :: collections.Map(string, File_Change)
+Execute_Turn_Diff_Status :: enum u8 { Idle, Loading, Ready, Failed }
+
+Execute_Turn_File :: struct {
+	message, child, input_path, relative: string,
+}
+
+Execute_Turn_Diff :: struct {
+	turn, dir:  string,
+	ticket:     u64,
+	revert_seq: Seq,
+	status:     Execute_Turn_Diff_Status,
+	files:      Execute_Turn_Files,
+	arena:      ^mem.Growing_Arena,
+	open:       collections.Array(Execute_Turn_File),
+	next:       int,
+}
+
+execute_turn_file_clear :: proc(f: ^Execute_Turn_File) {
+	delete(f.message); delete(f.child); delete(f.input_path); delete(f.relative)
+	f^ = {}
+}
+
+execute_turn_diff_clear :: proc(d: ^Execute_Turn_Diff) {
+	if d.arena != nil {
+		mem.growing_arena_destroy(d.arena)
+		mem.free(d.arena, context.allocator)
+	}
+
+	for &f in to_slice(d.open) { execute_turn_file_clear(&f) }
+
+	collections.destroy(&d.open)
+	delete(d.turn)
+	delete(d.dir)
+	d^ = {ticket = d.ticket}
+}
+
+execute_child_file_kind :: proc(child: ^Part) -> Tool_Kind {
+	if child.status != .Done || child.tool_id == "" || child.file_path == "" || len(child.file_path) > EXECUTE_CHILD_PATH_BYTES do return .Other
+	switch child.tool_name {
+	case "read", "view": return .Read
+	case "write", "edit", "multiedit", "patch", "apply_patch": return .Edit
+	}
+	return .Other
+}
+
+// A session can move after a tool call. Use the directory at the call's step.
+execute_child_scope :: proc(app: ^App, pane: ^Chat_Pane, message_id: string) -> (dir, turn: string) {
+	dir = pane_dir(app, pane)
+	found, earlier_switch: bool
+
+	for m in to_slice(pane.chat.messages) {
+		location := m.kind == .Switch && m.switched == .Location
+		if m.id == message_id && m.kind == .Assistant {
+			found = true
+			continue
+		}
+		if found {
+			if location {
+				if !earlier_switch { dir = m.previous }
+				break
+			}
+			continue
+		}
+		if m.kind == .User { turn = m.id }
+		if location {
+			dir = m.text
+			earlier_switch = true
+			turn = "" // A diff can span a different directory from the tool call.
+		}
+	}
+
+	if !found do return "", ""
+	return dir, turn
+}
+
+execute_child_drive :: proc(path: string) -> bool {
+	return len(path) >= 3 && path[1] == ':' && path[2] == '/' &&
+	(path[0] >= 'A' && path[0] <= 'Z' || path[0] >= 'a' && path[0] <= 'z')
+}
+
+// Match exactly within the active directory. A basename match can show another file's patch.
+execute_child_relative :: proc(dir, input: string) -> string {
+	if dir == "" || input == "" || len(input) > EXECUTE_CHILD_PATH_BYTES do return ""
+
+	for c in transmute([]u8) input { if c < 32 do return "" }
+
+	windows := execute_child_drive(dir)
+	if !windows && (!strings.has_prefix(dir, "/") || strings.contains(input, "\\") || strings.contains(input, ":")) do return ""
+	path := input
+	if windows { path, _ = strings.replace_all(input, "\\", "/", context.temp_allocator) }
+	if strings.has_prefix(path, "//") || strings.has_suffix(path, "/") do return ""
+	drive := execute_child_drive(path)
+	if strings.contains(path[drive ?2:0:], ":") do return ""
+	path = ui.file_path_clean(path, '/')
+	if drive || strings.has_prefix(path, "/") {
+		if windows != drive do return ""
+		prefix := strings.has_suffix(dir, "/") ?dir: fmt.temp("{}/", dir)
+		if len(path) <= len(prefix) do return ""
+		head := path[:len(prefix)]
+		if windows ?!strings.equal_fold(head, prefix): head != prefix do return ""
+		path = path[len(prefix):]
+	}
+	if path == ".." || strings.has_prefix(path, "../") do return ""
+	return path
+}
+
+execute_child_scope_dir :: proc(dir: string) -> string {
+	dir := server_folder_path(dir)
+	if strings.has_prefix(dir, "//") || !(strings.has_prefix(dir, "/") || execute_child_drive(dir)) do return ""
+	return dir
+}
+
+execute_child_file_target :: proc(app: ^App, pane: ^Chat_Pane, message_id: string, child: ^Part) -> (File_Link_Target, bool) {
+	if execute_child_file_kind(child) == .Other || app.conn == nil || conn_stopped(app.conn) do return {}, false
+	dir, _ := execute_child_scope(app, pane, message_id)
+	dir     = execute_child_scope_dir(dir)
+	rel    := execute_child_relative(dir, child.file_path)
+	if rel == "" do return {}, false
+	t    := file_link_target(app, pane, child.file_path, rel)
+	t.dir = dir
+	return t, (t.local || file_pick_remote(app)) && file_link_read_path(t) != ""
+}
+
+execute_child_diff_key :: proc(dir, relative: string, a := context.temp_allocator) -> string {
+	return execute_child_drive(dir) ? (strings.to_lower(relative, a) or_else ""): relative
+}
+
+// Read and index the response on the connection's worker.
+execute_turn_files_read :: proc(v: json.Value, dir: string, a: Allocator) -> Execute_Turn_Files {
+	files := collections.map_make(string, File_Change, allocator = a)
+
+	for it in to_slice(json.array(v, "data")) {
+		rel := execute_child_relative(dir, json.text(it, "file"))
+		if rel == "" do continue
+		key := execute_child_diff_key(dir, rel)
+		if collections.has(&files, key) {
+			// A repeated normalized path is ambiguous.
+			collections.set(&files, strings.clone(key, a) or_else "", File_Change {})
+			continue
+		}
+		collections.set(&files, strings.clone(key, a) or_else "", change_file_read(it, a))
+	}
+
+	return files
+}
+
+execute_turn_diff_current :: proc(pane: ^Chat_Pane, r: ^Request) -> bool {
+	d := &pane.chat.execute_turn_diff
+	return r.gen == pane.chat.gen && d.status == .Loading && d.ticket == r.out && d.revert_seq == pane.chat.revert_seq
+}
+
+execute_turn_diff_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
+	pane := req_pane(app, r)
+	if !execute_turn_diff_current(pane, r) do return
+	d       := &pane.chat.execute_turn_diff
+	d.status = .Ready
+	d.files, d.arena = r.execute_turn_files, r.read_in
+	r.read_in        = nil
+}
+
+execute_turn_diff_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> bool {
+	pane := req_pane(app, r)
+	if execute_turn_diff_current(pane, r) { pane.chat.execute_turn_diff.status = .Failed }
+	return true
+}
+
+execute_turn_file_selected :: proc(pane: ^Chat_Pane, message_id: string, child: ^Part) -> ^Execute_Turn_File {
+	d := &pane.chat.execute_turn_diff
+	if d.revert_seq != pane.chat.revert_seq do return nil
+
+	for &f in to_slice(d.open) {
+		if f.child == child.tool_id && f.message == message_id && f.input_path == child.file_path do return &f
+	}
+
+	return nil
+}
+
+execute_turn_diff_read :: proc(app: ^App, pane: ^Chat_Pane, d: ^Execute_Turn_Diff) {
+	d.ticket += 1
+	d.status  = .Loading
+	url      := fmt.temp("/api/session/{}/diff?from={}", tk_http.component_encode(pane.chat.id, context.temp_allocator), tk_http.component_encode(d.turn, context.temp_allocator))
+	request(app, .Execute_Turn_Diff, "GET", url, tag = d.dir, out = d.ticket, pane = pane)
+}
+
+execute_turn_diff_toggle :: proc(app: ^App, pane: ^Chat_Pane, message_id: string, child: ^Part) {
+	if f := execute_turn_file_selected(pane, message_id, child); f != nil {
+		execute_turn_file_clear(f)
+		return
+	}
+	dir, turn := execute_child_scope(app, pane, message_id)
+	dir        = execute_child_scope_dir(dir)
+	rel       := execute_child_relative(dir, child.file_path)
+	if turn == "" || rel == "" {
+		ui.announce(&app.announcer, .Warn, i18n.tr("Turn diff unavailable"))
+		return
+	}
+	d := &pane.chat.execute_turn_diff
+	if d.turn != turn || d.dir != dir || d.revert_seq != pane.chat.revert_seq {
+		execute_turn_diff_clear(d)
+		d.turn       = strings.clone(turn, context.allocator) or_else ""
+		d.dir        = strings.clone(dir, context.allocator) or_else ""
+		d.revert_seq = pane.chat.revert_seq
+	}
+	if d.next == d.open.count { collections.append(&d.open, Execute_Turn_File {}) }
+	f     := &to_slice(d.open)[d.next]
+	d.next = (d.next + 1) % EXECUTE_TURN_OPEN_FILES
+	execute_turn_file_clear(f)
+	f^ = {
+		message    = strings.clone(message_id, context.allocator) or_else "",
+		child      = strings.clone(child.tool_id, context.allocator) or_else "",
+		input_path = strings.clone(child.file_path, context.allocator) or_else "",
+		relative   = strings.clone(execute_child_diff_key(dir, rel), context.allocator) or_else "",
+	}
+	if d.status == .Idle { execute_turn_diff_read(app, pane, d) }
+}
+
+execute_child_file_actions :: proc(app: ^App, pane: ^Chat_Pane, message_id: string, child: ^Part, em: f32, full: Source_Full = {}, inset := true) {
+	kind := execute_child_file_kind(child)
+	c    := app.conn
+	if kind == .Other || c == nil || conn_stopped(c) { source_full_action(app, full, em); return }
+	view_file := file_source_local(app) || file_pick_remote(app)
+	turn_diff := kind == .Edit && child.patch == "" && !child.has_old && !child.has_content && child.write_source == "" && .Revert in c.caps
+	if !view_file && !turn_diff { source_full_action(app, full, em); return }
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	if ui.row(id = fmt.temp("###execute_files_{}", child.tool_id)) {
+		if inset { tool_nested_indent(em) }
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+		if ui.column(id = "###file_controls") {
+			ui.next({width = ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center})
+			if ui.row(.Center, id = "###actions") {
+				source_full_action(app, full, em, compact = true)
+				ui.space(ui.SPACE_3)
+				if view_file {
+					if hint_action("execute_view_file", i18n.tr("View file"), em) {
+						if t, ok := execute_child_file_target(app, pane, message_id, child); ok {
+							file_link_preview_open(app, t)
+						} else {
+							ui.announce(&app.announcer, .Warn, i18n.tr("Cannot locate this file"))
+						}
+					}
+					if turn_diff { ui.space(ui.SPACE_3) }
+				}
+				if turn_diff && hint_action("execute_turn_diff", i18n.tr("Turn diff"), em) {
+					execute_turn_diff_toggle(app, pane, message_id, child)
+				}
+			}
+			if turn_diff {
+				if f := execute_turn_file_selected(pane, message_id, child); f != nil { execute_turn_diff_view(app, pane, f, em) }
+			}
+		}
+	}
+}
+
+execute_turn_diff_view :: proc(app: ^App, pane: ^Chat_Pane, open: ^Execute_Turn_File, em: f32) {
+	d := &pane.chat.execute_turn_diff
+	switch d.status {
+	case .Idle: return
+	case .Loading: info_line(app, "###turn_loading", i18n.tr("Reading…"), em)
+	case .Failed:
+		info_line(app, "###turn_failed", i18n.tr("Turn diff unavailable"), em)
+		if ui.button("execute_turn_retry", i18n.tr("Try again"), o = { face = .Ghost }).clicked { execute_turn_diff_read(app, pane, d) }
+	case .Ready:
+		f, found := collections.get(&d.files, open.relative)
+		if found && f.patch != "" {
+			info_line(app, "###turn_label", i18n.tr("Changes across this turn"), em)
+			diff_view(app, "###turn_patch", f.diff, f.patch, em, DIFF_FOLDED_LINES, f.file, turn = true, truncated = f.more)
+		}
+		if found && f.more {
+			info_line(app, "###turn_more", i18n.tr("The server gave only the beginning of this file."), em)
+		} else if !found || f.patch == "" {
+			info_line(app, "###turn_absent", i18n.tr("No turn diff for this file"), em)
+		}
+	}
+}

@@ -7,6 +7,7 @@
 fmt :: #import "std:format"
 #import "std:math"
 #import "std:strings"
+#import "trame:host"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
@@ -26,8 +27,8 @@ BTW_TITLE_CHARS :: 48
 
 // The pane the panel shows, nil: none.
 btw_pane :: proc(app: ^App) -> ^Chat_Pane {
-	if app.btw == 0 || !app.panes[app.btw].shown do return nil
-	return &app.panes[app.btw]
+	slot := app.btw.? or { return nil }
+	return app.panes[slot].shown ? & app.panes[slot]: nil
 }
 
 // `/btw <text>` from `pane`: its session forked at its last message; while a run streams, before the answer that streams (what
@@ -46,8 +47,10 @@ btw_start :: proc(app: ^App, pane: ^Chat_Pane, text: string) {
 // The panel shows session `id`, in its pane (made when none is shown), and opens. The keyboard stays where it is.
 btw_open :: proc(app: ^App, id: string) -> ^Chat_Pane {
 	pane := btw_panel_pane(app)
+	if pane == nil do return nil
+	if pane.chat.id != id { btw_cancel_extract(app) }
 	pane_show(app, pane, id)
-	ui.view_open(&app.program_views, BTW_VIEW, app)
+	ui.view_open(&app.program_views, BTW_VIEW, app, owner = &app.state)
 	return pane
 }
 
@@ -55,8 +58,10 @@ btw_open :: proc(app: ^App, id: string) -> ^Chat_Pane {
 // copies the whole session, and nothing showed while it did. The keyboard stays where it is.
 btw_wait_fork :: proc(app: ^App, from: ^Chat_Pane, out: u64) {
 	pane := btw_panel_pane(app)
+	if pane == nil do return
+	btw_cancel_extract(app)
 	pane_wait_fork(app, pane, from, out)
-	ui.view_open(&app.program_views, BTW_VIEW, app)
+	ui.view_open(&app.program_views, BTW_VIEW, app, owner = &app.state)
 }
 
 // The pane the panel shows, made when none is.
@@ -64,8 +69,7 @@ btw_wait_fork :: proc(app: ^App, from: ^Chat_Pane, out: u64) {
 btw_panel_pane :: proc(app: ^App) -> ^Chat_Pane {
 	pane := btw_pane(app)
 	if pane == nil { pane = pane_free(app) }
-	assert(pane != nil, "a pane for the panel") // (PANES_MAX leaves room: only the panel takes one)
-	app.btw = pane_index(app, pane)
+	if pane != nil { app.btw = pane_index(app, pane) }
 	return pane
 }
 
@@ -116,8 +120,74 @@ btw_view_title :: proc(app: ^App, pane: ^Chat_Pane) -> string {
 // The panel closes, and its pane with it; its session stays in the sidebar.
 btw_close :: proc(app: ^App) {
 	if pane := btw_pane(app); pane != nil { pane_close(app, pane) }
-	app.btw = 0
+	app.btw = nil
+	btw_cancel_extract(app)
 	ui.view_close(&app.program_views, BTW_VIEW)
+}
+
+@(private = "file")
+btw_cancel_extract :: proc(app: ^App) {
+	ws := &app.session_windows
+	ws.aside_extract, ws.aside_at = 0, nil
+	if ws.drag.from.bar == SESSION_ASIDE_BAR { ui.tab_out_cancel(&ws.drag) }
+}
+
+@(private = "file")
+btw_restore_panel :: proc(app: ^App) {
+	vs := &app.program_views
+	if ui.view_presentation(vs, BTW_VIEW) == .Panel do return
+	place := app.session_windows.aside_place.? or_else ui.View_Place {space = SESSION_SPACE, edge = .Right}
+	ui.view_present(vs, BTW_VIEW, .Panel, place)
+}
+
+btw_detach_panel :: proc(app: ^App) {
+	// Requests and the composer still address this pane after the view closes.
+	btw_restore_panel(app)
+	app.btw = nil
+	btw_cancel_extract(app)
+	ui.view_close(&app.program_views, BTW_VIEW)
+}
+
+btw_extract :: proc(app: ^App, at: Maybe([2]int)) {
+	pane := btw_pane(app)
+	if pane == nil do return
+	if pane_forking(pane) {
+		// The session window needs the id assigned by the fork.
+		app.session_windows.aside_extract, app.session_windows.aside_at = pane.aside, at
+	} else {
+		session_window_detach(app, pane.chat.id, at, aside = true)
+	}
+	btw_restore_panel(app)
+	host.host_settle(&app.window)
+}
+
+// Convert a presentation request before Trame opens a window for the panel.
+btw_detach_follow :: proc(app: ^App) {
+	pane := btw_pane(app)
+	if pane == nil || app.visiting != nil do return
+	item, open := ui.view_info(&app.program_views, BTW_VIEW)
+	if !open do return
+	ws := &app.session_windows
+	if item.presentation != .Panel {
+		btw_extract(app, nil)
+		return
+	}
+	ws.aside_place = ui.View_Place {space = SESSION_SPACE, edge = item.edge, stack = item.stack}
+	if ws.aside_extract != 0 && !pane_forking(pane) {
+		out, at := ws.aside_extract, ws.aside_at
+		ws.aside_extract, ws.aside_at = 0, nil
+		if pane.aside == out { btw_extract(app, at) }
+	}
+}
+
+btw_caption_drag :: proc(_: ^ui.View, data: rawptr, sig: ui.Signal) {
+	app  := (^App)(data)
+	pane := btw_pane(app)
+	win  := built_state(app).window
+	if pane == nil || win == nil || sig.box == nil do return
+	session_drag_source(app, pane.chat.id, SESSION_ASIDE_BAR, sig)
+	m := &app.session_windows.drag
+	ui.tab_out_bar(m, win, SESSION_ASIDE_BAR, m.from.window == win && m.from.bar == SESSION_ASIDE_BAR ?sig.box.rect: {}, nil)
 }
 
 // The panel's session goes to the main view; the panel closes. (Closed first: its composer's text waits in the session's draft,
@@ -160,15 +230,8 @@ btw_preamble_body :: proc() -> string {
 btw_view :: proc(v: ^ui.View, app: ^App) {
 	pane := btw_pane(app)
 	if pane == nil { ui.view_end(v, 0); return }
+	if v.presentation != .Panel do return
 	em := ui.font_size()
-	// (in a window of its own the panel is that window's whole build: the chooser and Set the model's form the main
-	// window's build opens over its panes at its top, this one opens for its pane, and takes their choice; the overlays
-	// come from the window's end, views_set_window_end. Docked or floating, it is part of the main window's build,
-	// which does it once.)
-	if built_state(app) != &app.state {
-		palette_choose(app)
-		chooser_build(app)
-	}
 	ui.view_title(v, btw_view_title(app, pane))
 	if ui.view_header_tools(v) {
 		size := math.round(em * BUTTON_COMPACT_H_EM)

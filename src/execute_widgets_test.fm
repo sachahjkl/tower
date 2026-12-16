@@ -1,0 +1,236 @@
+#module tower
+
+#import "std:collections"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+#import "trame:draw"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+recorded_read_aligns_with_edit_and_copies_source :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t)
+			c, _   := dl_fake_conn(app, "The current file")
+			collections.append(&bench_conns, c)
+			collections.append(&app.cx.conns, c)
+			defer bench_clear(app)
+			session.resize(s, {1280, 1000})
+			pref_set(app, "appearance.mode", "dark")
+			pref_set(app, "conversation.detail", "full")
+			app.prefs.expand_tools = true
+			app.prefs.tool_lines   = 5
+			detail_load_page(t, app, s, `{"data":[{"id":"read_alignment","type":"assistant","content":[
+				{"type":"tool","id":"direct_edit","name":"edit","state":{"status":"completed","input":{"path":"edit.rs"},"metadata":{"files":[{"patch":"@@ -42 +42 @@\n-const OLD: &str = \"before\";\n+const NEW: &str = \"after\";\n"}]}}},
+				{"type":"tool","id":"direct_read","name":"read","state":{"status":"completed","input":{"path":"direct.rs"},"content":[{"type":"text","text":"42: pub const FIRST: &str = \"direct\";\n105: // next recorded line\n106: // third\n107: // fourth\n108: // fifth\n109: // last recorded line"}]}},
+				{"type":"tool","id":"nested","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+					{"tool":"edit","status":"completed","input":{"path":"nested_edit.rs"},"metadata":{"patch":"@@ -42 +42 @@\n-const OLD: &str = \"before\";\n+const NEW: &str = \"after\";\n"}},
+					{"tool":"read","status":"completed","input":{"path":"nested_read.rs"},"content":[{"type":"text","text":"pub const SECOND: &str = \"nested\";"}]},
+					{"tool":"read","status":"completed","input":{"path":"nested_numbered.rs"},"content":[{"type":"text","text":"42: pub const THIRD: &str = \"numbered\";"}]},
+					{"tool":"edit","status":"completed","input":{"path":"turn_only.rs"}}
+				]}}}
+			]}]}`)
+			session.leave(s)
+			session.wait_idle(s)
+			img         := session.capture(s)
+			direct_edit := session.get(s, "tp_read_alignment_0")
+			nested_edit := session.get(s, "tp_nested_action_0")
+			read_ids    := ["tp_read_alignment_1", "tp_nested_action_1", "tp_nested_action_2"]
+			edits       := [direct_edit, nested_edit, nested_edit]
+			expected    := ["pub const FIRST: &str = \"direct\";", "pub const SECOND: &str = \"nested\";", "pub const THIRD: &str = \"numbered\";"]
+
+			for id, i in read_ids {
+				part      := session.get(s, id)
+				head      := session.get(s, "head", within = part)
+				edit_head := session.get(s, "head", within = edits[i])
+				testing.expect_value(t, session.get(s, "nm", within = head).rect.min.x, session.get(s, "nm", within = edit_head).rect.min.x)
+				body := session.get(s, "read", within = part)
+				edit := session.get(s, "diff", within = edits[i])
+				testing.expect(t, body.flags & {.Plate, .Draw_Border, .Draw_Shadow, .Sunken, .Custom_Ground} == {}, "the read body has no relief")
+				testing.expect_value(t, body.rect.min.x, edit.rect.min.x)
+				testing.expect_value(t, body.rect.max.x, edit.rect.max.x)
+				row := session.find(s, "l0", within = body)
+				if !testing.expect(t, row != nil, "the read has a code row below its flat header") do continue
+				ink := session.get(s, "t", within = row)
+				ref := session.get(s, "l1", within = edit)
+				testing.expect_value(t, ink.rect.min.x, session.get(s, "t", within = ref).rect.min.x)
+				testing.expect_value(t, session.get(s, "n", within = row).rect, ui.Rect {
+						min = {session.get(s, "n", within = ref).rect.min.x, row.rect.min.y},
+						max = {session.get(s, "n", within = ref).rect.max.x, row.rect.max.y},
+					})
+				testing.expect_value(t, session.get(s, "n", within = row).text, i == 1 ?"": "42")
+				testing.expect(t, session.find(s, "s", within = row) == nil, "the source has no sign")
+				testing.expect_value(t, ui.box_text(ink), expected[i])
+				testing.expect(t, .Selectable in ink.flags, "read source is selectable")
+				keyword, literal := false, false
+
+				for y in int(ink.rect.min.y)..<int(ink.rect.max.y) {
+					for x in int(ink.rect.min.x)..<int(ink.rect.min.x + ink.rich_width) {
+						pixel := session.pixel(img, x, y)
+						col   := draw.srgb(f32(pixel[0]) / 255, f32(pixel[1]) / 255, f32(pixel[2]) / 255, 1)
+						if ui.contrast(col, body.bg) < 3 do continue
+						red, green, blue := int(pixel[0]), int(pixel[1]), int(pixel[2])
+						if red - green > 10 && blue - green > 10 { keyword = true }
+						if green - red > 10 && green - blue > 10 { literal = true }
+					}
+				}
+
+				testing.expect(t, keyword && literal, "the rendered keyword and string have distinct syntax colours")
+				y := session.center(ink).y
+				session.drag(s, {ink.rect.min.x + 1, y}, {ink.rect.max.x - 1, y})
+				session.key(s, .C, {.Ctrl})
+				testing.expect_value(t, session.clipboard(s), expected[i])
+			}
+
+			direct := session.get(s, "read", within = session.get(s, "tp_read_alignment_1"))
+			nested := session.get(s, "read", within = session.get(s, "tp_nested_action_1"))
+			testing.expect_value(t, nested.rect.min.x - direct.rect.min.x, f32(int(direct.font_size * TOOL_GROUP_INDENT_EM + 0.5)))
+			testing.expect_value(t, session.get(s, "n", within = session.get(s, "l1", within = direct)).text, "105")
+			testing.expect(t, session.find(s, "l5", within = direct) == nil, "the preview keeps its line limit")
+			nested_file := session.get(s, "execute_files_nested_action_1")
+			turn_file   := session.get(s, "execute_files_nested_action_3")
+			testing.expect_value(t, session.get(s, "actions", within = nested_file).rect.min.x, nested.rect.min.x)
+			testing.expect_value(t, session.get(s, "actions", within = turn_file).rect.min.x, nested.rect.min.x)
+			testing.expect(t, session.find(s, "execute_view_file", within = nested_file) != nil)
+			testing.expect(t, session.find(s, "execute_turn_diff", within = turn_file) != nil)
+
+			session.click_at(s, session.center(session.get(s, "more", within = direct.parent)))
+			session.wait_box(s, "read_full_list")
+			full := session.get(s, "read_full_list")
+			last := session.get(s, "l5", within = full)
+			testing.expect_value(t, session.get(s, "n", within = last).text, "109")
+			testing.expect_value(t, ui.box_text(session.get(s, "t", within = last)), "// last recorded line")
+			session.click(s, "read_full_copy")
+			testing.expect_value(t, session.clipboard(s), "pub const FIRST: &str = \"direct\";\n// next recorded line\n// third\n// fourth\n// fifth\n// last recorded line")
+		})
+}
+
+@(test)
+unnumbered_file_previews_share_source_columns_and_one_action_row :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			to_slice(app.servers)[0].local = false
+			c, _ := dl_fake_conn(app, "The current file")
+			collections.append(&bench_conns, c)
+			collections.append(&app.cx.conns, c)
+			defer bench_clear(app)
+			session.resize(s, {1280, 1000})
+			pref_set(app, "conversation.detail", "full")
+			app.prefs.expand_tools = true
+			detail_load_page(t, app, s, `{"data":[{"id":"plain_sources","type":"assistant","content":[
+				{"type":"tool","id":"plain_direct_read","name":"read","state":{"status":"completed","input":{"path":"src/main.rs"},"content":[{"type":"text","text":"    let port = 8080;"}]}},
+				{"type":"tool","id":"plain_direct_edit","name":"edit","state":{"status":"completed","input":{"path":"src/main.rs"},"metadata":{"files":[{"patch":"-    let port = 8080;\n+    let port = config::port()?;\n"}]}}},
+				{"type":"tool","id":"plain_nested","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+					{"tool":"read","status":"completed","input":{"path":"src/main.rs"},"content":[{"type":"text","text":"    let port = 8080;"}]},
+					{"tool":"edit","status":"completed","input":{"path":"src/main.rs"},"metadata":{"patch":"-    let port = 8080;\n+    let port = config::port()?;\n"}}
+				]}}},
+				{"type":"tool","id":"mixed_nested","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+					{"tool":"read","status":"completed","input":{"path":"src/main.rs"},"content":[{"type":"text","text":"42:     let port = 8080;"}]},
+					{"tool":"edit","status":"completed","input":{"path":"src/main.rs"},"metadata":{"patch":"-    let port = 8080;\n+    let port = config::port()?;\n"}}
+				]}}}
+			]}]}`)
+			main_pane(app).chat.have_self, main_pane(app).chat.self.directory = true, "/work"
+			read_ids := ["tp_plain_sources_0", "tp_plain_nested_action_0"]
+			edit_ids := ["tp_plain_sources_1", "tp_plain_nested_action_1"]
+
+			for read_id, i in read_ids {
+				read     := session.get(s, "read", within = session.get(s, read_id))
+				edit     := session.get(s, "diff", within = session.get(s, edit_ids[i]))
+				read_row := session.get(s, "l0", within = read)
+				edit_row := session.get(s, "l0", within = edit)
+				testing.expect_value(t, session.get(s, "t", within = read_row).rect.min.x, session.get(s, "t", within = edit_row).rect.min.x)
+				testing.expect(t, session.find(s, "n", within = read_row) == nil, "the read has no empty number gutter")
+				testing.expect(t, session.find(s, "n", within = edit_row) == nil, "the edit has no empty number gutter")
+				testing.expect(t, session.find(s, "s", within = read_row) == nil, "the read has no sign")
+			}
+
+			for id, i in ["tp_plain_nested_action_0", "tp_plain_nested_action_1"] {
+				part    := session.get(s, id)
+				body    := session.get(s, i == 0 ?"read": "diff", within = part)
+				full    := session.get(s, "more", within = part)
+				actions := session.get(s, "actions", within = part)
+				view    := session.get(s, "execute_view_file", within = actions)
+				testing.expect_value(t, actions.rect.min.y, body.rect.max.y)
+				testing.expect_value(t, actions.rect.min.x, body.rect.min.x)
+				testing.expect(t, full.parent == view.parent && full.parent == actions, "Full view and View file share one compact row")
+				testing.expect(t, full.rect.max.x <= view.rect.min.x, "the two controls have separate targets")
+				testing.expect(t, .Focusable in full.flags && .Focusable in view.flags, "both actions accept keyboard focus")
+			}
+
+			mixed_read     := session.get(s, "read", within = session.get(s, "tp_mixed_nested_action_0"))
+			mixed_edit     := session.get(s, "diff", within = session.get(s, "tp_mixed_nested_action_1"))
+			mixed_read_row := session.get(s, "l0", within = mixed_read)
+			mixed_edit_row := session.get(s, "l0", within = mixed_edit)
+			testing.expect_value(t, session.get(s, "t", within = mixed_read_row).rect.min.x, session.get(s, "t", within = mixed_edit_row).rect.min.x)
+			testing.expect_value(t, session.get(s, "n", within = mixed_read_row).text, "42")
+			testing.expect_value(t, session.get(s, "o", within = mixed_edit_row).text, "")
+			testing.expect_value(t, session.get(s, "n", within = mixed_edit_row).text, "")
+
+			read := session.get(s, "tp_plain_nested_action_0")
+			ui.set_focus(session.get(s, "more", within = read).key)
+			session.key(s, .Return)
+			session.wait_box(s, "read_full_list")
+			testing.expect(t, session.find(s, "n", within = session.get(s, "read_full_list")) == nil, "Full view keeps unnumbered source unnumbered")
+			session.key(s, .Escape)
+			session.wait_gone(s, "read_full_list")
+			ui.set_focus(session.get(s, "execute_view_file", within = session.get(s, "tp_plain_nested_action_0")).key)
+			session.key(s, .Return)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return (^App)(s.user).file_preview.status == .Text }, "View file opens the current file")
+			testing.expect_value(t, string(to_slice(app.file_preview.data)), "The current file")
+		})
+}
+
+@(test)
+execute_widgets_reuse_native_read_edit_and_patch_views :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			session.resize(s, {1280, 1000})
+			detail_load_page(t, app, s, `{"data":[{"id":"execute_widgets","type":"assistant","content":[
+			{"type":"tool","id":"execute_widgets_call","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+				{"tool":"read","status":"completed","input":{"path":"src/reader.fm"},"content":[{"type":"text","text":"1: line from the read result\n2: second read line"}]},
+				{"tool":"write","status":"completed","input":{"path":"src/writer.fm","content":"new file line\n"}},
+				{"tool":"edit","status":"completed","input":{"path":"src/editor.fm","oldString":"old editor line","newString":"new editor line"}},
+				{"tool":"patch","status":"completed","input":{"patchText":"*** Begin Patch\n*** Update File: src/first.fm\n@@ line anchor\n-old patch line\n+new patch line\n*** Add File: src/second.fm\n+second patch file line\n*** End Patch"}}
+			]}}}
+		]}]}`)
+			read  := session.find(s, "tp_execute_widgets_call_action_0")
+			write := session.find(s, "tp_execute_widgets_call_action_1")
+			edit  := session.find(s, "tp_execute_widgets_call_action_2")
+			if testing.expect(t, read != nil, "the native read is rendered") {
+				testing.expect(t, session.find(s, "read", within = read) != nil, "a recorded read uses the numbered read widget")
+				testing.expect(t, session.find_text(s, "line from the read result") != nil, "the widget shows recorded file text")
+			}
+			if testing.expect(t, write != nil, "the native write is rendered") {
+				testing.expect(t, session.find(s, "diff", within = write) != nil, "the write shows the native diff")
+				session.click_at(s, session.center(session.get(s, "head", within = write)), .Right)
+				session.wait_idle(s)
+				if copy := session.find_text(s, "Copy"); testing.expect(t, copy != nil, "the child opens its context menu") {
+					session.click_at(s, session.center(copy))
+					session.wait_idle(s)
+					if path := session.find_text(s, "Path"); testing.expect(t, path != nil, "the child menu offers its path") {
+						session.click_at(s, session.center(path))
+						testing.expect_value(t, session.clipboard(s), "src/writer.fm")
+					}
+				}
+			}
+			if testing.expect(t, edit != nil, "the native edit is rendered") {
+				testing.expect(t, session.find_text(s, "old editor line") != nil, "the diff shows removed text")
+				testing.expect(t, session.find_text(s, "new editor line") != nil, "the diff shows added text")
+				full := session.find(s, "more", within = session.get(s, "tp_execute_widgets_call_action_2"))
+				if testing.expect(t, full != nil, "the diff offers Full view") {
+					session.click_at(s, session.center(full))
+					session.wait_idle(s)
+					testing.expect_value(t, app.cx.diff_full.title, "src/editor.fm")
+					session.key(s, .Escape)
+				}
+			}
+			testing.expect(t, session.find_text(s, "src/first.fm") != nil && session.find_text(s, "src/second.fm") != nil, "both patch targets are visible")
+			shown, _ := message_text(pane, 0, context.temp_allocator, false)
+
+			for expected in ["line from the read result", "new file line", "old patch line", "second patch file line"] {
+				testing.expect(t, strings.contains(shown, expected), expected)
+			}
+		})
+}

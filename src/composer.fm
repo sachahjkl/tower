@@ -15,14 +15,15 @@ i18n :: #import "trame:i18n"
 
 // The composer: its text and focus, what goes with the prompt, and what each session's composer keeps while another is shown.
 Composer :: struct {
-	area:        ui.Text_Edit,
-	hex:         bool,
-	focused:     bool,
-	focus_next:  bool, // the composer takes the focus at its next build
-	edit_key:    ui.Key, // the editor's box: what a paste of its menu (ui.edit_menu) answers to
-	history:     History, // Up and Down: the session's prompts
-	mentions:    Mentions, // @
-	slash_pick:  Slash_Pick, // /
+	area:       ui.Text_Edit,
+	hex:        bool,
+	focused:    bool,
+	focus_next: bool, // the composer takes the focus at its next build
+	edit_key:   ui.Key, // the editor's box: what a paste of its menu (ui.edit_menu) answers to
+	history:    History, // Up and Down: the session's prompts
+	mentions:   Mentions, // @
+	slash_pick: Slash_Pick, // /
+	slash_editor_pending: Maybe([2]u64), // pane generation and server selection
 	shell:       Composer_Shell,
 	attachments: collections.Array(Attachment), // what goes with the prompt
 	attaching:   collections.Array(^Attach_Job), // files being read and encoded for a composer, on threads (attach_done takes them out)
@@ -30,7 +31,7 @@ Composer :: struct {
 	drafts_seen: string, // the composer's text when drafts_track last looked (owned)
 	drafts_seen_hex: bool,
 	model_label:     Model_Label_Cache, // what the model tool says (composer_model_label)
-	hint: struct { shown: bool, width: f32 }, // the keys' hint in this build, and its room when it last showed
+	hint_width:      f32, // the room the composer status last used
 }
 
 // The model tool's label and name, found in the server's list when the model or the list changes, not at each frame.
@@ -63,6 +64,7 @@ dock :: proc(app: ^App, pane: ^Chat_Pane, em: f32, side, col: f32) {
 			}
 
 			forms_dock(app, pane, em)
+			queue_now_keys(app, pane)
 			queue_list(app, pane, em)
 			// (the free usage used up and nothing paid: nothing the composer sends could run)
 			if free_limit_active(app) { free_limit_panel(app, em) } else { composer(app, pane, em) }
@@ -103,15 +105,16 @@ COMPOSER_BUTTON_W_EM :: 2.6
 
 composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	// Enter sends, Shift+Enter breaks the line (the editor itself breaks on Enter and commits on Ctrl+Enter). While a turn runs
-	// one way queues and the other sends now: Enter and Ctrl+Enter, or in Ctrl+Enter mode Ctrl+Enter and Ctrl+Shift+Enter.
+	// One way queues and the other steers. The queue owns Ctrl+Shift+Enter while messages wait.
 	submit, other, first := false, false, false
-	keys    := pane.composer.focused && !model_popup_shown(app)
-	is_main := pane == main_pane(app) // (the activity, and the keys typed with nothing focused, are the main view's)
+	selected := ""
+	keys     := pane.composer.focused && !model_popup_shown(app)
+	is_main  := pane == main_pane(app) // (the activity, and the keys typed with nothing focused, are the main view's)
 	composer_attach_key(app, pane)
 	// (the tray's keys with the focus nowhere too: a click on one of its rows leaves it there)
 	if is_main && app.activity.open && (pane.composer.focused || ui.focus_key() == 0) { activity_keys(app) }
 	if keys { mention_keys(app, pane) }
-	if keys { slash_keys(app, pane) }
+	if keys { selected = slash_keys(app, pane) }
 	if keys { history_track(app, pane) }
 	// (wherever the focus is: this Escape must not stop the run)
 	if queue_editing(app, pane) && !overlay_open(app) && !history_browsing(app, pane) && !mention_takes_escape(app, pane) && ui.key_press(.Escape) { queue_edit_end(app, pane, .Cancel) }
@@ -119,7 +122,7 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		if ui.key_press(.Return) { submit = true }
 		if ui.key_press(.Return, { .Shift }) { composer_insert(&pane.composer, "\n") }
 	}
-	if keys && app.prefs.ctrl_enter && ui.key_press(.Return, { .Ctrl, .Shift }) { submit, other = true, true }
+	if keys && app.prefs.ctrl_enter && !queue_now_pending(app, pane) && !overlay_open(app) && queue_now_chord(app) { submit, other = true, true }
 	// Alt+Enter: queued first while a turn runs (queue_first_start), in either mode. Not while @ or / proposes: their Enter
 	// takes a choice, and Alt+Enter is not one.
 	if keys && !mention_shown(app, pane) && !slash_shown(app, pane) && ui.key_press(.Return, { .Alt }) { submit, first = true, true }
@@ -195,91 +198,106 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		// the bar: what goes with the prompt and who answers it, then Send (src/md/features/bars.md)
 		if s, o := composer_bar(app, pane, em); s { submit, other = true, other || o }
 	}
-	if submit { submit_prompt(app, pane, other, first) }
+	if submit || selected != "" { submit_prompt(app, pane, other, first, selected) }
 }
 
 // The composer's bar (src/md/features/bars.md): the toolkit's tool bar, each item's priority from how it is used. An item
-// at its default is a glyph that folds first; one that is not shows its state in words and stays longer. Send and Stop
-// are pinned. True: a hint's act asked to send (`other`: the way that is not Enter's).
+// at its default folds first. Send and Stop are pinned. `other` selects the alternate send action.
 @(private = "file")
 composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bool) {
 	// (the palette's commands act on the main view: only its composer's tools name them, and a name stated twice goes to the
 	// last box built)
-	named := pane == main_pane(app)
-	command :: proc(named: bool, id: string) -> ui.Command { return named ?ui.Command { .id }: {} }
+	named       := pane == main_pane(app)
+	actions     := &app.palette.actions
 	label, name := composer_model_label(app, pane)
 	if label == "" { label, name = i18n.tr("default model"), i18n.tr("default model") }
 	model, provider := shown_model(app, pane)
 	agent := shown_agent(app, pane)
 	if agent == "" { agent = COMPOSER_DEFAULT_AGENT }
-	agent_set := agent != COMPOSER_DEFAULT_AGENT
-	variants  := composer_variants(app, pane)
-	variant   := shown_variant(app, pane)
-	base, _   := model_speed_of(app, model, provider)
-	speeds    := model_speeds(app, base, provider)
-	mode      := approval_shown(app, pane)
-	id        := fmt.temp("tools_{}", pane_index(app, pane))
-	// The keys' hint shows only in room the bar had free in the last layout (its own room counted free). Folded by the
-	// bar, it made the "…" button show over a menu with nothing in it: it has no item.
-	hint      := &pane.composer.hint
-	hint.shown = false // (the bar not laid out yet: its room is not known)
-	if bar := ui.prev_box(fmt.temp("###{}", id)); bar != nil {
-		free  := bar.size.x - ui.natural_width(bar)
-		group := ui.key_from_string(bar.key, "###tg_hint")
-
-		for c := bar.first; c != nil; c = c.next {
-			if c.key == group && c.size.x > 0 { free += hint.width }
+	agent_set    := agent != COMPOSER_DEFAULT_AGENT
+	has_models   := caps_has(app, .Models)
+	popup        := has_models && app.prefs.model_popup
+	has_approval := pane.chat.id != "" && caps_has(app, .Approval)
+	variants: []string
+	speeds: []^Model_Speed
+	variant: string
+	mode: Approval
+	if !popup {
+		if has_models {
+			variants = composer_variants(app, pane)
+			variant  = shown_variant(app, pane)
+			base, _ := model_speed_of(app, model, provider)
+			speeds   = model_speeds(app, base, provider)
 		}
-
-		hint.shown = free >= hint.width
+		if has_approval { mode = approval_shown(app, pane) }
 	}
+	id        := fmt.temp("tools_{}", pane_index(app, pane))
+	show_hint := composer_hint_fits(app, pane, ui.prev_box(fmt.temp("###{}", id)))
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2.8))})
 	if ui.toolbar(id) {
 		ui.space(ui.SPACE_1)
 		if ui.toolbar_group("prompt", { title = i18n.tr("Prompt") }) {
-			hex_tool(app, pane)
 			if composer_add_available(app) {
-				ui.toolbar_tool("attach", {label = i18n.tr("Add to prompt"), icon = lucide.PLUS, command = command(named, "composer.attach"), menu = composer_add_menu_id(app, pane)})
+				attach: ui.Command
+				if named && caps_has(app, .Attachments) { attach, _, _ = ui.command_by_id(actions, "composer.attach") }
+				add := i18n.tr("Add to prompt")
+				// The shortcut invokes the attachment action inside this menu.
+				tip := ui.command_shortcut(attach) != "" ?fmt.temp("{}\n{}", add, i18n.tr("Attach files")): add
+				ui.toolbar_tool("attach", {label = add, icon = lucide.PLUS, command = attach, menu = composer_add_menu_id(app, pane), .tip})
 			}
 			// (the bar says the state in a word, the "…" menu's row says what it is too: a menu filters on its label)
 			agent_label := fmt.temp(i18n.tr("Agent: {}"), agent)
-			if caps_has(app, .Agents) && ui.toolbar_tool("agent", { label = agent_label, bar_label = agent, icon = lucide.BOT, words = agent_set, priority = agent_set ?2: 0, lit = chooser_shows(app, .Agents), tip = agent_label }) {
+			if caps_has(app, .Agents) && ui.toolbar_tool("agent", { label = agent_label, bar_label = agent, icon = lucide.BOT, words = true, priority = agent_set ?2: 0, lit = chooser_shows(app, .Agents) }) {
 				chooser_toggle(app, pane, .Agents)
 			}
 			// (the bar: the name, as a person reads it, cut in its middle past a cap; the menu row and the tip: provider/name)
 			shown      := ui.elide(ui.top_style().font, ui.font_size(), name, math.round(em * COMPOSER_MODEL_MAX_EM), .Middle)
 			mark, face := model_vendor_icon(app, provider, model)
-			if caps_has(app, .Models) && ui.toolbar_tool("model", { .label, bar_label = shown, icon = mark, icon_font = face, words = true, priority = 4, lit = model_picker_shows(app, pane), command = command(named, "session.set_model"), tip = label }) {
-				model_picker_toggle(app, pane) // (for this pane: a panel's composer sets its own session's model)
+			if has_models {
+				tool := ui.Toolbar_Tool {.label, bar_label = shown, icon = mark, icon_font = face, words = true, priority = 4, lit = model_picker_shows(app, pane), tip = label}
+				if named { tool.command, _, _ = ui.command_by_id(actions, "session.set_model") }
+				if ui.toolbar_tool("model", tool) { model_picker_toggle(app, pane) }
 			}
-			if len(variants) > 0 && caps_has(app, .Models) {
+			if preview_available(app) && caps_has(app, .Browser) {
+				tool := ui.Toolbar_Tool {label = i18n.tr("Preview panel"), icon = lucide.GLOBE, on = app.preview.open, priority = app.preview.open ?2: 0}
+				if named {
+					_ = ui.toolbar_command(actions, "view.preview", tool, widget_id = "preview_btn")
+				} else {
+					tool.shortcut = command_shortcut(app, "view.preview")
+					if ui.toolbar_tool("preview_btn", tool) { _ = ui.command_run(actions, "view.preview") }
+				}
+			}
+			if caps_has(app, .Shells) {
+				terminal, _, _ := ui.command_by_id(actions, "view.terminal")
+				tool := ui.Toolbar_Tool {label = i18n.tr("Terminal"), icon = lucide.SQUARE_TERMINAL, on = app.cx.terms.open, priority = app.cx.terms.open ?2: 1}
+				if named { tool.command = terminal } else { tool.shortcut = ui.command_shortcut(terminal) }
+				if ui.toolbar_tool("terminal_btn", tool) { _ = ui.command_run(actions, "view.terminal") }
+			}
+			if len(variants) > 0 {
 				set  := variant != ""
 				word := set ?variant: i18n.tr("default")
-				ui.toolbar_tool("variant", {label = fmt.temp(i18n.tr("Thinking: {}"), word), bar_label = word, icon = lucide.GAUGE, words = set, priority = set ?2: 0, menu = VARIANT_MENU, tip = fmt.temp(i18n.tr("How hard the model thinks: {}"), word)})
+				ui.toolbar_tool("variant", {label = fmt.temp(i18n.tr("Thinking: {}"), word), bar_label = word, icon = lucide.GAUGE, words = set, priority = set ?2: 0, menu = variant_menu_id(app, pane), tip = fmt.temp(i18n.tr("How hard the model thinks: {}"), word)})
 			}
-			if caps_has(app, .Models) { speed_tool(app, pane, speeds) }
+			if len(speeds) > 0 { speed_tool(app, pane, speeds) }
 			if pane.chat.options.count > 0 { session_options_tool(pane) }
-			if pane.chat.id != "" && caps_has(app, .Approval) { approval_tool(app, mode) } // (a session's: a new one has none yet)
+			if !popup && has_approval { approval_tool(app, mode) }
 		}
-		if hint.shown {
+		if show_hint {
 			if ui.toolbar_group("hint", { priority = -1 }) {
 				s, o         := composer_hint(app, pane, em)
 				submit, other = submit || s, other || o
 				// (with the group's room before it: what it takes from the bar)
-				hint.width = ui.natural_width(ui.parent_box()) + math.round(em * COMPOSER_HINT_ROOM_EM)
+				pane.composer.hint_width = ui.natural_width(ui.parent_box()) + math.round(em * COMPOSER_HINT_ROOM_EM)
 			}
 		}
-		// (the panels beside Send: at the bar's end, an open one kept as long as a set choice, a closed one folded first)
-		if ui.toolbar_group("panels", { title = i18n.tr("Panels"), end = true }) {
-			if preview_available(app) && caps_has(app, .Browser) {
-				if ui.toolbar_tool("preview_btn", { label = i18n.tr("Preview panel"), icon = lucide.GLOBE, shortcut = platform.key_text("Ctrl+Shift+B"), on = app.preview.open, priority = app.preview.open ?2: 0, command = command(named, "view.preview") }) { command_run(app, command_find("view.preview")) }
-			}
-			if caps_has(app, .Shells) && ui.toolbar_tool("terminal_btn", { label = i18n.tr("Terminal"), icon = lucide.SQUARE_TERMINAL, shortcut = platform.key_text("Ctrl+Shift+T"), on = app.cx.terms.open, priority = app.cx.terms.open ?2: 1, command = command(named, "view.terminal") }) { command_run(app, command_find("view.terminal")) }
+		if hex_can_dictate(app, pane) {
+			if ui.toolbar_group("dictation", { end = true }) { hex_tool(app, pane) }
 		}
 		if ui.toolbar_group("send", { pinned = true }) {
 			if pane.chat.busy {
 				if ui.toolbar_control("stop2", { label = i18n.tr("Stop") }) {
-					if ui.button("stop2", icon = lucide.SQUARE, o = { intent = .Danger, face = .Raised, width = ui.px(math.round(em * COMPOSER_BUTTON_W_EM)), height = math.round(em * BUTTON_H_EM), tip = i18n.tr("Stop") }).clicked { stop_run(app, pane) }
+					shortcut := named ?command_shortcut(app, "session.stop"): ""
+					if ui.button("stop2", icon = lucide.SQUARE, o = { intent = .Danger, face = .Raised, width = ui.px(math.round(em * COMPOSER_BUTTON_W_EM)), height = math.round(em * BUTTON_H_EM), tip = i18n.tr("Stop"), .shortcut }).clicked { stop_run(app, pane) }
 				}
 			}
 			if ui.toolbar_control("send", { label = i18n.tr("Send") }) {
@@ -290,11 +308,15 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 	}
 	// (the tools' menus, built where they always are: a tool opens its own under itself, or as its row's submenu in "…")
 	composer_add_menu(app, pane)
-	if model_popup_owns(app, pane) { model_popup_anchor(app, ui.prev_box(fmt.temp("###{}", id)), ui.parent_box()) }
+	if model_popup_owns(app, pane) { model_popup_anchor(app, ui.prev_box(fmt.temp("###{}", id))) }
+	// /variants can open the menu even when the model picker owns the toolbar control.
+	if popup && ui.menu_is_open(variant_menu_id(app, pane)) {
+		variants, variant = composer_variants(app, pane), shown_variant(app, pane)
+	}
 	if len(variants) > 0 { variant_menu(app, pane, em, variants, variant) }
 	speed_menu(app, pane, em, speeds)
 	if pane.chat.options.count > 0 { session_options_menu(app, pane, em) }
-	if pane.chat.id != "" { approval_menu(app, pane, mode) }
+	if !popup && has_approval { approval_menu(app, pane, mode) }
 	return
 }
 
@@ -339,7 +361,17 @@ COMPOSER_DEFAULT_AGENT :: "build"
 
 // The id of the menu of how hard the model thinks.
 @(private = "file")
-VARIANT_MENU :: "variant_menu"
+variant_menu_id :: proc(app: ^App, pane: ^Chat_Pane) -> string {
+	return fmt.temp("variant_menu_{}", pane_index(app, pane))
+}
+
+variant_picker_open :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	if ui.current_state() == nil do return false
+	box := ui.box_from_key(pane.composer.edit_key)
+	if !ui.box_current(built_state(app), box) do return false
+	ui.menu_open(variant_menu_id(app, pane), box.rect, anchor = box.key, from_keyboard = true)
+	return true
+}
 
 // The thinking variants of the model shown (none: the model has none, or it is the server's default).
 @(private = "file")
@@ -350,7 +382,7 @@ composer_variants :: proc(app: ^App, pane: ^Chat_Pane) -> []string {
 
 @(private = "file")
 variant_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32, variants: []string, current: string) {
-	if ui.menu(VARIANT_MENU, em * 12) {
+	if ui.menu(variant_menu_id(app, pane), em * 12) {
 		if ui.menu_item(fmt.temp("{}###v_default", i18n.tr("default")), "", current == "").clicked { choose_variant(app, pane, "") }
 
 		for v, i in variants {
@@ -359,8 +391,29 @@ variant_menu :: proc(app: ^App, pane: ^Chat_Pane, em: f32, variants: []string, c
 	}
 }
 
-// The keys' hint, in the bar only (its group folds first and is in no menu: what it says, the keys do). True: one of its
-// acts asked to send.
+// The status fits only in free space. A folded group with no items leaves an empty More menu.
+@(private = "file")
+composer_hint_fits :: proc(app: ^App, pane: ^Chat_Pane, bar: ^ui.Box) -> bool {
+	if bar == nil do return false
+	visible := history_browsing(app, pane) || queue_editing(app, pane)
+	if composer_held(app, pane) {
+		visible = !pane_forking(pane)
+	} else if !visible {
+		_, shell := composer_shell_input(&pane.composer)
+		visible   = shell ?composer_shell_can_run(app, pane): composer_send_as(app, pane) != .Idle
+	}
+	if !visible do return false
+	free  := bar.size.x - ui.natural_width(bar)
+	group := ui.key_from_string(bar.key, "###tg_hint")
+
+	for c := bar.first; c != nil; c = c.next {
+		if c.key == group && c.size.x > 0 do return free >= 0
+	}
+
+	return free >= pane.composer.hint_width
+}
+
+// True when the status shows an action and the user selects it.
 @(private = "file")
 composer_hint :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bool) {
 	style := ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}
@@ -380,13 +433,18 @@ composer_hint :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: b
 	} else if as := composer_send_as(app, pane); as != .Idle {
 		// (each says what it does, and does it)
 		first, second := as == .Queue ?i18n.tr("queue"): i18n.tr("steer"), as == .Queue ?i18n.tr("steer"): i18n.tr("queue")
-		if hint_action("###h_first", fmt.temp("{}  {}", platform.key_text(app.prefs.ctrl_enter ?"Ctrl+Enter": "Enter"), first), em, app.mono) { submit = true }
+		if hint_action("###h_first", fmt.temp("{}  {}", composer_send_key(app), first), em, app.mono) { submit = true }
 		text("h_dot", "   ·   ", faint, style)
-		if hint_action("###h_second", fmt.temp("{}  {}", platform.key_text(app.prefs.ctrl_enter ?"Ctrl+Shift+Enter": "Ctrl+Enter"), second), em, app.mono) { submit, other = true, true }
-	} else {
-		text("hint", app.prefs.ctrl_enter ?i18n.tr("Ctrl+Enter  send   ·   Enter  new line"): i18n.tr("Enter  send   ·   Shift+Enter  new line"), faint, style)
+		alternate := fmt.temp("{}  {}", platform.key_text(app.prefs.ctrl_enter ?"Ctrl+Shift+Enter": "Ctrl+Enter"), second)
+		if app.prefs.ctrl_enter && queue_now_pending(app, pane) { alternate = second }
+		if hint_action("###h_second", alternate, em, app.mono) { submit, other = true, true }
 	}
 	return
+}
+
+@(private = "file")
+composer_send_key :: proc(app: ^App) -> string {
+	return ui.chord_text({.Return, app.prefs.ctrl_enter ? {.Ctrl}: {}})
 }
 
 // Send, or what it does while that is not what it usually does (Save, Queue, Steer). Narrow, its glyph alone says it.
@@ -407,9 +465,10 @@ composer_send_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> bool {
 		case .Steer: label, icon = i18n.tr("Steer"), lucide.SHIP_WHEEL
 		}
 	}
+	tip := label != "" ?label: i18n.tr("Send")
 	if pane.conversation.column_w <= em * QUEUE_WORDS_MIN_EM { label = "" }
 	width: ui.Size = label == "" ?ui.px(math.round(em * COMPOSER_BUTTON_W_EM)): {}
-	return ui.button("send", ui.text_shown(label), icon, {.intent, .width, height = math.round(em * BUTTON_H_EM), .disabled}).clicked
+	return ui.button("send", ui.text_shown(label), icon, {.intent, .width, height = math.round(em * BUTTON_H_EM), .disabled, .tip, shortcut = composer_send_key(app)}).clicked
 }
 
 // The label of the model shown for `pane` (model_label) and its name alone, "" with none; a model the server does not
@@ -515,22 +574,26 @@ prompt_restore :: proc(_: ^App, pane: ^Chat_Pane, text: string, hex := false) {
 // Enter, or Send. While the session it would go to is starting it stays in the composer: nothing is lost, the button says it. While a
 // turn runs `other` is the way that is not Enter's (composer_send_as); what is being edited goes back where it was, whichever.
 // `first` (Alt+Enter): while a turn runs it is queued first (queue_first_start); otherwise it is Enter.
-submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := false) {
+submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := false, selected := "") {
 	t := (strings.clone(strings.trim_space(ui.text_edit_string(&pane.composer.area)), context.temp_allocator) or_else "")
 	pane.composer.hex = pane.composer.hex && t != ""
 	empty := t == "" && pane.composer.attachments.count == 0
 	// (the other way, nothing written, while a run works: the first queued prompt is steered into it, as opencode 2.3.0's
 	// desktop does)
 	if empty && other && !first && pane.chat.busy && caps_has(app, .Queue) && !queue_editing(app, pane) { queue_steer_first(app, pane); return }
-	if empty || !online(app) || composer_held(app, pane) do return
+	if empty do return
+	// Dictation and queue edits do not run commands.
+	if !pane.composer.hex && !queue_editing(app, pane) && client_command_run(app, pane, t, selected) {
+		history_leave(app, pane, true)
+		return
+	}
+	if !online(app) || composer_held(app, pane) do return
 	history_leave(app, pane, false)
 	if command, shell := composer_shell_input(&pane.composer); shell {
 		if !queue_editing(app, pane) { composer_shell_send(app, pane, command, false) }
 		return
 	}
 	if queue_editing(app, pane) { queue_edit_commit(app, pane, t); return }
-	// Dictation can turn speech into a leading slash. Only typed prompts can run commands.
-	if !pane.composer.hex && client_command_run(app, pane, t) do return
 	if first && composer_send_as(app, pane) != .Idle {
 		fields := send_as_fields(.Queue)
 		// (a command is not a prompt the inbox can admit again: it goes queued, where it falls)

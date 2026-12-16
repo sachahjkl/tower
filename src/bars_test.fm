@@ -14,6 +14,36 @@ session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 
 @(test)
+notice_tooltip_uses_the_effective_shortcut :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			hover_bell :: proc(s: ^session.Session) {
+				session.move(s, session.center(session.get(s, "bell")))
+				session.wait_box(s, "tooltip_text")
+			}
+
+			expect_shortcut :: proc(t: ^testing.T, s: ^session.Session, chord: ui.Chord) {
+				footer := session.find(s, "shortcut_footer")
+				if !testing.expect(t, footer != nil && footer.a11y != nil, "the notice tooltip has a shortcut footer") do return
+				testing.expect_value(t, footer.a11y.name, ui.chord_text(chord))
+			}
+			hover_bell(s)
+			expect_shortcut(t, s, {.N, {.Ctrl, .Shift}})
+
+			ui.keymap_bind(&app.keymap, "view.notices", {chords = {{.F6, {}}, {}}})
+			session.frames(s, 1)
+			expect_shortcut(t, s, {.F6, {}})
+
+			ui.keymap_unbind(&app.keymap, "view.notices")
+			ui.keymap_bind(&app.keymap, "app.help", {chords = {{.N, {.Ctrl, .Shift}}, {}}})
+			session.frames(s, 1)
+			tip := session.get(s, "tooltip_text")
+			if tip != nil { testing.expect_value(t, tip.text, "What you missed") }
+			testing.expect(t, session.find(s, "shortcut_footer") == nil, "the tooltip keeps its label when the shortcut is taken")
+		})
+}
+
+@(test)
 sidebar_commands_fold_and_keep_their_targets :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
@@ -44,6 +74,11 @@ sidebar_commands_fold_and_keep_their_targets :: proc(t: ^testing.T) {
 			testing.expect_value(t, platform.a11y_node_string(tree, ui.a11y_find(&app.state, start.key), .Label), "New session")
 			testing.expect_value(t, platform.a11y_node_string(tree, ui.a11y_find(&app.state, refresh.key), .Label), "Refresh list")
 			session.save_png(s, "sidebar-wide.png")
+			ui.keymap_bind(&app.keymap, "session.refresh_list", {chords = {{.F7, {}}, {}}})
+			expect_action_tooltip(t, s, session.get(s, "session.refresh_list"), "Refresh list", {"F7"})
+			ui.keymap_bind(&app.keymap, "app.help", {chords = {{.F7, {}}, {}}})
+			expect_action_tooltip(t, s, session.get(s, "session.refresh_list"), "Refresh list", nil)
+			session.move(s, {0, 0})
 			app.link = .Connecting
 			session.wait_idle(s)
 			testing.expect(t, .Disabled in session.get(s, "session.refresh_list").flags)
@@ -142,18 +177,100 @@ sidebar_actions_stay_aligned_while_resizing :: proc(t: ^testing.T) {
 		})
 }
 
-// The composer's bar and the header's actions (src/md/features/bars.md) at a narrow and a wide width. Narrow: nothing
+@(test)
+composer_action_tooltip_shows_the_send_key :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			session.wait_idle(s)
+			bar := session.get(s, "tools_0")
+			testing.expect(t, session.find(s, "tg_hint", within = bar) == nil, "idle Send reserves no hint group")
+			send := session.get(s, "send", within = bar)
+			testing.expect(t, .Disabled in send.flags, "an empty draft cannot be sent")
+			expect_action_tooltip(t, s, send, "Send", {"Enter"})
+
+			pref_set(app, "composer.send", "ctrl+enter")
+			composer_set(&pane.composer, "A draft")
+			session.wait_idle(s)
+			bar = session.get(s, "tools_0")
+			testing.expect(t, session.find(s, "tg_hint", within = bar) == nil, "Ctrl+Enter also reserves no hint group")
+			send = session.get(s, "send", within = bar)
+			testing.expect(t, .Disabled not_in send.flags)
+			expect_action_tooltip(t, s, send, "Send", {"Ctrl", "Enter"})
+		})
+}
+
+@(test)
+composer_action_tooltip_uses_the_effective_toolbar_shortcut :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			app.previews.host.available = true
+			ui.keymap_bind(&app.keymap, "session.set_model", {chords = {{.F6, {}}, {}}})
+			ui.keymap_bind(&app.keymap, "view.preview", {chords = {{.F7, {}}, {}}})
+			ui.keymap_bind(&app.keymap, "view.terminal", {chords = {{.F8, {}}, {}}})
+			session.wait_idle(s)
+
+			for item in ([]struct { id, label: string, keys: []string } {
+					{"model", "anthropic/claude-model", {"F6"}},
+					{"preview_btn", "Preview panel", {"F7"}},
+					{"terminal_btn", "Terminal", {"F8"}},
+					{"agent", "Agent: build", nil},
+					{"attach", "Add to prompt\nAttach files", {"Ctrl", "U"}},
+				}) {
+				bar := session.get(s, "tools_0")
+				expect_action_tooltip(t, s, session.get(s, item.id, within = bar), item.label, item.keys)
+			}
+
+			session.key(s, .F8)
+			session.wait_idle(s)
+			bar      := session.get(s, "tools_0")
+			terminal := session.get(s, "terminal_btn", within = bar)
+			testing.expect(t, app.cx.terms.open && terminal.a11y != nil && terminal.a11y.toggled == .True, "the Terminal button stays pressed while open")
+		})
+}
+
+@(private = "file")
+expect_action_tooltip :: proc(t: ^testing.T, s: ^session.Session, button: ^ui.Box, label: string, keys: []string) {
+	at := session.center(button)
+	session.move(s, {0, 0})
+	session.wait_gone(s, "tooltip_text")
+	session.move(s, at)
+	body := session.wait_box(s, "tooltip_text")
+	testing.expect_value(t, body.text, label)
+	footer := session.find(s, "shortcut_footer", within = body.parent)
+	if !testing.expect(t, (footer != nil) == (len(keys) > 0), "the keycap footer follows the effective shortcut") || footer == nil do return
+	testing.expect(t, word_in(s, footer, lucide.KEYBOARD) != nil, "the native shortcut footer shows its keyboard icon")
+
+	for key in keys { testing.expectf(t, word_in(s, footer, key) != nil, "the tooltip shows the {} keycap", key) }
+}
+
+// The composer's fallback bar and the header's actions at a narrow and a wide width. Narrow: nothing
 // of a bar leaves it or covers another, the model's name is one line, what folded is in the "…" menu and acts from it.
 // Wide: everything is in the bar and no "…" shows. The pictures: build/session/<this test>/bars-narrow.png, bars-wide.png.
 @(test)
 the_bars_fold_what_does_not_fit_into_more :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-			app, s  := bench_app(t)
+			app, s := bench_app(t)
+			pref_set(app, "composer.model_picker", "list")
 			pane    := main_pane(app)
 			c       := &pane.chat
 			app.conn = bench_conn(app)
 			defer { bench_clear(app); app.conn = nil; c.busy = false }
+			app.hex.available = true
+			c.busy = true
+			session.wait_idle(s)
+			tools := fmt.temp("tools_{}", pane_index(app, pane))
+			bar   := session.get(s, tools)
+			add   := session.get(s, "attach", within = bar)
+			agent := session.get(s, "agent", within = bar)
+			model := session.get(s, "model", within = bar)
+			mic   := session.get(s, "hex_mic", within = bar)
+			stop  := session.get(s, "stop2", within = bar)
+			send  := session.get(s, "send", within = bar)
+			testing.expect(t, add.rect.max.x <= agent.rect.min.x && add.rect.max.x <= mic.rect.min.x, "Add starts the bar")
+			testing.expect(t, word_in(s, agent, COMPOSER_DEFAULT_AGENT) != nil, "the default agent has a visible label")
+			testing.expect(t, model.rect.max.x <= mic.rect.min.x && mic.rect.max.x <= stop.rect.min.x && stop.rect.max.x <= send.rect.min.x, "the microphone is on the right, before Stop and Send")
 			// a session as one is used: another agent, a variant, nothing asked, a run going with a prompt to steer it, figures,
 			// a past sub-agent
 			collections.append(&app.models, Model_Info {id = (strings.clone("opus", context.allocator) or_else ""), provider = (strings.clone("claude-agent", context.allocator) or_else ""), name = (strings.clone("Opus 5.5", context.allocator) or_else ""), efforts = (strings.clone("low, medium, high", context.allocator) or_else "")})
@@ -170,15 +287,15 @@ the_bars_fold_what_does_not_fit_into_more :: proc(t: ^testing.T) {
 			session.click(s, "composer")
 			session.type_text(s, "go on")
 
-			composer_items := []string {"attach", "agent", "model", "variant", "approval", "terminal_btn", "stop2", "send", "toolbar_more"}
+			composer_items := []string {"attach", "agent", "model", "variant", "approval", "terminal_btn", "hex_mic", "stop2", "send", "toolbar_more"}
 			// (the variant's menu row says what it is; the bar says its state)
 			header_items := []string {"subs", "figures", "stop", "toolbar_more"}
-			tools        := fmt.temp("tools_{}", pane_index(app, pane))
 
 			// narrow: the screenshot's pane, a composer about 500 px wide
 			session.resize(s, {820, BENCH_SIZE.y})
 			session.frames(s, 8)
-			bar, header := session.get(s, tools), session.get(s, "hdr_tools")
+			bar     = session.get(s, tools)
+			header := session.get(s, "hdr_tools")
 			testing.expectf(t, bar.rect.max.x - bar.rect.min.x < 560, "a narrow composer: {}", bar.rect.max.x - bar.rect.min.x)
 			in_composer := bar_shown(t, s, bar, composer_items)
 			in_header   := bar_shown(t, s, header, header_items)
@@ -186,7 +303,7 @@ the_bars_fold_what_does_not_fit_into_more :: proc(t: ^testing.T) {
 			for name in ([]string { "send", "stop2", "model", "toolbar_more" }) { testing.expectf(t, slice_has(to_slice(in_composer), name), "narrow: {:q} in the composer's bar", name) }
 
 			testing.expect(t, !slice_has(to_slice(in_composer), "attach"), "narrow: Attach folded first")
-			model := session.get(s, "model", within = bar)
+			model = session.get(s, "model", within = bar)
 			// (two lines are a line taller than a control)
 			testing.expectf(t, model.rect.max.y - model.rect.min.y < model.font_size * (ui.CONTROL_HEIGHT_EM + 1), "the model's name on one line: {} tall", model.rect.max.y - model.rect.min.y)
 			testing.expect(t, session.find_text(s, "Opus 5.5") != nil, "the model says its name")
@@ -200,6 +317,7 @@ the_bars_fold_what_does_not_fit_into_more :: proc(t: ^testing.T) {
 			session.click_at(s, session.center(session.get(s, "toolbar_more", within = bar)))
 			session.frames(s, 3)
 			testing.expect(t, session.find_text(s, "Add to prompt") != nil, "Add in the menu")
+			if !slice_has(to_slice(in_composer), "hex_mic") { testing.expect(t, session.find_text(s, "Dictate with Hex") != nil, "the folded microphone is in the menu") }
 			if !slice_has(to_slice(in_composer), "variant") { testing.expect(t, session.find_text(s, "Thinking: high") != nil, "the variant's row: its kind and its state") }
 			if !slice_has(to_slice(in_composer), "variant") {
 				session.click_text(s, "high")
@@ -282,7 +400,7 @@ bar_shown :: proc(t: ^testing.T, s: ^session.Session, bar: ^ui.Box, names: []str
 }
 
 // The box under `within` whose text is `words` exactly.
-@(private = "file")
+@(private)
 word_in :: proc(s: ^session.Session, within: ^ui.Box, words: string) -> ^ui.Box {
 	if within == nil do return nil
 	if within.text == words && within.rect.max.x > within.rect.min.x { return within }

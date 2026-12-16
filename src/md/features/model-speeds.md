@@ -13,11 +13,10 @@ opencode 2.4.1, behind the server's `experimental.model_speeds` flag (off in its
 ## The decision
 
 - A tier is kept apart (`App.speeds`), not in `App.models`: every picker lists the model once, as the desktop does.
-- A session on a tier shows its base model's name and variants (`model_speed_of`); the speed's own tool, beside the
-  variant in the composer's bar, says the speed (at the standard speed a glyph that folds first: bars.md). Each fact once: the model's button does not repeat it.
+- The model button shows the base name (`model_speed_of`). Choose the speed in the same menu as the effort.
+  Only offer tiers for the selected provider and base model. Changing effort alone must preserve the active tier.
 - The menu's order is the desktop's: the slower speeds, the standard one, the faster ones.
-- The button is there whenever the model has speeds, the standard one included: the desktop hides it at the standard
-  speed and leaves `/speed` to find the others; Tower has no such command, and a hidden choice is not found.
+- Show the speed control even at standard speed if the model has other tiers. Tower has no `/speed` command.
 - The speed is remembered with the model: the model chosen last (a tier's) is what a new session starts with.
 
 ## Refused

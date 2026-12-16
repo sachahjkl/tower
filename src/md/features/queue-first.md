@@ -1,4 +1,14 @@
-# Queue first (Alt+Enter)
+# Queue shortcuts
+
+## Send waiting messages now (Ctrl+Shift+Enter)
+
+The action belongs to the active session's queue, not the draft. Show one shortcut beside the waiting messages.
+Use the same action for a click and a key press. Preserve the draft, its attachments and message order.
+Preparing a message for the next step is not enough: interrupt the current step once the waiting messages are ready.
+Do not interrupt if preparation fails. Ignore repeated requests while the action is pending.
+Keep the alternate submit shortcut when there are no waiting messages.
+
+## Queue first (Alt+Enter)
 
 While a run of the shown session works, Alt+Enter in the composer queues its prompt **first**: before the prompts that
 already wait for the end of the run (delivery "queue"). Steered prompts are not part of that order and stay as they are.

@@ -6,10 +6,8 @@
 #import "std:os"
 // The program on its heavy cases, in the test's process: the App made as main makes it, on an offscreen window
 // (testkit/session drives it: its input, its clock), with a long conversation and many sessions made up here, no server.
-// The tests check what each case must do; with -define:TOWER_BENCH=true they also run BENCH_FRAMES frames of each and print
-// the medians of the frame's steps (docs/performance.md: how they are compared).
-//
-//   ./build/towertool test bench -define:TOWER_BENCH=true
+// The tests check what each case must do. With --define TOWER_BENCH=true they also time each case.
+// See docs/performance.md for the optimized build and test filter.
 
 prefs_page :: #import "trame:prefs_page"
 #import "std:encoding/json"
@@ -20,6 +18,7 @@ fmt :: #import "std:format"
 #import "std:sync"
 #import "std:testing"
 time :: #import "std:temporal"
+strconv :: #import "std:text/strconv"
 #import "trame:config"
 tasks :: #import "trame:tasks"
 #import "trame:draw"
@@ -102,8 +101,8 @@ That is all for this step; the next one follows.`
 
 BENCH_OUTPUT :: "src/views.odin:1046: tool_part\nsrc/views.odin:1120: mono_well\nsrc/markdown.odin:191: markdown\n"
 
-@(private = "file")
-bench_page :: proc() -> string {
+@(private)
+bench_page :: proc(turns := BENCH_TURNS) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	strings.builder_write_string(&b, `{"data":[`)
 	n := 0
@@ -114,7 +113,7 @@ bench_page :: proc() -> string {
 	}
 
 	// newest first, as the server answers
-	for turn := BENCH_TURNS - 1; turn >= 0; turn -= 1 {
+	for turn := turns - 1; turn >= 0; turn -= 1 {
 		t := BENCH_EPOCH_MS + f64(turn) * BENCH_STEP_MS
 		item(&b, &n, fmt.temp(`{{"id":"msg_{}_i","type":"idle","outcome":"succeeded","time":{{"created":{:f}}}}}`, turn, t + 3))
 		parts := strings.builder_make(allocator = context.temp_allocator)
@@ -126,7 +125,7 @@ bench_page :: proc() -> string {
 		}
 
 		fmt.write(&parts, `,{{"type":"text","text":{}}}`, (json.quote(BENCH_ANSWER, context.temp_allocator) or_else `""`))
-		if turn == BENCH_TURNS - 1 { // (a tool of no known kind, its input a long value and a short one)
+		if turn == turns - 1 { // (a tool of no known kind, its input a long value and a short one)
 			fmt.write(&parts, `,{{"type":"tool","id":"call_x","name":"execute","state":{{"status":"completed","input":{{"code":{},"session":"main"}},"content":[{{"type":"text","text":"{{\"connected\":true}}"}}]}},"time":{{"created":{:f},"completed":{:f}}}}}`, (json.quote("const s = await tools.browse.status();\nlet p; try { p = await tools.browse.files.read('x.json') }\ncatch (e) { p = 'ERR ' + String(e.message) }\nreturn { connected: s.status.connected, p };", context.temp_allocator) or_else `""`), t + 1, t + 2)
 		}
 		item(&b, &n, fmt.temp(`{{"id":"msg_{}_a","type":"assistant","agent":"build","model":{{"id":"claude-model","providerID":"anthropic"}},"finish":"stop","cost":0.01,"tokens":{{"input":1200,"output":800,"reasoning":50,"cache":{{"read":9000}}}},"time":{{"created":{:f},"completed":{:f}}},"content":[{}]}}`, turn, t + 1, t + 2, strings.to_string(&parts)))
@@ -157,7 +156,7 @@ bench_sessions :: proc() -> string {
 // does, on the heap (the test's allocator tracks each allocation: slower, and the App keeps what it made until it ends).
 // Layout-only tests keep the graphics device for texture uploads.
 @(private)
-bench_app :: proc(t: ^testing.T, draw_frames := true) -> (app: ^App, s: ^session.Session) {
+bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS) -> (app: ^App, s: ^session.Session) {
 	caller_temp := context.temp_allocator
 	setup_temp  := memory.growing_arena_make(os.heap_allocator())
 	defer memory.destroy(&setup_temp)
@@ -188,7 +187,7 @@ bench_app :: proc(t: ^testing.T, draw_frames := true) -> (app: ^App, s: ^session
 		v, err := json.parse(transmute([]u8)(bench_sessions()), allocator = pa)
 		testing.expect(t, err.kind == .None)
 		sessions_load(app, v)
-		v, err = json.parse(transmute([]u8)(bench_page()), allocator = pa)
+		v, err = json.parse(transmute([]u8)(bench_page(turns)), allocator = pa)
 		testing.expect(t, err.kind == .None)
 		chat_load(app, pane, v, false)
 	}
@@ -199,7 +198,8 @@ bench_app :: proc(t: ^testing.T, draw_frames := true) -> (app: ^App, s: ^session
 	renderer := draw_frames ? & app.r: nil
 	s         = session.attach(t, { win = app.win, state = &app.state, .renderer, user = app, frame = proc(user: rawptr) { frame((^App)(user)) }, allocator = context.allocator })
 	// (the lazy column learns the heights of what it builds: the bottom settles in a few frames)
-	session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, fmt.to_string("msg_msg_{}_a", BENCH_TURNS - 1, allocator = s.ctx.temp_allocator)) != nil }, "the last answer built")
+	last_answer := fmt.temp("msg_msg_{}_a", turns - 1)
+	session.wait_until(s, last_answer, proc(s: ^session.Session, id: string) -> bool { return session.find(s, id) != nil }, "the last answer built")
 	return
 }
 
@@ -504,26 +504,39 @@ median :: proc(v: []f64) -> f64 {
 TOWER_BENCH_DRAFT_BYTES :: #config(TOWER_BENCH_DRAFT_BYTES, 4096)
 TOWER_BENCH_DRAFT_FRAMES :: #config(TOWER_BENCH_DRAFT_FRAMES, 300)
 TOWER_BENCH_DRAFT_DRAW :: #config(TOWER_BENCH_DRAFT_DRAW, true)
+TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH, false)
 
 #if TOWER_BENCH {
 	@(test)
 	composer_typing_bench :: proc(t: ^testing.T) {
 		unwatched.run(t, proc(t: ^testing.T) {
 				{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-				app, s    := bench_app(t, draw_frames = TOWER_BENCH_DRAFT_DRAW)
-				pane      := main_pane(app)
-				paragraph := strings.repeat(BENCH_TYPED, 5, context.temp_allocator) or_else ""
-				paragraph  = fmt.temp("{}\n\n", paragraph)
-				seed      := strings.repeat(paragraph, TOWER_BENCH_DRAFT_BYTES / len(paragraph) + 1, context.temp_allocator) or_else ""
-				seed       = seed[:TOWER_BENCH_DRAFT_BYTES]
+				turns       := typing_bench_int(t, "TOWER_BENCH_TURNS", BENCH_TURNS, 1)
+				bytes       := typing_bench_int(t, "TOWER_BENCH_DRAFT_BYTES", TOWER_BENCH_DRAFT_BYTES, 0)
+				frames      := typing_bench_int(t, "TOWER_BENCH_DRAFT_FRAMES", TOWER_BENCH_DRAFT_FRAMES, 1)
+				draw_frames := typing_bench_bool(t, "TOWER_BENCH_DRAFT_DRAW", TOWER_BENCH_DRAFT_DRAW)
+				single_paragraph := typing_bench_bool(t, "TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH", TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH)
+				app, s  := bench_app(t, draw_frames, turns)
+				pane    := main_pane(app)
+				segment := BENCH_TYPED
+				if !single_paragraph {
+					paragraph := strings.repeat(BENCH_TYPED, 5, context.temp_allocator) or_else ""
+					segment    = fmt.temp("{}\n\n", paragraph)
+				}
+				seed := strings.repeat(segment, bytes / len(segment) + 1, context.temp_allocator) or_else ""
+				seed  = seed[:bytes]
 				composer_set(&pane.composer, seed)
 				pane.composer.focus_next = true
 				session.wait_idle(s)
-				typing := Bench_Case {name = "type_draft"}
-				all_keys_applied := true
+				area := &pane.composer.area
+				seed_with_key := fmt.temp("{}x", seed)
+				_ = os.write_standard_output(fmt.temp("composer: {} turns, {} draft bytes, one paragraph: {}, draw: {}, renderer: {}\n",
+						turns, len(seed), single_paragraph, draw_frames, render.adapter_description(&app.r)))
+				typing  := Bench_Case {name = "type_draft"}
+				applied := 0
 				profile_begin()
 
-				for i in 0..<TOWER_BENCH_DRAFT_FRAMES {
+				for i in 0..<frames {
 					insert := i % 2 == 0
 					if insert {
 						session.event(s, {kind = .Text, text = 'x'})
@@ -531,13 +544,45 @@ TOWER_BENCH_DRAFT_DRAW :: #config(TOWER_BENCH_DRAFT_DRAW, true)
 						session.event(s, {kind = .Key_Press, key = .Backspace})
 					}
 					bench_frame(s, &typing)
-					all_keys_applied = all_keys_applied && pane.composer.area.buf.count == len(seed) + (insert ?1: 0)
+					text := ui.text_edit_string(area)
+					if len(text) == len(seed) + (insert ?1: 0) && area.cursor == len(text) && (!insert || text[len(seed)] == 'x') { applied += 1 }
 				}
 
 				profile_end(typing.name)
+				_ = os.write_standard_output(fmt.temp("  p95 frame {:.3f} ms  build {:.3f}  draw {:.3f}  render {:.3f}\n",
+						bench_p95(typing.total), bench_p95(typing.build), bench_p95(typing.draw), bench_p95(typing.render)))
 				bench_report(&typing)
-				testing.expect(t, all_keys_applied, "each edit reaches the composer in its frame")
+				testing.expect_value(t, applied, frames)
+				testing.expect_value(t, ui.text_edit_string(area), frames % 2 == 0 ?seed: seed_with_key)
 			})
+	}
+
+	@(private = "file")
+	typing_bench_int :: proc(t: ^testing.T, name: string, default, minimum: int) -> int {
+		text := os.get_env(name, context.temp_allocator)
+		if text == "" do return default
+		value, ok := strconv.parse_int(text)
+		if !ok || value < minimum { testing.fail_now(t, fmt.temp("{} must be an integer of at least {}", name, minimum)) }
+		return value
+	}
+
+	@(private = "file")
+	typing_bench_bool :: proc(t: ^testing.T, name: string, default: bool) -> bool {
+		switch os.get_env(name, context.temp_allocator) {
+		case "": return default
+		case "true": return true
+		case "false": return false
+		case: testing.fail_now(t, fmt.temp("{} must be true or false", name))
+		}
+		return default
+	}
+
+	@(private = "file")
+	bench_p95 :: proc(samples: collections.Array(f64)) -> f64 {
+		sorted := slice.clone(collections.to_slice(&samples), context.temp_allocator) or_else nil
+		if len(sorted) == 0 do return 0
+		slice.sort(sorted)
+		return sorted[(len(sorted) * 95 + 99) / 100 - 1]
 	}
 }
 
@@ -569,19 +614,13 @@ a_long_conversation_builds_what_is_seen :: proc(t: ^testing.T) {
 			testing.expect(t, limit > f32(BENCH_TURNS) * sb.size.y * 0.5, "the conversation is many pages long")
 			testing.expect(t, sb.view_off.y >= limit - 1, "opened at its bottom")
 			testing.expect(t, session.find(s, "msg_msg_0_a") == nil, "the first one is not")
-			// A structured input shares its card with the tool header.
+			// A script is inline and keeps the remaining input fields.
 			app.prefs.expand_tools = true
 			session.frames(s, 6)
-			testing.expect(t, session.find(s, "iv0") != nil && session.find(s, "sr_kv1") != nil, "the input's long value and its short one")
-			first_key := session.get(s, "ik0")
-			content   := first_key.parent.parent
-			input     := content.parent
-			testing.expect_value(t, input.name, "input")
-			testing.expect_value(t, content.name, "content")
-			head := session.get(s, "head", within = input)
-			testing.expect_value(t, content.rect.min.y, head.rect.max.y)
-			testing.expect_value(t, first_key.rect.min.x - content.rect.min.x, math.round(content.font_size * ui.INNER_PAD))
-			testing.expect_value(t, first_key.rect.min.y - head.rect.max.y, math.round(content.font_size * ui.SPACE_1))
+			source := session.get(s, "execute_source")
+			fields := session.get(s, "execute_fields")
+			testing.expect(t, session.find(s, "sr_kv1", within = fields) != nil, "the non-code field remains accessible")
+			testing.expect_value(t, source.rect.max.y, fields.rect.min.y)
 			app.prefs.expand_tools = false
 			chat_scroll_event(pane, Scroll_Signal.Snap)
 			session.frames(s, 6)
@@ -1275,14 +1314,15 @@ the_console_screens :: proc(t: ^testing.T) {
 			session.wait_idle(s)
 			session.save_png(s, "console_settings.png")
 			ui.view_close(&app.program_views, SETTINGS_VIEW)
-			// the approvals' shield and its menu, in the composer's toolbar
+			// The default picker owns the approval control.
 			session.wait_idle(s)
-			testing.expect(t, session.find(s, "approval") != nil, "the shield")
-			session.click(s, "approval")
+			session.click(s, "model")
+			slider := session.wait_box(s, "model_popup_approval")
+			testing.expect(t, word_in(s, slider.parent, lucide.SHIELD) != nil, "the shield")
 			session.wait_idle(s)
 			session.save_png(s, "console_approvals.png")
-			ui.menu_close()
-			session.frames(s, 2)
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup")
 			palette_up(s, app)
 			palette_type(s, app, "the")
 			session.wait_idle(s)
@@ -3237,7 +3277,17 @@ the_commands_are_read_again_when_the_list_opens :: proc(t: ^testing.T) {
 			session.frames(s, 2)
 			bench_answer(app, bench_take(t, .Slash), 200, `{"data":[]}`) // (the server, just started)
 			session.frames(s, 2)
-			testing.expect_value(t, len(slash_matches(app, pane, "")), 9)
+			local       := slash_matches(app, pane, "")
+			local_count := len(local)
+
+			for name in ([]string { "btw", "rename", "swarm", "fork", "new", "compact", "undo", "models", "agents", "sessions", "settings", "terminal" }) {
+				matches := 0
+
+				for action in local { if action.name == name { matches += 1 } }
+
+				testing.expectf(t, matches == 1, "expected one /{} action, got {}", name, matches)
+			}
+
 			testing.expect_value(t, len(slash_matches(app, pane, "review")), 0)
 			session.key(s, .Backspace)
 			session.frames(s, 2)
@@ -3247,7 +3297,7 @@ the_commands_are_read_again_when_the_list_opens :: proc(t: ^testing.T) {
 			bench_answer(app, bench_take(t, .Slash), 200, `{"data":[{"name":"review","description":"Review the changes"}]}`)
 			session.frames(s, 2)
 			testing.expect(t, slash_shown(app, pane), "the commands that came since")
-			testing.expect_value(t, len(slash_matches(app, pane, "")), 10)
+			testing.expect_value(t, len(slash_matches(app, pane, "")), local_count + 1)
 			testing.expect_value(t, len(slash_matches(app, pane, "review")), 1)
 			session.type_text(s, "r")
 			session.frames(s, 2)
@@ -3275,8 +3325,8 @@ slash_long_list_supports_keys_and_wheel :: proc(t: ^testing.T) {
 			app.conn = bench_conn(app)
 			defer { bench_clear(app); app.conn = nil }
 			server_count :: 40
-			local_count :: 9
-			commands := collections.array_make(Slash, allocator = context.temp_allocator)
+			local_count := len(slash_matches(app, pane, ""))
+			commands    := collections.array_make(Slash, allocator = context.temp_allocator)
 
 			for i in 0..<server_count {
 				collections.append(&commands, Slash {fmt.to_string("command{}", i, allocator = context.allocator), ""})

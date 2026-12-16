@@ -184,6 +184,59 @@ detail_wait_for_reasoning_summary :: proc(t: ^testing.T) {
 }
 
 @(test)
+detail_reasoning_inline_markdown :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			detail_load_page(t, app, s, `{"data":[{"id":"summary","type":"assistant","content":[]}]}`)
+			pane.chat.busy = true
+			bench_event(app, `{"type":"session.reasoning.delta","data":{"sessionID":"ses_detail","assistantMessageID":"summary","ordinal":0,"delta":"**Checking bindings** and _types_\n"}}`)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "rh_summary_0") != nil }, "the thought header")
+			head := session.get(s, "rh_summary_0")
+			testing.expect_value(t, session.get(s, "t", within = head).text, i18n.tr("Thinking…"))
+			testing.expect_value(t, session.get(s, "pv", within = head).text, "Checking bindings and types")
+			_, ok := message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, !ok, "visible copy omits the folded thought")
+			session.click(s, "rh_summary_0")
+			bench_event(app, `{"type":"session.reasoning.delta","data":{"sessionID":"ses_detail","assistantMessageID":"summary","ordinal":0,"delta":"Read [the guide](https://example.org/guide) or ses_example."}}`)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					body := session.find(s, "rb_summary_0")
+					if body == nil do return false
+					para := session.find(s, "t", within = body)
+					return para != nil && strings.contains(ui.box_text(para), "the guide")
+				}, "the expanded thought with its latest delta")
+			body  := session.get(s, "rb_summary_0")
+			para  := session.get(s, "t", within = body)
+			head   = session.get(s, "rh_summary_0")
+			title := session.get(s, "t", within = head)
+			testing.expect_value(t, para.rect.min.x + para.text_pad, title.rect.min.x + title.text_pad)
+			testing.expect(t, body.custom == nil && .Draw_Background not_in body.flags, "the body has no rail or panel")
+			testing.expect(t, .Selectable in para.flags, "the body text stays selectable")
+			bold, italic, regular, guide, child: bool
+
+			for r in ui.box_rich_runs(para) {
+				if r.text == "Checking bindings" { bold = r.bold && !r.italic }
+				if r.text == "types" { italic = r.italic }
+				if strings.contains(r.text, " and ") { regular = !r.bold && !r.italic }
+				if r.text == "the guide" { guide = r.link == "https://example.org/guide" }
+				if r.text == "ses_example" { child = r.link == "ses_example" }
+			}
+
+			testing.expect(t, bold && italic && regular, "only Markdown sets emphasis")
+			testing.expect(t, guide && child, "Markdown links and bare session links stay active")
+			copied, _ := message_text(pane, 0, context.temp_allocator, false)
+			testing.expect_value(t, copied, "Checking bindings and types\nRead the guide or ses_example.")
+			bench_event(app, `{"type":"session.reasoning.ended","data":{"sessionID":"ses_detail","assistantMessageID":"summary","ordinal":0,"text":""}}`)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					head := session.find(s, "rh_summary_0")
+					return head != nil && session.get(s, "t", within = head).text == i18n.tr("Thought")
+				}, "the completed thought label")
+			testing.expect(t, session.find(s, "rb_summary_0") != nil, "completion keeps the fold open")
+		})
+}
+
+@(test)
 detail_block_rules_override_compact_groups :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
@@ -697,9 +750,9 @@ find_reveals_text_inside_collapsed_tool_group :: proc(t: ^testing.T) {
 				// Turn 5 is far above the view and its 4 reads (parts 1..4) form group 0.
 				m := find_message(c, "msg_5_a")
 				if !testing.expect(t, m != nil && m.parts.count > 3, "turn 5 loaded") do return
-				p       := &to_slice(m.parts)[3]
-				needle  := fmt.temp("narwhal_{}_token", level)
-				p.output = (strings.clone(fmt.temp("src/far.odin: {}\n", needle), c.alloc) or_else "")
+				p      := &to_slice(m.parts)[3]
+				needle := fmt.temp("narwhal_{}_token", level)
+				tool_set_output(p, fmt.temp("src/far.odin: {}\n", needle), c.alloc)
 				chat_changed(c)
 				session.frames(s, 2)
 

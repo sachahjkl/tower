@@ -44,14 +44,15 @@ Tool_Status :: enum u8 { Pending, Running, Done, Error, Unknown } // (Unknown: a
 Part_Kind :: enum u8 { Text, Reasoning, Tool }
 
 Part :: struct {
-	kind:      Part_Kind,
-	ordinal:   int,
-	text:      collections.Array(u8), // text and reasoning
-	tool_id:   string,
-	tool_name: string,
-	status:    Tool_Status,
-	input:     string, // JSON text (copied whole; what views read of it is below, read once by tool_set_input)
-	subject:   string, // what the tool works on (a path, a command, a pattern), for its header
+	kind:        Part_Kind,
+	ordinal:     int,
+	text:        collections.Array(u8), // text and reasoning
+	tool_id:     string,
+	tool_name:   string,
+	status:      Tool_Status,
+	interrupted: bool,
+	input:       string, // JSON text (copied whole; what views read of it is below, read once by tool_set_input)
+	subject:     string, // what the tool works on (a path, a command, a pattern), for its header
 	// what the input says, read once (tool_set_input): a build never parses the input again
 	command:    string, // input.command
 	background: bool, // input.background
@@ -59,22 +60,27 @@ Part :: struct {
 	todos:      []Todo, // input.todos (has_todos: it has that list)
 	has_todos:  bool,
 	old_text, new_text: string, // an edit: oldString / old_string, newString / new_string (has_old: it has the old one)
-	has_old:      bool,
-	content:      string, // a write: input.content (has_content: it has one)
-	has_content:  bool,
-	write_source: string, // raw source from a write's text field; content still drives the diff
-	fields:       []Input_Field, // all of the input as keys and values, by key (input_object: it is an object)
-	input_object: bool,
-	freeform:     bool, // the input is one field of long text: fields[0] shows as it is, no key (freeform-tools.md)
-	stream:       Input_Stream, // the input's fragments as they came, before the call
-	stream_well:  Well_Kept, // what the well made of the streamed text
-	output:       string, // (set by tool_set_output: what is read of it goes with it)
-	output_numbered: bool, // it reads as lines of a file (read_view)
-	moved_shell:     string, // the server's command the output says the call went on as ("... (shell ID: sh_...)")
-	moved_script:    string, // the Code Mode job the output says the script went on as ("Script cm_... is still running")
-	movable:         bool, // its progress metadata says background: a Code Mode script that can go to the background
-	shell_id:        string, // the command of the server it runs, once it says
-	done: bool,
+	has_old:       bool,
+	content:       string, // a write: input.content (has_content: it has one)
+	has_content:   bool,
+	write_source:  string, // raw source from a write's text field; content still drives the diff
+	execute_code:  int, // one-based index of the script field, zero if absent
+	fields:        []Input_Field, // all of the input as keys and values, by key (input_object: it is an object)
+	input_object:  bool,
+	freeform:      bool, // the input is one field of long text: fields[0] shows as it is, no key (freeform-tools.md)
+	stream:        Input_Stream, // the input's fragments as they came, before the call
+	stream_well:   Well_Kept, // what the well made of the streamed text
+	output:        string, // (set by tool_set_output: what is read of it goes with it)
+	read_source:   ^Read_Source,
+	read_numbered: bool,
+	moved_shell:   string, // the server's command the output says the call went on as ("... (shell ID: sh_...)")
+	moved_script:  string, // the Code Mode job the output says the script went on as ("Script cm_... is still running")
+	movable:       bool, // its progress metadata says background: a Code Mode script that can go to the background
+	execute_calls: ^Execute_Calls,
+	mail_address, mail_body, mail_session: string,
+	mail_receipt: Mail_Receipt,
+	shell_id:     string, // the command of the server it runs, once it says
+	done:         bool,
 	// a sub-agent launched by this call (tool "subagent")
 	sub_session, sub_agent, sub_desc, sub_prompt, sub_model: string,
 	sub_launched:         bool, // its metadata says status "running": the call returned at once, the child works on (background-subagents.md)
@@ -134,7 +140,7 @@ Message :: struct {
 	// a sub-agent's result handed back to this session (a synthetic message whose metadata.source is "subagent")
 	sub_child, sub_state, sub_agent, sub_desc: string,
 	sub_running: bool, // its tag's state is "running": the child went idle while its own background work runs on
-	event_sender, event_session, event_body: string, // borrowed from the original synthetic text
+	event_sender, event_session, event_mail_id, event_body: string, // borrowed from the original synthetic text
 	// synthetic: the harness's reports of background jobs that ended, when its text is only those
 	jobs: []Job_Report,
 	// synthetic: an MCP server's event that woke the session (metadata.source \"mcp.event\" with an eventID; mcp events)
@@ -193,6 +199,8 @@ Chat :: struct {
 	subs:     Sub_Index, // what the conversation says of its sub-agents
 	running:  Sub_Running, // which sub-agents run now
 	media:    Media_List,
+	execute_turn_diff: Execute_Turn_Diff,
+	mail_from:         collections.Map(string, Mail_Peer), // incoming mail id to its sender
 }
 
 // The messages or their parts changed: what is made from them is made again when next asked (Local_Kept).
@@ -236,6 +244,7 @@ Permission :: struct {
 }
 
 chat_destroy :: proc(c: ^Chat) {
+	execute_turn_diff_clear(&c.execute_turn_diff)
 	if m := c.memory; m != nil {
 		mem.growing_arena_destroy(&m.media)
 		mem.growing_arena_destroy(&m.running)
@@ -1017,7 +1026,7 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 		if older && old != nil do continue
 		// (what is final stays as it is: cloned at each reading, images and all, it would pile up in the arena)
 		m := old != nil && message_final(old, it) ?old^: message_from_json(it, a)
-		if old != nil && newer(old.touched, asked_at) { message_keep_newer(&m, old) }
+		if old != nil && newer(old.touched, asked_at) { message_keep_newer(&m, old, asked_at) }
 		if m.kind == .Idle && page.count > 0 && to_slice(page)[page.count - 1].kind == .Idle { continue }
 		collections.append(&page, m)
 	}
@@ -1066,13 +1075,14 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 
 	// (a run read in its middle: its step that streams says the speed of those that ended, as a step.started would)
 	if n := c.messages.count; n > 0 && to_slice(c.messages)[n - 1].kind == .Assistant && to_slice(c.messages)[n - 1].streaming { run_speed_set(c, &to_slice(c.messages)[n - 1]) }
+	mail_index_rebuild(c)
 	subs_changed(c) // (a page: messages before the others, results of sub-agents, calls with their sessions)
 }
 
 // `m` was read from a page, `old` was streamed into since it was asked for: each part keeps the further along of the two (the
 // page may also know more: a stream joined in the middle of a run).
 @(private = "file")
-message_keep_newer :: proc(m, old: ^Message) {
+message_keep_newer :: proc(m, old: ^Message, asked_at: Seq) {
 	rank :: proc(s: Tool_Status) -> int {
 		switch s {
 		case .Unknown, .Pending: return 0
@@ -1095,6 +1105,7 @@ message_keep_newer :: proc(m, old: ^Message) {
 			} else if rank(op.status) == 0 && rank(np.status) == 0 && op.stream.text.count > np.stream.text.count {
 				np.stream, np.stream_well = op.stream, op.stream_well // (the deltas came further than the page's input)
 			}
+			if calls := op.execute_calls; calls != nil && newer(calls.touched, asked_at) { np.execute_calls = calls }
 		} else if op.text.count > np.text.count || (op.done && op.text.count == np.text.count) {
 			np.text, np.done = op.text, op.done
 		}
@@ -1330,29 +1341,32 @@ synthetic_set :: proc(m: ^Message, it: json.Value, a: Allocator) {
 			}
 		}
 	} else {
-		m.event_sender, m.event_session, m.event_body = session_mail(m.text)
+		m.event_sender, m.event_session, m.event_mail_id, m.event_body = session_mail(m.text)
 	}
 }
 
 // OpenCode appends routing instructions after the envelope. Unknown events stay readable in full.
-session_mail :: proc(raw: string) -> (sender, session_id, body: string) {
+session_mail :: proc(raw: string) -> (sender, session_id, mail_id, body: string) {
 	t := strings.trim_space(raw)
-	if !strings.has_prefix(t, "<session-mail ") do return "", "", raw
+	if !strings.has_prefix(t, "<session-mail ") do return "", "", "", raw
 	head, _, rest    := strings.partition(t, ">")
 	_, _, from       := strings.partition(head, ` from="`)
 	sender, quote, _ := strings.partition(from, `"`)
-	if sender == "" || quote == "" do return "", "", raw
+	if sender == "" || quote == "" do return "", "", "", raw
 	end :: "</session-mail>"
 	stop := strings.last_index_string(rest, end)
-	if stop < 0 do return "", "", raw
+	if stop < 0 do return "", "", "", raw
 	tail := strings.trim_space(rest[stop + len(end):])
-	if tail != "" && !strings.has_prefix(tail, "Another OpenCode session sent this message, not the user.") { return "", "", raw }
+	if tail != "" && !strings.has_prefix(tail, "Another OpenCode session sent this message, not the user.") { return "", "", "", raw }
 	body = strings.trim_space(rest[:stop])
-	if body == "" do return "", "", raw
+	if body == "" do return "", "", "", raw
 	_, _, source := strings.partition(head, ` session="`)
 	session_id, closing, _ := strings.partition(source, `"`)
-	if closing == "" { session_id = "" }
-	return sender, session_id, body
+	if closing == "" { session_id = "" } else { session_id = session_id_of(session_id) }
+	_, _, mail         := strings.partition(head, ` id="`)
+	mail_id, closing, _ = strings.partition(mail, `"`)
+	if closing == "" { mail_id = "" }
+	return sender, session_id, mail_id, body
 }
 
 // The state attribute of a sub-agent report's opening tag ("": none).
@@ -1383,20 +1397,13 @@ subagent_body :: proc(s: string) -> string {
 }
 
 // What the server says of a tool call as it runs (a sub-agent's session).
-tool_set_meta :: proc(p: ^Part, meta: json.Value, a: Allocator) {
-	if p.tool_name == "execute" && (json.path(meta, "toolCalls") or_else nil) != nil {
-		b := strings.builder_make(allocator = context.temp_allocator)
-
-		for call in to_slice(json.array(meta, "toolCalls")) {
-			status, name := json.text(call, "status"), json.text(call, "tool")
-			if name == "" || (status != "interrupted" && status != "error") do continue
-			if strings.builder_len(&b) > 0 { strings.builder_write_string(&b, " · ") }
-			fmt.write(&b, "{}: {}", status == "interrupted" ?i18n.tr("Stopped"): i18n.tr("Failed"), name)
-		}
-
-		if s := strings.to_string(&b); s != p.subject { p.subject = (strings.clone(s, a) or_else "") }
+tool_set_meta :: proc(p: ^Part, meta: json.Value, a: Allocator, at: Seq = 0) {
+	if p.tool_name == "execute" { execute_calls_set(p, meta, a, at) }
+	if sid := json.text(meta, "sessionID"); sid != "" {
+		if mail_action(p.tool_name) != .None {
+			if p.mail_session == "" { p.mail_session = strings.clone(session_id_of(sid), a) or_else "" }
+		} else if p.sub_session == "" { p.sub_session = strings.clone(sid, a) or_else "" }
 	}
-	if sid := json.text(meta, "sessionID"); sid != "" && p.sub_session == "" { p.sub_session = (strings.clone(sid, a) or_else "") }
 	// (a sub-agent's call returns at once with this status: the child it launched works on)
 	if (p.tool_name == "subagent" || p.sub_agent != "") && json.text(meta, "status") == "running" { p.sub_launched = true }
 	if id := json.text(meta, "shellID"); id != "" && p.shell_id == "" { p.shell_id = (strings.clone(id, a) or_else "") }
@@ -1415,8 +1422,10 @@ tool_set_meta :: proc(p: ^Part, meta: json.Value, a: Allocator) {
 // What a call handed back, and the server's command it names when it went on in the background: read here once, not at each build.
 tool_set_output :: proc(p: ^Part, output: string, a: Allocator) {
 	p.output = (strings.clone(output, a) or_else "")
-	p.output_numbered = read_lines_in(p.output)
-	p.moved_shell     = ""
+	if p.tool_name == "execute" || mail_action(p.tool_name) != .None { p.mail_receipt = mail_receipt(strings.trim_space(p.output)) }
+	p.read_source   = nil
+	p.read_numbered = tool_kind(p.tool_name) == .Read && read_has_source(p) && read_lines_in(p.output)
+	p.moved_shell   = ""
 	if at := strings.index_string(p.output, "(shell ID: "); at >= 0 {
 		rest := p.output[at + len("(shell ID: "):]
 		if end := strings.index_byte(rest, ')'); end > 0 { p.moved_shell = rest[:end] }
@@ -1430,10 +1439,11 @@ tool_set_output :: proc(p: ^Part, output: string, a: Allocator) {
 
 // The input of a tool, the one thing it is about (shown in its header), and the fields the views read: read here once, a build
 // never parses the input.
-tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator) {
+tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator, encoded: Maybe(string) = nil) {
 	if input == nil do return
 	if _, is := input.(string); is { return } // (a call still streaming: the JSON text so far, read by its Input_Stream)
-	p.input = (strings.clone((json.marshal_string(input, {pretty = true, indent = 2, sort_keys = true}, context.temp_allocator) or_else ""), a) or_else "")
+	p.read_source = nil
+	p.input       = (strings.clone((encoded.? or_else (json.marshal_string(input, {pretty = true, indent = 2, sort_keys = true}, context.temp_allocator) or_else "")), a) or_else "")
 	json_display :: proc(v: json.Value) -> string {
 		#partial switch x in v {
 		case string: return x
@@ -1472,7 +1482,17 @@ tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator) {
 
 		return
 	}
-	p.command, _   = text_of(p, input, "command")
+	p.command, _ = text_of(p, input, "command")
+	switch mail_action(p.tool_name) {
+	case .Send:
+		p.mail_address, _ = text_of(p, input, "to")
+		if id := session_id_of(p.mail_address); id != "" { p.mail_address, p.mail_session = id, id }
+		p.mail_body, _ = text_of(p, input, "text")
+	case .Reply:
+		p.mail_address, _ = text_of(p, input, "id")
+		p.mail_body, _    = text_of(p, input, "text")
+	case .None:
+	}
 	p.background   = json.boolean(input, "background")
 	p.file_path, _ = text_of(p, input, "filePath")
 	if p.file_path == "" { p.file_path, _ = text_of(p, input, "path") }
@@ -1488,6 +1508,14 @@ tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator) {
 	p.new_text, _         = text_of(p, input, "newString", "new_string")
 	p.content, p.has_content = text_of(p, input, "content")
 	if p.tool_name == "write" { p.write_source, _ = text_of(p, input, "text") }
+	if p.tool_name == "execute" {
+		p.execute_code = 0
+
+		for f, i in p.fields {
+			if f.key != "code" && len(p.fields) != 1 do continue
+			if _, is_text := (json.path(input, f.key) or_else nil).(string); is_text { p.execute_code = i + 1; break }
+		}
+	}
 	if p.tool_name == "subagent" || (json.text(input, "agent") != "" && json.text(input, "prompt") != "") {
 		p.sub_agent  = (strings.clone(json.text(input, "agent"), a) or_else "")
 		p.sub_desc   = (strings.clone(json.text(input, "description"), a) or_else "")
@@ -1626,7 +1654,11 @@ find_message :: proc(c: ^Chat, id: string) -> ^Message {
 // Out of the conversation: it has not been sent, or it no longer will be.
 chat_drop :: proc(c: ^Chat, id: string) {
 	for m, i in to_slice(c.messages) {
-		if m.id == id { collections.ordered_remove(&c.messages, i); subs_changed(c); return }
+		if m.id != id do continue
+		collections.ordered_remove(&c.messages, i)
+		if m.event_mail_id != "" { mail_index_rebuild(c) }
+		subs_changed(c)
+		return
 	}
 }
 
@@ -1652,6 +1684,7 @@ synthetic_add :: proc(c: ^Chat, id: string, payload: json.Value, created: f64) {
 	m := Message {id = (strings.clone(id, c.alloc) or_else ""), .created, parts = collections.array_make(Part, allocator = c.alloc), touched = c.seq}
 	synthetic_set(&m, payload, c.alloc)
 	collections.append(&c.messages, m)
+	mail_index_add(c, m)
 	// (a job's report ends a node of the swarm as a sub-agent's does)
 	if m.sub_child != "" || len(m.jobs) > 0 { subs_changed(c) }
 }
@@ -1723,7 +1756,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			session_ended(app, sid, word == "failed" ?"failed": word == "interrupted" ?"interrupted": "succeeded")
 		}
 		busy_event(app, sid, false)
-		if kind == "session.execution.interrupted" { inbox_resume(app, sid) }
+		if queue_now_stopped(app, sid) || kind == "session.execution.interrupted" { inbox_resume(app, sid) }
 		if shown {
 			// the stored page: the stream only gave the pieces
 			for &pane, i in app.panes { if pane_is_shown(app, i) && pane.chat.id == sid { load_messages(app, &pane, sid) } }
@@ -1846,6 +1879,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 					c.revert_seq = c.seq
 				}
 				collections.resize(&c.messages, max(0, cut))
+				mail_index_rebuild(c)
 				subs_changed(c)
 				load_messages(app, &pane, sid)
 				if caps_has(app, .Queue) { queue_read(app, &pane) }
@@ -2014,7 +2048,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 	case "session.tool.progress":
 		p   := tool_part(c, assistant(c, mid), json.text(d, "id"))
 		had := p.sub_session
-		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a)
+		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a, c.seq)
 		if p.sub_session != had { subs_changed(c) }
 		if p.sub_session != "" { children_soon(app) }
 		output_view_part_changed(app, p)
@@ -2025,7 +2059,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		tool_set_output(p, content_text(json.array(d, "content")), a)
 		content_files(p, json.array(d, "content"), a)
 		p.ended_ms = json.number(ev, "created")
-		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a)
+		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a, c.seq)
 		// (a sub-agent's call that ends launched its child, or handed back its result: which calls launch is read again)
 		if p.sub_session != "" { subs_changed(c); children_soon(app) }
 		output_view_part_changed(app, p)
@@ -2033,7 +2067,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		p       := tool_part(c, assistant(c, mid), json.text(d, "id"))
 		p.status = .Error
 		p.done   = true
-		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a)
+		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a, c.seq)
 		tool_set_output(p, error_text((json.path(d, "error") or_else nil)), a)
 		if p.sub_session != "" { subs_changed(c) } // (it launched nothing: its child is not awaited)
 		output_view_part_changed(app, p)

@@ -15,7 +15,7 @@ TECHNICAL_PAGE :: `{"data":[
 		{"type":"tool","id":"shell","name":"bash","state":{"status":"completed","input":{"command":"cargo test"},"content":[{"type":"text","text":"test result: ok. 2 passed"}]}},
 		{"type":"tool","id":"read","name":"read","state":{"status":"completed","input":{"filePath":"src/config.rs"},"content":[{"type":"text","text":"1: pub const PORT: u16 = 8080;\n2: pub const HOST: &str = \"localhost\";"}]}},
 		{"type":"tool","id":"search","name":"grep","state":{"status":"completed","input":{"pattern":"PORT"},"content":[{"type":"text","text":"src/config.rs:\n  Line 1: pub const PORT: u16 = 8080;"}]}},
-		{"type":"tool","id":"patched_write","name":"write","state":{"status":"completed","input":{"filePath":"src/config.rs","content":"pub const PORT: u16 = 8081;\n","text":"This fallback must not replace the patch."},"metadata":{"files":[{"patch":"-pub const PORT: u16 = 8080;\n+pub const PORT: u16 = 8081;\n"}]}}},
+		{"type":"tool","id":"patched_write","name":"write","state":{"status":"completed","input":{"filePath":"src/config.rs","content":"pub const PORT: u16 = 8081;\n","text":"This fallback must not replace the patch."},"metadata":{"files":[{"patch":"@@ -1 +1 @@\n-pub const PORT: u16 = 8080;\n+pub const PORT: u16 = 8081;\n"}]}}},
 		{"type":"tool","id":"input","name":"configure","state":{"status":"completed","input":{"host":"localhost","port":"8081"}}},
 		{"type":"tool","id":"write","name":"write","state":{"status":"completed","input":{"filePath":"src/new.rs","text":"pub const PORT: u16 = 8080;\n"}}}
 	]},
@@ -55,7 +55,7 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 			session.save_png(s, fmt.temp("transcript-soft-{}{}{}.png", picture_theme, square ?"-square": flat ?"-flat": "", picture_scale == "5" ?"-500": ""))
 			image := session.capture(s)
 
-			frames := []string {"reply_0_b0", "reply_0_b1", "reply_0_b2", "terminal", "read", "search", "input"}
+			frames := []string {"reply_0_b0", "reply_0_b1", "reply_0_b2", "terminal", "search", "input"}
 			chat   := session.get(s, "chat")
 			prompt := session.get(s, "u_prompt")
 
@@ -72,7 +72,7 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 			diff := session.get(s, "diff", within = chat)
 			testing.expect(t, diff.flags & {.Plate, .Draw_Border, .Sunken} == {}, "the diff remains flat")
 			testing.expect_value(t, ui.box_drawn_radii(&app.state, diff), [4]f32 {})
-			diff_rule := session.get(s, "diff_rule", within = chat)
+			diff_rule := session.get(s, "diff_rule", within = diff.parent)
 			testing.expect_value(t, diff_rule.rect.max.y, diff.rect.min.y)
 			testing.expect_value(t, diff_rule.rect.min.x, diff.rect.min.x)
 			testing.expect_value(t, diff_rule.rect.max.x, diff.rect.max.x)
@@ -86,6 +86,35 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 			testing.expect(t, remove[0] > remove[1] && add[1] > add[0], "the diff keeps red removals and green additions")
 			testing.expect(t, session.find(s, "write", within = session.get(s, "tp_reply_4", within = chat)) == nil, "the server patch takes precedence over raw write")
 			expect_transcript_plate(t, s, prompt)
+
+			read_part := session.get(s, "tp_reply_2", within = chat)
+			read_head := session.get(s, "head", within = read_part)
+			read_body := session.get(s, "read", within = read_part)
+			read_rule := session.get(s, "diff_rule", within = read_part)
+			testing.expect(t, .Clickable in read_head.flags && .Focusable in read_head.flags, "the flat read header is a fold control")
+			testing.expect_value(t, read_head.rect.max.y, read_rule.rect.min.y)
+			testing.expect_value(t, read_rule.rect.max.y, read_body.rect.min.y)
+			testing.expect_value(t, read_body.rect.min.x, diff.rect.min.x)
+			testing.expect_value(t, read_body.rect.max.x, diff.rect.max.x)
+			testing.expect_value(t, read_body.bg, diff.bg)
+			testing.expect_value(t, read_rule.rect.min.x, read_body.rect.min.x)
+			testing.expect_value(t, read_rule.rect.max.x, read_body.rect.max.x)
+			testing.expect_value(t, read_rule.rect.max.y - read_rule.rect.min.y, code_rule_height())
+			testing.expect_value(t, ui.box_drawn_radii(&app.state, read_body), [4]f32 {})
+
+			for child in [read_head, read_body] {
+				testing.expect(t, child.flags & {.Plate, .Draw_Border, .Draw_Shadow, .Sunken, .Custom_Ground} == {}, "the read has no raised frame")
+			}
+
+			first_read := session.get(s, "l0", within = read_body)
+			last_read  := session.get(s, "l1", within = read_body)
+			testing.expect_value(t, first_read.rect.min.y, read_body.rect.min.y)
+			testing.expect_value(t, last_read.rect.max.y, read_body.rect.max.y)
+			testing.expect_value(t, session.get(s, "n", within = first_read).text, "1")
+			testing.expect_value(t, session.get(s, "n", within = last_read).text, "2")
+			testing.expect_value(t, session.get(s, "t", within = first_read).rect.min.x, session.get(s, "t", within = session.get(s, "l1", within = diff)).rect.min.x)
+			y_read := int(session.center(first_read).y)
+			testing.expect_value(t, session.pixel(image, int(read_body.rect.min.x), y_read), session.pixel(image, int(read_body.rect.max.x) - 1, y_read))
 
 			hairline := max(1, int(s.win.dpi_scale))
 			expect_fenced_code_body(t, s, session.get(s, "reply_0_b0"), image)
@@ -126,7 +155,7 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 				expect_code_ink(t, s, session.get(s, "t", within = body))
 			}
 
-			for id in ([]string { "read", "search", "input" }) {
+			for id in ([]string { "search", "input" }) {
 				frame  := session.get(s, id, within = chat)
 				label  := session.get(s, id == "input" ?"l": "n", within = frame)
 				ground := id == "input" ?user_card_look().bottom: expected_code_ground(s.state.theme)
@@ -169,7 +198,13 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 			session.key(s, .C, {.Ctrl})
 			testing.expect_value(t, session.clipboard(s), "pub const PORT: u16 = 8080;\n")
 
-			for id in ([]string { "read", "search", "input" }) {
+			ui.set_focus(read_head.key)
+			session.key(s, .Return)
+			testing.expect(t, session.find(s, "read", within = read_part) == nil, "the flat read closes from the keyboard")
+			session.key(s, .Return)
+			testing.expect(t, session.find(s, "read", within = read_part) != nil, "the flat read reopens from the keyboard")
+
+			for id in ([]string { "search", "input" }) {
 				frame := session.get(s, id, within = chat)
 				if head := session.find(s, "head", within = frame); head != nil {
 					ui.set_focus(head.key)

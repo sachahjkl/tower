@@ -1,0 +1,107 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:encoding/json"
+#import "std:strings"
+i18n :: #import "trame:i18n"
+process :: #import "trame:process"
+#import "trame:ui"
+
+lifecycle_problem :: proc(app: ^App, restart: bool) -> string {
+	if app.conn == nil || app.conn.acp != nil { return "The current connection does not support this action" }
+	if restart {
+		if app.server < 0 || app.server >= app.servers.count {
+			return i18n.later("Select This computer to restart its OpenCode service")
+		}
+		server := to_slice(app.servers)[app.server]
+		if !server.local || server.argv || server.command != "" {
+			return i18n.later("Select This computer to restart its OpenCode service")
+		}
+	}
+	if flying(app, .Reload, "") || flying(app, .Restart, "") {
+		return i18n.later("Wait for the current reload or restart to finish")
+	}
+	return ""
+}
+
+lifecycle_start :: proc(app: ^App, pane: ^Chat_Pane, restart: bool) {
+	draft := ui.text_edit_string(&pane.composer.area)
+	if restart {
+		request(app, .Restart, "", "", pane = pane, slash_draft = draft)
+		slash_notice(app, pane_window(app, pane), .Info, i18n.tr("Checking the local OpenCode service before restart"))
+	} else {
+		request(app, .Reload, "POST", "/api/location/reload", pane = pane, slash_draft = draft)
+		slash_notice(app, pane_window(app, pane), .Info, i18n.tr("Reloading configuration on this server"))
+	}
+}
+
+// The CLI can manage a different registration from the server Tower discovered.
+// Check the address with the same CLI before asking it to stop anything.
+local_service_restart :: proc(address: string, run: proc(args: []string) -> process.Ran) -> string {
+	status := run({"opencode", "service", "status"})
+	if !status.started { return i18n.later("Cannot start the OpenCode CLI. Check that opencode is on PATH.") }
+	if !status.ok { return i18n.later("Cannot check the local OpenCode service. Run opencode service status.") }
+	registered := strings.trim_right(strings.trim_space(status.stdout), "/")
+	if registered == "" || registered == "stopped" { return i18n.later("The OpenCode CLI found no running local service") }
+	if lo, hi, ok := url_host_span(registered); ok {
+		registered = fmt.temp("{}{}{}", registered[:lo], local_service_host(registered[lo:hi]), registered[hi:])
+	}
+	if registered != address { return i18n.later("The OpenCode CLI manages a different server. Nothing was restarted.") }
+
+	restart := run({"opencode", "service", "restart"})
+	if !restart.started { return i18n.later("Cannot start the OpenCode CLI. Check that opencode is on PATH.") }
+	if !restart.ok { return i18n.later("The OpenCode CLI could not restart the local service") }
+	return ""
+}
+
+lifecycle_restart_work :: proc(c: ^Conn, r: ^Request) {
+	reason := local_service_restart(c.http.base, proc(args: []string) -> process.Ran {
+			return process.run(args, allocator = context.temp_allocator)
+		})
+	r.ok     = true
+	r.status = 204
+	if reason != "" {
+		r.status = 503
+		r.resp   = strings.clone(reason, context.allocator) or_else ""
+	}
+}
+
+lifecycle_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
+	if r.status != 204 {
+		_ = lifecycle_on_fail(app, r, .Refused, fmt.temp("Unexpected response (status {})", r.status))
+		return
+	}
+	pane := req_pane(app, r)
+	if pane.chat.gen == r.gen && r.slash_draft == ui.text_edit_string(&pane.composer.area) &&
+	!composer_has_hex(&pane.composer) && pane.composer.attachments.count == 0 && !attaching(app, pane) && !queue_editing(app, pane) {
+		composer_set(&pane.composer, "")
+	}
+	state := &app.state
+	if app.visiting == nil { state = pane_window(app, pane) }
+	if r.kind == .Restart {
+		slash_notice(app, state, .Good, i18n.tr("Local OpenCode service restarted"))
+		return
+	}
+	if caps_has(app, .Agents) { request(app, .Agents, "GET", "/api/agent") }
+	if caps_has(app, .Models) { request(app, .Models, "GET", "/api/model") }
+	if caps_has(app, .Commands) { request(app, .Slash, "GET", "/api/command") }
+
+	for &shown, i in app.panes {
+		if pane_is_shown(app, i) && shown.chat.id != "" { session_waits_load(app, shown.chat.id) }
+	}
+
+	if app.visiting == nil { dialogs_reread(app) }
+	slash_notice(app, state, .Good, i18n.tr("Configuration reloaded"))
+}
+
+lifecycle_on_fail :: proc(app: ^App, r: ^Request, _: Failure, message: string) -> bool {
+	state := &app.state
+	if app.visiting == nil { state = pane_window(app, req_pane(app, r)) }
+	if r.kind == .Restart {
+		slash_notice(app, state, .Bad, fmt.temp(i18n.tr("/{}: {}"), "restart", i18n.tr(message)))
+	} else {
+		reason := r.status == 404 || r.status == 405 ?i18n.tr("This server does not support configuration reload"): message
+		slash_notice(app, state, .Bad, fmt.temp(i18n.tr("/{}: {}"), "reload", reason))
+	}
+	return true
+}

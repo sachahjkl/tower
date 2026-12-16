@@ -1,0 +1,57 @@
+#module tower
+
+#import "std:strings"
+
+ARTIFACT_API_PREFIX :: "/api/experimental/artifacts/"
+
+Artifact_View_Target :: struct { entry, suffix: string }
+
+artifact_view_link :: proc(url: string) -> (id: string, view: Artifact_View_Target, ok: bool) {
+	if !strings.has_prefix(url, ARTIFACT_API_PREFIX) do return
+	cut := strings.index_any(url, "?#")
+	if cut < 0 { cut = len(url) }
+	artifact, _, route := strings.partition(url[len(ARTIFACT_API_PREFIX):cut], "/")
+	if !strings.has_prefix(route, "view/") || !strings.has_prefix(artifact, "art_") ||
+	len(artifact) == len("art_") || !artifact_id_safe(artifact) do return
+
+	for b in transmute([]u8) url {
+		if b <= 0x20 || b == 0x7f || b == '\\' do return
+	}
+
+	entry, decoded := percent_decode_alloc(route[len("view/"):])
+	if !decoded || (entry != "" && !artifact_path_safe(entry)) do return
+	suffix      := url[cut:]
+	text, valid := percent_decode_alloc(suffix)
+	if !valid do return
+
+	for b in transmute([]u8) text {
+		if b < 0x20 || b == 0x7f do return
+	}
+
+	return artifact, {entry, suffix}, true
+}
+
+// A document can stay open after the conversation that supplied it is gone.
+md_file_artifact :: proc(app: ^App, url: string, right_click: bool) -> bool {
+	if !strings.has_prefix(url, ARTIFACT_API_PREFIX) do return false
+	t := app.file_preview.target
+	if !file_link_origin_current(app, file_link_origin(app, t)) {
+		artifact_unavailable(app)
+		return true
+	}
+	return md_artifact_link(app, &app.panes[t.pane], url, right_click)
+}
+
+md_artifact_link :: proc(app: ^App, pane: ^Chat_Pane, url: string, right_click := false) -> bool {
+	id, view := artifact_view_link(url) or_return
+	if pane == nil { artifact_unavailable(app); return true }
+	if right_click {
+		ctx_open(app, .Artifact_Link, pane = pane)
+		t     := &app.ctx_menu.target
+		t.link = strings.clone(url, context.allocator) or_else ""
+		t.artifact_origin = {file_pick_origin(app), pane_index(app, pane), pane.chat.gen}
+	} else {
+		artifact_open(app, pane, &Artifact {.id, provider = "local"}, pane_dir(app, pane), view)
+	}
+	return true
+}

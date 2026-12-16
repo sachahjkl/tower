@@ -15,17 +15,19 @@ fmt :: #import "std:format"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
 
-Ctx_Kind :: enum u8 { None, Message, Tool, Composer, Image, Diagram, Folder, Media, File_Link, Moshi_Visual }
+Ctx_Kind :: enum u8 { None, Message, Tool, Composer, Image, Diagram, Folder, Media, File_Link, Moshi_Visual, Artifact_Link }
 
 Ctx_Target :: struct {
 	kind:  Ctx_Kind,
 	msg:   string, // the message; a diagram's text; a folder's path (owned)
 	part:  int, // its tool call
+	child: string, // a Code Mode action's tool ID (owned)
 	image: Image_Ref, // the image (owned: the message that holds it can be read again before the menu is used)
 	pane:  int, // the slot of the pane it was opened in: its message, its composer (ctx_pane)
 	media: Media_Kind, // an item of the session's media: its kind, its link or its file's path in `link` (owned)
 	link:  string,
 	file:  File_Link_Target,
+	artifact_origin: File_Link_Origin,
 }
 
 // The menu of a right click: what it is about (which block took the press: ui.context_take).
@@ -77,18 +79,19 @@ drag_card_title :: proc(title: string) {
 // A right press on `b` opens the menu of `kind`: on it with nothing drawn over it there (ui.pointer_on: the composer over the
 // last message, which the conversation scrolls under it, has the press), and nothing in it took the press first (it is checked
 // after what is in it: the innermost keeps it). `pane`: the one it is built in (nil: the main view).
-ctx_check :: proc(app: ^App, b: ^ui.Box, kind: Ctx_Kind, msg := "", part := 0, image := Image_Ref {}, pane: ^Chat_Pane = nil) {
+ctx_check :: proc(app: ^App, b: ^ui.Box, kind: Ctx_Kind, msg := "", part := 0, image := Image_Ref {}, pane: ^Chat_Pane = nil, child := "") {
 	if b == nil || overlay_open(app) || !ui.context_take(b) do return
-	ctx_open(app, kind, msg, part, image, pane)
+	ctx_open(app, kind, msg, part, image, pane, child)
 }
 
 // The menu of `kind`, where the pointer is (a dialog opens its own: ctx_check leaves what is under a dialog alone).
-ctx_open :: proc(app: ^App, kind: Ctx_Kind, msg := "", part := 0, image := Image_Ref {}, pane: ^Chat_Pane = nil) {
+ctx_open :: proc(app: ^App, kind: Ctx_Kind, msg := "", part := 0, image := Image_Ref {}, pane: ^Chat_Pane = nil, child := "") {
 	delete(app.ctx_menu.target.msg)
+	delete(app.ctx_menu.target.child)
 	delete(app.ctx_menu.target.link)
 	file_link_free(&app.ctx_menu.target.file)
 	image_ref_delete(&app.ctx_menu.target.image)
-	app.ctx_menu.target = {.kind, msg = (strings.clone(msg, context.allocator) or_else ""), .part, image = image_ref_clone(image), pane = pane_index(app, pane != nil ?pane: main_pane(app))}
+	app.ctx_menu.target = {.kind, msg = (strings.clone(msg, context.allocator) or_else ""), .part, child = (strings.clone(child, context.allocator) or_else ""), image = image_ref_clone(image), pane = pane_index(app, pane != nil ?pane: main_pane(app))}
 	app.ctx_menu.window = built_state(app)
 	ui.menu_open(CTX_MENU_KEY, ui.mouse_pos())
 }
@@ -139,13 +142,27 @@ answer_text :: proc(m: ^Message) -> string {
 	return strings.to_string(&b)
 }
 
+copy_last_answer :: proc(pane: ^Chat_Pane) -> bool {
+	#reverse for &m in to_slice(pane.chat.messages) {
+		if m.kind != .Assistant do continue
+		text := answer_text(&m)
+		if text == "" do return false
+		copied(text, i18n.tr("Answer copied"))
+		return true
+	}
+
+	return false
+}
+
 // A new session with the history of `id` before the message `before` ("": all of it). `prompt`: what the composer takes back in it.
-fork_session :: proc(app: ^App, id, before: string, prompt := "") {
-	pane := main_pane(app)
-	delete(pane.composer.fork_prompt)
-	pane.composer.fork_prompt = (strings.clone(prompt, context.allocator) or_else "")
+fork_session :: proc(app: ^App, id, before: string, prompt := "", pane: ^Chat_Pane = nil, draft := "") {
+	if draft == "" {
+		composer := &main_pane(app).composer
+		delete(composer.fork_prompt)
+		composer.fork_prompt = (strings.clone(prompt, context.allocator) or_else "")
+	}
 	body := before != "" ?fmt.temp(`{{"before":{}}}`, (json.quote(before, context.temp_allocator) or_else `""`)): "{}"
-	request(app, .Forked, "POST", fmt.temp("/api/session/{}/fork", id), body, id)
+	request(app, .Forked, "POST", fmt.temp("/api/session/{}/fork", id), body, id, pane = pane, slash_draft = draft)
 }
 
 // The message a fork from `m` stops before, "" for all there is: the server copies what comes before a message, `m` not included. A
@@ -203,6 +220,9 @@ message_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
 		if ui.menu_item(i18n.tr("Quote with a comment"), command_shortcut(app, "session.quote"), icon = lucide.MESSAGE_SQUARE_QUOTE).clicked { quote_text(app, pane, sel, true) }
 		if ui.menu_item(i18n.tr("Copy the selection"), "Ctrl+C", icon = lucide.COPY).clicked { copied(sel, i18n.tr("Selection copied")) }
 		if path, ok := download_path_of(sel); ok && caps_has(app, .Files) {
+			if file_link_is_markdown(path) && ui.menu_item(i18n.tr("View file"), icon = lucide.EYE).clicked {
+				ctx_view_file(app, file_link_target(app, pane, path, path))
+			}
 			if ui.menu_item(i18n.tr("Download the selected path…"), icon = lucide.DOWNLOAD).clicked { download_ask(app, path, pane_dir(app, pane)) }
 		}
 		ui.menu_separator()
@@ -255,10 +275,13 @@ tool_menu :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, p: ^Part) {
 		if ui.menu_item(i18n.tr("Copy the output"), icon = lucide.COPY, disabled = p.output == "").clicked { copied(p.output, i18n.tr("Output copied")) }
 		if ui.menu_item(i18n.tr("Copy the input"), icon = lucide.COPY, disabled = p.input == "").clicked { copied(p.input, i18n.tr("Input copied")) }
 	}
-	if tool_kind(p.tool_name) == .Shell && output_view_can(p) && caps_has(app, .Jobs) {
+	if (p.tool_name == "execute" || (tool_kind(p.tool_name) == .Shell && caps_has(app, .Jobs))) && output_view_can(p) {
 		if ui.menu_item(i18n.tr("Inspect the output"), icon = lucide.SQUARE_TERMINAL).clicked { output_view_open_part(app, p) }
 	}
 	if path := p.file_path; path != "" {
+		if file_link_is_markdown(path) && ui.menu_item(i18n.tr("View file"), icon = lucide.EYE).clicked {
+			ctx_view_file(app, file_link_target(app, pane, path, path))
+		}
 		if ui.menu_item(i18n.tr("Show in the folder"), icon = lucide.FOLDER).clicked { reveal_path(path) }
 		// (the file is the server's, which may be another computer: it comes here)
 		if caps_has(app, .Files) && ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { download_ask(app, path, pane_dir(app, pane)) }
@@ -295,7 +318,12 @@ context_menu :: proc(app: ^App, em: f32) {
 				if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.LINK).clicked { copied(url, i18n.tr("Link copied")) }
 			}
 		case .Tool:
-			if m := find_msg(pane, app.ctx_menu.target.msg); m != nil && app.ctx_menu.target.part < m.parts.count { tool_menu(app, pane, m, &to_slice(m.parts)[app.ctx_menu.target.part]) }
+			target := &app.ctx_menu.target
+			if m := find_msg(pane, target.msg); m != nil {
+				if target.child != "" {
+					if p := execute_child_find(pane, m.id, target.child); p != nil { tool_menu(app, pane, m, p) }
+				} else if target.part < m.parts.count { tool_menu(app, pane, m, &to_slice(m.parts)[target.part]) }
+			}
 		case .Image:
 			image := app.ctx_menu.target.image
 			if ui.menu_item(i18n.tr("Copy image"), image_view_shown(app) ?"Ctrl+C": "", icon = lucide.COPY).clicked { image_copy(app, image) }
@@ -308,6 +336,8 @@ context_menu :: proc(app: ^App, em: f32) {
 				ui.menu_separator()
 				file_link_menu(app, app.file_preview.target, false)
 			}
+		case .Artifact_Link:
+			artifact_link_menu(app, &app.ctx_menu.target)
 		case .File_Link, .Moshi_Visual:
 			t := &app.ctx_menu.target
 			if t.image.key != 0 {
@@ -353,9 +383,22 @@ context_menu :: proc(app: ^App, em: f32) {
 }
 
 @(private = "file")
+artifact_link_menu :: proc(app: ^App, t: ^Ctx_Target) {
+	id, view, ok := artifact_view_link(t.link)
+	current      := ok && app.conn != nil && file_link_origin_current(app, t.artifact_origin)
+	if ui.menu_item(i18n.tr("View artifact"), icon = lucide.APP_WINDOW, disabled = !current).clicked {
+		pane := &app.panes[t.artifact_origin.pane]
+		artifact_open(app, pane, &Artifact {.id, provider = "local"}, pane_dir(app, pane), view)
+	}
+	if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.LINK).clicked { copied(t.link, i18n.tr("Link copied")) }
+}
+
+@(private = "file")
 file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool, copy_path := false) {
 	if show_view && t.path != "" {
-		if ui.menu_item(i18n.tr("View file"), icon = lucide.EYE).clicked { file_link_preview_open(app, t) }
+		if ui.menu_item(i18n.tr("View file"), icon = lucide.EYE).clicked {
+			ctx_view_file(app, t)
+		}
 	}
 	if t.path != "" {
 		if ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { file_link_download(app, t) }
@@ -364,6 +407,15 @@ file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool, copy_pat
 		if ui.menu_item(i18n.tr("Copy the path"), icon = lucide.COPY).clicked { copied(t.path, i18n.tr("Path copied")) }
 	} else {
 		if ui.menu_item(i18n.tr("Copy original link"), icon = lucide.LINK).clicked { copied(t.original, i18n.tr("Link copied")) }
+	}
+}
+
+@(private = "file")
+ctx_view_file :: proc(app: ^App, t: File_Link_Target) {
+	if app.file_preview.doc != nil && built_state(app) == view_state(app, FILE_LINK_VIEW) {
+		file_link_queue(app, t)
+	} else {
+		file_link_preview_open(app, t)
 	}
 }
 
@@ -593,12 +645,26 @@ title_generate :: proc(app: ^App, id: string) {
 forked_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	pane := req_pane(app, r)
 	id   := json.text(v, "data", "id")
-	if id == "" do return
+	if id == "" {
+		slash_notice(app, pane_window(app, pane), .Warn, i18n.tr("No fork ID returned. Refresh the session list before trying again."))
+		return
+	}
 	refresh_sessions(app)
 	if r.gen == pane.chat.gen {
 		open_root(app, id)
-		prompt_restore(app, pane, pane.composer.fork_prompt)
-		if pane.composer.fork_prompt != "" { pane.composer.focus_next = true }
+		if r.slash_draft != "" {
+			if r.slash_draft == ui.text_edit_string(&pane.composer.area) { composer_set(&pane.composer, "") }
+		} else {
+			prompt_restore(app, pane, pane.composer.fork_prompt)
+			if pane.composer.fork_prompt != "" { pane.composer.focus_next = true }
+		}
 	}
 	ui.announce(&app.announcer, .Good, i18n.tr("Forked"))
+}
+
+forked_on_fail :: proc(app: ^App, r: ^Request, _: Failure, message: string) -> bool {
+	if r.slash_draft == "" do return false
+	pane := req_pane(app, r)
+	slash_notice(app, pane_window(app, pane), .Bad, fmt.temp(i18n.tr("Could not fork: {}"), message))
+	return true
 }

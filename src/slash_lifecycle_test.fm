@@ -1,0 +1,100 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:testing"
+process :: #import "trame:process"
+#import "trame:ui"
+
+@(test)
+slash_lifecycle_reload_targets_the_shown_server :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "session")
+	bench_clear(app)
+	shown := app.conn
+	other := bench_conn(app)
+	collections.append(&app.servers, Server {url = "https://example.test"})
+	app.server = 0
+
+	testing.expect_value(t, len(slash_matches(app, pane, "reload")), 1)
+	composer_set(&pane.composer, "/reload")
+	submit_prompt(app, pane)
+	bench_pump()
+	if !testing.expect_value(t, bench_sent.count, 1) do return
+	r := to_slice(bench_sent)[0]
+	collections.ordered_remove(&bench_sent, 0)
+	testing.expect_value(t, r.method, "POST")
+	testing.expect_value(t, r.path, "/api/location/reload")
+	testing.expect(t, r.conn == shown && r.conn != other, "reload targets the shown server")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/reload")
+	bench_answer(app, r, 503, `{"message":"Configuration is unavailable"}`)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/reload")
+
+	submit_prompt(app, pane)
+	r = bench_take(t, .Reload)
+	composer_set(&pane.composer, "a new draft")
+	bench_answer(app, r, 204, "")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "a new draft")
+	testing.expect_value(t, bench_count(.Slash), 1)
+
+	composer_set(&pane.composer, "/reload")
+	submit_prompt(app, pane)
+	r = bench_take(t, .Reload)
+	bench_answer(app, r, 302, "")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/reload")
+}
+
+@(test)
+slash_lifecycle_restart_only_offers_the_discovered_local_service :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	collections.append(&app.servers, Server {url = "http://127.0.0.1:49374", argv = true})
+	app.server = 0
+	testing.expect_value(t, len(slash_matches(app, pane, "restart")), 0)
+	composer_set(&pane.composer, "/restart")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/restart")
+	bench_pump()
+	testing.expect_value(t, bench_sent.count, 0)
+
+	server := &to_slice(app.servers)[0]
+	server.argv, server.local = false, true
+	testing.expect_value(t, len(slash_matches(app, pane, "restart")), 1)
+	submit_prompt(app, pane)
+	submit_prompt(app, pane)
+	if !testing.expect_value(t, bench_count(.Restart), 1) do return
+	bench_answer(app, bench_take(t, .Restart), 204, "")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+}
+
+@(thread_local) lifecycle_restart_calls: int
+
+@(test)
+slash_lifecycle_restart_checks_the_cli_address :: proc(t: ^testing.T) {
+	run := proc(args: []string) -> process.Ran {
+		if len(args) != 3 || args[0] != "opencode" || args[1] != "service" do return {}
+		if args[2] == "status" {
+			return {started = true, ok = true, stdout = "http://127.0.0.1:49374\r\n"}
+		}
+		if args[2] == "restart" {
+			lifecycle_restart_calls += 1
+			return {started = true, ok = true}
+		}
+		return {}
+	}
+	lifecycle_restart_calls = 0
+	testing.expect_value(t, local_service_restart("http://127.0.0.1:12345", run),
+		"The OpenCode CLI manages a different server. Nothing was restarted.")
+	testing.expect_value(t, lifecycle_restart_calls, 0)
+	testing.expect_value(t, local_service_restart("http://127.0.0.1:49374", run), "")
+	testing.expect_value(t, lifecycle_restart_calls, 1)
+	testing.expect_value(t, local_service_restart("http://127.0.0.1:4096", proc(args: []string) -> process.Ran {
+				if args[2] == "status" { return { started = true, ok = true, stdout = "http://0.0.0.0:4096\n" } }
+				lifecycle_restart_calls += 1
+				return {started = true, ok = true}
+			}), "")
+	testing.expect_value(t, lifecycle_restart_calls, 2)
+}

@@ -1,0 +1,173 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+btw_extraction_uses_the_session_window :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			vs   := &app.program_views
+			main := main_pane(app)
+			drag := &app.session_windows.drag
+			drag.transport_set = .Window
+			SID :: "ses_3"
+			ANCHOR :: "msg_74_u"
+			OFFSET :: f32(12)
+
+			for scale in ([2]f32 { 1, 1.5 }) {
+				session.set_dpi(s, scale)
+				bench_clear(app)
+				pane := btw_open(app, SID)
+				page := bench_take(t, .Messages)
+				slot := pane_index(app, pane)
+				testing.expect_value(t, page.pane, slot)
+				bench_answer(app, page, 200, bench_page())
+				ui.text_edit_set(&pane.composer.area, "aside draft")
+				if pane.composer.attachments.count == 0 {
+					collections.append(&pane.composer.attachments, Attachment {
+							name = (strings.clone("notes.txt", context.allocator) or_else ""),
+							uri = (strings.clone("data:text/plain;base64,YQ==", context.allocator) or_else ""), size = 1,
+						})
+				}
+				session.wait_box(s, "btw_main")
+				session.wait_until(s, pane, proc(_: ^session.Session, pane: ^Chat_Pane) -> bool {
+						b := pane.conversation.scroll_box
+						return b != nil && ui.view_limit(b) > 0
+					}, "the Aside messages can scroll")
+				chat_scroll_event(pane, Scroll_Restore {ANCHOR, OFFSET})
+				session.wait_until(s, pane, btw_window_scroll_settled, "the Aside scrolls to the anchor")
+				testing.expect(t, pane.chat.view_msg == ANCHOR && abs(pane.chat.view_dy - OFFSET) <= 1, "the panel has a reading anchor")
+
+				if scale == 1 {
+					session.click(s, "view_tab_view_btw", .Right)
+					session.wait_box(s, "mi_0_vm_window")
+					session.click(s, "mi_0_vm_window")
+				} else {
+					tab := session.wait_box(s, "view_tab_view_btw")
+					at  := session.center(tab)
+					session.press(s, at)
+					testing.expect(t, drag.phase == .Held && drag.from.bar == SESSION_ASIDE_BAR, "the Aside tab uses the session drag")
+					session.move(s, s.state.window_size * 0.6)
+					testing.expect(t, drag.phase == .Lifted && drag.out && vs.panel_drag.source == nil, "the session card lifts")
+					session.release(s, s.pointer)
+				}
+
+				w := session_window_for(app, SID)
+				if !testing.expect(t, w != nil && w.slot == slot, "extraction keeps the pane slot in a normal session window") { return }
+				testing.expect(t, main_pane(app) == main && btw_pane(app) == nil && !ui.view_is_open(vs, BTW_VIEW), "extraction leaves the source session in place")
+				testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "aside draft")
+				testing.expect_value(t, pane.composer.attachments.count, 1)
+				testing.expect_value(t, bench_count(.Messages), 0)
+				session.wait_until(s, proc(s: ^session.Session) -> bool {
+						app := (^App)(s.user)
+						win := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, SID)
+						return win != nil && win.win.active && session.find(win, "model") != nil
+					}, "the normal session window shows the composer")
+				win := session.view_window(s, vs, SESSION_WINDOW_VIEW, SID)
+				if !testing.expect(t, win != nil) do return
+				testing.expect(t, session.find(win, "session_handle") != nil && session.find(win, "hdr_tools") != nil &&
+					session.find(win, "wb_close") != nil && session.find(win, "btw_main") == nil, "the window uses the normal session caption")
+				testing.expect_value(t, win.state.scale, scale)
+				session.wait_until(win, pane, btw_window_scroll_settled, "the detached reading position settles")
+				testing.expectf(t, pane.chat.view_msg == ANCHOR && abs(pane.chat.view_dy - OFFSET) <= 1,
+					"extraction keeps the reading anchor: {} {} expected {} {}", pane.chat.view_msg, pane.chat.view_dy, ANCHOR, OFFSET)
+				if scale == 1 {
+					session.key(win, .W, {.Ctrl})
+				} else {
+					handle := session.get(win, "session_handle")
+					session.press(win, session.center(handle))
+					if !testing.expect(t, drag.phase == .Held && drag.from.bar == SESSION_TITLE_BAR) do return
+					drag.phase, drag.started, drag.transport = .Lifted, true, .Icon
+					drag.place = {app.win, SESSION_LIST_BAR, 0}
+					drag.program.frame(drag.program.user)
+					drag.program.frame(drag.program.user)
+					testing.expect(t, session.find(s, "session_gap") != nil || session.find(s, "session_return") != nil,
+						"the sidebar previews the return")
+					ui.tab_out_release(drag)
+					session.frame(s)
+				}
+				session.wait_until(s, proc(s: ^session.Session) -> bool {
+						return (^App)(s.user).session_windows.count == 0
+					}, "the session returns to the main conversation")
+				testing.expect(t, main_pane(app) == pane && session.view_window(s, vs, BTW_VIEW) == nil)
+				testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "aside draft")
+				testing.expect_value(t, pane.composer.attachments.count, 1)
+				session.wait_until(s, pane, btw_window_scroll_settled, "the returned reading position settles")
+				testing.expectf(t, pane.chat.view_msg == ANCHOR && abs(pane.chat.view_dy - OFFSET) <= 1,
+					"return keeps the reading anchor: {} {} expected {} {}", pane.chat.view_msg, pane.chat.view_dy, ANCHOR, OFFSET)
+				open_root(app, BENCH_CHAT_ID)
+				bench_clear(app)
+				main = main_pane(app)
+			}
+		})
+}
+
+@(private = "file")
+btw_window_scroll_settled :: proc(_: ^session.Session, pane: ^Chat_Pane) -> bool {
+	_, restoring := pane.view.chat_scroll.(Scroll_Restoring)
+	scroll, row  := pane.conversation.scroll_box, pane.chat.view_box
+	return !restoring && scroll != nil && row != nil && abs(scroll.rect.min.y - row.rect.min.y - pane.chat.view_dy) <= 1
+}
+
+@(test)
+btw_extraction_keeps_the_pending_fork_and_reads :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			main := main_pane(app)
+			btw_start(app, main, "show the result")
+			fork := bench_take(t, .Btw_Fork)
+			pane := btw_pane(app)
+			if !testing.expect(t, pane != nil) do return
+			slot := pane_index(app, pane)
+			ui.text_edit_set(&pane.composer.area, "follow-up")
+			ui.view_present(&app.program_views, BTW_VIEW, .External)
+			session.frame(s)
+			testing.expect(t, btw_pane(app) == pane && pane_forking(pane) &&
+				session.view_window(s, &app.program_views, BTW_VIEW) == nil, "the extraction waits for the fork's session")
+
+			bench_answer(app, fork, 200, `{"data":{"id":"ses_unlisted"}}`)
+			page  := bench_take(t, .Messages)
+			aside := bench_take(t, .Btw_Aside)
+			testing.expect_value(t, page.pane, slot)
+			testing.expect_value(t, aside.pane, slot)
+			session.frame(s)
+			win := session_window_for(app, "ses_unlisted")
+			if !testing.expect(t, win != nil && win.slot == slot, "the fork becomes a normal session window") do return
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "follow-up")
+			testing.expect(t, main_pane(app) == main && btw_pane(app) == nil)
+			bench_answer(app, page, 200, `{"data":[{"id":"first","type":"user","text":"hello","time":{"created":1}}],"cursor":{"next":""}}`)
+			testing.expect(t, pane.chat.loaded && pane.chat.messages.count == 1)
+			bench_answer(app, aside, 200, "{}")
+			send := bench_take(t, .Prompt)
+			testing.expect_value(t, send.pane, slot)
+			testing.expect_value(t, send.tag, "ses_unlisted")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					sw  := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_unlisted")
+					return sw != nil && sw.win.active && session.find(sw, "session_handle") != nil
+				}, "the new fork has a caption before the sidebar refresh")
+			sw := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_unlisted")
+			session.press(sw, session.center(session.get(sw, "session_handle")))
+			drag := &app.session_windows.drag
+			if !testing.expect(t, drag.phase == .Held && drag.from.bar == SESSION_TITLE_BAR) do return
+			drag.phase, drag.started, drag.transport = .Lifted, true, .Icon
+			drag.place = {app.win, SESSION_LIST_BAR, 0}
+			drag.program.frame(drag.program.user)
+			drag.program.frame(drag.program.user)
+			testing.expect(t, session.find(s, "session_return") != nil, "an unlisted fork has a drop preview")
+			ui.tab_out_release(drag)
+			session.frame(s)
+		})
+}

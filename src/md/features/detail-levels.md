@@ -39,6 +39,10 @@ Use the same rules for rendering, selection and find. Hidden blocks contribute n
 visible so hiding routine work cannot hide a failure. Never group a tool with an explicit rule.
 Cache the effective policy per chat and include it in the grouping and search caches.
 
+A small thought bubble identifies the summary. Keep its tint local to the label. A full-width card
+gives a thought the weight of a user message. Align the text under the label without a vertical rule.
+Render inline emphasis in the summary instead of showing Markdown delimiters. Keep the text selectable.
+
 A reasoning start signals activity, not the availability of a summary. Show the header only after
 the first text arrives. An empty end event must not discard a streamed summary or leave it active.
 
@@ -72,6 +76,12 @@ the first text arrives. An empty end event must not discard a streamed summary o
 
 ## Tool group behaviour
 
+Recorded reads and edits share a flat header and source preview. A nested file tool indents its header, preview and actions once.
+When a group of nested previews contains line numbers, its previews share the numbered columns.
+Unnumbered previews leave the number columns blank in that group. Previews outside a numbered group omit empty gutters.
+Highlight the recorded result by path. Keep the styled runs with the result, so a frame does not lex the same source again.
+Full view and View file share one row. Full view opens the recorded result independently of the current file on disk.
+
 - **Steps**: the server often sends one assistant message per call. Continue a run across steps of the same agent and
   model. Stop at visible text, another speaker, a completed answer, a sub-agent, an edit or an image.
   Reasoning does not break a run. Compact folds it with the following calls. Standard keeps each reasoning control
@@ -83,6 +93,19 @@ the first text arrives. An empty end event must not discard a streamed summary o
   individual tool calls and reasoning. Clicking a group header toggles it in place and anchors the scroll position
   (`part_toggle`) so the header stays under the pointer.
 - **Grouped calls**: a single leading chevron controls the group. Child icons carry status without extra marks.
+  Code Mode reports the calls inside `execute` as ordered snapshots in `state.metadata.toolCalls`.
+  Show each action, including repeated writes. A later snapshot replaces the earlier one.
+  Keep the script and its output on the parent. Align them with the parent label. Separate cards obscure
+  their relationship to the action list. Never infer actions from source text or invent file contents.
+  Each nested call uses the same tool view as a direct call. Keep repeated paths separate by ordinal.
+  Indent nested file views once to show ownership. Reads and edits share the header, gutter and
+  source column. A read is neutral source code. Only a diff marks additions and removals.
+  Use the file language for both. Keep selections independent of the gutter and syntax colors.
+  A recorded patch belongs to that call. If only a path is available, distinguish the current file
+  from the owning turn's combined diff. Never attribute a turn's changes to one write.
+  Dispatch each call by tool name, regardless of nesting. Mail shows the message and the other
+  session. Resolve a reply through the original message ID. Only a known session is a navigation
+  target. A mail message ID is not a session ID.
   Grouped shell output belongs to the command line. Align its selectable text with the label above it.
   A second panel interrupts the list, especially for a one-line error. Keep errors red and other output
   secondary on the conversation background. Standalone commands keep their code surface and controls.

@@ -7,6 +7,11 @@ session of the sidebar.
 
 ## Session windows
 
+The sidebar and the aside panel are two sources for the same session drag. When the user extracts a
+`/btw` session, give its existing pane a regular session window. A separate aside window would lose
+the normal caption controls and the return target. Preserve the draft, pending requests and scroll anchor.
+The drop preview and the final drop must use the same target in the destination display's coordinates.
+
 Dragging a session out of the list gives its pane a native window. A pane stays in its slot:
 requests, attachments and pending sends identify that slot. Moving its contents to a different
 slot invalidates those references. Instead, the connection remembers which slot is the main view.
@@ -83,8 +88,8 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
   run in progress: before the answer that streams), title the fork `btw: <first words>`, send as its first prompt a
   short preamble (an aside of the conversation: answer briefly; change no file unless asked) and the text.
 - The preamble is sent with the prompt and not shown: the pane shows the person's text.
-- The fork opens in a pane presented as a right panel (`BTW_VIEW`, the toolkit's views: it can float or have a window
-  of its own). The main composer keeps the keyboard; a click in the panel continues there.
+- The fork opens in a right panel (`BTW_VIEW`). The main composer keeps the keyboard until a click
+  in the panel. Extracting the fork transfers the pane to a session window.
 - Closing the panel closes the pane; the fork stays in the sidebar. "Open in the main view" shows it on the left.
   Use the left-panel icon for this transfer so the control is distinct from the dock's maximise control.
 
@@ -111,14 +116,14 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
 
 ## Layer 2 decisions: the panel
 
-- **One panel, one pane**: `App.btw` is the slot of the pane `BTW_VIEW` shows (0: none). A second `/btw` shows its fork
+- **One panel, one pane**: `App.btw` is the slot of the pane `BTW_VIEW` shows (nil: none). A second `/btw` shows its fork
   in the same pane. Several asides at once would need a view instance per pane; nothing asks for it yet.
 - **`pane_show` and `pane_close`** (chat_pane.fm): a pane other than the main view shows a session as `open_chat` does,
   without what is the main view's (Back and Forward, the last session kept, the activity, What you missed). Closing it
   keeps its composer's text in the session's draft, frees its slot and moves its mark: what was asked for it is dropped.
 - **The panel's title is its tab**: `BTW_VIEW` has `tabs_always`, its tab says the fork's title (`ui.view_title`), the
   strip carries "Open in the main view" (`ui.view_header_tools`). The body has no header of its own: a second title
-  would say the same thing twice. Floating or in a window of its own, the view's header says it.
+  repeats the tab. After extraction, the session window owns the caption.
 - **The same build**: `conversation(app, pane, em, width)` builds both; the panel gives its room (`ui.view_room`). What is
   the main view's stays out of the panel: the session header, the column's handles (they set a preference), the
   activity strip and tray. Each pane has its find over its view (find.md): the toolkit holds one per window, which moves
@@ -193,14 +198,28 @@ person's caret under the other's typing, and the toolkit's undo would undo the o
 
 ## Composer slash commands
 
+- Offer `/fork` during a run. A fork reads history and leaves the original run in its session.
+  Never treat a blocked session command as ordinary prompt text. Explain why it cannot run.
+- Share command availability and dispatch with the palette where the target is the same. Keep
+  session commands bound to the pane that supplied the text. Do not copy terminal-only commands.
+
 - The composer's session shortcuts use the existing Tower actions. The command targets its own pane's session.
   A fork opens in the main view, like **Fork from here**. **New session** is a main view navigation action.
-- A server command takes priority over a session shortcut of the same name. Until the first command list arrives,
-  leave the typed shortcut in the composer. This keeps it from taking the wrong action.
+- `/clear` leaves the conversation for a fresh composer. Keep the directory, agent, model and effort.
+  Leave the source history and any running turn on the server. Do not send a deletion or an interrupt.
+- A command in the server catalogue takes priority over a Tower action of the same name. Tower can run its
+  actions before the first catalogue arrives. An empty catalogue does not disable Tower actions.
+- Enter runs the selected Tower action if it takes no arguments. Tab completes the name. A server command
+  or a Tower action that takes arguments can still be completed with Enter.
+- Fork sends a copy request for the source session's full history, even during a run. It does not interrupt the
+  source. Keep the command in the composer while the request runs. On success, clear it only if it is unchanged.
+- Copy uses the last assistant message in the current pane. It copies the same text as the message menu.
+- Terminal opens a new shell in the current folder. Wait for the shell list when it has not arrived yet.
+- Timeline gives the existing prompt marks the keyboard. Select a mark with the arrow keys and press Enter to jump.
 - List local commands first when the query is empty. Limit the height of the list, and let the wheel and arrow
   keys reach every match. Keep the ranking until the query or the available commands change.
 - An unavailable shortcut, extra arguments, or attached files leave the draft intact. Do not send a known
-  shortcut as a prompt. OpenCode V2 exposes no share or unshare action in Tower.
+  shortcut as a prompt. A terminal-only command also leaves the draft intact unless the server offers it.
 - Undo stages a revert to the latest user prompt and opens Tower's review. That review can cancel the staged
   revert. It blocks the composer until it closes. There is no redo action for a committed revert.
 

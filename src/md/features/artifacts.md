@@ -1,6 +1,11 @@
 # Published pages
 
 The card belongs to the pane that requested the session. Its folder can differ from the main conversation.
+Resolve server-relative Markdown links to artifact views before interpreting file paths.
+Use the originating connection and directory, as for a card. A browser does not inherit Tower's
+server authentication. Keep the bundle reader available when direct navigation cannot work.
+The view root opens the default entry. An explicit path opens that exact file in the bundle.
+Keep the link's query and fragment on the local copy. Only the pane's directory goes to the server.
 Click the card or list row to view the page. A separate button opens its details and files.
 The context menu offers the same view action, a bundle download and a link to the published page.
 Use Preview when available, otherwise the system browser.

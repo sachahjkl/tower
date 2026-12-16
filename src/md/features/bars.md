@@ -63,20 +63,22 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
 - **The composer**, from the most kept to the first folded:
   - **Send (or Save, Queue, Steer) and Stop**: the pinned group; they never fold. They are why the composer exists,
     and Stop is urgent.
-  - **The terminal's and the Preview's buttons**: a group at the bar's end, before Send (`end`). An open one is held
-    down and kept as long as a set choice (priority 2); closed, the terminal folds early (1) and the Preview first (0).
-    Both are also a key (Ctrl+Shift+T, Ctrl+Shift+B).
+  - **The model menu** groups effort, speed and session approvals. A second set of buttons for the same choices
+    makes the composer wider and splits the current state across two places. Keep a single control per choice.
+    Preview and Terminal are workspace actions. Keep them on the left of the composer toolbar after the agent
+    and model pickers. Keep their shortcuts (Ctrl+Shift+B and Ctrl+Shift+T) and open states.
+    Use common insets and heights. Hide unavailable actions and their spacing. If the picker is unavailable,
+    keep the corresponding tools on the bar so the palette and connections without models still have access.
   - **The model** (priority 4): the choice changed most and glanced at before each prompt. It says the model's name
     ("Opus 5.5"), not "provider/name": the name is what a person reads; the provider is in the tooltip and in the
     menu row's right column. A very long name is cut in its middle past `COMPOSER_MODEL_MAX_EM` (`ui.elide`).
-  - **The approval mode when it is not the configured one** (priority 3): "all" means nothing is asked. A person must
-    see that before a prompt runs.
-  - **The agent, the thinking variant and the model's speed when they are not the default** (priority 2): `plan`,
-    `high` or `fast` changes what a prompt does.
-  - **Add, and the agent, the variant, the speed and the approvals at their default** (priority 0): rarely changed.
+  - **Add** starts the left group. Show the agent name next, including the default role.
+  - **Dictation** belongs immediately before Stop and Send. It controls input for the current prompt.
     Files can also come from paste or drop.
-  - **The keys' hint** (priority −1, a group of words, not of items): it helps a new person and folds before any act.
-    It is in the bar only; folded, it is in no menu (it does nothing that a key does not do).
+  - **Context hints** (priority −1) explain active operations such as editing a queued message.
+    Keep the idle bar clear. The Send tooltip shows the configured shortcut.
+    An action target identifies a control for navigation. Its tooltip must also use the active key binding.
+    Do not put key names in labels. A remapped command keeps its name and changes its shortcut.
 - **The header**: the session's title keeps the room. The actions take what the title leaves, at the bar's end.
   - **Stop** (priority 5): urgent while a run works. It is the composer's Stop too: both take the prompt back
     (`stop_run`, take-back.md).
@@ -126,6 +128,11 @@ The menu's shell input is separate from the prompt editor. Keep the prompt text 
 A typed leading exclamation mark addresses the session shell endpoint on its server. The composer never queues this text
 as a prompt. The endpoint needs an existing idle session and a backend that supports session shell commands.
 Keep the command on request failure. Dictated text does not invoke the endpoint.
+
+`/cd` follows OpenCode 2.5.1: move the current session on its server, or validate the next session's folder from Home.
+Text below the command line is the draft. Remove the command line only after success, and keep the attachments.
+`/editor` edits the draft locally with `VISUAL` or `EDITOR`. Pass the draft in a private temporary file, outside the process arguments.
+Wait on a worker and apply the result only to the same composer. Keep any text typed while the editor was open.
 
 ## Refused
 

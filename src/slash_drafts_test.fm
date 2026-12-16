@@ -1,0 +1,120 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:testing"
+thread :: #import "std:threads"
+time :: #import "std:temporal"
+#import "trame:ui"
+
+@(test)
+slash_drafts_cd_uses_the_composer_session :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	main := main_pane(app)
+	open_chat(app, "main")
+	side := &app.panes[1]
+	pane_show(app, side, "side")
+	bench_clear(app)
+	slash_load(app, nil)
+	hits := slash_matches(app, side, "cd")
+	testing.expect_value(t, len(hits), 1)
+
+	composer_set(&main.composer, "Main draft")
+	composer_set(&side.composer, "/cd ../project two\nSide draft")
+	collections.append(&side.composer.attachments, Attachment {})
+	submit_prompt(app, side)
+
+	testing.expect_value(t, bench_count(.Prompt), 0)
+	if !testing.expect_value(t, bench_count(.Slash_CD_Move), 1) do return
+	r := bench_take(t, .Slash_CD_Move)
+	testing.expect_value(t, r.path, "/api/session/side/move")
+	testing.expect_value(t, r.body, `{"directory":"../project two"}`)
+	bench_answer(app, r, 404, `{"message":"Directory not found"}`)
+	testing.expect_value(t, ui.text_edit_string(&side.composer.area), "/cd ../project two\nSide draft")
+	submit_prompt(app, side)
+	bench_answer(app, bench_take(t, .Slash_CD_Move), 204, "")
+	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "Main draft")
+	testing.expect_value(t, ui.text_edit_string(&side.composer.area), "Side draft")
+	testing.expect_value(t, side.composer.attachments.count, 1)
+}
+
+@(test)
+slash_drafts_cd_checks_the_server_location_before_changing_home :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	bench_clear(app)
+	slash_load(app, nil)
+	composer_set(&pane.composer, "/cd ../project two\nHome draft")
+	collections.append(&pane.composer.attachments, Attachment {})
+	submit_prompt(app, pane)
+	if !testing.expect_value(t, bench_count(.Slash_CD_Location), 1) do return
+	r := bench_take(t, .Slash_CD_Location)
+	testing.expect_value(t, r.path, "/api/location")
+	bench_answer(app, r, 200, `{"directory":"/srv/first/project"}`)
+	r = bench_take(t, .Slash_CD_Location)
+	testing.expect_value(t, r.path, "/api/location?location[directory]=%2Fsrv%2Ffirst%2Fproject%20two")
+	testing.expect_value(t, pane.chat.new_dir, "")
+	bench_answer(app, r, 200, `{"directory":"/srv/first/project two"}`)
+	testing.expect_value(t, pane.chat.new_dir, "/srv/first/project two")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Home draft")
+	testing.expect_value(t, pane.composer.attachments.count, 1)
+	testing.expect_value(t, bench_count(.Created), 0)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+}
+
+@(test)
+slash_drafts_editor_replaces_only_the_text_after_a_worker_reply :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	bench_clear(app)
+	slash_load(app, nil)
+	hits := slash_matches(app, pane, "editor")
+	testing.expect_value(t, len(hits), 1)
+	slash_editor_run_hook = proc(draft, _: string) -> (string, string) {
+		if draft != "  Original draft\n" do return "", "The editor did not receive the draft verbatim"
+		return "Revised draft", ""
+	}
+	defer slash_editor_run_hook = nil
+	composer_set(&pane.composer, "/editor\n  Original draft\n")
+	collections.append(&pane.composer.attachments, Attachment {})
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/editor\n  Original draft\n")
+	start := time.monotonic_now()
+
+	for !ui.posts_pending(&app.state) && time.monotonic_since(start) < 5 * time.Second { thread.yield() }
+
+	if !testing.expect(t, ui.posts_pending(&app.state), "The editor posts its result") do return
+	bench_drain(app)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Revised draft")
+	testing.expect_value(t, pane.composer.attachments.count, 1)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+	testing.expect_value(t, bench_count(.Session_Shell), 0)
+}
+
+@(test)
+slash_drafts_editor_does_not_replace_text_typed_while_it_runs :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	bench_clear(app)
+	slash_load(app, nil)
+	slash_editor_run_hook = proc(draft, _: string) -> (string, string) {
+		if draft != "Original text" do return "", "The editor did not receive the draft"
+		return "Edited text", ""
+	}
+	defer slash_editor_run_hook = nil
+	composer_set(&pane.composer, "/editor Original text")
+	submit_prompt(app, pane)
+	composer_set(&pane.composer, "New text")
+	start := time.monotonic_now()
+
+	for !ui.posts_pending(&app.state) && time.monotonic_since(start) < 5 * time.Second { thread.yield() }
+
+	if !testing.expect(t, ui.posts_pending(&app.state), "The editor posts its result") do return
+	bench_drain(app)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Edited text\nNew text")
+	testing.expect_value(t, bench_count(.Prompt), 0)
+}

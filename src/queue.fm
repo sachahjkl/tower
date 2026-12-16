@@ -24,6 +24,7 @@ fmt :: #import "std:format"
 #import "std:math"
 strconv :: #import "std:text/strconv"
 #import "std:strings"
+#import "trame:platform"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 remote :: #import "trame:remote"
@@ -61,6 +62,14 @@ Queue :: struct {
 	read:    remote.Remote,
 	edit:    Queue_Edit,
 	first:   Queue_First,
+	now:     Queue_Now,
+}
+
+Queue_Now_Phase :: enum u8 { Idle, Preparing, Stopping }
+
+Queue_Now :: struct {
+	phase:      Queue_Now_Phase,
+	stop_until: f64,
 }
 
 // Alt+Enter's reorder: one at a time (src/md/features/queue-first.md).
@@ -247,6 +256,7 @@ queue_switch :: proc(app: ^App, pane: ^Chat_Pane) {
 	q := &pane.queue
 	if queue_editing(app, pane) { queue_edit_end(app, pane, .Cancel) }
 	queue_first_abort(app, pane)
+	q.now = {}
 
 	for it in to_slice(q.items) { item_free(it) }
 
@@ -307,10 +317,16 @@ payload_file_uri :: proc(f: json.Value) -> string {
 // What can be done to an item
 
 queue_steer :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
+	if queue_now_locked(app, pane) do return
 	it := queue_find(app, pane, id)
 	if it == nil || it.act != .None || it.delivery != .Queue || !online(app) { return }
+	queue_steer_request(app, pane, it)
+}
+
+@(private = "file")
+queue_steer_request :: proc(app: ^App, pane: ^Chat_Pane, it: ^Queue_Item) {
 	it.act = .Sending
-	request(app, .Queue_Steer, "PATCH", fmt.temp("/api/session/{}/inbox/{}", pane.queue.session, id), `{"delivery":"steer"}`, id, pane = pane)
+	request(app, .Queue_Steer, "PATCH", fmt.temp("/api/session/{}/inbox/{}", pane.queue.session, it.id), `{"delivery":"steer"}`, it.id, pane = pane)
 }
 
 // The first prompt that waits for the run's end, steered into the run (the composer's other way with nothing written).
@@ -330,13 +346,110 @@ queue_steer_first :: proc(app: ^App, pane: ^Chat_Pane) {
 // waiting. This stops the step: the run interrupted, what was steered goes as a prompt at once, in its order (inbox_resume, on
 // session.execution.interrupted). What the step was doing is lost, which is what the reader chose. Nothing runs: it goes now.
 queue_send_now :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
+	if queue_now_locked(app, pane) do return
 	it := queue_find(app, pane, id)
 	if it == nil || it.act != .None || it.delivery != .Steer || !online(app) { return }
 	it.act = .Sending
 	if pane.chat.busy && pane.chat.id == pane.queue.session { interrupt_session(app, pane.queue.session) } else { inbox_resume(app, pane.queue.session) }
 }
 
+// Changing delivery and interrupting are both session operations, even when two panes show that session.
+@(private = "file")
+queue_now_locked :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	id := pane.queue.session
+	if id == "" do return false
+
+	for &p, i in app.panes {
+		if pane_is_shown(app, i) && p.queue.session == id && p.queue.now.phase != .Idle { return true }
+	}
+
+	return flying(app, .Queue_Interrupt, id)
+}
+
+queue_now_pending :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	id := pane.queue.session
+	if id == "" || id != pane.chat.id do return false
+	if pane.queue.items.count > 0 || queue_now_locked(app, pane) do return true
+	if flying(app, .Inbox, id) || flying(app, .Inbox_Take, id) do return true
+
+	for o in to_slice(app.cx.outgoing) {
+		if o.session == id && o.stage == .Sending && o.inbox do return true
+	}
+
+	return false
+}
+
+@(private = "file")
+queue_now_ready :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	if pane.queue.session != pane.chat.id || pane.queue.items.count == 0 do return false
+	if !online(app) || !caps_has(app, .Queue) || queue_now_locked(app, pane) { return false }
+	id := pane.chat.id
+	if flying(app, .Inbox, id) || flying(app, .Inbox_Take, id) || flying(app, .Prompt, id) do return false
+
+	for &p, i in app.panes {
+		if !pane_is_shown(app, i) || p.queue.session != pane.queue.session do continue
+		f := &p.queue.first
+		if queue_editing(app, &p) || f.phase != .Idle || f.outs.count != 0 || f.waiting.count != 0 { return false }
+
+		for it in to_slice(p.queue.items) { if it.act != .None || flying(app, .Queue_Steer, it.id) do return false }
+	}
+
+	return true
+}
+
+@(private = "file")
+queue_now_start :: proc(app: ^App, pane: ^Chat_Pane) {
+	if !queue_now_ready(app, pane) do return
+	pane.queue.now.phase = .Preparing
+	queue_now_next(app, pane)
+}
+
+// Wait for each delivery change before interrupting. A failure leaves every message in server hands.
+@(private = "file")
+queue_now_next :: proc(app: ^App, pane: ^Chat_Pane) {
+	q := &pane.queue
+	if q.now.phase != .Preparing do return
+	if !online(app) || q.session != pane.chat.id || q.items.count == 0 { q.now = {}; return }
+
+	for &it in to_slice(q.items) {
+		if it.delivery != .Queue do continue
+		queue_steer_request(app, pane, &it)
+		return
+	}
+
+	if !pane.chat.busy {
+		q.now = {}
+		inbox_resume(app, q.session)
+		return
+	}
+	q.now.phase = .Stopping
+	request(app, .Queue_Interrupt, "POST", fmt.temp("/api/session/{}/interrupt", q.session), tag = q.session, pane = pane)
+}
+
+queue_now_stopped :: proc(app: ^App, id: string) -> bool {
+	for &pane, i in app.panes {
+		if !pane_is_shown(app, i) || pane.queue.session != id || pane.queue.now.phase != .Stopping do continue
+		pane.queue.now = {}
+		return true
+	}
+
+	return false
+}
+
+QUEUE_NOW_STOP_MS :: 10000
+
+queue_interrupt_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
+	pane := req_pane(app, r)
+	if pane.queue.now.phase == .Stopping { pane.queue.now.stop_until = ui.now_ms() + QUEUE_NOW_STOP_MS }
+}
+
+queue_interrupt_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> bool {
+	req_pane(app, r).queue.now = {}
+	return false
+}
+
 queue_remove :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
+	if queue_now_locked(app, pane) do return
 	it := queue_find(app, pane, id)
 	if it == nil || it.act != .None || !online(app) do return
 	it.act = .Removing
@@ -349,12 +462,17 @@ queue_answered :: proc(app: ^App, r: ^Request) {
 	if r.kind == .Queue_Cancel { queue_gone(app, pane, r.tag, false, queue_tick(app)); return }
 	if it := queue_find(app, pane, r.tag); it != nil { it.act = .None }
 	queue_delivery_changed(app, pane, r.tag, .Steer, queue_tick(app))
+	queue_now_next(app, pane)
 }
 
 // It did not change. (`told`: the server no longer has it to change, the list is read again and says so.)
 queue_failed :: proc(app: ^App, r: ^Request) -> (told: bool) {
 	pane := req_pane(app, r)
 	if it := queue_find(app, pane, r.tag); it != nil { it.act = .None }
+	if r.kind == .Queue_Steer && pane.queue.now.phase == .Preparing {
+		pane.queue.now = {}
+		if !r.ok { queue_read(app, pane) }
+	}
 	if r.status == 409 { queue_read(app, pane); return true }
 	return false
 }
@@ -367,6 +485,7 @@ Edit_End :: enum u8 {
 
 // Its text and its files go to the composer. It stays in the list meanwhile, and what the composer held waits for the end.
 queue_edit :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
+	if queue_now_locked(app, pane) do return
 	q  := &pane.queue
 	it := queue_find(app, pane, id)
 	if it == nil || it.act != .None || it.skills do return
@@ -487,6 +606,7 @@ queue_first_next :: proc(app: ^App, pane: ^Chat_Pane) {
 // is first of all. A busy one (being steered, removed, edited) leaves the queue as it is: the prompt stays where it went.
 @(private = "file")
 queue_first_start :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
+	if queue_now_locked(app, pane) do return
 	q  := &pane.queue
 	f  := &q.first
 	it := queue_find(app, pane, id)
@@ -795,7 +915,7 @@ queue_action :: proc(id, label, icon: string, wide: bool, em: f32, intent := ui.
 }
 
 @(private = "file")
-queue_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Queue_Item, n: int, em: f32) {
+queue_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Queue_Item, n: int, em: f32, locked: bool) {
 	q       := &pane.queue
 	id      := (strings.clone(it.id, context.temp_allocator) or_else "") // (an action may free it)
 	editing := q.edit.id == it.id
@@ -821,7 +941,7 @@ queue_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Queue_Item, n: int, em: f32)
 		case busy:
 			ui.space(ui.SPACE_3)
 			text("b", it.act == .Sending ?i18n.tr("sending…"): it.act == .Removing ?i18n.tr("removing…"): i18n.tr("changing…"), ui.theme_color("faint text"), note)
-		case:
+		case !locked:
 			if !it.skills && queue_action("###edit", i18n.tr("Edit"), lucide.PENCIL, wide, em) { queue_edit(app, pane, id) }
 			if it.delivery == .Queue && queue_action("###steer", i18n.tr("Steer"), lucide.SHIP_WHEEL, wide, em) { queue_steer(app, pane, id) }
 			if it.delivery == .Steer && queue_action("###now", i18n.tr("Send now"), lucide.SEND_HORIZONAL, wide, em) { queue_send_now(app, pane, id) }
@@ -831,10 +951,34 @@ queue_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Queue_Item, n: int, em: f32)
 	}
 }
 
+// Consume repeats so a held key cannot become the alternate send when the inbox empties.
+queue_now_chord :: proc(app: ^App) -> bool {
+	events := &built_state(app).events
+
+	for e, i in to_slice(events.list) {
+		if events.consumed.data[i] || e.kind != .Key_Press || e.key != .Return || e.mods != { .Ctrl, .Shift } do continue
+		return ui.key_press(.Return, {.Ctrl, .Shift}) && !e.repeat
+	}
+
+	return false
+}
+
+// The same chord is the composer's alternate send only when nothing waits.
+queue_now_keys :: proc(app: ^App, pane: ^Chat_Pane) {
+	if !queue_now_pending(app, pane) || keys_pane(app) != pane || overlay_open(app) do return
+	if pane == main_pane(app) && focus_in_view(app) && !pane.composer.focused do return
+	if mention_shown(app, pane) || slash_shown(app, pane) do return
+	if queue_now_chord(app) { queue_now_start(app, pane) }
+}
+
 // Its height is bounded, and it scrolls: a long list does not push the composer away.
 queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	q := &pane.queue
 	if q.session != pane.chat.id do return
+	if q.now.stop_until > 0 {
+		left := q.now.stop_until - ui.now_ms()
+		if left <= 0 { q.now = {} } else { ui.wake_within(built_state(app), int(math.ceiling(left))) }
+	}
 	n := 0
 
 	for it in to_slice(q.items) { if !queue_hidden(app, pane, it.id) { n += 1 } }
@@ -865,13 +1009,20 @@ queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			ui.space(ui.SPACE_4)
 			// (the row cuts what has no room: what matters comes first)
 			text("w", pane.chat.busy ?i18n.tr("not sent yet  ·  queued ones go when the turn ends"): i18n.tr("not sent  ·  the run stopped, these wait"), ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}, ui.fill())
+			ui.space(ui.SPACE_2)
+			if ui.style({ font = app.mono, font_size = math.round(em * FS_CAPTION) }) {
+				label := fmt.temp("{}  ·  {}", i18n.tr("Send all now"), platform.key_text("Ctrl+Shift+Enter"))
+				ready := !overlay_open(app) && queue_now_ready(app, pane)
+				if ui.button("###q_send_now", label, o = { face = .Link, intent = .Success, disabled = !ready }).clicked { queue_now_start(app, pane) }
+			}
 			ui.space(ui.CARD_PAD)
 		}
 		ui.next({width = ui.fill(), height = ui.px(list_h)})
 		if ui.scroll_y("###q_scroll") {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 			if ui.column(id = "###q_rows") {
-				shown := 0
+				shown  := 0
+				locked := queue_now_locked(app, pane)
 				// (an action may take its item out: the list is walked by id)
 				ids := (memory.make_slice(string, q.items.count, context.temp_allocator) or_else nil)
 
@@ -881,7 +1032,7 @@ queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 					it := queue_find(app, pane, id)
 					if it == nil || queue_hidden(app, pane, id) do continue
 					if it.delivery == .Queue { shown += 1 }
-					queue_row(app, pane, it, shown, em)
+					queue_row(app, pane, it, shown, em, locked)
 				}
 			}
 		}
@@ -919,7 +1070,7 @@ queue_edit_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 // taking fails it stays in the inbox. Nothing is lost. What was queued is left where it is: the reader stopped the run, and queued it
 // for after that run, not for a new one started without a word. It stays parked in the list over the composer, Steer at hand.
 inbox_resume :: proc(app: ^App, id: string) {
-	if !caps_has(app, .Queue) do return
+	if !caps_has(app, .Queue) || flying(app, .Inbox, id) || flying(app, .Inbox_Take, id) do return
 	request(app, .Inbox, "GET", fmt.temp("/api/session/{}/inbox", id), tag = id)
 }
 

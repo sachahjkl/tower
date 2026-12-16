@@ -1,0 +1,199 @@
+#module tower
+
+#import "std:collections"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+EXECUTE_FILE_TEST_VIEW :: "execute_file_test"
+
+execute_file_test_pane :: proc(app: ^App) -> ^Chat_Pane {
+	return &app.panes[SESSION_WINDOWS_MAX + 1]
+}
+
+execute_file_test_view :: proc(_: ^ui.View, app: ^App) {
+	pane := execute_file_test_pane(app)
+
+	for &m in to_slice(pane.chat.messages) {
+		for &p in to_slice(m.parts) { execute_child_file_actions(app, pane, m.id, &p, ui.font_size()) }
+	}
+}
+
+execute_file_test_click :: proc(s: ^session.Session, child, control: string) {
+	box    := session.get(s, child)
+	button := session.get(s, control, within = box)
+	if button != nil { session.click_at(s, session.center(button)) }
+}
+
+@(test)
+execute_child_files_use_real_path_only_calls_in_the_conversation :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			to_slice(app.servers)[0].local = false
+			conn, _   := dl_fake_conn(app, "Current source")
+			conn.caps += {.Files, .Revert}
+			collections.append(&bench_conns, conn)
+			collections.append(&app.cx.conns, conn)
+			defer bench_clear(app)
+			session.resize(s, {1280, 1000})
+			detail_load_page(t, app, s, `{"data":[
+			{"id":"path_step","type":"assistant","content":[
+				{"type":"tool","id":"path_call","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+					{"tool":"read","status":"completed","input":{"path":"src/history.fm"}},
+					{"tool":"write","status":"completed","input":{"path":"src/updated.fm"}}
+				]}}}
+			]},
+			{"id":"path_prompt","type":"user","text":"Update the source."}
+		]}`)
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, "/srv/workspace"
+			session.wait_box(s, "execute_files_path_call_action_0")
+			tools := session.get(s, "tp_path_call_action_1")
+			file  := session.find(s, "execute_files_path_call_action_1", within = tools)
+			testing.expect(t, session.find(s, "execute_turn_diff", within = file) != nil, "the native write row offers Turn diff")
+			testing.expect_value(t, bench_count(.Execute_Turn_Diff), 0)
+
+			execute_file_test_click(s, "execute_files_path_call_action_0", "execute_view_file")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).file_preview.status == .Text
+				}, "the read row opened its current file")
+			testing.expect_value(t, file_link_read_path(app.file_preview.target), "/api/fs/read/src/history.fm?location[directory]=%2Fsrv%2Fworkspace")
+			testing.expect_value(t, string(to_slice(app.file_preview.data)), "Current source")
+			ui.view_close(&app.program_views, FILE_LINK_VIEW)
+			session.wait_gone(s, "modal_view_file_link_preview")
+
+			execute_file_test_click(s, "execute_files_path_call_action_1", "execute_turn_diff")
+			r := bench_take(t, .Execute_Turn_Diff)
+			testing.expect_value(t, r.path, "/api/session/ses_detail/diff?from=path_prompt")
+			bench_answer(app, r, 200, `{"data":[{"file":"src/updated.fm","patch":"@@ -0,0 +1 @@\n+Updated source\n"}]}`)
+			session.wait_box(s, "turn_patch")
+			testing.expect(t, session.find_text(s, "Updated source") != nil)
+		})
+}
+
+@(test)
+execute_child_files_open_current_file_and_share_one_historical_turn_diff :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			to_slice(app.servers)[0].local = false
+			c, _ := dl_fake_conn(app, "The current file")
+			collections.append(&bench_conns, c)
+			collections.append(&app.cx.conns, c)
+			defer bench_clear(app)
+
+			pane      := execute_file_test_pane(app)
+			pane.shown = true
+			chat_reset(&pane.chat)
+			pane.chat.id = "ses_other"
+			pane.chat.have_self, pane.chat.self.directory = true, "/srv/current"
+			collections.append(&pane.chat.messages, Message {id = "prior_prompt", kind = .User})
+			m := Message {id = "action_step", kind = .Assistant}
+			m.parts.allocator = pane.chat.alloc
+			collections.append(&m.parts, Part {tool_id = "read", tool_name = "read", status = .Done, file_path = "./src/my #file.txt"})
+			collections.append(&m.parts, Part {tool_id = "first", tool_name = "write", status = .Done, file_path = "src/./one.fm"})
+			collections.append(&m.parts, Part {tool_id = "second", tool_name = "edit", status = .Done, file_path = "/srv/old/src/two.fm"})
+			collections.append(&m.parts, Part {tool_id = "third", tool_name = "write", status = .Done, file_path = "src/three.fm"})
+			collections.append(&pane.chat.messages, m)
+			collections.append(&pane.chat.messages, Message {kind = .Switch, switched = .Location, text = "/srv/current", previous = "/srv/old"})
+			collections.append(&pane.chat.messages, Message {id = "latest_prompt", kind = .User})
+
+			ui.view_register(&app.program_views, EXECUTE_FILE_TEST_VIEW, execute_file_test_view, {
+					title = "File actions", dialog = {width_em = 48, height_em = 30},
+				})
+			ui.view_open(&app.program_views, EXECUTE_FILE_TEST_VIEW, app)
+			session.wait_box(s, "execute_files_read")
+			testing.expect_value(t, bench_count(.Execute_Turn_Diff), 0)
+
+			execute_file_test_click(s, "execute_files_read", "execute_view_file")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).file_preview.status == .Text
+				}, "the current file opened")
+			target := app.file_preview.target
+			testing.expect_value(t, target.dir, "/srv/old")
+			testing.expect_value(t, target.server, c.number)
+			testing.expect_value(t, target.pane, pane_index(app, pane))
+			testing.expect_value(t, file_link_read_path(target), "/api/fs/read/src/my%20%23file.txt?location[directory]=%2Fsrv%2Fold")
+			testing.expect_value(t, string(to_slice(app.file_preview.data)), "The current file")
+			ui.view_close(&app.program_views, FILE_LINK_VIEW)
+			session.wait_gone(s, "modal_view_file_link_preview")
+
+			execute_file_test_click(s, "execute_files_first", "execute_turn_diff")
+			execute_file_test_click(s, "execute_files_second", "execute_turn_diff")
+			testing.expect_value(t, bench_count(.Execute_Turn_Diff), 1)
+			r := bench_take(t, .Execute_Turn_Diff)
+			testing.expect_value(t, r.path, "/api/session/ses_other/diff?from=prior_prompt")
+			testing.expect_value(t, r.conn, c)
+			bench_answer(app, r, 200, `{"data":[
+				{"file":"src/one.fm","patch":"@@ -0,0 +1 @@\n+first change\n"},
+				{"file":"./src/two.fm","patch":"@@ -0,0 +1 @@\n+second change\n","more":true},
+				{"file":"/srv/old/src/three.fm","patch":"@@ -0,0 +1 @@\n+third change\n"},
+				{"file":"other/three.fm","patch":"@@ -0,0 +1 @@\n+unrelated change\n"}
+			]}`)
+			session.wait_box(s, "turn_patch")
+			execute_file_test_click(s, "execute_files_third", "execute_turn_diff")
+			session.wait_idle(s)
+			testing.expect_value(t, bench_count(.Execute_Turn_Diff), 0)
+
+			for id in ([]string { "execute_files_first", "execute_files_second", "execute_files_third" }) {
+				testing.expect(t, session.find(s, "turn_patch", within = session.get(s, id)) != nil)
+			}
+
+			testing.expect(t, session.find_text(s, "unrelated change") == nil)
+			execute_file_test_click(s, "execute_files_second", "more")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).cx.diff_full.doc.version > 0
+				}, "Full view read the second file's diff")
+			d := &app.cx.diff_full
+			testing.expect(t, d.turn && d.truncated)
+			testing.expect(t, strings.contains(d.doc.patch, "second change"))
+			testing.expect(t, !strings.contains(d.doc.patch, "first change"))
+		})
+}
+
+@(test)
+execute_child_files_never_replace_a_missing_turn_or_file_with_another :: proc(t: ^testing.T) {
+	app         := bench_new()
+	pane        := main_pane(app)
+	pane.chat.id = "s"
+	pane.chat.have_self, pane.chat.self.directory = true, "/work"
+	collections.append(&pane.chat.messages, Message {id = "no_prompt", kind = .Assistant})
+	collections.append(&pane.chat.messages, Message {id = "first", kind = .User})
+	collections.append(&pane.chat.messages, Message {id = "step_one", kind = .Assistant})
+	collections.append(&pane.chat.messages, Message {id = "second", kind = .User})
+	collections.append(&pane.chat.messages, Message {id = "step_two", kind = .Assistant})
+
+	child := Part {tool_id = "a", tool_name = "write", status = .Done, file_path = "one/file.fm"}
+	execute_turn_diff_toggle(app, pane, "no_prompt", &child)
+	testing.expect_value(t, bench_count(.Execute_Turn_Diff), 0)
+	execute_turn_diff_toggle(app, pane, "step_one", &child)
+	old := bench_take(t, .Execute_Turn_Diff)
+	execute_turn_diff_toggle(app, pane, "step_two", &child)
+	fresh := bench_take(t, .Execute_Turn_Diff)
+	bench_answer(app, old, 200, `{"data":[{"file":"one/file.fm","patch":"@@ -0,0 +1 @@\n+stale\n"}]}`)
+	d := &pane.chat.execute_turn_diff
+	testing.expect_value(t, d.status, .Loading)
+	bench_answer(app, fresh, 200, `{"data":[{"file":"two/file.fm","patch":"@@ -0,0 +1 @@\n+wrong filename match\n"}]}`)
+	testing.expect_value(t, d.status, .Ready)
+	testing.expect(t, !collections.has(&d.files, "one/file.fm"))
+	testing.expect(t, execute_turn_file_selected(pane, "step_two", &child) != nil)
+	child.file_path = "two/file.fm"
+	testing.expect(t, execute_turn_file_selected(pane, "step_two", &child) == nil, "a new path at the same ordinal does not inherit the open diff")
+
+	execute_turn_diff_toggle(app, pane, "step_one", &child)
+	bench_answer(app, bench_take(t, .Execute_Turn_Diff), 404, `{"message":"No snapshot"}`)
+	testing.expect_value(t, d.status, .Failed)
+	testing.expect_value(t, bench_count(.Execute_Turn_Diff), 0)
+	testing.expect_value(t, bench_count(.Changes), 0)
+}
+
+@(test)
+execute_child_files_match_normalized_paths_inside_the_session_only :: proc(t: ^testing.T) {
+	testing.expect_value(t, execute_child_relative("C:/Workspace", `c:\workspace\.\src\one.fm`), "src/one.fm")
+	testing.expect_value(t, execute_child_relative("/work", "./src/one.fm"), "src/one.fm")
+
+	for path in ([]string { "../one.fm", "/work-other/one.fm", "ssh://work/one.fm", "/work", "/work/one.fm/", `src\one.fm` }) {
+		testing.expect_value(t, execute_child_relative("/work", path), "")
+	}
+}

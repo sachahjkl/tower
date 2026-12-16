@@ -1,0 +1,290 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+utf8 :: #import "std:text/utf8"
+thread :: #import "std:threads"
+fsx :: #import "trame:fsx"
+i18n :: #import "trame:i18n"
+#import "trame:process"
+#import "trame:ui"
+
+@(private = "file")
+slash_draft_line :: proc(text: string) -> (line, draft: string) {
+	raw := strings.trim_left(text, " \t\r\n")
+	if end := strings.index_byte(raw, '\n'); end >= 0 { return strings.trim_space(raw[:end]), raw[end + 1:] }
+	return strings.trim_space(raw), ""
+}
+
+slash_cd :: proc(app: ^App, pane: ^Chat_Pane) {
+	line, _         := slash_draft_line(ui.text_edit_string(&pane.composer.area))
+	_, directory, _ := slash_split(line)
+	id := pane.chat.id
+	if directory == "" { slash_blocked(app, "cd", i18n.later("Add the directory after the command")); return }
+	if id != "" {
+		if flying(app, .Slash_CD_Move, id) || flying(app, .Session_Moved, id) {
+			slash_blocked(app, "cd", i18n.later("Wait for the directory change to finish"))
+			return
+		}
+		// The server resolves relative paths and home against this session on its own machine.
+		folder_move_to(app, id, directory, pane)
+		return
+	}
+	if slash_cd_location_pending(app) {
+		slash_blocked(app, "cd", i18n.later("Wait for the directory change to finish"))
+		return
+	}
+	if directory == "~" || strings.has_prefix(directory, "~/") || strings.has_prefix(directory, `~\`) {
+		slash_cd_home(app, pane, directory)
+		return
+	}
+	slash_cd_location(app, pane, pane.chat.new_dir, directory)
+}
+
+@(private = "file")
+slash_cd_location_pending :: proc(app: ^App) -> bool {
+	for f in to_slice(app.cx.flights) { if f.conn == app.conn && f.kind == .Slash_CD_Location do return true }
+
+	return false
+}
+
+@(private = "file")
+slash_cd_location :: proc(app: ^App, pane: ^Chat_Pane, base, directory: string, argument := "") {
+	sep  := server_path_separator(directory)
+	path := "/api/location"
+	if ui.file_path_root(directory, sep) > 0 {
+		path = fmt.temp("{}?{}", path, location_query(server_folder_path(directory)))
+	} else if base != "" {
+		sep  = server_path_separator(base)
+		path = fmt.temp("{}?{}", path, location_query(server_folder_path(fsx.path_join(base, directory, sep))))
+	}
+	request(app, .Slash_CD_Location, "GET", path, tag = argument != "" ?argument: directory, pane = pane)
+}
+
+@(private = "file")
+slash_cd_home :: proc(app: ^App, pane: ^Chat_Pane, argument: string) {
+	if !file_source_local(app) {
+		slash_blocked(app, "cd", i18n.later("Use an absolute path for the server's home directory"))
+		return
+	}
+	Home_Job :: struct { app: ^App, origin: File_Pick_Origin, gen: u64, argument, home: string }
+	free :: proc(data: rawptr) {
+		j    := (^Home_Job)(data)
+		heap := os.heap_allocator()
+		delete(j.argument, heap); delete(j.home, heap)
+		memory.free(j, heap)
+	}
+	heap     := os.heap_allocator()
+	j, error := memory.new(Home_Job, heap)
+	if error != .None do return
+	j^ = {app, file_pick_origin(app), pane.chat.gen, strings.clone(argument, heap) or_else "", ""}
+	ui.task(&app.state, proc(data: rawptr) {
+			j     := (^Home_Job)(data)
+			j.home = os.user_home_dir(os.heap_allocator()) or_else ""
+		}, proc(data: rawptr, _: u64) {
+			j := (^Home_Job)(data)
+			defer free(j)
+			app  := j.app
+			pane := main_pane(app)
+			if !file_pick_current(app, j.origin) || pane.chat.gen != j.gen || pane.chat.id != "" do return
+			line, _      := slash_draft_line(ui.text_edit_string(&pane.composer.area))
+			name, arg, _ := slash_split(line)
+			if name != "cd" || arg != j.argument || slash_cd_location_pending(app) do return
+			if j.home == "" { slash_blocked(app, "cd", i18n.later("The home directory could not be found")); return }
+			dir := j.home
+			if len(arg) > 2 { dir = fsx.path_join(j.home, arg[2:], server_path_separator(j.home)) }
+			slash_cd_location(app, pane, "", dir, argument = arg)
+		}, j, free)
+}
+
+slash_cd_location_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	pane := req_pane(app, r)
+	if pane != main_pane(app) || pane.chat.id != "" do return
+	directory := json.text(v, "directory")
+	if directory == "" { slash_blocked(app, "cd", i18n.later("The server did not return a directory")); return }
+	if r.path == "/api/location" {
+		slash_cd_location(app, pane, directory, r.tag)
+		return
+	}
+	folder_chosen(app, .New_Session, "", directory)
+	slash_cd_consume(app, pane, r.tag)
+}
+
+slash_cd_move_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	session_moved_on_ok(app, r, v)
+	pane := req_pane(app, r)
+	if pane.chat.gen != r.gen || pane.chat.id != r.tag do return
+	args, _ := json.parse(transmute([]u8) r.body, allocator = context.temp_allocator)
+	slash_cd_consume(app, pane, json.text(args, "directory"))
+}
+
+slash_cd_on_fail :: proc(app: ^App, _: ^Request, _: Failure, message: string) -> bool {
+	slash_blocked(app, "cd", message)
+	return true
+}
+
+@(private = "file")
+slash_cd_consume :: proc(app: ^App, pane: ^Chat_Pane, directory: string) {
+	if queue_editing(app, pane) || history_browsing(app, pane) || composer_has_hex(&pane.composer) do return
+	line, draft := slash_draft_line(ui.text_edit_string(&pane.composer.area))
+	if name, arg, ok := slash_split(line); ok && name == "cd" && arg == directory {
+		composer_set(&pane.composer, draft)
+		drafts_save_soon(app)
+	}
+}
+
+Slash_Editor_Run :: #type proc(draft, directory: string) -> (edited, problem: string)
+slash_editor_run_hook: Slash_Editor_Run
+
+@(private = "file")
+Slash_Editor_Job :: struct {
+	app:    ^App,
+	origin: File_Pick_Origin,
+	link:   ^ui.Task_Box,
+	slot:   int,
+	gen:    u64,
+	snapshot, draft, directory: string,
+	result, problem: string,
+	run: Slash_Editor_Run,
+}
+
+slash_editor :: proc(app: ^App, pane: ^Chat_Pane) {
+	key := [2]u64 {pane.chat.gen, app.shown_seq}
+	if pending, ok := pane.composer.slash_editor_pending.?; ok && pending == key {
+		slash_blocked(app, "editor", i18n.later("Wait for the editor to close"))
+		return
+	}
+	run := slash_editor_run_hook
+	if run == nil && system_open_forbidden do return
+	if run == nil { run = slash_editor_external }
+	heap     := os.heap_allocator()
+	j, error := memory.new(Slash_Editor_Job, heap)
+	if error != .None do return
+	j.app, j.origin = app, file_pick_origin(app)
+	j.slot, j.gen   = pane_index(app, pane), pane.chat.gen
+	j.link     = ui.task_link(&app.state)
+	j.run      = run
+	text      := ui.text_edit_string(&pane.composer.area)
+	j.snapshot = strings.clone(text, heap) or_else ""
+	j.draft    = strings.clone(slash_editor_body(text), heap) or_else ""
+	if file_source_local(app) {
+		dir        := pane.chat.id != "" ?pane_dir(app, pane): pane.chat.new_dir
+		j.directory = strings.clone(dir, heap) or_else ""
+	}
+	pane.composer.slash_editor_pending = key
+	if thread.create_and_start_with_poly_data(j, slash_editor_work, self_cleanup = true) == nil {
+		pane.composer.slash_editor_pending = nil
+		ui.task_link_release(j.link)
+		slash_editor_free(j)
+		slash_blocked(app, "editor", i18n.later("The editor could not start"))
+	}
+}
+
+@(private = "file")
+slash_editor_body :: proc(text: string) -> string {
+	raw := strings.trim_left(text, " \r\n\t")
+	end := strings.index_any(raw, " \r\n\t")
+	if end < 0 do return ""
+	body := strings.trim_left(raw[end:], " \t")
+	if strings.has_prefix(body, "\r\n") do return body[2:]
+	if strings.has_prefix(body, "\n") do return body[1:]
+	return body
+}
+
+@(private = "file")
+slash_editor_work :: proc(j: ^Slash_Editor_Job) {
+	edited, problem := j.run(j.draft, j.directory)
+	j.result         = strings.clone(edited, os.heap_allocator()) or_else ""
+	j.problem        = strings.clone(problem, os.heap_allocator()) or_else ""
+	link := j.link
+	ui.task_link_post(link, slash_editor_done, j, slash_editor_free)
+	ui.task_link_release(link)
+}
+
+@(private = "file")
+slash_editor_done :: proc(data: rawptr, _: u64) {
+	j := (^Slash_Editor_Job)(data)
+	defer slash_editor_free(j)
+	app  := j.app
+	pane := &app.panes[j.slot]
+	if file_pick_origin(app) != j.origin || !pane_is_shown(app, j.slot) || pane.chat.gen != j.gen do return
+	pane.composer.slash_editor_pending = nil
+	if j.problem != "" { slash_blocked(app, "editor", j.problem); return }
+	if queue_editing(app, pane) || history_browsing(app, pane) do return
+	composer := &pane.composer
+	current  := ui.text_edit_string(&composer.area)
+	if current == j.snapshot {
+		composer_set(composer, j.result != "" ?j.result: j.draft)
+	} else if j.result != "" && j.result != j.draft {
+		prompt_restore(app, pane, j.result)
+	}
+	composer.focus_next = true
+	drafts_save_soon(app)
+}
+
+@(private = "file")
+slash_editor_free :: proc(data: rawptr) {
+	j    := (^Slash_Editor_Job)(data)
+	heap := os.heap_allocator()
+	delete(j.snapshot, heap); delete(j.draft, heap); delete(j.directory, heap); delete(j.result, heap); delete(j.problem, heap)
+	memory.free(j, heap)
+}
+
+@(private = "file")
+EDITOR_DRAFT_MAX_BYTES :: 8 * 1024 * 1024
+
+@(private = "file")
+slash_editor_external :: proc(draft, directory: string) -> (string, string) {
+	command := os.get_env("VISUAL", context.temp_allocator)
+	if command == "" { command = os.get_env("EDITOR", context.temp_allocator) }
+	argv := slash_editor_args(command)
+	if argv.count == 0 do return "", i18n.later("Set VISUAL or EDITOR to an editor that waits for the file")
+	temp := fsx.temp_dir(context.temp_allocator)
+	if temp == "" do return "", i18n.later("The editor could not create a temporary draft")
+	path, written := fsx.write_unique(temp, "tower-draft.md", transmute([]u8) draft, private = true, allocator = context.temp_allocator)
+	if !written do return "", i18n.later("The editor could not create a temporary draft")
+	defer fsx.delete_file(path)
+	collections.append(&argv, path)
+	dir := directory
+	if dir != "" && !os.is_dir(dir) { dir = "" }
+	child, err := process.start({command = to_slice(argv), working_dir = dir})
+	if err != .None do return "", i18n.later("The configured editor could not start")
+	defer os.process_close(&child)
+	result, wait_error := os.process_wait(&child)
+	if wait_error != .None || !result.success do return "", i18n.later("The editor did not finish successfully")
+	edited, read := fsx.read_all(path, context.temp_allocator, EDITOR_DRAFT_MAX_BYTES)
+	if !read || !utf8.is_valid(edited) do return "", i18n.later("The edited draft could not be read")
+	text, _ := strings.replace_all(string(edited), "\r\n", "\n", context.temp_allocator)
+	return text, ""
+}
+
+// Quotes group arguments from the environment. No part of the command goes through a shell.
+@(private = "file")
+slash_editor_args :: proc(command: string) -> collections.Array(string) {
+	args := collections.array_make(string, allocator = context.temp_allocator)
+	word := strings.builder_make(allocator = context.temp_allocator)
+	quote: u8
+	started := false
+
+	for c in transmute([]u8) command {
+		switch {
+		case quote != 0:
+			if c == quote { quote = 0 } else { strings.builder_write_byte(&word, c) }
+		case c == '"' || c == '\'': quote = c; started = true
+		case c == ' ' || c == '\t':
+			if !started do continue
+			collections.append(&args, strings.to_string(&word))
+			word    = strings.builder_make(allocator = context.temp_allocator)
+			started = false
+		case: strings.builder_write_byte(&word, c); started = true
+		}
+	}
+
+	if quote != 0 do return {}
+	if started { collections.append(&args, strings.to_string(&word)) }
+	return args
+}

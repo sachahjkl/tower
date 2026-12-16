@@ -1,12 +1,156 @@
 #module tower
 
 #import "std:collections"
+#import "std:encoding/json"
 #import "std:os"
 #import "std:strings"
 #import "std:testing"
+#import "trame:platform"
 #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 #import "trame:ui"
+
+@(test)
+slash_matches_cli_copy_uses_the_last_answer_without_the_server :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane := main_pane(app)
+			v, _ := json.parse(transmute([]u8) `{"data":[
+				{"id":"u2","type":"user","text":"Unanswered prompt"},
+				{"id":"a2","type":"assistant","content":[{"type":"text","text":"Latest answer"},{"type":"reasoning","text":"Thinking"},{"type":"text","text":"Second paragraph"}]},
+				{"id":"a1","type":"assistant","content":[{"type":"text","text":"Earlier answer"}]},
+				{"id":"u1","type":"user","text":"Earlier prompt"}
+			],"cursor":{"next":"older"}}`, allocator = context.temp_allocator)
+			chat_load(app, pane, v, false)
+			platform.set_clipboard(s.win, "Before copy")
+			session.click(s, "composer")
+			session.type_text(s, "/copy")
+			bench_pump()
+			request_count := bench_sent.count
+			session.key(s, .Return)
+			bench_pump()
+			testing.expect_value(t, platform.get_clipboard(s.win, context.temp_allocator), "Latest answer\n\nSecond paragraph")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+			testing.expect_value(t, bench_sent.count, request_count)
+		})
+}
+
+@(test)
+slash_matches_cli_terminal_creates_a_shell_even_if_one_exists :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_clear(app)
+	pane.chat.have_self, pane.chat.self.directory = true, "/work"
+	composer_set(&pane.composer, "/terminal")
+	submit_prompt(app, pane)
+	commands_apply(app)
+	if !testing.expect_value(t, bench_count(.Pty_List), 1) do return
+	bench_answer(app, bench_take(t, .Pty_List), 200, `{"data":[{"id":"existing","title":"Terminal 1","status":"running"}]}`)
+	if !testing.expect_value(t, bench_count(.Pty_Made), 1) do return
+	r := bench_take(t, .Pty_Made)
+	testing.expect_value(t, r.tag, "/work")
+	testing.expect_value(t, r.body, `{"title":"Terminal 2"}`)
+	bench_answer(app, r, 200, `{"data":{"id":"new","title":"Terminal 2","status":"running"}}`)
+	testing.expect_value(t, app.cx.terms.list.count, 2)
+	testing.expect(t, app.cx.terms.open, "the terminal panel stays open")
+}
+
+@(test)
+slash_matches_cli_timeline_jumps_to_a_prompt_with_the_rail :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			session.wait_box(s, "prompt_rail")
+			session.click(s, "composer")
+			session.type_text(s, "/timeline")
+			session.key(s, .Return)
+			if !testing.expect_value(t, session.focused_name(s), "prompt_rail") do return
+			session.key(s, .Home)
+			session.key(s, .Return)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.focused_name(s) == "u_msg_0_u" }, "the first prompt takes focus")
+		})
+}
+
+@(test)
+slash_fork_from_the_active_composer_with_tab_and_enter :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane   := main_pane(app)
+			source := (strings.clone(pane.chat.id, context.allocator) or_else "")
+			defer delete(source)
+			set_busy(app, source, true)
+			session.click(s, "composer")
+			session.type_text(s, "/for")
+			session.wait_idle(s)
+			if !testing.expect(t, session.find(s, "slash_fork") != nil, "the running session offers Fork") do return
+			session.key(s, .Tab)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/fork ")
+			testing.expect_value(t, bench_count(.Forked), 0)
+			session.key(s, .Return)
+			if !testing.expect_value(t, bench_count(.Forked), 1) do return
+			r := bench_take(t, .Forked)
+			testing.expect_value(t, r.tag, source)
+			testing.expect_value(t, r.body, "{}")
+			bench_answer(app, r, 409, `{"message":"Try the fork again"}`)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/fork ")
+			testing.expect_value(t, pane.chat.id, source)
+
+			composer_set(&pane.composer, "")
+			session.type_text(s, "/for")
+			session.wait_idle(s)
+			session.key(s, .Return)
+			if !testing.expect_value(t, bench_count(.Forked), 1) do return
+			r = bench_take(t, .Forked)
+			session.key(s, .Return)
+			testing.expect_value(t, bench_count(.Forked), 0)
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			composer_set(&pane.composer, "Keep this source draft")
+			collections.append(&pane.composer.attachments, Attachment {name = (strings.clone("draft.txt", context.allocator) or_else "")})
+			bench_answer(app, r, 200, `{"data":{"id":"forked"}}`)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).chat.id == "forked" }, "the fork opens")
+			testing.expect_value(t, pane.chat.id, "forked")
+			testing.expect(t, collections.get(&app.busy, source) or_else false, "the source still runs")
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			open_chat(app, source)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Keep this source draft")
+			testing.expect_value(t, pane.composer.attachments.count, 1)
+		})
+}
+
+@(test)
+slash_enter_opens_the_sessions_palette_and_keeps_text_after_the_command :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane := main_pane(app)
+			session.click(s, "composer")
+			session.type_text(s, "/sessions keep this draft")
+			session.key(s, .Return)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/sessions keep this draft")
+			testing.expect(t, !palette_shown(app), "the sessions palette stays closed")
+
+			session.key(s, .A, {.Ctrl})
+			session.type_text(s, "/sessions")
+			session.wait_idle(s)
+			session.key(s, .Return)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return palette_shown((^App)(s.user)) }, "the sessions palette opens")
+			testing.expect_value(t, ui.line_edit_string(&app.palette.pal.field), "@")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+			testing.expect_value(t, bench_count(.Prompt), 0)
+		})
+}
 
 @(test)
 composer_models_command_opens_the_picker_above_the_button :: proc(t: ^testing.T) {
@@ -44,6 +188,13 @@ composer_models_command_opens_the_picker_above_the_button :: proc(t: ^testing.T)
 			session.save_png(s, "composer-models.png")
 			session.key(s, .Escape)
 			session.wait_gone(s, "model_popup_search")
+			session.click(s, "composer")
+			session.type_text(s, "/variants")
+			session.key(s, .Return)
+			session.wait_box(s, "mi_0_v_default")
+			session.click(s, "mi_1_v0")
+			session.wait_gone(s, "mi_0_v_default")
+			testing.expect_value(t, shown_variant(app, pane), "low")
 			new_session(app)
 			session.wait_idle(s)
 			testing.expect_value(t, pane.chat.id, "")

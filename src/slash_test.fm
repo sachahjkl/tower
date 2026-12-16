@@ -1,9 +1,65 @@
 #module tower
 
 #import "std:collections"
+fmt :: #import "std:format"
 #import "std:os"
 #import "std:testing"
 #import "trame:ui"
+
+@(test)
+slash_server_commands_override_local_actions :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_clear(app)
+	request(app, .Slash, "GET", "/api/command")
+	bench_answer(app, bench_take(t, .Slash), 200, `{"data":[{"name":"cd"},{"name":"clear"},{"name":"editor"},{"name":"highlights"},{"name":"mail"},{"name":"reload"},{"name":"restart"}]}`)
+
+	for name in ([]string { "cd", "clear", "editor", "highlights", "mail", "reload", "restart" }) {
+		matches := 0
+
+		for hit in slash_matches(app, pane, name) { if hit.name == name { matches += 1 } }
+
+		testing.expect_value(t, matches, 1)
+		testing.expect(t, !client_command_run(app, pane, fmt.temp("/{}", name)), name)
+	}
+
+	commands_apply(app)
+	testing.expect_value(t, pane.chat.id, "s")
+	bench_pump()
+	testing.expect_value(t, bench_sent.count, 0)
+}
+
+@(test)
+slash_clear_keeps_the_session_and_choices :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_clear(app)
+	slash_load(app, nil)
+	pane.chat.busy      = true
+	pane.chat.have_self = true
+	pane.chat.self.directory = "/workspace/server"
+	pane.chat.agent = "plan"
+	pane.chat.model, pane.chat.provider, pane.chat.variant = "test-model", "test-provider", "high"
+	testing.expect_value(t, len(slash_matches(app, pane, "clear")), 1)
+	composer_set(&pane.composer, "/clear")
+	submit_prompt(app, pane)
+	commands_apply(app)
+	testing.expect_value(t, pane.chat.id, "")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	testing.expect_value(t, shown_agent(app, pane), "plan")
+	testing.expect_value(t, pane.chat.new_dir, "/workspace/server")
+	model, provider := shown_model(app, pane)
+	testing.expect_value(t, model, "test-model")
+	testing.expect_value(t, provider, "test-provider")
+	testing.expect_value(t, shown_variant(app, pane), "high")
+	testing.expect_value(t, bench_count(.Prompt), 0)
+	testing.expect_value(t, bench_count(.Action), 0)
+	testing.expect_value(t, bench_count(.Created), 0)
+}
 
 @(test)
 slash_fork_suggests_and_forks_the_composer_session :: proc(t: ^testing.T) {
@@ -22,7 +78,11 @@ slash_fork_suggests_and_forks_the_composer_session :: proc(t: ^testing.T) {
 	submit_prompt(app, side)
 	testing.expect_value(t, bench_count(.Prompt), 0)
 	if !testing.expect_value(t, bench_count(.Forked), 1) do return
-	testing.expect_value(t, bench_take(t, .Forked).path, "/api/session/side/fork")
+	r := bench_take(t, .Forked)
+	testing.expect_value(t, r.path, "/api/session/side/fork")
+	testing.expect_value(t, r.pane, 1)
+	testing.expect_value(t, ui.text_edit_string(&side.composer.area), "/fork")
+	bench_answer(app, r, 200, `{"data":{"id":"forked"}}`)
 	testing.expect_value(t, ui.text_edit_string(&side.composer.area), "")
 	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "main draft")
 
@@ -30,6 +90,10 @@ slash_fork_suggests_and_forks_the_composer_session :: proc(t: ^testing.T) {
 	submit_prompt(app, side)
 	testing.expect_value(t, ui.text_edit_string(&side.composer.area), "/new")
 	testing.expect_value(t, main.chat.id, "main")
+	nav_apply(app)
+	testing.expect_value(t, main.chat.id, "forked")
+	open_chat(app, "main")
+	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "main draft")
 }
 
 @(test)
@@ -40,13 +104,11 @@ slash_shortcuts_preserve_server_commands_and_block_unavailable_actions :: proc(t
 	open_chat(app, "s")
 	bench_clear(app)
 
-	composer_set(&pane.composer, "/fork")
-	submit_prompt(app, pane)
-	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/fork")
-	testing.expect_value(t, app.cx.outgoing.count, 0)
-	if !testing.expect_value(t, bench_count(.Slash), 1) do return
+	request(app, .Slash, "GET", "/api/command")
 	bench_answer(app, bench_take(t, .Slash), 200, `{"data":[{"name":"fork","description":"A server command"}]}`)
-	testing.expect_value(t, len(slash_matches(app, pane, "fork")), 1)
+	hits := slash_matches(app, pane, "fork")
+	if !testing.expect_value(t, len(hits), 1) do return
+	testing.expect_value(t, hits[0].description, "A server command")
 	composer_set(&pane.composer, "/fork with arguments")
 	submit_prompt(app, pane)
 	if !testing.expect_value(t, bench_count(.Prompt), 1) do return
@@ -59,7 +121,18 @@ slash_shortcuts_preserve_server_commands_and_block_unavailable_actions :: proc(t
 	app.conn.caps -= {.Fork}
 	testing.expect_value(t, len(slash_matches(app, pane, "fork")), 0)
 
-	for text in ([]string { "/fork", "/share", "/unshare", "/redo", "/new later", "/new\tlater" }) {
+	composer_set(&pane.composer, "/fork")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/fork")
+	found_reason := false
+
+	for &toast in app.state.toasts {
+		if toast.alive && string(toast.text[:toast.len]) == "/fork: The current connection does not support this action" { found_reason = true }
+	}
+
+	testing.expect(t, found_reason, "the missing fork capability is reported")
+
+	for text in ([]string { "/share", "/unshare", "/redo", "/cd /tmp", "/restart", "/new later", "/new\tlater" }) {
 		composer_set(&pane.composer, text)
 		submit_prompt(app, pane)
 		testing.expect_value(t, ui.text_edit_string(&pane.composer.area), text)
@@ -122,8 +195,17 @@ slash_session_actions_use_tower_navigation_picker_and_review :: proc(t: ^testing
 	testing.expect_value(t, r.path, "/api/session/s/revert")
 	bench_answer(app, r, 200, "")
 
+	composer_set(&pane.composer, "/copy")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/copy")
+
+	composer_set(&pane.composer, "/timeline")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/timeline")
+
 	composer_set(&pane.composer, "/new")
 	submit_prompt(app, pane)
+	commands_apply(app)
 	testing.expect_value(t, pane.chat.id, "")
 	testing.expect_value(t, bench_count(.Created), 0)
 	testing.expect_value(t, bench_count(.Prompt), 0)

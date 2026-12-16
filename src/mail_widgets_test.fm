@@ -1,0 +1,97 @@
+#module tower
+
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+mail_receipt_resolves_named_delivery :: proc(t: ^testing.T) {
+	receipt := mail_receipt("Sent message f7d4d072-173f-445d-9cd9-81bb2f72e684 to chart-editor (ses_4).")
+	testing.expect_value(t, receipt.session, "ses_4")
+	testing.expect_value(t, receipt.action, Mail_Action.Send)
+	testing.expect_value(t, mail_receipt("Sent message f7d4d072-173f-445d-9cd9-81bb2f72e684 to chart-editor (ses_4). More: ses_1").session, "")
+}
+
+@(test)
+mail_widgets_share_native_links_and_selectable_body :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			pref_set(app, "conversation.detail", "full")
+			session.resize(s, {1280, 1000})
+			page :: `{"data":[
+			{"id":"ambiguous","type":"assistant","content":[
+				{"type":"tool","id":"ambiguous_call","name":"execute","state":{"status":"completed","content":[{"type":"text","text":"Reply 1cc3adb6-e7cc-42db-af2f-350edc5e1b54 accepted by ses_2"}],"metadata":{"toolCalls":[
+					{"tool":"mail.reply","status":"completed","input":{"id":"unknown-a","text":"First unaddressed reply"}},
+					{"tool":"mail.reply","status":"completed","input":{"id":"unknown-b","text":"Second unaddressed reply"}}
+				]}}}
+			]},
+			{"id":"step","type":"assistant","content":[
+				{"type":"tool","id":"direct","name":"mail.send","state":{"status":"completed","input":{"to":"ses_1","text":"Direct message"}}},
+				{"type":"tool","id":"nested","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+					{"tool":"mail.reply","status":"completed","input":{"id":"mail-one","text":"Nested reply to original sender"}},
+					{"tool":"mail.send","status":"error","input":{"to":"ses_2","text":"Nested message by ID"}},
+					{"tool":"mail.send","status":"completed","input":{"to":"chart-editor","text":"Nested message by name"},"metadata":{"sessionID":"ses_4"}},
+					{"tool":"grep","status":"completed","input":{"pattern":"start"},"output":"src/main.fm:\n  Line 10: start()"}
+				]}}},
+				{"type":"tool","id":"result","name":"execute","state":{"status":"completed","content":[{"type":"text","text":"Reply 1cc3adb6-e7cc-42db-af2f-350edc5e1b54 accepted by ses_3"}],"metadata":{"toolCalls":[
+					{"tool":"mail.reply","status":"completed","input":{"id":"unknown-c","text":"Reply with recorded recipient"}}
+				]}}}
+			]},
+			{"id":"incoming","type":"synthetic","text":"<session-mail from=\"release-editor\" session=\"ses_1\" id=\"mail-one\" kind=\"message\">\nIncoming message\n</session-mail>"}
+		]}`
+			detail_load_page(t, app, s, page)
+
+			direct := session.get(s, "tp_step_0")
+			reply  := session.get(s, "tp_nested_action_0")
+			send   := session.get(s, "tp_nested_action_1")
+			result := session.get(s, "tp_result_action_0")
+			wait   := session.get(s, "tp_ambiguous_call_action_0")
+			named  := session.get(s, "tp_nested_action_2")
+			if direct == nil || reply == nil || send == nil || result == nil || wait == nil || named == nil do return
+
+			for link in [direct, reply, send, result, named] {
+				person := session.find(s, "mail_recipient", within = link)
+				testing.expect(t, person != nil && .Clickable in person.flags, "a known mail recipient is a link")
+			}
+
+			alias := session.find(s, "mail_recipient", within = reply)
+			testing.expect(t, alias != nil && alias.text == "release-editor", "the reply keeps the original routing alias")
+			alias = session.find(s, "mail_recipient", within = named)
+			testing.expect(t, alias != nil && alias.text == "chart-editor", "the send keeps its routing alias")
+			title := session.find(s, "mail_recipient", within = direct)
+			testing.expect(t, title != nil && strings.has_prefix(title.text, "Session 1 about"), "a session id uses the known title")
+			state := session.find(s, "state", within = send)
+			testing.expect(t, state != nil && state.text == "Failed", "mail retains tool state")
+			unresolved := session.find(s, "mail_recipient", within = wait)
+			testing.expect(t, unresolved != nil && .Clickable not_in unresolved.flags, "the parent result is ambiguous")
+			testing.expect(t, session.find_text(s, "start()") != nil, "the adjacent search keeps its native view")
+			if body := session.find(s, "mail_body_text", within = reply); testing.expect(t, body != nil, "the reply body is visible") {
+				testing.expect(t, .Selectable in body.flags)
+			}
+			shown, _ := message_text(pane, 1, context.temp_allocator, false)
+			testing.expect(t, strings.contains(shown, "Nested reply to original sender"), "copy includes the reply body")
+			if from := session.find(s, "sender", within = session.get(s, "n_incoming")); testing.expect(t, from != nil && .Clickable in from.flags, "incoming sender is a link") {
+				session.click_at(s, session.center(from))
+				session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).chat.id == "ses_1" }, "sender opened")
+				go_back(app)
+				session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).chat.id == "ses_detail" }, "Back returned to the source")
+			}
+			detail_load_page(t, app, s, page)
+			if to := session.find(s, "mail_recipient", within = session.get(s, "tp_result_action_0")); to != nil {
+				session.click_at(s, session.center(to))
+				session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).chat.id == "ses_3" }, "recipient from result opened")
+			}
+			session_window_detach(app, "ses_3", nil)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					w := session_window_for((^App)(s.user), "ses_3")
+					return w != nil && w.win != nil
+				}, "the recipient has a detached window")
+			detail_load_page(t, app, s, page)
+			session.click_at(s, session.center(session.get(s, "mail_recipient", within = session.get(s, "tp_result_action_0"))))
+			session.wait_idle(s)
+			testing.expect(t, session_window_for(app, "ses_3") != nil, "the mail link keeps the recipient detached")
+			testing.expect_value(t, main_pane(app).chat.id, "ses_detail")
+		})
+}

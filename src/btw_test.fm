@@ -90,7 +90,7 @@ btw_forks_titles_sends_and_opens_the_panel :: proc(t: ^testing.T) {
 	testing.expect_value(t, title.path, "/api/session/f")
 	testing.expect_value(t, title.body, `{"title":"btw: why is the build slow here…"}`)
 	read := bench_take(t, .Messages)
-	testing.expect_value(t, read.pane, app.btw)
+	testing.expect_value(t, read.pane, pane_index(app, pane))
 	testing.expect_value(t, read.tag, "f")
 
 	aside := bench_take(t, .Btw_Aside)
@@ -100,7 +100,7 @@ btw_forks_titles_sends_and_opens_the_panel :: proc(t: ^testing.T) {
 	bench_answer(app, aside, 200, `{"data":{}}`)
 	prompt := bench_take(t, .Prompt)
 	testing.expect_value(t, prompt.path, "/api/session/f/prompt")
-	testing.expect_value(t, prompt.pane, app.btw)
+	testing.expect_value(t, prompt.pane, pane_index(app, pane))
 	testing.expect(t, strings.has_prefix(prompt.body, `{"text":"why is the build slow here today, really"`), prompt.body)
 	bench_answer(app, prompt, 200, `{"data":{}}`)
 	testing.expect_value(t, app.cx.outgoing.count, 0)
@@ -170,11 +170,11 @@ closing_the_panel_frees_its_pane :: proc(t: ^testing.T) {
 	open_chat(app, "a")
 	bench_clear(app)
 	pane := btw_open(app, "f")
-	slot := app.btw
+	slot := pane_index(app, pane)
 	page := bench_take(t, .Messages)
 	ui.text_edit_set(&pane.composer.area, "half written")
 	btw_close(app)
-	testing.expect(t, !pane.shown && app.btw == 0, "the slot free")
+	testing.expect(t, !pane.shown && app.btw == nil, "the slot free")
 	testing.expect(t, !ui.view_is_open(&app.program_views, BTW_VIEW), "the view closed")
 	testing.expect(t, pane_free(app) == &app.panes[slot], "free for the next")
 	testing.expect_value(t, (collections.get(&app.drafts, "f") or_else {}).text, "half written")
@@ -291,18 +291,19 @@ the_panels_window_has_its_own_menus :: proc(t: ^testing.T) {
 			defer { bench_clear(app); app.conn = nil }
 
 			bench_clear(app) // (what earlier tests left unanswered on this thread: the panel's page is the one to answer)
-			_ = btw_open(app, "ses_3")
+			pane := btw_open(app, "ses_3")
+			slot := pane_index(app, pane)
 			session.wait_until(s, proc(s: ^session.Session) -> bool { return bench_count(.Messages) > 0 }, "the panel's page asked")
 			page := bench_take(t, .Messages)
 			testing.expect_value(t, page.tag, "ses_3")
 			bench_answer(app, page, 200, btw_page("ses_3", "the aside"))
 			ui.view_present(&app.program_views, BTW_VIEW, .External)
 			session.wait_until(s, proc(s: ^session.Session) -> bool {
-					w := session.view_window(s, &(^App)(s.user).program_views, BTW_VIEW)
+					w := session.view_window(s, &(^App)(s.user).program_views, SESSION_WINDOW_VIEW, "ses_3")
 					// (active: the window takes the activation when it shows, and a press before that is the main window's)
 					return w != nil && w.win.active && session.find(w, "msg_ses_3_u") != nil && session.find(w, "model") != nil
 				}, "the panel in its window, shown, its message and its composer")
-			sw := session.view_window(s, &app.program_views, BTW_VIEW)
+			sw := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3")
 			testing.expect(t, session.find(s, "msg_ses_3_u") == nil, "not in the main window")
 
 			session.click(sw, "msg_ses_3_u", .Right)
@@ -310,7 +311,7 @@ the_panels_window_has_its_own_menus :: proc(t: ^testing.T) {
 			testing.expect_value(t, sw.state.menus.count, 1) // (one not built is closed at the end of the build)
 			testing.expect_value(t, app.state.menus.count, 0)
 			testing.expect_value(t, app.ctx_menu.target.kind, Ctx_Kind.Message)
-			testing.expect_value(t, app.ctx_menu.target.pane, app.btw)
+			testing.expect_value(t, app.ctx_menu.target.pane, slot)
 			session.key(sw, .Escape)
 			testing.expect_value(t, sw.state.menus.count, 0)
 
@@ -323,13 +324,14 @@ the_panels_window_has_its_own_menus :: proc(t: ^testing.T) {
 			session.click(sw, "model")
 			session.wait_until(sw, proc(s: ^session.Session) -> bool {
 					app := (^App)(s.parent.user)
-					return model_form_shows(app, &app.panes[app.btw]) && app.palette.pal.owner == s.state
+					w   := session_window_for(app, "ses_3")
+					return w != nil && model_form_shows(app, &app.panes[w.slot]) && app.palette.pal.owner == s.state
 				}, "Set the model's form in the panel's window")
 			session.type_text(sw, "omega")
 			session.frames(sw, 3)
 			session.key(sw, .Return)
 			session.wait_until(sw, proc(s: ^session.Session) -> bool { return !palette_shown((^App)(s.parent.user)) }, "the form closed by its choice")
-			model, provider := shown_model(app, &app.panes[app.btw])
+			model, provider := shown_model(app, pane)
 			testing.expect(t, model == "steady" && provider == "omega", "the panel's model set")
 			model, provider = shown_model(app, main_pane(app))
 			testing.expect(t, model == main_model && provider == main_provider, "the main view's model kept")
@@ -339,26 +341,26 @@ the_panels_window_has_its_own_menus :: proc(t: ^testing.T) {
 			session.click(sw, "model")
 			session.wait_until(sw, proc(s: ^session.Session) -> bool {
 					app := (^App)(s.parent.user)
-					return chooser_shows(app, .Models) && app.palette.chooser_pane == app.btw && app.palette.chooser.owner == s.state
+					w   := session_window_for(app, "ses_3")
+					return w != nil && chooser_shows(app, .Models) && app.palette.chooser_pane == w.slot && app.palette.chooser.owner == s.state
 				}, "the models' chooser in the panel's window")
 			session.type_text(sw, "zeta")
 			session.frames(sw, 3)
 			session.key(sw, .Return)
 			session.wait_until(sw, proc(s: ^session.Session) -> bool { return !ui.palette_is_open(&(^App)(s.parent.user).palette.chooser) }, "the chooser closed by its choice")
 			pref_set(app, "composer.model_picker", "form")
-			model, provider = shown_model(app, &app.panes[app.btw])
+			model, provider = shown_model(app, pane)
 			testing.expect(t, model == "swift" && provider == "zeta", "the panel's model set from the chooser")
 			model, provider = shown_model(app, main_pane(app))
 			testing.expect(t, model == main_model && provider == main_provider, "the main view's model kept")
 
-			session.hover(sw, "btw_main")
+			session.hover(sw, "swarm")
 			session.advance(sw, 1500)
-			testing.expect(t, session.find(sw, "tooltip") != nil, "its tooltip in the panel's window")
+			testing.expect(t, session.find(sw, "tooltip") != nil, "the toolbar tooltip stays in the session window")
 
-			// (view_close of a view in its own window closes the window at the next step)
-			btw_close(app)
+			session.key(sw, .W, {.Ctrl})
 			session.frames(s, 2)
-			testing.expect(t, session.view_window(s, &app.program_views, BTW_VIEW) == nil, "the panel's window closed")
+			testing.expect(t, session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3") == nil, "the session window closed")
 		})
 }
 
@@ -394,7 +396,7 @@ the_panels_composer_acts_on_the_fork :: proc(t: ^testing.T) {
 			session.key(s, .Return)
 			sent := bench_take(t, .Prompt)
 			testing.expect_value(t, sent.path, "/api/session/ses_3/prompt")
-			testing.expect_value(t, sent.pane, app.btw)
+			testing.expect_value(t, sent.pane, pane_index(app, pane))
 			bench_answer(app, sent, 200, `{"data":{}}`)
 
 			set_busy(app, BENCH_CHAT_ID, true)
@@ -439,7 +441,7 @@ btw_opens_its_panel_before_the_fork :: proc(t: ^testing.T) {
 			testing.expect_value(t, fork.path, fmt.temp("/api/session/{}/fork", main.chat.id))
 			pane := btw_pane(app)
 			if !testing.expect(t, pane != nil && pane != main, "the panel at once") { return }
-			slot := app.btw
+			slot := pane_index(app, pane)
 			testing.expect(t, ui.view_is_open(&app.program_views, BTW_VIEW), "the panel's view open")
 			testing.expect(t, pane_forking(pane), "the panel waits for its fork")
 			testing.expect_value(t, btw_view_title(app, pane), "btw: hello")
@@ -451,7 +453,7 @@ btw_opens_its_panel_before_the_fork :: proc(t: ^testing.T) {
 			testing.expect(t, !pane_shows(app, ""), "a pane waiting for its fork is not the home page")
 
 			bench_answer(app, fork, 200, `{"data":{"id":"ses_3"}}`)
-			testing.expect(t, btw_pane(app) == pane && app.btw == slot, "the same pane")
+			testing.expect(t, btw_pane(app) == pane && pane_index(app, pane) == slot, "the same pane")
 			testing.expect_value(t, pane.chat.id, "ses_3")
 			session.frames(s, 1)
 			root = collections.get(&app.state.boxes, pane.conversation.root) or_else nil

@@ -1,0 +1,208 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:strings"
+#import "trame:remote"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+
+SESSION_MAIL_VIEW :: "session-mail"
+SESSION_MAIL_MESSAGE_VIEW :: "session-mail-message"
+SESSION_MAIL_PAGE :: 50
+
+Session_Letter :: struct { id, title, body, preview: string }
+
+Session_Mail_Reader :: struct {
+	read: remote.Remote,
+	session, query: string,
+	before:         collections.Array(string),
+	page:    mem.Growing_Arena,
+	letters: [SESSION_MAIL_PAGE]Session_Letter,
+	count:   int,
+	filter:  ui.Line_Edit,
+	rows:    [SESSION_MAIL_PAGE]int,
+	visible: int,
+	list:    ui.List_State,
+	message: int,
+}
+
+session_mail_open :: proc(app: ^App, pane: ^Chat_Pane) {
+	session_mail_close(app)
+	m        := &app.session_mail
+	m.session = (strings.clone(pane.chat.id, context.allocator) or_else "")
+	m.query   = (strings.clone(location_query(pane_dir(app, pane)), context.allocator) or_else "")
+	ui.view_open(&app.program_views, SESSION_MAIL_VIEW, app, owner = built_state(app))
+	session_mail_read(app)
+}
+
+session_mail_close :: proc(app: ^App) {
+	m := &app.session_mail
+	ui.view_close(&app.program_views, SESSION_MAIL_MESSAGE_VIEW)
+	ui.view_close(&app.program_views, SESSION_MAIL_VIEW)
+	remote.reset(&m.read)
+	delete(m.session); delete(m.query)
+	m.session, m.query = "", ""
+
+	for cursor in to_slice(m.before) { delete(cursor) }
+
+	delete(m.before)
+	mem.growing_arena_destroy(&m.page)
+	m.count, m.visible = 0, 0
+	ui.line_edit_destroy(&m.filter)
+	m.filter = {}
+	ui.list_state_destroy(&m.list)
+	m.list = {}
+}
+
+session_mail_read :: proc(app: ^App) {
+	m := &app.session_mail
+	remote.begin(&m.read)
+	a      := context.temp_allocator
+	id     := (json.quote(m.session, a) or_else `""`)
+	fields := fmt.temp(`"sessionID":{}`, id)
+	if m.before.count > 0 {
+		cursor := to_slice(m.before)[m.before.count - 1]
+		fields  = fmt.temp(`{},"before":{}`, fields, (json.quote(cursor, a) or_else `""`))
+	}
+	path := "/api/rpc/session-mail/inbox"
+	if m.query != "" { path = fmt.temp("{}?{}", path, m.query) }
+	request(app, .Session_Mail, "POST", path, fmt.temp(`{{"input":{{{}}}}}`, fields), reading = &m.read)
+}
+
+@(private = "file")
+session_mail_filter :: proc(m: ^Session_Mail_Reader) {
+	query    := (strings.to_lower(strings.trim_space(ui.line_edit_string(&m.filter)), context.temp_allocator) or_else "")
+	m.visible = 0
+
+	for letter, i in m.letters[:m.count] {
+		if query != "" {
+			preview := (strings.to_lower(letter.preview, context.temp_allocator) or_else "")
+			title   := (strings.to_lower(letter.title, context.temp_allocator) or_else "")
+			if !strings.contains(preview, query) && !strings.contains(title, query) do continue
+		}
+		m.rows[m.visible] = i
+		m.visible        += 1
+	}
+
+	ui.list_select(&m.list, m.visible > 0 ?0: -1)
+}
+
+session_mail_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	m      := &app.session_mail
+	a      := arena_renew(&m.page)
+	m.count = 0
+	value  := (json.path(v, "output", "messages") or_else nil)
+	rows, valid := value.(json.Array)
+	if !valid {
+		_ = session_mail_on_fail(app, r, .Unreadable, i18n.tr("Unreadable answer"))
+		return
+	}
+
+	for row in to_slice(rows) {
+		if m.count == SESSION_MAIL_PAGE do break
+		id := json.text(row, "id")
+		if id == "" do continue
+		letter := &m.letters[m.count]
+		letter^ = {
+			id    = (strings.clone(id, a) or_else ""),
+			title = (strings.clone(json.text(row, "title"), a) or_else ""),
+			body  = (strings.clone(json.text(row, "body"), a) or_else ""),
+		}
+		line, _, _    := strings.partition(letter.body, "\n")
+		letter.preview = line == "" ?letter.id: ellipsize(line, 90)
+		letter.preview = (strings.clone(letter.preview, a) or_else "")
+		m.count       += 1
+	}
+
+	if m.count == 0 && m.before.count == 0 {
+		session_mail_close(app)
+		slash_notice(app, &app.state, .Warn, i18n.tr("No mail for this session."))
+		return
+	}
+	ui.line_edit_clear(&m.filter)
+	session_mail_filter(m)
+}
+
+session_mail_on_fail :: proc(app: ^App, _: ^Request, _: Failure, message: string) -> bool {
+	session_mail_close(app)
+	slash_notice(app, &app.state, .Bad, fmt.temp(i18n.tr("Cannot read session mail: {}"), message))
+	return true
+}
+
+@(private = "file")
+session_mail_choose :: proc(app: ^App, index: int) {
+	app.session_mail.message = index
+	ui.view_open(&app.program_views, SESSION_MAIL_MESSAGE_VIEW, app, owner = built_state(app))
+}
+
+session_mail_view :: proc(v: ^ui.View, app: ^App) {
+	inset_dialog(v, app, session_mail_body)
+}
+
+session_mail_body :: proc(v: ^ui.View, app: ^App) {
+	m  := &app.session_mail
+	em := ui.font_size()
+	if m.read.state == .Loading {
+		info_line(app, "###mail_wait", i18n.tr("Loading…"), em)
+		return
+	}
+	ui.next({width = ui.fill()})
+	search := ui.line_edit("###mail_filter", &m.filter, {placeholder = i18n.tr("Search mail")})
+	if search.changed { session_mail_filter(m) }
+	ui.space(ui.SPACE_2)
+	if m.visible == 0 { info_line(app, "###mail_none", i18n.tr("No messages."), em) }
+	ui.next({width = ui.fill(), height = ui.fill()})
+	if ui.list("###mail_list", &m.list) {
+		for i in 0..<m.visible {
+			index  := m.rows[i]
+			letter := m.letters[index]
+			ui.next({height = ui.px(em * 2.8), cursor = .Hand})
+			row := ui.list_row(&m.list, i, letter.preview)
+			if row.clicked { session_mail_choose(app, index) }
+			if ui.parent(row.box) {
+				ui.space(ui.SPACE_2)
+				ui.next({width = ui.fill(), height = ui.fill()})
+				if ui.column(.Center, id = "###mail_row_text") {
+					text("preview", letter.preview, ui.theme_color("text"), {}, ui.fill())
+					text("title", letter.title, ui.theme_color("weak text"), {font_size = em * FS_SMALL}, ui.fill())
+				}
+				ui.space(ui.SPACE_2)
+			}
+		}
+	}
+	if v.shown && m.list.sel >= 0 && m.list.sel < m.visible && (m.list.activated || search.committed) {
+		session_mail_choose(app, m.rows[m.list.sel])
+	}
+	if m.list.cancelled || search.cancelled { ui.view_end(v, ui.VIEW_CANCELLED) }
+	ui.space(ui.SPACE_2)
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.row(.Center, id = "###mail_pages") {
+		if m.before.count > 0 && ui.button("mail_newer", i18n.tr("Newer messages"), lucide.CHEVRON_LEFT).clicked {
+			delete((collections.pop(&m.before) or_else ""))
+			session_mail_read(app)
+		}
+		ui.spacer(ui.fill())
+		if m.count == SESSION_MAIL_PAGE && ui.button("mail_older", i18n.tr("Older messages"), lucide.CHEVRON_RIGHT).clicked {
+			collections.append(&m.before, (strings.clone(m.letters[m.count - 1].id, context.allocator) or_else ""))
+			session_mail_read(app)
+		}
+	}
+}
+
+session_mail_message_view :: proc(v: ^ui.View, app: ^App) {
+	inset_dialog(v, app, session_mail_message_body)
+}
+
+session_mail_message_body :: proc(v: ^ui.View, app: ^App) {
+	m := &app.session_mail
+	if m.message >= m.count do return
+	letter := m.letters[m.message]
+	ui.view_title(v, letter.title)
+	ui.next({width = ui.fill(), height = ui.fill()})
+	if ui.scroll_y("###mail_message_scroll") { mail_body_view("mail_message_body", letter.body) }
+	if ui.button("mail_message_ok", i18n.tr("OK")).clicked || ui.key_press(.Return) { ui.view_end(v, ui.VIEW_CANCELLED) }
+}

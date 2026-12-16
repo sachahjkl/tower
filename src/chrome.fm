@@ -118,33 +118,39 @@ title_bar :: proc(app: ^App, em: f32) {
 		menu_key := "app_menu"
 		if msig.clicked { ui.menu_open(menu_key, msig.box.rect, msig.box.key) }
 		app_menu(app, menu_key, em)
-		nav_button :: proc(app: ^App, id, icon, tip, act: string, d: int, size: f32) {
+		nav_button :: proc(app: ^App, id, icon, label, command: string, d: int, size: f32) {
 			can := nav_can(app, d)
-			ui.a11y({role = .Button, name = tip})
 			ui.next({width = ui.px(size), height = ui.px(size), fg = ui.caption_ink(can ?ui.theme_color("weak text"): ui.theme_color("faint text"))})
-			sig := ui.button(id, icon = icon)
-			ui.act_name(sig.box, act)
-			if sig.clicked { nav_step(app, d) }
-			if can && ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(tip) } }
+			if can {
+				sig := ui.command_button_signal(&app.palette.actions, command, widget_id = id, icon_only = true)
+				if sig.clicked { nav_step(app, d) }
+			} else {
+				// The palette's Back can go to the parent when there is no history.
+				ui.a11y({role = .Button, name = label})
+				sig := ui.button(id, icon = icon)
+				ui.act_command(sig.box, command)
+			}
 		}
 		// (each button names the palette's command it runs: Shift+Enter on that command in the palette shows the button)
-		nav_button(app, "nav_back", lucide.ARROW_LEFT, i18n.tr("Back  (Alt+Left)"), "command:nav.back", -1, math.round(h * 0.78))
-		nav_button(app, "nav_fwd", lucide.ARROW_RIGHT, i18n.tr("Forward  (Alt+Right)"), "command:nav.forward", 1, math.round(h * 0.78))
+		nav_button(app, "nav_back", lucide.ARROW_LEFT, i18n.tr("Back"), "nav.back", -1, math.round(h * 0.78))
+		nav_button(app, "nav_fwd", lucide.ARROW_RIGHT, i18n.tr("Forward"), "nav.forward", 1, math.round(h * 0.78))
 		ui.space(ui.SPACE_2)
 		// the logo and the wordmark ("Tower", in the mono face, brighter under the pointer) go home, as on any site
 		ui.next({width = ui.children_sum(), height = ui.pct(1), axis = .X, cross = .Center, cursor = .Hand})
-		ui.a11y({role = .Button, name = i18n.tr("Home")})
+		home     := i18n.tr("Home")
+		shortcut := command_shortcut(app, "nav.home")
+		ui.a11y({role = .Button, name = home, .shortcut})
 		home_link := ui.build_box({.Clickable}, "###home_link")
 		hsig      := ui.signal(home_link)
-		ui.act_name(home_link, "command:nav.home")
+		ui.act_command(home_link, "nav.home")
 		if ui.parent(home_link) {
 			logo_box(app, "###tlogo", math.round(h * 0.6))
 			ui.space(ui.SPACE_2)
 			mono := ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_HEADING)}
 			text("w1", APP_TITLE, ink(hsig.hovering ?ui.theme_color("bright text"): ui.theme_color("text")), mono)
 		}
-		if hsig.clicked { command_run(app, command_find("nav.home")) }
-		if ui.hovered_for(hsig) { if ui.tooltip() { ui.tooltip_text(i18n.tr("Home  (Ctrl+H)")) } }
+		if hsig.clicked { _ = ui.command_run(&app.palette.actions, "nav.home") }
+		action_tip(hsig, home, shortcut)
 		side_line(app, "###tg", b.last, math.round(em * ui.SPACE_3)) // (SPACE_4 pushed the line past a sidebar of its default width)
 		ui.space(ui.SPACE_6)
 		if !to_slice(app.servers)[app.server].local { // another computer's server: its name first
@@ -193,8 +199,10 @@ session_id_copy_hint :: proc(app: ^App, id: string, em: f32) -> bool {
 	if ui.parent(b) {
 		text("t", id, sig.hovering ?ui.theme_color("weak text"): ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
 	}
-	ui.a11y_default(b, {role = .Button, name = i18n.tr("Copy the session ID")})
-	if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(i18n.tr("Copy the session ID")) } }
+	label    := i18n.tr("Copy the session ID")
+	shortcut := command_shortcut(app, "session.copy_id")
+	ui.a11y_default(b, {role = .Button, name = label, .shortcut})
+	action_tip(sig, label, shortcut)
 	return sig.clicked
 }
 
@@ -228,7 +236,8 @@ chat_header :: proc(app: ^App, em: f32) {
 		if s == nil && pane.chat.have_self { s = &pane.chat.self } // (a sub-agent, or an old session: not in the sidebar's list)
 		if back := back_target(app); back != "" {
 			// the way back up: to the session drilled down from, or the parent
-			if ui.button("back", icon = lucide.ARROW_LEFT, o = { face = .Raised, width = ui.px(math.round(em * BUTTON_H_EM)), height = math.round(em * BUTTON_H_EM) }).clicked { go_back(app) }
+			shortcut := nav_can(app, -1) ?"": command_shortcut(app, "nav.back")
+			if ui.button("back", icon = lucide.ARROW_LEFT, o = { face = .Raised, width = ui.px(math.round(em * BUTTON_H_EM)), height = math.round(em * BUTTON_H_EM), tip = i18n.tr("Back"), .shortcut }).clicked { go_back(app) }
 			ui.space(ui.SPACE_3)
 		}
 		if logo_of(app, "###hlogo", project_logo(app, chat_project(app)), math.round(em * 2.3)) { ui.space(ui.SPACE_3) }
@@ -276,8 +285,14 @@ chat_header :: proc(app: ^App, em: f32) {
 			} else {
 				ui.next({width = ui.children_sum(0), height = ui.px(em * 1.5), axis = .X, cross = .Center})
 				tb := ui.build_box(s != nil ? {.Clickable}: {}, "###title_b")
-				if s != nil { ui.act_name(tb, "command:session.rename") } // (a double click renames it in place)
-				if s != nil && ui.signal(tb).double_clicked { rename_inline(app, s.id, .Header) }
+				if s != nil { ui.act_command(tb, "session.rename") } // (a double click renames it in place)
+				if s != nil {
+					sig := ui.signal(tb)
+					if sig.double_clicked { rename_inline(app, s.id, .Header) }
+					if caps_has(app, .Rename) {
+						action_tip(sig, i18n.tr("Rename the session…"), command_shortcut(app, "session.rename"))
+					}
+				}
 				if ui.parent(tb) {
 					// (as wide as its words, shrinking first: the id goes right after it)
 					text("title", title != "" ?title: i18n.tr("Untitled"), ui.theme_color("bright text"), ui.Style_Mod {font_size = math.round(em * FS_HEADING), height = ui.px(em * 1.5)}, ui.text_size(0, 0))
@@ -352,7 +367,9 @@ session_tools :: proc(app: ^App, pane: ^Chat_Pane, em: f32, editing: bool) {
 				}
 			}
 			if c.busy {
-				if ui.toolbar_tool("stop", { label = i18n.tr("Stop"), icon = lucide.SQUARE, words = true, intent = .Danger, priority = 5, command = { id = "session.stop" } }) { stop_run(app, pane) }
+				tool := ui.Toolbar_Tool {label = i18n.tr("Stop"), icon = lucide.SQUARE, words = true, intent = .Danger, priority = 5}
+				if pane == main_pane(app) { tool.command, _, _ = ui.command_by_id(&app.palette.actions, "session.stop") }
+				if ui.toolbar_tool("stop", tool) { stop_run(app, pane) }
 			}
 		}
 	}

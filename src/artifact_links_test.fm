@@ -1,0 +1,154 @@
+#module tower
+
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(private = "file")
+MARKDOWN_ARTIFACT_SAMPLE :: "/api/experimental/artifacts/art_27f8bb8f1001ulk4Z1Ph0DZFqx/view/"
+
+@(test)
+markdown_artifact_inside_a_file_uses_its_origin :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			c, _   := dl_fake_conn(app, "[Report](/api/experimental/artifacts/art_sample/view/)")
+			pane   := main_pane(app)
+			file_link_preview_open(app, file_link_target(app, pane, "/srv/report.md", "/srv/report.md"))
+			link := session.wait_box(s, "file_link_rendered_b0")
+			session.wait_idle(s)
+			at  := session.center(link)
+			at.x = link.rect.min.x + ui.scale() * 14
+			session.click_at(s, at, .Right)
+			if !testing.expect(t, session.find_text(s, "View artifact") != nil, "the preview offers artifact actions") do return
+			session.key(s, .Escape)
+			session.click_at(s, at)
+			if !testing.expect_value(t, bench_count(.Artifact_Open), 1) do return
+			r := bench_take(t, .Artifact_Open)
+			testing.expect(t, r.conn == c && r.pane == pane_index(app, pane))
+			bench_answer(app, r, 404, "{}")
+		})
+}
+
+@(test)
+markdown_artifact_link_uses_the_authenticated_bundle :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t)
+			c       := bench_conn(app)
+			app.conn = c
+			defer { bench_clear(app); app.conn = nil }
+			c.http.base, c.http.auth = "https://server.example.org", "Basic private"
+			detail_load_page(t, app, s, `{"data":[{"id":"report","type":"assistant","content":[{"type":"text","text":"[Artifact report](/api/experimental/artifacts/art_27f8bb8f1001ulk4Z1Ph0DZFqx/view/)"}]}]}`)
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, `D:\work\main`
+			link := session.get(s, "report_0_b0")
+			at   := session.center(link)
+			at.x  = link.rect.min.x + ui.scale() * 14
+			session.click_at(s, at)
+			if !testing.expect_value(t, bench_count(.Artifact_Open), 1) do return
+			bundle := bench_take(t, .Artifact_Open)
+			testing.expect(t, bundle.conn == c && bundle.pane == pane_index(app, pane))
+			testing.expect_value(t, bundle.path, "/api/experimental/artifacts/art_27f8bb8f1001ulk4Z1Ph0DZFqx?location[directory]=D%3A%5Cwork%5Cmain")
+			c.transport.fetch = proc(c: ^Conn, method, path, body: string, a: Allocator) -> (int, string, bool) {
+				if method == "GET" && c.http.base == "https://server.example.org" && c.http.auth == "Basic private" &&
+				path == "/api/experimental/artifacts/art_27f8bb8f1001ulk4Z1Ph0DZFqx/view/index.html?location[directory]=D%3A%5Cwork%5Cmain" {
+					return 200, "<p>Report", true
+				}
+				return 404, "", true
+			}
+			bench_answer(app, bundle, 200, `{"data":{"info":{"entry":"index.html","provider":"local"},"files":{},"omitted":{"index.html":449172}}}`)
+			if !testing.expect_value(t, bench_opened.count, 1) do return
+			url := to_slice(bench_opened)[0]
+			testing.expect(t, strings.has_prefix(url, "file:///") && strings.has_suffix(url, "/index.html"))
+			testing.expect(t, !strings.contains(url, "private") && !strings.contains(url, c.http.base))
+			session.click_at(s, at, .Right)
+			_ = session.wait_text(s, "View artifact")
+			testing.expect(t, session.find_text(s, "Download…") == nil)
+			session.click_at(s, session.center(session.wait_text(s, "Copy the link")))
+			testing.expect_value(t, session.clipboard(s), MARKDOWN_ARTIFACT_SAMPLE)
+			session.click_at(s, at, .Right)
+			session.click_at(s, session.center(session.wait_text(s, "View artifact")))
+			testing.expect_value(t, bench_count(.Artifact_Open), 1)
+		})
+}
+
+@(test)
+markdown_artifact_link_keeps_the_pane_and_explicit_target :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app := bench_new()
+	defer bench_clear(app)
+	app.previews.host = bench_web_host(true)
+	pane := &app.panes[SESSION_WINDOWS_MAX + 1]
+	pane.shown, pane.chat.have_self, pane.chat.self.directory = true, true, `C:\work tree\aside`
+	pane.chat.id = "ses_aside"
+	main_pane(app).chat.self.directory     = "/other/folder"
+	app.conn.http.base, app.conn.http.auth = "https://server.example.org", "Basic private"
+	link :: "/api/experimental/artifacts/art_demo/view/docs/my%20%23page.html?theme=dark&x=a%20b#section-2"
+	testing.expect(t, md_artifact_link(app, pane, link))
+	bundle := bench_take(t, .Artifact_Open)
+	testing.expect(t, bundle.conn == app.conn && bundle.pane == pane_index(app, pane))
+	testing.expect_value(t, bundle.path, "/api/experimental/artifacts/art_demo?location[directory]=C%3A%5Cwork%20tree%5Caside")
+	app.conn.transport.fetch = proc(c: ^Conn, method, path, body: string, a: Allocator) -> (int, string, bool) {
+		if c.http.auth == "Basic private" && method == "GET" &&
+		path == "/api/experimental/artifacts/art_demo/view/docs/my%20%23page.html?location[directory]=C%3A%5Cwork%20tree%5Caside" {
+			return 200, "<p>Explicit entry", true
+		}
+		return 404, "", true
+	}
+	body :: `{"data":{"info":{"entry":"index.html","provider":"local"},"files":{"index.html":"<p>Wrong entry"},"omitted":{"docs/my #page.html":419706}}}`
+	bench_answer(app, bundle, 200, body)
+	tab := preview_front(&app.preview)
+	if !testing.expect(t, tab != nil && ui.view_is_open(&app.program_views, PREVIEW_VIEW)) do return
+	testing.expect(t, strings.has_suffix(tab.url, "/docs/my%20%23page.html?theme=dark&x=a%20b#section-2"), tab.url)
+	testing.expect_value(t, bench_opened.count, 0)
+
+	// A missing explicit entry never falls back to the bundle default.
+	testing.expect(t, md_artifact_link(app, pane, "/api/experimental/artifacts/art_demo/view/missing.html"))
+	bench_answer(app, bench_take(t, .Artifact_Open), 200, body)
+	testing.expect(t, preview_front(&app.preview) == tab)
+
+	// Leaving the pane's conversation makes a delayed link response irrelevant.
+	testing.expect(t, md_artifact_link(app, pane, MARKDOWN_ARTIFACT_SAMPLE))
+	stale := bench_take(t, .Artifact_Open)
+	pane_marked(app, pane)
+	pane.chat.gen += 1
+	bench_answer(app, stale, 200, body)
+	testing.expect(t, preview_front(&app.preview) == tab)
+	testing.expect_value(t, bench_opened.count, 0)
+}
+
+@(test)
+markdown_artifact_link_rejects_other_api_routes_and_bad_paths :: proc(t: ^testing.T) {
+	for url in ([]string {
+			"/api",
+			"/api/info",
+			"/%61pi/info",
+			"/api/experimental/artifacts/art_demo",
+			"/api/experimental/artifacts/art_demo/preview/index.html",
+			"/api/experimental/artifacts/demo/view/index.html",
+			"/api/experimental/artifacts/art_%2Fdemo/view/index.html",
+			"/api/experimental/artifacts/art_demo/view/%2e%2e/index.html",
+			"/api/experimental/artifacts/art_demo/view/%2fetc/passwd",
+			"/api/experimental/artifacts/art_demo/view/a%5cindex.html",
+			"/api/experimental/artifacts/art_demo/view/a//index.html",
+			"/api/experimental/artifacts/art_demo/view/NUL.html",
+			"/api/experimental/artifacts/art_demo/view/index.html?x=%0a",
+			"/api/experimental/artifacts/art_demo/view/index.html#%",
+		}) {
+		_, _, ok := artifact_view_link(url)
+		testing.expect(t, !ok, url)
+		testing.expect_value(t, download_link_path(url), "")
+	}
+
+	for url in ([]string { "https://example.org/api/experimental/artifacts/art_demo/view/", "file:///api/example.html", "reports/index.html" }) {
+		_, _, ok := artifact_view_link(url)
+		testing.expect(t, !ok, url)
+	}
+
+	testing.expect_value(t, download_link_path("file:///api/example.html"), "/api/example.html")
+	testing.expect_value(t, download_link_path("reports/index.html"), "reports/index.html")
+}

@@ -82,8 +82,7 @@ purpose, the decisions, what was refused.
 - [features/find.md](features/find.md): find in the conversation is the toolkit's, one per view; Tower gives the
   messages' whole text (folded parts included), their stamp, the reveal of a fold, the scopes All and Prompts (which
   replaced Jump to message).
-- [features/queue-first.md](features/queue-first.md): Alt+Enter queues a prompt first while a run works; the inbox
-  re-admitted in order, admit before cancel, the reorder's state machine.
+- [features/queue-first.md](features/queue-first.md): send waiting messages now with Ctrl+Shift+Enter or put a new prompt first with Alt+Enter.
 - [features/escape-stop.md](features/escape-stop.md): Escape stops a run in two presses; the banner in the composer.
 - [features/artifacts.md](features/artifacts.md): open a published page from its message or inspect the files.
 - [features/automations.md](features/automations.md): a session's automations (opencode 2.4, in place of the schedules):

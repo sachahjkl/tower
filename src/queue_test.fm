@@ -10,6 +10,8 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
 #import "trame:ui"
+#import "trame:testkit/unwatched"
+session :: #import "trame:testkit/session"
 remote :: #import "trame:remote"
 
 @(private = "file")
@@ -26,13 +28,13 @@ running :: proc(app: ^App, id: string) {
 }
 
 @(private = "file")
-enqueued :: proc(app: ^App, id, text, delivery: string, files := "") {
-	bench_event(app, fmt.temp(`{{"type":"session.inbox.enqueued","created":5,"data":{{"sessionID":"s","inboxID":"{}","item":{{"type":"user","delivery":"{}","payload":{{"text":"{}"{}}}}}}}}}`, id, delivery, text, files))
+enqueued :: proc(app: ^App, id, text, delivery: string, files := "", sid := "s") {
+	bench_event(app, fmt.temp(`{{"type":"session.inbox.enqueued","created":5,"data":{{"sessionID":"{}","inboxID":"{}","item":{{"type":"user","delivery":"{}","payload":{{"text":"{}"{}}}}}}}}}`, sid, id, delivery, text, files))
 }
 
 @(private = "file")
-delivered :: proc(app: ^App, id: string) {
-	bench_event(app, fmt.temp(`{{"type":"session.inbox.delivered","created":9,"data":{{"sessionID":"s","inboxID":"{}"}}}}`, id))
+delivered :: proc(app: ^App, id: string, sid := "s") {
+	bench_event(app, fmt.temp(`{{"type":"session.inbox.delivered","created":9,"data":{{"sessionID":"{}","inboxID":"{}"}}}}`, sid, id))
 }
 
 @(private = "file")
@@ -1037,8 +1039,192 @@ leaving_a_server_closes_the_panel :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.stats.context_read.state, remote.State.Idle)
 }
 
-// A steered message stuck behind a long step: Send now interrupts the run, and what was steered goes as a prompt at once.
-// Nothing running: it goes now.
+@(test)
+send_now_shortcut_sends_the_whole_queue_and_preserves_the_draft :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer bench_clear(app)
+			pane := main_pane(app)
+			app.prefs.ctrl_enter = true
+			running(app, "s")
+			enqueued(app, "q1", "first", "queue")
+			enqueued(app, "i", "second", "steer")
+			enqueued(app, "q2", "third", "queue")
+			_ = session.wait_box(s, "q_send_now")
+			session.click(s, "composer")
+			session.type_text(s, "keep this draft")
+			attach(app, "draft.png")
+			session.key(s, .Return, {.Ctrl, .Shift})
+			if !testing.expect_value(t, bench_count(.Queue_Steer), 1) do return
+			first := bench_take(t, .Queue_Steer)
+			testing.expect_value(t, first.path, "/api/session/s/inbox/q1")
+			testing.expect_value(t, first.body, `{"delivery":"steer"}`)
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			session.key(s, .Return, {.Ctrl, .Shift})
+			testing.expect_value(t, bench_count(.Queue_Steer), 0)
+			testing.expect_value(t, bench_count(.Queue_Interrupt), 0)
+			bench_answer(app, first, 204, "")
+			second := bench_take(t, .Queue_Steer)
+			testing.expect_value(t, second.path, "/api/session/s/inbox/q2")
+			testing.expect_value(t, bench_count(.Queue_Interrupt), 0)
+			bench_answer(app, second, 204, "")
+			stop := bench_take(t, .Queue_Interrupt)
+			testing.expect_value(t, stop.path, "/api/session/s/interrupt")
+			bench_answer(app, stop, 204, "")
+			session.key(s, .Return, {.Ctrl, .Shift})
+			testing.expect_value(t, bench_count(.Queue_Interrupt), 0)
+			bench_event(app, `{"type":"session.execution.interrupted","data":{"sessionID":"s"}}`)
+			bench_answer(app, bench_take(t, .Inbox), 200, listed(item_json("q1", "first", "steer"), item_json("i", "second", "steer"), item_json("q2", "third", "steer")))
+			take := bench_take(t, .Inbox_Take)
+			testing.expect_value(t, take.path, "/api/session/s/inbox/q2")
+			bench_answer(app, take, 204, "")
+			prompt := bench_take(t, .Prompt)
+			testing.expect(t, strings.contains(prompt.body, `"text":"third"`))
+			delivered(app, "q1")
+			delivered(app, "i")
+			session.key(s, .Return, {.Ctrl, .Shift})
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "keep this draft")
+			testing.expect_value(t, pane.composer.attachments.count, 1)
+			testing.expect_value(t, to_slice(pane.composer.attachments)[0].name, "draft.png")
+			bench_answer(app, prompt, 200, "{}")
+		})
+}
+
+@(test)
+send_now_indicator_and_shortcut_respect_queue_guards :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			capture := (os.lookup_env("TOWER_SEND_NOW_CAPTURE", context.temp_allocator) or_else "") != ""
+			app, s  := bench_app(t, draw_frames = capture)
+			app.conn = bench_conn(app)
+			defer bench_clear(app)
+			pane := main_pane(app)
+			pref_set(app, "composer.send", "ctrl+enter")
+			if capture { pref_set(app, "appearance.mode", "dark") }
+			queue_switch(app, pane)
+			set_busy(app, pane.chat.id, true)
+			enqueued(app, "q", "An item for later", "queue", sid = pane.chat.id)
+			enqueued(app, "i", "An item for the next step", "steer", sid = pane.chat.id)
+			_ = session.wait_box(s, "q_send_now")
+			session.click(s, "composer")
+			session.type_text(s, "A draft to keep")
+			if capture { session.save_png(s, "send-all-now.png") }
+
+			queue_edit(app, pane, "q")
+			session.frame(s)
+			session.key(s, .Return, {.Ctrl, .Shift})
+			testing.expect_value(t, bench_count(.Queue_Steer), 0)
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			queue_edit_end(app, pane, .Cancel)
+
+			pane.queue.first.phase = .Copying
+			session.frame(s)
+			session.key(s, .Return, {.Ctrl, .Shift})
+			testing.expect_value(t, bench_count(.Queue_Steer), 0)
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			pane.queue.first.phase = .Idle
+
+			palette_show(app)
+			session.frame(s)
+			session.key(s, .Return, {.Ctrl, .Shift})
+			testing.expect_value(t, bench_count(.Queue_Steer), 0)
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			session.key(s, .Escape)
+
+			pane.chat.busy = false
+			session.frame(s)
+			session.click(s, "q_send_now")
+			if !testing.expect_value(t, bench_count(.Queue_Steer), 1) do return
+			bench_answer(app, bench_take(t, .Queue_Steer), 204, "")
+			testing.expect_value(t, bench_count(.Queue_Interrupt), 0)
+			if !testing.expect_value(t, bench_count(.Inbox), 1) do return
+			bench_answer(app, bench_take(t, .Inbox), 200, listed())
+			delivered(app, "q", pane.chat.id)
+			delivered(app, "i", pane.chat.id)
+			session.click(s, "composer")
+			session.key(s, .Return, {.Ctrl, .Shift})
+			if !testing.expect_value(t, bench_count(.Prompt), 1) do return
+			prompt := bench_take(t, .Prompt)
+			testing.expect(t, strings.contains(prompt.body, `"text":"A draft to keep"`))
+			bench_answer(app, prompt, 200, "{}")
+		})
+}
+
+@(test)
+send_now_stops_on_a_failed_delivery_change_or_a_stale_session :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer bench_clear(app)
+			pane := main_pane(app)
+			running(app, "s")
+			enqueued(app, "q1", "first", "queue")
+			enqueued(app, "q2", "second", "queue")
+			_ = session.wait_box(s, "q_send_now")
+			session.click(s, "composer")
+			session.key(s, .Return, {.Ctrl, .Shift})
+			if !testing.expect_value(t, bench_count(.Queue_Steer), 1) do return
+			bench_answer(app, bench_take(t, .Queue_Steer), 503, `{"message":"Try again"}`)
+			testing.expect_value(t, bench_count(.Queue_Steer), 0)
+			testing.expect_value(t, bench_count(.Queue_Interrupt), 0)
+			testing.expect_value(t, pane.queue.items.count, 2)
+
+			session.key(s, .Return, {.Ctrl, .Shift})
+			if !testing.expect_value(t, bench_count(.Queue_Steer), 1) do return
+			stale := bench_take(t, .Queue_Steer)
+			open_chat(app, "other")
+			running(app, "s")
+			enqueued(app, "q1", "first", "queue")
+			enqueued(app, "q2", "second", "queue")
+			bench_answer(app, stale, 204, "")
+			testing.expect_value(t, bench_count(.Queue_Steer), 0)
+			testing.expect_value(t, bench_count(.Queue_Interrupt), 0)
+			testing.expect_value(t, queue_find(app, pane, "q1").delivery, Delivery.Queue)
+
+			session.frame(s)
+			session.click(s, "composer")
+			session.key(s, .Return, {.Ctrl, .Shift})
+			if !testing.expect_value(t, bench_count(.Queue_Steer), 1) do return
+			bench_answer(app, bench_take(t, .Queue_Steer), 204, "")
+			bench_answer(app, bench_take(t, .Queue_Steer), 204, "")
+			bench_answer(app, bench_take(t, .Queue_Interrupt), 503, `{"message":"Try again"}`)
+			testing.expect_value(t, bench_count(.Inbox), 0)
+			session.key(s, .Return, {.Ctrl, .Shift})
+			testing.expect_value(t, bench_count(.Queue_Steer), 0)
+			testing.expect_value(t, bench_count(.Queue_Interrupt), 1)
+		})
+}
+
+@(test)
+send_now_shortcut_targets_the_pane_with_keyboard_focus :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer bench_clear(app)
+			main := main_pane(app)
+			queue_switch(app, main)
+			enqueued(app, "main", "Keep waiting", "queue", sid = main.chat.id)
+			aside := btw_open(app, "s")
+			enqueued(app, "aside", "Send now", "queue")
+			aside.composer.focus_next = true
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return btw_pane((^App)(s.user)).composer.focused }, "the aside composer focused")
+
+			session.key(s, .Return, {.Ctrl, .Shift})
+			if !testing.expect_value(t, bench_count(.Queue_Steer), 1) do return
+			steer := bench_take(t, .Queue_Steer)
+			testing.expect_value(t, steer.path, "/api/session/s/inbox/aside")
+			testing.expect_value(t, steer.pane, pane_index(app, aside))
+			testing.expect_value(t, queue_find(app, main, "main").delivery, Delivery.Queue)
+			bench_answer(app, steer, 204, "")
+		})
+}
+
+// Send now interrupts the step before a steered message. If no step runs, the message goes now.
 @(test)
 send_now_interrupts_the_step_a_steered_message_waits_behind :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}

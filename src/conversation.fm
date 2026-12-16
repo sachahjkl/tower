@@ -296,8 +296,9 @@ messages :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			throbber(app, pane, "###wl", ui.hue(.Accent), math.round(em * 7), math.round(em * 0.9), em)
 			ui.spacer(ui.fill())
 			// (in the swarm's pane Escape goes back to the graph: the hint is the stop alone; swarm.md, "Keys")
-			word := pane == swarm_pane(app) ?i18n.tr("Stop"): i18n.tr("Esc twice to stop")
-			if hint_action("###stop_hint", word, em, intent = .Danger) { stop_run(app, pane) }
+			word     := pane == swarm_pane(app) ?i18n.tr("Stop"): i18n.tr("Esc twice to stop")
+			shortcut := pane == main_pane(app) ?command_shortcut(app, "session.stop"): ""
+			if hint_action("###stop_hint", word, em, intent = .Danger, shortcut = shortcut) { stop_run(app, pane) }
 		}
 		foot -= line
 	}
@@ -435,7 +436,8 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 				open := part_open(app, pid, reasoning_default_open(app, rules))
 				if p.text.count > 0 && !reasoning_hidden(app, rules) && copy_fold(t, pid, open) {
 					defer copy_unfold(t, open)
-					copy_box(t, string(to_slice(p.text)))
+					md := reasoning_runs(&p, pane.chat.alloc)
+					copy_box(t, string(to_slice(md.plain)))
 				}
 			case .Tool: if plain_tool(&p) { tool_part_text(t, app, pane, &p, pid) } else { subagent_card_text(t, app, pane, &p, pid) }
 			}
@@ -455,14 +457,14 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 			open := part_open(app, m.id)
 			if copy_fold(t, m.id, open) {
 				defer copy_unfold(t, open)
-				copy_box(t, m.event_body)
+				mail_body_text(t, m.event_body)
 			}
 		}
 	}
 }
 
 // The first line of Markdown that says something, as text: a preview shows no marks (headings, quotes, lists, emphasis).
-preview_text :: proc(s: string) -> string {
+preview_text :: proc(s: string, strip_inline := true) -> string {
 	rest := s
 
 	for line in strings.lines_iterator(&rest) {
@@ -474,7 +476,9 @@ preview_text :: proc(s: string) -> string {
 		if digits > 0 && digits + 1 < len(t) && (t[digits] == '.' || t[digits] == ')') && t[digits + 1] == ' ' { t = t[digits + 2:] }
 		if t == "" || strings.trim(t, "-*_=~` ") == "" do continue
 
-		for mark in ([]string { "**", "__", "~~", "`" }) { t, _ = strings.remove_all(t, mark, context.temp_allocator) }
+		if strip_inline {
+			for mark in ([]string { "**", "__", "~~", "`" }) { t, _ = strings.remove_all(t, mark, context.temp_allocator) }
+		}
 
 		return t
 	}
@@ -523,43 +527,10 @@ event_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
 		if ui.column(id = "###event_content") {
 			event_header(app, pane, m, em, open, accent)
-			if open {
-				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-				if ui.row(id = "###event_body") {
-					ui.space(ui.SPACE_3)
-					ui.next({width = ui.fill(), flags = {.Selectable}})
-					ui.paragraph(fmt.temp("{}###event_text", label_safe(body)))
-				}
-			}
+			if open { mail_body_view("event_body", body) }
 		}
 	}
 	ui.space(ui.SPACE_2)
-}
-
-// An alias belongs to the envelope. Only a sender that names its own session takes the session title.
-@(private = "file")
-mail_sender :: proc(app: ^App, sender, id: string) -> (name, project: string) {
-	name = sender
-	if id == "" do return
-	if source := find_session(app, id); source != nil {
-		if name == id && source.title != "" { name = source.title }
-		project = source.project
-	}
-	if project != "" && name != id do return
-
-	// A parent's child list can know a session that the server's recent list missed.
-	for &pane, i in app.panes {
-		if !pane_is_shown(app, i) do continue
-		c      := &pane.chat
-		source := find_child(c, id)
-		if source == nil && c.have_self && c.self.id == id { source = &c.self }
-		if source == nil do continue
-		if name == id && source.title != "" { name = source.title }
-		if project == "" { project = source.project }
-		if project != "" && name != id do break
-	}
-
-	return
 }
 
 event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bool, accent: Color) {
@@ -568,7 +539,7 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 	accessible := preview
 	sender, project, recipient: string
 	if mail {
-		sender, project = mail_sender(app, m.event_sender, m.event_session)
+		sender, project = mail_peer_label(app, pane, {m.event_sender, m.event_session})
 		recipient       = session_title_of(app, pane.chat.id)
 		if recipient == pane.chat.id && pane.chat.have_self && pane.chat.self.title != "" { recipient = pane.chat.self.title }
 		if recipient == pane.chat.id { recipient = i18n.tr("This session") }
@@ -585,14 +556,11 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 		ui.space(ui.SPACE_3)
 		if mail {
 			small := math.round(em * FS_SMALL)
-			shown := ui.elide(app.mono_bold, small, sender, min(20 * em, head.size.x * 0.32))
 			glyph(lucide.MAIL, mark, math.round(em * ICON_REGULAR))
 			ui.space(ui.SPACE_2)
 			if logo_of(app, "###sender_logo", project_logo(app, project), math.round(em * 1.15)) { ui.space(ui.SPACE_1) }
-			text("sender", shown, mark, ui.Style_Mod {font = app.mono_bold, font_size = small})
-			if shown != sender && ui.hovered_box_for(ui.parent_box().last) {
-				if ui.tooltip() { ui.tooltip_text(sender) }
-			}
+			link_ink := m.event_session != "" ?ui.readable(ui.theme_color("link"), head.bg, READABLE_TEXT): mark
+			mail_peer_view(app, pane, "sender", sender, m.event_session, link_ink, app.mono_bold, small, min(20 * em, head.size.x * 0.32))
 			if head.size.x >= 28 * em {
 				ui.space(ui.SPACE_2)
 				glyph(lucide.ARROW_RIGHT, ink, math.round(em * ICON_TINY))
@@ -789,7 +757,7 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em
 			case .Tool:
 				if !plain_tool(p) { subagent_card(app, pane, p, pid, em); break }
 				below := i + 1 < m.parts.count ?plain_tool(&to_slice(m.parts)[i + 1]): next != nil && next.parts.count > 0 && plain_tool(&to_slice(next.parts)[0])
-				tool_part(app, pane, p, pid, em, grp != nil, below)
+				tool_part(app, pane, p, pid, em, grp != nil, below, message_id = m.id)
 				ctx_check(app, ui.prev_box(fmt.temp("###tp_{}", pid)), .Tool, m.id, i, pane = pane)
 			}
 		}

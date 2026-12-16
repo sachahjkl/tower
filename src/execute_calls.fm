@@ -1,0 +1,322 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:math"
+mem :: #import "std:memory"
+#import "std:slice"
+#import "std:strings"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+
+EXECUTE_CALL_PREVIEW :: 6
+
+Execute_Call :: struct {
+	part:    Part,
+	targets: []Part, // a patch can name more than one file
+}
+
+Execute_Calls :: struct {
+	items:        collections.Array(Execute_Call),
+	preview:      [EXECUTE_CALL_PREVIEW]int,
+	hidden_issue: bool,
+	numbered:     bool,
+	only_mail:    int, // one-based row of the only mail action, or zero when the output cannot identify one
+	failed, stopped: string, // first action of each state, for a folded tool group
+	touched:         Seq,
+}
+
+@(private = "file")
+execute_call_status :: proc(status: string) -> Tool_Status {
+	switch status {
+	case "pending": return .Pending
+	case "running": return .Running
+	case "completed": return .Done
+	case "error", "interrupted": return .Error
+	}
+	return .Unknown
+}
+
+@(private = "file")
+execute_call_output :: proc(call: json.Value) -> (string, bool) {
+	if value, ok := (json.path(call, "output") or_else nil).(string); ok do return value, true
+	if value, ok := (json.path(call, "content") or_else nil).(string); ok do return value, true
+	if value, ok := (json.path(call, "content") or_else nil).(json.Array); ok do return content_text(value), true
+	if value, ok := (json.path(call, "output") or_else nil).(json.Array); ok do return content_text(value), true
+	if value := json.path(call, "error") or_else nil; value != nil do return error_text(value), true
+	return "", false
+}
+
+// Each event describes the whole list. Reuse rows by ordinal because repeated calls can have identical inputs.
+execute_calls_set :: proc(parent: ^Part, meta: json.Value, a: Allocator, at: Seq) {
+	snapshot, ok := (json.path(meta, "toolCalls") or_else nil).(json.Array)
+	if !ok do return
+	if parent.execute_calls == nil {
+		parent.execute_calls       = (mem.new(Execute_Calls, a) or_else nil)
+		parent.execute_calls.items = collections.array_make(Execute_Call, allocator = a)
+	}
+	calls        := parent.execute_calls
+	calls.touched = at
+	collections.reserve(&calls.items, snapshot.items.count)
+	calls.failed, calls.stopped = "", ""
+	calls.numbered     = false
+	count, mail_count := 0, 0
+	calls.only_mail    = 0
+
+	for call, ordinal in to_slice(snapshot) {
+		name := json.text(call, "tool")
+		if name == "" do continue
+		if count == calls.items.count { collections.append(&calls.items, Execute_Call {}) }
+		row := &to_slice(calls.items)[count]
+		p   := &row.part
+		if p.tool_name != name || p.ordinal != ordinal {
+			p^        = {kind = .Tool, .ordinal, tool_name = (strings.clone(name, a) or_else "")}
+			p.tool_id = fmt.to_string("{}_action_{}", parent.tool_id, ordinal, allocator = a)
+			row.targets = nil
+		}
+		status := json.text(call, "status")
+		p.status, p.interrupted = execute_call_status(status), status == "interrupted"
+		p.done = p.status == .Done || p.status == .Error
+		if time := json.number(call, "time", "created"); time > 0 { p.started_ms = time }
+		if time := json.number(call, "time", "completed"); time > 0 { p.ended_ms = time }
+		if p.status == .Error {
+			if p.interrupted && calls.stopped == "" { calls.stopped = p.tool_name }
+			if !p.interrupted && calls.failed == "" { calls.failed = p.tool_name }
+		}
+
+		input := json.path(call, "input") or_else nil
+		if input != nil {
+			encoded := json.marshal_string(input, {pretty = true, indent = 2, sort_keys = true}, context.temp_allocator) or_else ""
+			if encoded != p.input {
+				p.subject, p.patch, p.diff, p.added, p.removed, p.patch_tried = "", "", {}, 0, 0, false
+				p.mail_session, p.mail_receipt = "", {}
+				tool_set_input(p, input, a, encoded)
+				patch      := json.text(input, "patchText")
+				row.targets = execute_patch_parts(p, patch, a)
+				if p.patch == "" && len(row.targets) == 0 && tool_kind(name) == .Edit { _ = part_patch(p, a) }
+			}
+		}
+
+		metadata := json.path(call, "metadata") or_else nil
+		if p.tool_name != "execute" { tool_set_meta(p, metadata, a, at) }
+		if patch := json.text(metadata, "patch"); patch != "" && patch != p.patch {
+			part_patch_set(p, (strings.clone(patch, a) or_else ""), a)
+		}
+		if output, has_output := execute_call_output(call); has_output && output != p.output { tool_set_output(p, output, a) }
+		calls.numbered = calls.numbered || p.diff.numbered || p.read_numbered && read_has_source(p)
+
+		for &target in row.targets {
+			target.status, target.done, target.interrupted = p.status, p.done, p.interrupted
+		}
+
+		count += 1
+		if mail_action(name) != .None {
+			mail_count     += 1
+			calls.only_mail = mail_count == 1 ?count: 0
+		}
+	}
+
+	calls.items.count  = count
+	calls.hidden_issue = false
+	preview := 0
+	priority :: proc(call: ^Part) -> bool { return call.status == .Error || tool_kind(call.tool_name) == .Edit }
+
+	for &call, i in to_slice(calls.items) {
+		if !priority(&call.part) do continue
+		if preview < EXECUTE_CALL_PREVIEW {
+			calls.preview[preview] = i
+			preview += 1
+		} else if call.part.status == .Error { calls.hidden_issue = true }
+	}
+
+	for &call, i in to_slice(calls.items) {
+		if preview == EXECUTE_CALL_PREVIEW do break
+		if priority(&call.part) do continue
+		calls.preview[preview] = i
+		preview += 1
+	}
+
+	slice.sort(calls.preview[:preview])
+}
+
+// The apply-patch envelope supplies file paths and signed lines, but no line numbers.
+@(private = "file")
+execute_patch_parts :: proc(p: ^Part, patch: string, a: Allocator) -> []Part {
+	if patch == "" do return nil
+	if !strings.has_prefix(strings.trim_space(patch), "*** Begin Patch") {
+		if strings.has_prefix(patch, "diff --git ") || strings.has_prefix(patch, "--- ") || strings.has_prefix(patch, "@@ -") {
+			part_patch_set(p, (strings.clone(patch, a) or_else ""), a)
+		}
+		return nil
+	}
+	targets := collections.array_make(Part, allocator = a)
+	path    := ""
+	body    := strings.builder_make(allocator = context.temp_allocator)
+	finish :: proc(p: ^Part, targets: ^collections.Array(Part), path: string, body: ^strings.Builder, a: Allocator) {
+		if path == "" do return
+		file := strings.clone(path, a) or_else ""
+		id   := fmt.to_string("{}_file_{}", p.tool_id, targets.count, allocator = a)
+		next := Part {kind = .Tool, tool_name = p.tool_name, tool_id = id, file_path = file, subject = file, patch_tried = true}
+		if patch := strings.to_string(body); patch != "" { part_patch_set(&next, (strings.clone(patch, a) or_else ""), a) }
+		collections.append(targets, next)
+		body^ = strings.builder_make(allocator = context.temp_allocator)
+	}
+	rest := patch
+
+	for l in strings.lines_iterator(&rest) {
+		header := ""
+
+		for prefix in ["*** Add File: ", "*** Update File: ", "*** Delete File: "] {
+			if strings.has_prefix(l, prefix) { header = prefix; break }
+		}
+
+		switch {
+		case header != "":
+			finish(p, &targets, path, &body, a)
+			path = strings.trim_space(l[len(header):])
+		case strings.has_prefix(l, "*** Move to: "):
+			path = strings.trim_space(l[len("*** Move to: "):])
+		case path != "" && len(l) > 0 && (l[0] == '+' || l[0] == '-' || l[0] == ' '):
+			strings.builder_write_string(&body, l)
+			strings.builder_write_byte(&body, '\n')
+		}
+	}
+
+	finish(p, &targets, path, &body, a)
+	if targets.count == 1 {
+		target := to_slice(targets)[0]
+		p.file_path, p.subject, p.patch = target.file_path, target.subject, target.patch
+		p.diff, p.added, p.removed, p.patch_tried = target.diff, target.added, target.removed, true
+		return nil
+	}
+	return to_slice(targets)
+}
+
+execute_child_find :: proc(pane: ^Chat_Pane, message_id, child_id: string) -> ^Part {
+	m := find_message(&pane.chat, message_id)
+	if m == nil do return nil
+
+	for &p in to_slice(m.parts) {
+		if p.execute_calls == nil do continue
+
+		for &call in to_slice(p.execute_calls.items) {
+			if call.part.tool_id == child_id do return &call.part
+
+			for &target in call.targets { if target.tool_id == child_id do return &target }
+		}
+	}
+
+	return nil
+}
+
+execute_calls_issues_text :: proc(failed, stopped: string) -> string {
+	failure, interruption: string
+	if failed != "" { failure = fmt.temp("{}: {}", i18n.tr("Failed"), failed) }
+	if stopped != "" { interruption = fmt.temp("{}: {}", i18n.tr("Stopped"), stopped) }
+	if failure == "" do return interruption
+	if interruption == "" do return failure
+	return fmt.temp("{} · {}", failure, interruption)
+}
+
+execute_calls_key :: proc(key: string) -> string { return fmt.temp("execute_actions_{}", key) }
+
+@(private = "file")
+execute_more :: proc(app: ^App, pane: ^Chat_Pane, key: string, extra: int, em: f32, grouped, open, issues: bool) {
+	label := open ?i18n.tr("Show fewer actions"): fmt.temp(i18n.tr("Show {} more actions"), extra)
+	ink   := issues && !open ?ui.theme_color("bad text"): ui.theme_color("weak text")
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), axis = .X, cross = .Center, cursor = .Hand})
+	ui.a11y({role = .Button, name = label, expanded = open})
+	box       := ui.build_box({.Clickable, .Focusable}, "###execute_actions_more")
+	box.custom = part_head_draw
+	if ui.signal(box).clicked { part_toggle(app, pane, key, box) }
+	if ui.parent(box) {
+		tool_control_indent(em, grouped)
+		glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ink, math.round(em * ICON_SMALL))
+		ui.space(ui.SPACE_1)
+		text("label", label, ink, ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
+	}
+}
+
+@(private = "file")
+execute_call_view :: proc(app: ^App, pane: ^Chat_Pane, call: ^Execute_Call, message_id: string, em: f32, numbered: bool, receipt: Mail_Receipt) {
+	p := &call.part
+	tool_part(app, pane, p, p.tool_id, em, grouped = true, below = true, message_id = message_id, child = true, receipt = receipt, numbered_peers = numbered)
+	if len(call.targets) == 0 do return
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	if ui.row(id = fmt.temp("###targets_{}", p.tool_id)) {
+		ui.spacer(ui.px(math.round(em * TOOL_GROUP_INDENT_EM)))
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+		if ui.column() {
+			key  := execute_calls_key(p.tool_id)
+			open := part_open(app, key)
+			if extra := len(call.targets) - EXECUTE_CALL_PREVIEW; extra > 0 { execute_more(app, pane, key, extra, em, true, open, false) }
+			count := open ?len(call.targets): min(len(call.targets), EXECUTE_CALL_PREVIEW)
+
+			for &target in call.targets[:count] {
+				tool_part(app, pane, &target, target.tool_id, em, grouped = true, below = true, message_id = message_id, child = true)
+			}
+		}
+	}
+}
+
+execute_calls_view :: proc(app: ^App, pane: ^Chat_Pane, parent: ^Part, key, message_id: string, em: f32, grouped: bool) {
+	calls := parent.execute_calls
+	items := to_slice(calls.items)
+	if len(items) == 0 do return
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	if ui.row(id = "###execute_children") {
+		if grouped { ui.spacer(ui.px(math.round(em * TOOL_GROUP_INDENT_EM))) }
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+		if ui.column() {
+			open := part_open(app, key)
+			if extra := len(items) - EXECUTE_CALL_PREVIEW; extra > 0 {
+				execute_more(app, pane, key, extra, em, true, open, calls.hidden_issue)
+			}
+			receipt := parent.status == .Done ?parent.mail_receipt: Mail_Receipt {}
+			if open || len(items) <= EXECUTE_CALL_PREVIEW {
+				for &call, i in items { execute_call_view(app, pane, &call, message_id, em, calls.numbered, i + 1 == calls.only_mail ?receipt: {}) }
+			} else {
+				for i in calls.preview { execute_call_view(app, pane, &items[i], message_id, em, calls.numbered, i + 1 == calls.only_mail ?receipt: {}) }
+			}
+		}
+	}
+}
+
+@(private = "file")
+execute_call_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, call: ^Execute_Call) {
+	p := &call.part
+	tool_part_text(t, app, pane, p, p.tool_id, child = true)
+	if len(call.targets) == 0 do return
+	key  := execute_calls_key(p.tool_id)
+	open := part_open(app, key)
+
+	for &target, i in call.targets {
+		visible := open || i < EXECUTE_CALL_PREVIEW
+		if !copy_fold(t, key, visible) do break
+		tool_part_text(t, app, pane, &target, target.tool_id, child = true)
+		copy_unfold(t, visible)
+	}
+}
+
+execute_calls_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, calls: ^Execute_Calls, key: string) {
+	items := to_slice(calls.items)
+	if len(items) == 0 do return
+	open := len(items) <= EXECUTE_CALL_PREVIEW || part_open(app, key)
+	if !open && !t.whole {
+		for i in calls.preview { execute_call_text(t, app, pane, &items[i]) }
+
+		return
+	}
+	preview := 0
+
+	for &call, i in items {
+		visible := open || (preview < EXECUTE_CALL_PREVIEW && calls.preview[preview] == i)
+		if visible { preview += 1 }
+		if copy_fold(t, key, visible) {
+			execute_call_text(t, app, pane, &call)
+			copy_unfold(t, visible)
+		}
+	}
+}

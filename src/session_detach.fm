@@ -11,6 +11,7 @@ i18n :: #import "trame:i18n"
 SESSION_WINDOW_VIEW :: "conversation-window"
 SESSION_LIST_BAR :: 0
 SESSION_TITLE_BAR :: 1
+SESSION_ASIDE_BAR :: 2
 
 Session_Window :: struct {
 	body:   string,
@@ -31,8 +32,11 @@ Session_Windows :: struct {
 	list:      ^platform.Window,
 	list_rect: ui.Rect,
 	list_ghost_visible: bool,
-	drag: ui.Tab_Out,
-	id:   string, // owned across list refreshes and nested native drag frames
+	aside_place:        Maybe(ui.View_Place),
+	aside_extract:      u64,
+	aside_at: Maybe([2]int),
+	drag:     ui.Tab_Out,
+	id:       string, // owned across list refreshes and nested native drag frames
 }
 
 session_window_for :: proc(app: ^App, id: string) -> ^Session_Window {
@@ -53,13 +57,18 @@ session_window_scroll :: proc(p: ^Chat_Pane) {
 	chat_scroll_event(p, Scroll_Hold_View {p.chat.view_msg, p.chat.view_dy})
 }
 
-session_window_detach :: proc(app: ^App, id: string, at: Maybe([2]int)) {
+session_window_detach :: proc(app: ^App, id: string, at: Maybe([2]int), aside := false) {
 	ws := &app.session_windows
 	if app.visiting != nil || id == "" || session_window_for(app, id) != nil || ws.count >= SESSION_WINDOWS_MAX { return }
-	free := pane_free(app, session_window = true)
-	if free == nil do return
 	p := main_pane(app)
-	if p.chat.id == id {
+	if aside {
+		p = btw_pane(app)
+		if p == nil || p.chat.id != id do return
+		find_pane_closed(app, p)
+		btw_detach_panel(app)
+	} else if p.chat.id == id {
+		free := pane_free(app, session_window = true)
+		if free == nil do return
 		nav_visit(app, id, "")
 
 		for s in to_slice(app.nav.drilled) { delete(s) }
@@ -79,7 +88,8 @@ session_window_detach :: proc(app: ^App, id: string, at: Maybe([2]int)) {
 		chat_shown_changed(app)
 	} else {
 		if find_session(app, id) == nil do return
-		p = free
+		p = pane_free(app, session_window = true)
+		if p == nil do return
 		pane_show(app, p, id)
 	}
 	session_window_scroll(p)
@@ -217,6 +227,7 @@ session_window_view :: proc(v: ^ui.View, w: ^Session_Window) {
 	s := find_session(app, p.chat.id)
 	if s == nil && p.chat.have_self { s = &p.chat.self }
 	title := s != nil && s.title != "" ?s.title: i18n.tr("Untitled")
+	if pending, _ := btw_pending(app, p); pending != "" { title = btw_title(pending) }
 	ui.view_title(v, title)
 	if ui.view_header_tools(v) {
 		// The full header also contains the grip and the window controls.
@@ -285,7 +296,9 @@ session_grip_drag :: proc(v: ^ui.View, data: rawptr, sig: ui.Signal) {
 session_title_bar :: proc(app: ^App, rect: ui.Rect) {
 	m      := &app.session_windows.drag
 	before := m.place
-	ui.tab_out_bar(m, built_state(app).window, SESSION_TITLE_BAR, rect, nil)
+	win    := built_state(app).window
+	// Another session's caption cannot accept the drop.
+	ui.tab_out_bar(m, win, SESSION_TITLE_BAR, m.from.window == win && m.from.bar == SESSION_TITLE_BAR ?rect: {}, nil)
 	if before != m.place { host.host_settle(&app.window) }
 }
 
@@ -303,7 +316,8 @@ session_list_bar :: proc(app: ^App) {
 	ws := &app.session_windows
 	ws.list_rect = ui.parent_box().rect
 	ws.list_ghost_visible = false
-	ui.tab_out_bar(&ws.drag, win, SESSION_LIST_BAR, ws.list_rect, nil, vertical = true)
+	rect := ws.drag.from.bar == SESSION_ASIDE_BAR ?ui.Rect {}: ws.list_rect
+	ui.tab_out_bar(&ws.drag, win, SESSION_LIST_BAR, rect, nil, vertical = true)
 }
 
 session_drag_source :: proc(app: ^App, id: string, bar: u64, sig: ui.Signal) -> bool {
@@ -312,7 +326,7 @@ session_drag_source :: proc(app: ^App, id: string, bar: u64, sig: ui.Signal) -> 
 	win := built_state(app).window
 	if win == nil || sig.box == nil do return false
 	if sig.pointer_pressed && !app.program_views.drag_locked && m.ended == nil &&
-	(bar != SESSION_LIST_BAR || ws.count < SESSION_WINDOWS_MAX) &&
+	(bar == SESSION_TITLE_BAR || ws.count < SESSION_WINDOWS_MAX) &&
 	ui.tab_out_press(m, win, bar, 0, 1, sig.box.rect, ui.mouse_pos() - sig.drag_delta) {
 		delete(ws.id)
 		ws.id = strings.clone(id, context.allocator) or_else ""
@@ -355,10 +369,15 @@ session_list_end :: proc(app: ^App, em: f32, rail := false) {
 	ws := &app.session_windows
 	if !session_return_target(ws) || ws.list_ghost_visible do return
 	s := find_session(app, ws.id)
+	// A new fork can return before either its session record or the sidebar list arrives.
+	preview := Session_Info {id = ws.id, title = i18n.tr("Untitled")}
 	if s == nil {
-		if w := session_window_for(app, ws.id); w != nil && app.panes[w.slot].chat.have_self { s = &app.panes[w.slot].chat.self }
+		w := session_window_for(app, ws.id)
+		if w == nil do return
+		pane := &app.panes[w.slot]
+		if pending, _ := btw_pending(app, pane); pending != "" { preview.title = btw_title(pending) }
+		s = pane.chat.have_self ? & pane.chat.self: &preview
 	}
-	if s == nil do return
 	if rail {
 		rail_mark(app, s, app.sidebar.kept.kids, em, ghost = true, key = "###session_return")
 	} else {
@@ -388,6 +407,8 @@ session_drag_end :: proc(user: rawptr, e: ui.Tab_Out_End) {
 	case .New_Window:
 		if e.from.bar == SESSION_LIST_BAR {
 			session_window_detach(app, ws.id, e.at)
+		} else if e.from.bar == SESSION_ASIDE_BAR {
+			btw_extract(app, e.at)
 		} else if at, ok := e.at.?; ok && w != nil && w.win != nil {
 			platform.move_window(w.win, at.x, at.y)
 		}
@@ -402,8 +423,11 @@ session_drag_card :: proc(app: ^App) {
 		if w := session_window_for(app, id); w != nil && app.panes[w.slot].chat.have_self { s = &app.panes[w.slot].chat.self }
 	}
 	title := s != nil && s.title != "" ?s.title: i18n.tr("Untitled")
-	em    := ui.font_size()
-	size  := math.round(em * 1.35)
+	if app.session_windows.drag.from.bar == SESSION_ASIDE_BAR {
+		if pane := btw_pane(app); pane != nil { title = btw_view_title(app, pane) }
+	}
+	em   := ui.font_size()
+	size := math.round(em * 1.35)
 	ui.space(ui.SPACE_3)
 	if s == nil || !logo_of(app, "###drag_logo", project_logo(app, s.project), size) {
 		letter_badge(app, id, title, size)

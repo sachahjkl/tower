@@ -27,14 +27,14 @@ tool_kind :: proc(name: string) -> Tool_Kind {
 	return .Other
 }
 
-Tool_Card :: enum u8 { None, Read, Write, Search, Shell_Output, Input }
-TOOL_CARD_ID :: [Tool_Card]string {.Read = "###read", .Write = "###write", .Search = "###search", .Shell_Output = "###terminal", .Input = "###input"}
+Tool_Card :: enum u8 { None, Write, Search, Shell_Output, Input }
+TOOL_CARD_ID :: [Tool_Card]string {.Write = "###write", .Search = "###search", .Shell_Output = "###terminal", .Input = "###input"}
 
 tool_card_kind :: proc(p: ^Part, kind: Tool_Kind) -> Tool_Card {
 	failed := p.status == .Error
 	switch kind {
 	case .Read:
-		if !failed && p.output != "" do return .Read
+		if read_has_source(p) do return .None
 	case .Search:
 		if !failed && p.output != "" do return .Search
 	case .Edit:
@@ -115,25 +115,47 @@ diff_options :: proc(app: ^App, em: f32, file := "") -> diff.View_Options {
 	return o
 }
 
-// The well ends at the last patch row so the link sits on the parent background.
-diff_view :: proc(app: ^App, id: string, d: diff.Parsed, patch: string, em: f32, max_lines: int, title := "Diff", separator := false) {
-	lines := d.lines
-	if len(lines) == 0 do return
-	shown := min(len(lines), max_lines)
+// The well ends at the last source row so the link sits on the parent background.
+source_well :: proc(id: string, separator: bool) -> ^ui.Box {
 	if separator {
 		ui.next({width = ui.fill(), height = ui.px(code_rule_height()), radius = 0, bg = ui.theme_color("transcript_code code_rule")})
 		ui.build_box({.Draw_Background}, "###diff_rule")
 	}
-	ui.next({width = ui.fill(), height = ui.children_sum(), radius = 0, bg = ui.theme_color("well")})
-	if ui.column(flags = { .Draw_Background, .Clip }, id = id) {
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0, bg = ui.theme_color("well")})
+	return ui.build_box({.Draw_Background, .Clip}, id)
+}
+
+diff_view :: proc(app: ^App, id: string, d: diff.Parsed, patch: string, em: f32, max_lines: int, title := "Diff", separator := false, turn := false, truncated := false) {
+	left, has_lines := diff_preview(app, id, d, em, max_lines, title, separator, d.numbered)
+	if has_lines && source_more(left, em) { diff_full_open(app, title, patch, turn, truncated) }
+}
+
+@(private = "file")
+diff_preview :: proc(app: ^App, id: string, d: diff.Parsed, em: f32, max_lines: int, title: string, separator, numbered: bool) -> (int, bool) {
+	lines := d.lines
+	if len(lines) == 0 do return 0, false
+	shown := min(len(lines), max_lines)
+	if ui.parent(source_well(id, separator)) {
 		o := diff_options(app, em, title)
 		o.max_bytes = TOOL_LINE_CHARS
 		// The edge rows inherit their corners from the column that holds them.
 		if ui.style({ radius = 0 }) {
-			diff.lines_view("###lines", lines[:shown], d.numbered, o)
+			diff.lines_view("###lines", lines[:shown], numbered, o)
 		}
 	}
-	if diff_more(len(lines) - shown, em) { diff_full_open(app, title, patch) }
+	return len(lines) - shown, true
+}
+
+Source_Full :: struct {
+	title, data: string,
+	left:        int,
+	read:        bool,
+}
+
+source_full_action :: proc(app: ^App, full: Source_Full, em: f32, compact := false) {
+	if full.data == "" || !source_more(full.left, em, compact) do return
+	if full.read { read_full_open(app, full.title, full.data) }
+	else { diff_full_open(app, full.title, full.data) }
 }
 
 // diff_view's lines as a copy reads them (message_text): each line as diff.lines_view shows it (cut, tabs opened; an
@@ -171,17 +193,18 @@ more_lines :: proc(n: int, em: f32) {
 }
 
 // What is not shown, and the way to all of it: a text naming an action is a button.
-@(private = "file")
-diff_more :: proc(n: int, em: f32) -> (clicked: bool) {
-	ui.next({width = ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center, cursor = .Hand})
-	b   := ui.build_box({.Clickable}, "###more")
+source_more :: proc(n: int, em: f32, compact := false) -> (clicked: bool) {
+	label := i18n.tr("Full view")
+	ui.next({width = compact ?ui.children_sum(): ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center, cursor = .Hand})
+	ui.a11y({role = .Button, name = label})
+	b   := ui.build_box({.Clickable, .Focusable}, "###more")
 	sig := ui.signal(b)
 	if ui.parent(b) {
 		ui.space(ui.SPACE_3)
 		col := sig.hovering ?ui.theme_color("text"): ui.theme_color("faint text")
 		fs  := math.round(em * FS_SMALL)
 		if n > 0 { text("m", fmt.temp(i18n.tr(n, "… {} more lines", "… {} more lines"), n), col, ui.Style_Mod { font = the_app.mono, font_size = fs }); ui.space(ui.SPACE_3) }
-		text("f", i18n.tr("Full view"), col, ui.Style_Mod {font_size = fs})
+		text("f", label, col, ui.Style_Mod {font_size = fs})
 	}
 	return sig.clicked
 }
@@ -202,7 +225,6 @@ code_row :: proc(app: ^App, no: int, s: string, k: int, em: f32) {
 }
 
 // "12: text": the number and the rest.
-@(private = "file")
 numbered_line :: proc(l: string) -> (no: int, rest: string, ok: bool) {
 	i := strings.index_byte(l, ':')
 	if i <= 0 do return
@@ -210,61 +232,6 @@ numbered_line :: proc(l: string) -> (no: int, rest: string, ok: bool) {
 	if !is do return
 	rest = l[i + 1:]
 	return n, strings.trim_prefix(rest, " "), true
-}
-
-// A file as the read tool gives it: a line of what was read, then "number: text" lines. (`cut`: how many are left out, counted
-// once for this output: a build reads no further than what it shows.)
-read_view :: proc(app: ^App, output: string, em: f32, max_lines: int, cut: ^Text_Cut) {
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-	if ui.column(id = "###content") {
-		transcript_code_surface(ui.parent_box())
-		ui.space(ui.SPACE_1)
-		known := text_cut_known(cut, output, max_lines, .Read)
-		rest  := output
-		k     := 0
-		left  := 0
-
-		for l in strings.lines_iterator(&rest) {
-			no, t := numbered_line(l) or_continue
-			if k == max_lines {
-				if known do break
-				left += 1
-				continue
-			}
-			code_row(app, no, t, k, em)
-			k += 1
-		}
-
-		if known { left = cut.extra } else { text_cut_keep(cut, output, max_lines, .Read, len(output), left) }
-		more_lines(left, em)
-		ui.space(ui.SPACE_3)
-	}
-}
-
-@(private = "file")
-read_view_text :: proc(t: ^Copy_Text, output: string, max_lines: int) {
-	rest := output
-	k    := 0
-
-	for l in strings.lines_iterator(&rest) {
-		_, s := numbered_line(l) or_continue
-		if k == max_lines do break
-		text_box(t, line_shown(s))
-		k += 1
-	}
-}
-
-// Whether `output` reads as lines of a file (a tool of another name may print anything).
-read_lines_in :: proc(output: string) -> bool {
-	rest := output
-	n    := 0
-
-	for l in strings.lines_iterator(&rest) {
-		if _, _, ok := numbered_line(l); ok { n += 1 }
-		if n >= 1 do return true
-	}
-
-	return false
 }
 
 // Matches under their file ("path:" then "  Line 12: text"), paths one a line.
@@ -341,7 +308,7 @@ terminal_inspect :: proc(app: ^App, p: ^Part, em, height, room: f32) {
 	}
 }
 
-terminal_message :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: string, anchor: ^ui.Box, def_open, running, grouped: bool, subject: string) {
+terminal_message :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: string, anchor: ^ui.Box, def_open, running, grouped: bool, subject: string, child := false) {
 	height        := math.round(em * 1.55)
 	control_width := grouped ?ui.font_size() * TOOL_HEADER_ICON_EM: height
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
@@ -358,7 +325,7 @@ terminal_message :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: st
 			if ui.row(id = "###command") {
 				tool_control_indent(em, grouped)
 				tip := i18n.tr("Fold")
-				if status := tool_status_name(p.status); status != "" { tip = fmt.temp("{} · {}", tip, status) }
+				if status := part_status_name(p); status != "" { tip = fmt.temp("{} · {}", tip, status) }
 				// Keep keyboard focus on the same fold control when its parent changes.
 				ui.current_state().key_under = anchor.key
 				ui.a11y({expanded = true})
@@ -376,6 +343,12 @@ terminal_message :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: st
 				}
 				ui.space(ui.SPACE_2)
 				tool_time_control(app, pane, p, em, key, anchor, def_open, running, ui.px(height), 30)
+				if child {
+					if status := part_status_name(p); status != "" {
+						text("state", status, tool_icon_color(p.status), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
+						ui.space(ui.SPACE_2)
+					}
+				}
 				terminal_inspect(app, p, em, height, card.size.x)
 				ui.space(ui.SPACE_2)
 			}
@@ -388,7 +361,7 @@ terminal_message :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: st
 					ui.space(ui.SPACE_3)
 				}
 			}
-			tool_background_row(app, pane, p, em, true, running, true)
+			if !child { tool_background_row(app, pane, p, em, true, running, true) }
 			ui.space(ui.SPACE_2)
 		}
 		if !grouped {
@@ -435,12 +408,13 @@ todo_view :: proc(app: ^App, p: ^Part, em: f32) -> bool {
 
 // A long value starts below its key. Short values share a column.
 @(private = "file")
-input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32) {
+input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, skip := 0) {
 	ui.next({width = ui.fill(), height = ui.children_sum()})
 	if ui.column(id = "###fields") {
 		ui.space(ui.SPACE_1)
 
 		for &f, i in p.fields {
+			if i + 1 == skip do continue
 			k, s := f.key, f.value
 			if f.long {
 				if i > 0 { ui.space(ui.SPACE_1) }
@@ -468,12 +442,6 @@ input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32) {
 tool_card_content :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, card: Tool_Card) {
 	lines := app.prefs.tool_lines
 	switch card {
-	case .Read:
-		if p.output_numbered {
-			read_view(app, p.output, em, lines, &p.output_well.cut)
-		} else {
-			card_text(pane, "###content", p.output, &p.output_well, em, lines, ui.theme_color("transcript_code code_plain"), true)
-		}
 	case .Write:
 		card_text(pane, "###content", write_source(p), &p.stream_well, em, lines, ui.theme_color("transcript_code code_plain"), true)
 		tool_card_output(pane, p, em, lines)
@@ -505,11 +473,12 @@ tool_shell_actions :: proc(app: ^App, p: ^Part, em: f32) {
 }
 
 @(private = "file")
-input_view_text :: proc(t: ^Copy_Text, p: ^Part) {
+input_view_text :: proc(t: ^Copy_Text, p: ^Part, skip := 0) {
 	if !p.input_object { mono_well_text(t, p.input, TOOL_INPUT_LINES_MAX); return }
-	if p.freeform { mono_well_text(t, p.fields[0].value, TOOL_INPUT_LINES_MAX); return }
+	if p.freeform && skip == 0 { mono_well_text(t, p.fields[0].value, TOOL_INPUT_LINES_MAX); return }
 
-	for f in p.fields {
+	for f, i in p.fields {
+		if i + 1 == skip do continue
 		if f.long {
 			mono_well_text(t, f.value, TOOL_INPUT_LINES_MAX)
 		} else {
@@ -532,23 +501,69 @@ tool_output :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, lines: int, surface := 
 	mono_well("###output", p.output, em, lines, p.status == .Error ?ui.theme_color("bad text"): ui.theme_color("soft text"), &p.output_well, pane.chat.alloc, surface)
 }
 
-// The body of a call that is open, by what it does.
-tool_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
-	failed := p.status == .Error
-	lines  := app.prefs.tool_lines
-	switch tool_kind(p.tool_name) {
-	case .Edit:
-		if patch := part_patch(p, pane.chat.alloc); patch != "" {
-			diff_view(app, "###diff", p.diff, patch, em, lines, tool_diff_title(p), separator = true)
-			if failed { ui.space(ui.SPACE_2); tool_output(pane, p, em, lines) }
-			return
+@(private = "file")
+execute_source_shown :: proc(p: ^Part) -> string {
+	if p.execute_code > 0 do return p.fields[p.execute_code - 1].value
+	if p.input != "" do return p.input_object ?"": p.input
+	if p.status == .Pending {
+		if source, long := input_stream_shown(&p.stream); long do return source
+	}
+	return ""
+}
+
+execute_details :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, output_lines: int, open, grouped: bool) {
+	width := ui.font_size() * TOOL_HEADER_ICON_EM
+	if open {
+		tool_inline_text(pane, "###execute_source", execute_source_shown(p), &p.stream_well, em, TOOL_INPUT_LINES_MAX, width, grouped, ui.theme_color("text"))
+		if len(p.fields) > int(p.execute_code > 0) {
+			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
+			if ui.row(id = "###execute_fields") {
+				tool_control_indent(em, grouped)
+				ui.spacer(ui.px(width))
+				ui.space(ui.SPACE_1)
+				input_fields(pane, p, em, skip = p.execute_code)
+				ui.space(ui.SPACE_2)
+			}
 		}
+	}
+	if open || p.status == .Error {
+		lines := open ?output_lines: TOOL_ERROR_LINES_FOLDED
+		ink   := p.status == .Error ?ui.theme_color("bad text"): ui.theme_color("soft text")
+		tool_inline_text(pane, "###execute_output", p.output, &p.output_well, em, lines, width, grouped, ink)
+	}
+}
+
+execute_details_text :: proc(t: ^Copy_Text, p: ^Part, output_lines: int) {
+	if source := execute_source_shown(p); source != "" { mono_well_text(t, source, TOOL_INPUT_LINES_MAX) }
+	if p.input_object { input_view_text(t, p, skip = p.execute_code) }
+	if p.output != "" { mono_well_text(t, p.output, output_lines) }
+}
+
+tool_source_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, message_id: string, em: f32, child, open, numbered_peers: bool) {
+	lines := open ?app.prefs.tool_lines: DIFF_FOLDED_LINES
+	full: Source_Full
+	if tool_kind(p.tool_name) == .Edit {
+		title := tool_diff_title(p)
+		if left, has_lines := diff_preview(app, "###diff", p.diff, em, lines, title, true, p.diff.numbered || numbered_peers); has_lines {
+			full = {.title, data = p.patch, .left}
+		}
+	} else {
+		full = read_view(app, pane, p, em, lines, numbered_peers)
+	}
+	if child { execute_child_file_actions(app, pane, message_id, p, em, full, inset = false) }
+	else { source_full_action(app, full, em) }
+	if p.status == .Error { ui.space(ui.SPACE_2); tool_output(pane, p, em, lines) }
+}
+
+// The body of an open call that does not show a source preview.
+tool_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
+	switch tool_kind(p.tool_name) {
 	case .Shell:
 		tool_shell_actions(app, p, em)
 		return
 	case .Todo:
 		if todo_view(app, p, em) do return
-	case .Read, .Search, .Other:
+	case .Edit, .Read, .Search, .Other:
 	}
 	if p.input != "" {
 		if p.freeform {
@@ -563,7 +578,7 @@ tool_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
 		mono_well("###input", t, em, TOOL_INPUT_LINES_MAX, kept = &p.stream_well, kept_in = pane.chat.alloc)
 		ui.space(ui.SPACE_2)
 	}
-	tool_output(pane, p, em, lines)
+	tool_output(pane, p, em, app.prefs.tool_lines)
 }
 
 // tool_body's selectable boxes as a copy reads them (message_text), view by view.
@@ -584,8 +599,8 @@ tool_body_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part) {
 			return
 		}
 	case .Read:
-		if !failed && p.output != "" {
-			if p.output_numbered { read_view_text(t, p.output, lines) } else { output(t, p, lines) }
+		if read_has_source(p) {
+			read_view_text(t, pane, p, lines)
 			return
 		}
 	case .Search:

@@ -12,6 +12,9 @@ Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux. The
   `%USERPROFILE%\.local\state`, then `opencode\service.json`; the same for the configuration. `opencode_dir` follows that
   rule. The toolkit's standard folders (`%APPDATA%`, `%LOCALAPPDATA%`) are not the server's: a service started with
   `XDG_STATE_HOME` set was not found.
+- **Lifecycle commands follow the selected connection.** Reload rebuilds all locations on that server through
+  `POST /api/location/reload`, without following redirects. Restart uses the OpenCode CLI for the discovered local
+  service only. The worker first checks that the CLI reports the same address. It uses no default-port fallback.
 - **No HTTP of its own.** Tower had a Rust copy (ureq, tungstenite, rustls). It was removed: the native library keeps only
   what the toolkit has no Formula equivalent for (the toolkit's Rust crates, the WebView2 on Windows).
 - **The credentials are computed once.** `Http` holds the base address and the `Authorization` header (Basic, user

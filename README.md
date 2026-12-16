@@ -65,11 +65,15 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Sessions** grouped by project folder, with the project's logo; search; running ones lit; sub-agents nested under
   the session that launched them (the active ones counted and shown first).
 - **The conversation, streamed live** from the server's event stream: Markdown (headings, lists, quotes, tables as
-  aligned grids, code blocks with a copy button), the model's reasoning (folded, unfolded or hidden), the tool calls on a
-  timeline (a carved rail through a run of calls, a lamp on the one running, a pip on the finished ones, their input and
-  output in wells), tokens and cost. Switching sessions lands on the bottom at once. Scrolling up reads earlier messages by itself, a line
+  aligned grids, code blocks with a copy button), reasoning, tool calls, tokens and cost.
+  Switching sessions lands on the bottom at once. Scrolling up reads earlier messages by itself, a line
   showing the ones on their way if you get there first; Page Up and Page Down scroll it from anywhere, the arrows, Home and
   End when no field has the keyboard.
+- **Code Mode** shows individual actions under `execute`. Open **Full view** for the recorded source or diff.
+  **View file** opens the current file. If a write has only a path, **Turn diff** shows all changes to that file
+  during the same turn. Click a linked mail sender or recipient to open its session.
+- **Markdown files** open beside the conversation. Switch between Preview and Source, or open the same file in a modal.
+  Artifact links open through the conversation's server.
 - **[Moshi visuals](https://getmoshi.app/docs/inline-visuals)**: click the title in a reply to open the interactive page.
   Tower reads up to 512 KiB from the session's computer and opens an isolated copy in Preview or your default browser.
   Right-click the title to copy the path or download the original HTML file.
@@ -87,7 +91,21 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   them; drill down into one and back (breadcrumb, Alt+Left).
 - **The composer**: select the agent and model for this session. In the model picker, use Ctrl+F to star a model.
   Use Ctrl+Enter to switch between favorites and all models. Use Left and Right to select the reasoning effort.
-  Press Enter to apply the choice or Escape to cancel. To attach images, PDFs and text files, use **+**, paste or drop them.
+  Use the sliders for speed and session approvals when available. Press Enter to apply the changes or Escape to cancel.
+  Open Preview and Terminal beside the model button. Hover over Send to see its shortcut.
+  Drag the top edge of the model menu to change how many models it shows.
+  To attach images, PDFs and text files, use **+**, paste or drop them.
+- **Slash commands**: type `/` to see Tower and server commands. Press Tab to complete a name.
+  Press Enter to run a selected command that takes no arguments.
+  Use `/fork` to branch from a running session without stopping it. Use `/timeline` to jump to a prompt.
+  Use `/copy` to copy the last answer or `/terminal` to start a new terminal.
+  Use `/clear` to start fresh with the same folder, agent, model and effort. The original conversation stays available.
+  Use `/cd <folder>` to change the working folder. Put the draft on the next line.
+  Use `/editor` to edit the draft with `VISUAL` or `EDITOR`. Configure the editor to wait until the file closes.
+  If the server has the session mail plugin, use `/mail` to search and read messages.
+  Use `/highlights` to read the bundled OpenCode release notes.
+  Use `/reload` to reload the selected server's configuration.
+  On **This computer**, `/restart` restarts the local OpenCode service. This can stop open terminals.
 - **Several servers**: this computer's (found by itself), others added from the servers' menu (a name, an address, a
   password), `--url`. Each server is a tab at the top of the sidebar: a click on a tab connects to its server; the menu after
   the tabs, beside the state of the link, switches, adds a server or an agent, and edits. Another computer's server is named in the title bar. The bottom left of the status bar shows the
@@ -133,7 +151,9 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **A terminal** with Ghostty's emulation (libghostty-vt): each shell of the server a panel under the conversation, a floating window or a window of its own, wherever it runs, kept when the program closes.
 - **Schedules** that wake a session, **artifacts** of a folder, **plugins** of the server. The server's experimental options are turned on by default, in its configuration, on this computer.
 - **Connections**: the integrations of the server, connected with a key, a browser login or what is on the machine; several accounts of each.
-- **Messages wait in view**: while a turn runs, Enter queues a message for its end and Ctrl+Enter sends it now. What waits is listed above the composer, in order: edit it, send it now, remove it.
+- **Waiting messages** appear above the composer. You can edit or remove them there.
+  To interrupt the current step and send the waiting messages in order, press Ctrl+Shift+Enter or click **Send all now**.
+  Your draft stays in the composer.
 - **`@` in the composer** names a file or a sub-agent. **Browse the files** of a session (Ctrl+P), search them, read them, mention one.
 - **Go back to a prompt**, its files restored, after seeing which. What a session or a prompt changed, file by file.
 - **Move a session** to another folder, **export** it to a file and **import** it, with or without its text.

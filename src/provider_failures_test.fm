@@ -33,7 +33,16 @@ execute_distinguishes_stopped_calls_from_errors :: proc(t: ^testing.T) {
 	v, _ := json.parse(transmute([]u8)(`{"type":"assistant","content":[{"type":"tool","id":"c","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[{"tool":"shell","status":"interrupted"},{"tool":"read","status":"error"}]}}}]}`), allocator = context.temp_allocator)
 	m    := message_from_json(v, context.temp_allocator)
 	p    := &to_slice(m.parts)[0]
-	testing.expect(t, strings.contains(p.subject, "Stopped: shell"), "interrupted sibling")
-	testing.expect(t, strings.contains(p.subject, "Failed: read"), "failed call")
+	if testing.expect(t, p.execute_calls != nil) && testing.expect_value(t, p.execute_calls.items.count, 2) {
+		calls := to_slice(p.execute_calls.items)
+		testing.expect_value(t, calls[0].part.tool_name, "shell")
+		testing.expect(t, calls[0].part.interrupted)
+		testing.expect_value(t, calls[1].part.tool_name, "read")
+		testing.expect_value(t, calls[1].part.status, Tool_Status.Error)
+		testing.expect(t, !calls[1].part.interrupted)
+		summary := execute_calls_issues_text(p.execute_calls.failed, p.execute_calls.stopped)
+		testing.expect(t, strings.contains(summary, "Stopped: shell"), "folded group summary distinguishes an interrupted sibling")
+		testing.expect(t, strings.contains(summary, "Failed: read"), "folded group summary distinguishes a failed call")
+	}
 	testing.expect(t, p.status == .Done, "the parent succeeded")
 }

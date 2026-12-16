@@ -17,31 +17,47 @@ Model_Popup :: struct {
 	opened_build: u64,
 	anchor:       ui.Key,
 	anchor_build: u64,
-	composer:     ui.Rect,
 	search:       ui.Line_Edit,
 	search_key:   ui.Key,
 	favorites_only: bool,
 	filter:         Model_Popup_Filter,
 	rows:     collections.Array(Model_Popup_Match),
 	selected: int,
-	selected_provider, selected_model, effort: string,
+	selected_provider, selected_model, speed, effort: string,
 	reveal: bool,
+	resize_rows, list_height: f32,
+	approval: Maybe(Approval),
+	speed_key, approval_key: ui.Key,
+	model_touched: bool,
 }
 
 @(private = "file") MODEL_POPUP_ID :: "###model_popup"
 @(private = "file") MODEL_POPUP_SEARCH :: "###model_popup_search"
+@(private = "file") MODEL_POPUP_SCOPE_MENU :: "###model_popup_scope_menu"
+@(private = "file") MODEL_POPUP_EFFORT_MENU :: "###model_popup_effort_menu"
+@(private = "file") MODEL_POPUP_GUTTER :: 12
+@(private = "file") MODEL_POPUP_GAP :: 8
+@(private = "file") MODEL_POPUP_CONTROL :: 32
+@(private = "file") MODEL_POPUP_ROW :: MODEL_POPUP_CONTROL + MODEL_POPUP_GAP
+@(private = "file") MODEL_POPUP_SLIDERS :: 38
+@(private = "file") MODEL_POPUP_HEADER :: 48
+@(private = "file") MODEL_POPUP_FOOTER :: 32
+@(private = "file") MODEL_POPUP_GRIP :: 8
+@(private = "file") MODEL_POPUP_LIST_ROW :: 38
+@(private = "file") MODEL_POPUP_LIST_PAD :: 5
 
 model_popup_destroy :: proc(p: ^Model_Popup) {
 	ui.line_edit_destroy(&p.search)
 	model_popup_filter_destroy(p)
 	delete(p.selected_provider)
 	delete(p.selected_model)
+	delete(p.speed)
 	delete(p.effort)
 }
 
 model_popup_owns :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 	p := &app.palette.model_popup
-	return app.prefs.model_popup && p.owner == built_state(app) && p.pane == pane && p.chat_gen == pane.chat.gen
+	return app.prefs.model_popup && caps_has(app, .Models) && p.owner == built_state(app) && p.pane == pane && p.chat_gen == pane.chat.gen
 }
 
 model_popup_shown :: proc(app: ^App) -> bool {
@@ -55,25 +71,28 @@ model_popup_toggle :: proc(app: ^App, pane: ^Chat_Pane) {
 	p.pane, p.owner, p.chat_gen = pane, built_state(app), pane.chat.gen
 	p.opened_build = p.owner.build_index
 	p.anchor, p.anchor_build, p.search_key = 0, 0, 0
+	p.resize_rows, p.list_height = 0, 0
+	p.approval, p.speed_key, p.approval_key, p.model_touched = nil, 0, 0, false
 	ui.line_edit_clear(&p.search)
 	ui.line_edit_clear_history(&p.search)
 	p.favorites_only = app.prefs.model_favorites != ""
 	model_popup_filter_cancel(p)
 	model, provider := shown_model(app, pane)
 	base, _         := model_speed_of(app, model, provider)
-	model_popup_stage(p, provider, base, shown_variant(app, pane))
+	model_popup_stage(app, p, provider, base)
 	if !flying(app, .Models, "") { request(app, .Models, "GET", "/api/model") }
 }
 
 @(private = "file")
 model_popup_close :: proc(p: ^Model_Popup, restore_focus := false) {
+	if model_popup_menu_open() { ui.menu_close() }
 	if restore_focus && p.anchor != 0 { ui.set_focus(p.anchor) }
 	model_popup_filter_cancel(p)
 	p.pane, p.owner, p.anchor = nil, nil, 0
 }
 
 // The overflow button anchors the popup when the toolbar folds its model tool.
-model_popup_anchor :: proc(app: ^App, bar, composer: ^ui.Box) {
+model_popup_anchor :: proc(app: ^App, bar: ^ui.Box) {
 	p := &app.palette.model_popup
 	if !ui.box_current(p.owner, bar) do return
 	key := bar.key
@@ -81,7 +100,7 @@ model_popup_anchor :: proc(app: ^App, bar, composer: ^ui.Box) {
 	for part in ([4]string { "###tg_prompt", "###in", "###ti_model", "###model" }) { key = ui.key_from_string(key, part) }
 
 	if !ui.box_current(p.owner, ui.box_from_key(key)) { key = ui.key_from_string(bar.key, "###toolbar_more") }
-	p.anchor, p.anchor_build, p.composer = key, p.owner.build_index, composer.rect
+	p.anchor, p.anchor_build = key, p.owner.build_index
 	// A detached view handles Escape before it builds its window overlays.
 	if ui.key_press(.Escape) { model_popup_close(p, restore_focus = true) }
 }
@@ -105,25 +124,31 @@ model_popup_effort_word :: proc(effort: string) -> string {
 	case "low": return i18n.tr("Low")
 	case "medium": return i18n.tr("Medium")
 	case "high": return i18n.tr("High")
+	case "xhigh": return i18n.tr("Extra high")
 	case "max": return i18n.tr("Max")
 	}
 	return effort
 }
 
 @(private = "file")
-model_popup_stage :: proc(p: ^Model_Popup, provider, model, effort: string) {
+model_popup_stage :: proc(app: ^App, p: ^Model_Popup, provider, model: string) {
+	current, current_provider := shown_model(app, p.pane)
+	base, _ := model_speed_of(app, current, current_provider)
+	speed   := base == model && current_provider == provider && current != base ?current: ""
 	delete(p.selected_provider)
 	delete(p.selected_model)
+	delete(p.speed)
 	delete(p.effort)
 	p.selected_provider = (strings.clone(provider, context.allocator) or_else "")
 	p.selected_model    = (strings.clone(model, context.allocator) or_else "")
-	p.effort = (strings.clone(effort, context.allocator) or_else "")
+	p.speed  = (strings.clone(speed, context.allocator) or_else "")
+	p.effort = (strings.clone(shown_variant(app, p.pane), context.allocator) or_else "")
 }
 
 model_popup_select :: proc(app: ^App, p: ^Model_Popup, row: int, reveal := true) {
 	p.selected, p.reveal = row, reveal
 	m, _ := model_popup_model(app, p)
-	model_popup_stage(p, m.provider, m.id, shown_variant(app, p.pane))
+	model_popup_stage(app, p, m.provider, m.id)
 }
 
 @(private = "file")
@@ -136,17 +161,30 @@ model_popup_effort_index :: proc(efforts: []string, name: string) -> int {
 @(private = "file")
 model_popup_apply :: proc(app: ^App, p: ^Model_Popup) {
 	if p.filter.favorites != app.prefs.model_favorites do return
+	approval, changed := p.approval.?
+	changed = changed && caps_has(app, .Approval) && p.pane.chat.id != "" &&
+	approval != .Custom && approval != approval_shown(app, p.pane)
 	m, ok := model_popup_model(app, p)
-	if !ok do return
+	if !ok && !changed do return
+	if ok && (!changed || p.model_touched || p.filter.query != "") { model_popup_apply_model(app, p, m) }
+	if changed { approval_set(app, p.pane.chat.id, approval) }
+	model_popup_close(p, restore_focus = true)
+}
+
+@(private = "file")
+model_popup_apply_model :: proc(app: ^App, p: ^Model_Popup, m: Model_Info) {
 	efforts := model_popup_efforts(m)
 	index   := model_popup_effort_index(efforts, p.effort)
 	effort  := index > 0 ?efforts[index - 1]: ""
+	target  := m.id
+	if p.speed != "" {
+		base, _ := model_speed_of(app, p.speed, m.provider)
+		if base == m.id { target = p.speed }
+	}
 	model, provider := shown_model(app, p.pane)
-	base, _         := model_speed_of(app, model, provider)
-	target := m.id
-	if m.id == base && m.provider == provider { target = model }
-	choose_model_effort(app, p.pane, target, m.provider, effort)
-	model_popup_close(p, restore_focus = true)
+	if target != model || m.provider != provider || effort != shown_variant(app, p.pane) {
+		choose_model_effort(app, p.pane, target, m.provider, effort)
+	}
 }
 
 model_popup_build :: proc(app: ^App) {
@@ -164,11 +202,11 @@ model_popup_build :: proc(app: ^App) {
 		model_popup_close(p)
 		return
 	}
-	if ui.menu_any_open() && p.search_key != 0 { model_popup_close(p); return }
+	if ui.menu_any_open() && !model_popup_menu_open() && p.search_key != 0 { model_popup_close(p); return }
 	if ui.key_press(.Escape) { model_popup_close(p, restore_focus = true); return }
 	if r, ok := ui.popover_rect(MODEL_POPUP_ID); ok && p.search_key != 0 {
 		for button in ([3]platform.Mouse_Button { .Left, .Right, .Middle }) {
-			if ui.mouse_pressed(button) && !draw.rect_contains(r, ui.mouse_pos()) &&
+			if ui.mouse_pressed(button) && !ui.menu_at(ui.mouse_pos()) && !draw.rect_contains(r, ui.mouse_pos()) &&
 			!draw.rect_contains(anchor_box.rect, ui.mouse_pos()) {
 				model_popup_close(p)
 				return
@@ -177,29 +215,34 @@ model_popup_build :: proc(app: ^App) {
 	}
 
 	scale        := ui.scale()
-	room         := p.composer
-	width        := min(551 * scale, max(1, room.max.x - room.min.x), max(1, s.window_size.x - 8 * scale))
+	inset        := min(4 * scale, s.window_size.x / 2)
+	width        := min(608 * scale, max(1, s.window_size.x - 2 * inset))
 	anchor       := anchor_box.rect
-	anchor.min.x  = clamp(anchor.min.x - scale, room.min.x, max(room.min.x, room.max.x - width))
+	anchor.min.x  = clamp(anchor.min.x - scale, inset, max(inset, s.window_size.x - inset - width))
 	anchor.min.y -= scale
 	compact      := width < 440 * scale
-	footer       := s.window_size.y >= 185 * scale
-	rows_room    := max(1, s.window_size.y - (footer ?157: 117) * scale)
+	has_approval := p.pane.chat.id != "" && caps_has(app, .Approval)
 	if ui.key_press(.Return, { .Ctrl }) { p.favorites_only = !p.favorites_only }
 	favorite := ui.key_press(.F, {.Ctrl})
 	row_step, effort_step := 0, 0
-	if ui.key_press(.Down) { row_step += 1 }
-	if ui.key_press(.Up) { row_step -= 1 }
-	if ui.key_press(.Right) { effort_step += 1 }
-	if ui.key_press(.Left) { effort_step -= 1 }
-	apply := ui.key_press(.Return)
+	in_search := p.search_key == 0 || ui.focus_key() == p.search_key
+	if in_search {
+		if ui.key_press(.Down) { row_step += 1 }
+		if ui.key_press(.Up) { row_step -= 1 }
+		if ui.key_press(.Right) { effort_step += 1 }
+		if ui.key_press(.Left) { effort_step -= 1 }
+	}
+	focus     := ui.focus_key()
+	in_slider := focus != 0 && (focus == p.speed_key || focus == p.approval_key)
+	apply     := (in_search || in_slider) && ui.key_press(.Return)
 
 	if ui.popover(MODEL_POPUP_ID, anchor, width, .Above, align_right = false) {
+		ui.spacer(ui.px(MODEL_POPUP_GRIP * scale))
 		model_popup_header(p, scale, width)
 		model_popup_filter_update(app, p)
 		if row_step != 0 && p.rows.count > 0 {
 			to := clamp(p.selected + row_step, 0, p.rows.count - 1)
-			if to != p.selected { model_popup_select(app, p, to) }
+			if to != p.selected { model_popup_select(app, p, to); p.model_touched = true }
 		}
 		if favorite {
 			if m, ok := model_popup_model(app, p); ok {
@@ -207,13 +250,40 @@ model_popup_build :: proc(app: ^App) {
 				model_popup_filter_update(app, p)
 			}
 		}
-		model_popup_rule("###model_popup_top_rule", scale)
-		apply = model_popup_rows(app, p, scale, rows_room, compact) || apply
 		efforts: []string
-		if m, ok := model_popup_model(app, p); ok { efforts = model_popup_efforts(m) }
-		if len(efforts) > 0 {
-			model_popup_rule("###model_popup_effort_rule", scale)
-			model_popup_effort_bar(p, efforts, effort_step, scale)
+		speeds: []^Model_Speed
+		selected := p.selected
+		if m, ok := model_popup_model(app, p); ok {
+			efforts = model_popup_efforts(m)
+			speeds  = model_speeds(app, m.id, m.provider)
+		}
+		rule     := max(1, math.round(scale))
+		reserved := (MODEL_POPUP_GRIP + MODEL_POPUP_HEADER) * scale + rule
+		if len(efforts) > 0 { reserved += MODEL_POPUP_ROW * scale }
+		if len(speeds) > 0 || has_approval { reserved += MODEL_POPUP_SLIDERS * scale }
+		if len(efforts) > 0 || len(speeds) > 0 || has_approval { reserved += rule }
+		height := max(1, anchor.min.y - ui.font_size() * 0.35 - 2 * scale)
+		footer := height >= reserved + (MODEL_POPUP_FOOTER + MODEL_POPUP_LIST_ROW + 2 * MODEL_POPUP_LIST_PAD) * scale + rule
+		if footer { reserved += MODEL_POPUP_FOOTER * scale + rule }
+		room      := max(1, height - reserved)
+		row_limit := model_popup_resize(app, p, scale, width, room)
+		model_popup_rule("###model_popup_top_rule", scale)
+		apply = model_popup_rows(app, p, scale, room, row_limit, compact) || apply
+		// A pointer click in the list can change the selected model within this build.
+		if selected != p.selected {
+			efforts, speeds = nil, nil
+			if m, ok := model_popup_model(app, p); ok {
+				efforts = model_popup_efforts(m)
+				speeds  = model_speeds(app, m.id, m.provider)
+			}
+		}
+		if len(efforts) > 0 || len(speeds) > 0 || has_approval {
+			model_popup_rule("###model_popup_settings_rule", scale)
+		}
+		if len(efforts) > 0 { model_popup_effort_bar(p, efforts, effort_step, scale, width) }
+		p.speed_key, p.approval_key = 0, 0
+		if len(speeds) > 0 || has_approval {
+			model_popup_choices(app, p, speeds, has_approval, scale, width)
 		}
 		if footer {
 			model_popup_rule("###model_popup_footer_rule", scale)
@@ -228,6 +298,40 @@ model_popup_build :: proc(app: ^App) {
 }
 
 @(private = "file")
+model_popup_resize :: proc(app: ^App, p: ^Model_Popup, scale, width, room: f32) -> f32 {
+	row_height := MODEL_POPUP_LIST_ROW * scale
+	cap        := clamp((room - 2 * MODEL_POPUP_LIST_PAD * scale) / row_height, 1, MODEL_POPUP_ROWS_MAX)
+	preferred  := f32(app.prefs.model_rows)
+	rows       := min(p.resize_rows > 0 ?p.resize_rows: preferred, cap)
+	// A rectangular splitter line must stop where the popover starts to curve.
+	inset := math.ceiling(ui.parent_box().radius)
+	span  := max(1, width - 2 * inset)
+	ui.next({width = ui.px(span), fixed_x = inset, fixed_y = 0})
+	grip := ui.splitter("###model_popup_resize", .Y, &rows, 1, cap, {
+			after = true, unit = row_height, step = 1, thickness = MODEL_POPUP_GRIP * scale, flush = false, line_at = .Start,
+		})
+	if grip.changed {
+		p.resize_rows = rows
+		p.reveal      = true
+		ui.keep_animating()
+	}
+	if grip.finished && p.resize_rows > 0 {
+		next := math.round(p.resize_rows)
+		if next != preferred { pref_set(app, MODEL_POPUP_ROWS_PREF, fmt.temp("{}", int(next))) }
+		rows, p.resize_rows = min(next, cap), 0
+		p.reveal = true
+		ui.keep_animating()
+	}
+	if ui.parent(grip.box) {
+		color := grip.hovering || grip.dragging ?ui.theme_color("accent"): draw.mix(ui.theme_color("border"), ui.theme_color("soft text"), 0.4)
+		ui.next({width = ui.px(28 * scale), height = ui.px(2 * scale), fixed_x = (span - 28 * scale) / 2,
+				fixed_y = 3 * scale, bg = color, radius = scale})
+		ui.build_box({.Draw_Background}, "###model_popup_grip")
+	}
+	return rows
+}
+
+@(private = "file")
 model_popup_header :: proc(p: ^Model_Popup, scale, width: f32) {
 	panel    := ui.parent_box()
 	in_panel := false
@@ -236,24 +340,44 @@ model_popup_header :: proc(p: ^Model_Popup, scale, width: f32) {
 		if b == panel { in_panel = true; break }
 	}
 
-	ui.next({width = ui.pct(1), height = ui.px(50 * scale), axis = .X, cross = .Center})
+	ui.next({width = ui.pct(1), height = ui.px(MODEL_POPUP_HEADER * scale), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###model_popup_header") {
-		ui.spacer(ui.px(12 * scale))
+		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
 		p.search_key = ui.key_from_string(ui.parent_box().key, MODEL_POPUP_SEARCH)
 		if !in_panel { ui.set_focus(p.search_key) }
 		if ui.tags("bare") {
-			ui.next({width = ui.fill(), height = ui.px(32 * scale), text_pad = 0})
+			ui.next({width = ui.fill(), height = ui.px(MODEL_POPUP_CONTROL * scale), text_pad = 0})
 			_ = ui.line_edit(MODEL_POPUP_SEARCH, &p.search, {placeholder = i18n.tr("Search models"), placeholder_focused = true})
 		}
-		ui.spacer(ui.px(8 * scale))
-		labels := [2]string {i18n.tr("Favorites"), i18n.tr("All")}
-		scope  := p.favorites_only ?0: 1
-		ui.next({width = ui.px(min(ui.segmented_width(labels), width * 0.48)), height = ui.px(32 * scale), font_size = 14 * scale})
+		ui.spacer(ui.px(MODEL_POPUP_GAP * scale))
+		model_popup_scope(p, scale, width)
+		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
+	}
+}
+
+@(private = "file")
+model_popup_scope :: proc(p: ^Model_Popup, scale, width: f32) {
+	labels := [2]string {i18n.tr("Favorites"), i18n.tr("All")}
+	scope  := p.favorites_only ?0: 1
+	need   := ui.segmented_width(labels)
+	room   := model_popup_controls_width(scale, width) - (MODEL_POPUP_GAP + 116) * scale
+	if need <= room {
+		ui.next({width = ui.px(need), height = ui.px(MODEL_POPUP_CONTROL * scale)})
 		if ui.segmented("###model_popup_scope", labels, &scope) {
 			p.favorites_only = scope == 0
 			ui.set_focus(p.search_key)
 		}
-		ui.spacer(ui.px(12 * scale))
+	} else {
+		button_width := min(max(56 * scale, width * 0.46), ui.button_width(labels[0], true))
+		model_popup_choice("model_popup_scope", MODEL_POPUP_SCOPE_MENU, labels[scope], scale, button_width, row_height = MODEL_POPUP_HEADER)
+		if ui.menu(MODEL_POPUP_SCOPE_MENU, search = false) {
+			for label, i in labels {
+				if ui.menu_item(label, checked = i == scope).clicked {
+					p.favorites_only = i == 0
+					ui.set_focus(p.search_key)
+				}
+			}
+		}
 	}
 }
 
@@ -264,10 +388,12 @@ model_popup_rule :: proc(id: string, scale: f32) {
 }
 
 @(private = "file")
-model_popup_rows :: proc(app: ^App, p: ^Model_Popup, scale, room: f32, compact: bool) -> (apply: bool) {
-	row_height := 38 * scale
-	pad        := 5 * scale
-	height     := min(f32(max(1, p.rows.count)) * row_height + 2 * pad, 162 * scale, room)
+model_popup_rows :: proc(app: ^App, p: ^Model_Popup, scale, room, row_limit: f32, compact: bool) -> (apply: bool) {
+	row_height := MODEL_POPUP_LIST_ROW * scale
+	pad        := MODEL_POPUP_LIST_PAD * scale
+	height     := min(min(f32(max(1, p.rows.count)), row_limit) * row_height + 2 * pad, room)
+	if p.list_height > height { p.reveal = true }
+	p.list_height = height
 	ui.next({width = ui.pct(1), height = ui.px(height)})
 	if ui.scroll_y("###model_popup_rows") {
 		view := ui.parent_box()
@@ -318,7 +444,8 @@ model_popup_row :: proc(app: ^App, p: ^Model_Popup, row: int, scale, height: f32
 		b := ui.build_box(flags, fmt.temp("###model_popup_row_{}", index))
 		ui.a11y_default(b, {role = .List_Item, name = model_label(m), selected = picked})
 		if sig := ui.signal(b); sig.clicked {
-			if !picked { model_popup_select(app, p, row, reveal = false) }
+			p.model_touched = true
+			if !picked { model_popup_select(app, p, row, reveal = false); ui.keep_animating() }
 			ui.set_focus(p.search_key)
 			apply = sig.double_clicked
 		}
@@ -356,7 +483,7 @@ model_popup_row :: proc(app: ^App, p: ^Model_Popup, row: int, scale, height: f32
 }
 
 @(private = "file")
-model_popup_effort_bar :: proc(p: ^Model_Popup, efforts: []string, step: int, scale: f32) {
+model_popup_effort_bar :: proc(p: ^Model_Popup, efforts: []string, step: int, scale, width: f32) {
 	labels := collections.array_make(string, 0, context.temp_allocator)
 	collections.append(&labels, i18n.tr("Default"))
 
@@ -364,14 +491,28 @@ model_popup_effort_bar :: proc(p: ^Model_Popup, efforts: []string, step: int, sc
 
 	index    := model_popup_effort_index(efforts, p.effort)
 	selected := clamp(index + step, 0, len(efforts))
-	ui.next({width = ui.pct(1), height = ui.px(53 * scale), axis = .X, cross = .Center})
+	model_popup_control_row(scale)
 	if ui.row(.Center, id = "###model_popup_effort_bar") {
-		ui.spacer(ui.px(12 * scale))
-		ui.next({width = ui.fill(), height = ui.px(33 * scale)})
-		if ui.segmented("###model_popup_effort", to_slice(labels), &selected) { ui.set_focus(p.search_key) }
-		ui.spacer(ui.px(12 * scale))
+		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
+		room := model_popup_controls_width(scale, width)
+		if ui.segmented_width(to_slice(labels)) <= room {
+			ui.next({width = ui.px(room), height = ui.px(MODEL_POPUP_CONTROL * scale)})
+			if ui.segmented("###model_popup_effort", to_slice(labels), &selected) { ui.set_focus(p.search_key) }
+		} else {
+			model_popup_choice("model_popup_effort", MODEL_POPUP_EFFORT_MENU, fmt.temp(i18n.tr("Thinking: {}"), labels.data[selected]), scale, room)
+			if ui.menu(MODEL_POPUP_EFFORT_MENU, search = false) {
+				for label, i in to_slice(labels) {
+					if ui.menu_item(fmt.temp("{}###effort_{}", label_safe(label), i), checked = i == selected).clicked {
+						selected = i
+						ui.set_focus(p.search_key)
+					}
+				}
+			}
+		}
+		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
 	}
 	if selected != index {
+		p.model_touched = true
 		delete(p.effort)
 		p.effort = (strings.clone(selected > 0 ?efforts[selected - 1]: "", context.allocator) or_else "")
 		ui.keep_animating()
@@ -379,8 +520,139 @@ model_popup_effort_bar :: proc(p: ^Model_Popup, efforts: []string, step: int, sc
 }
 
 @(private = "file")
+model_popup_control_row :: proc(scale: f32) {
+	ui.next({width = ui.pct(1), height = ui.px(MODEL_POPUP_ROW * scale), axis = .X, cross = .Center})
+}
+
+@(private = "file")
+model_popup_menu_open :: proc() -> bool {
+	return ui.menu_is_open(MODEL_POPUP_SCOPE_MENU) || ui.menu_is_open(MODEL_POPUP_EFFORT_MENU)
+}
+
+@(private = "file")
+model_popup_controls_width :: proc(scale, width: f32) -> f32 {
+	return max(1, width - 2 * (MODEL_POPUP_GUTTER * scale + max(1, math.round(scale))))
+}
+
+@(private = "file")
+model_popup_choice :: proc(id, menu, label: string, scale, width: f32, row_height: f32 = MODEL_POPUP_ROW) {
+	st    := ui.top_style()
+	inset := ui.button_width("M") - ui.text_width(st.font, st.font_size, "M") + 22 * scale
+	shown := ui.elide(st.font, st.font_size, label, max(0, width - inset - 2 * scale), .End)
+	open  := ui.menu_is_open(menu)
+	ui.next({height = ui.pct(MODEL_POPUP_CONTROL / row_height)})
+	sig := ui.button(id, shown, o = {width = ui.px(width), left = true, lit = open, tip = label})
+	if ui.parent(sig.box) {
+		ui.next({width = ui.px(16 * scale), height = ui.pct(1), fixed_x = max(0, width - 22 * scale),
+				font = ui.lucide_icons(), text_align = .Center, font_size = 12 * scale, text_pad = 0})
+		ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###chevron", open ?lucide.CHEVRON_UP: lucide.CHEVRON_DOWN))
+	}
+	if sig.clicked {
+		if open { ui.menu_close() } else { ui.menu_open(menu, sig.box.rect, sig.box.key) }
+	}
+}
+
+@(private = "file")
+model_popup_choices :: proc(app: ^App, p: ^Model_Popup, speeds: []^Model_Speed, approvals: bool, scale, width: f32) {
+	room := model_popup_controls_width(scale, width)
+	gap  := 16 * scale
+	if len(speeds) > 0 && approvals { room = math.floor((room - gap) / 2) }
+	ui.next({width = ui.pct(1), height = ui.px(MODEL_POPUP_SLIDERS * scale)})
+	if ui.row(.Center, id = "###model_popup_choices") {
+		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
+		if len(speeds) > 0 { model_popup_speed(p, speeds, scale, room) }
+		if len(speeds) > 0 && approvals { ui.spacer(ui.px(gap)) }
+		if approvals { model_popup_approvals(app, p, scale, room) }
+		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
+	}
+}
+
+@(private = "file")
+model_popup_slider :: proc(id, icon, title: string, labels, values, details: []string, selected: ^int, scale, width: f32, intent := ui.Intent.Neutral) -> (key: ui.Key) {
+	row_id := fmt.temp("{}_group", id)
+	ui.next({width = ui.px(width), height = ui.pct(1)})
+	if ui.row(.Center, id = row_id) {
+		color := ui.theme_color("soft text")
+		if intent != .Neutral { _, color = ui.soft_pair(ui.hue_color(ui.intent_hue(intent))) }
+		text("icon", icon, color, {font = ui.lucide_icons(), font_size = 15 * scale, text_align = .Center}, ui.px(18 * scale))
+		st := ui.top_style()
+		value_width: f32
+
+		for value in values { value_width = max(value_width, ui.text_width(st.font, 13 * scale, value)) }
+
+		value_width = min(value_width + 2 * scale, width * 0.43)
+		ui.next({width = ui.px(max(1, width - value_width - 22 * scale)), height = ui.px(26 * scale), font_size = 12 * scale})
+		value    := f32(selected^)
+		hovered  := -1
+		_         = ui.slider(id, &value, 0, f32(len(labels) - 1), step = 1, format = "", ticks = true, hovered_tick = &hovered)
+		selected^ = int(value)
+		key       = ui.key_from_string(ui.parent_box().key, id)
+		box      := ui.box_from_key(key)
+		label    := fmt.temp(title, labels[selected^])
+		detail   := len(details) > 0 ?details[selected^]: ""
+		ui.a11y_set(box, {role = .Slider, name = label, value = labels[selected^], description = detail,
+				numeric = f64(value), min = 0, max = f64(len(labels) - 1), step = 1})
+		if ui.hovered_for({ .box, hovering = ui.hot_key() == key }) {
+			if ui.tooltip() {
+				stop := hovered >= 0 ?hovered: selected^
+				tip  := fmt.temp(title, labels[stop])
+				ui.tooltip_text(len(details) > 0 ?fmt.temp("{} · {}", tip, details[stop]): tip)
+			}
+		}
+		ui.spacer(ui.px(4 * scale))
+		shown := ui.elide(st.font, 13 * scale, values[selected^], max(0, value_width - 1), .End)
+		text("value", shown, ui.theme_color("text"), {font_size = 13 * scale, text_pad = 0}, ui.px(value_width))
+	}
+	return
+}
+
+@(private = "file")
+model_popup_speed :: proc(p: ^Model_Popup, speeds: []^Model_Speed, scale, width: f32) {
+	labels := collections.array_make(string, allocator = context.temp_allocator)
+	selected, standard := -1, 0
+
+	for tier, i in speeds {
+		collections.append(&labels, tier != nil ?tier.name: i18n.tr("standard"))
+		if tier == nil { standard = i }
+		if (tier != nil ?tier.id: "") == p.speed { selected = i }
+	}
+
+	if selected < 0 { selected = standard }
+	before     := selected
+	p.speed_key = model_popup_slider("###model_popup_speed", lucide.ZAP, i18n.tr("Speed: {}"), to_slice(labels), to_slice(labels), nil, &selected, scale, width)
+	if selected != before {
+		target         := speeds[selected]
+		p.model_touched = true
+		delete(p.speed)
+		p.speed = target != nil ? (strings.clone(target.id, context.allocator) or_else ""): ""
+	}
+}
+
+@(private = "file")
+model_popup_approvals :: proc(app: ^App, p: ^Model_Popup, scale, width: f32) {
+	current := approval_shown(app, p.pane)
+	mode    := p.approval.? or_else current
+	order   := [5]Approval {.Custom, .Ask_All, .Configured, .Allow_Edits, .Allow_All}
+	short := [Approval]string {.Custom = i18n.tr("custom"), .Ask_All = i18n.tr("ask"), .Configured = i18n.tr("Configured"),
+		.Allow_Edits = i18n.tr("edits"), .Allow_All = i18n.tr("all")}
+	first   := current == .Custom ?0: 1
+	options := order[first:]
+	labels, values, details: [5]string
+	selected := 0
+
+	for option, i in options {
+		labels[i], values[i], details[i] = i18n.tr(APPROVAL_WORDS[option]), short[option], i18n.tr(APPROVAL_DETAIL[option])
+		if option == mode { selected = i }
+	}
+
+	p.approval_key = model_popup_slider("###model_popup_approval", lucide.SHIELD, i18n.tr("Approvals: {}"), labels[:len(options)],
+		values[:len(options)], details[:len(options)], &selected, scale, width, intent = approval_intent(mode).? or_else .Neutral)
+	if options[selected] == current { p.approval = nil } else { p.approval = options[selected] }
+}
+
+@(private = "file")
 model_popup_footer :: proc(p: ^Model_Popup, scale: f32, compact, has_efforts: bool) -> (done: bool) {
-	ui.next({width = ui.pct(1), height = ui.px(39 * scale), axis = .X, cross = .Center, gap = ui.Vec2 {6 * scale, 0}})
+	ui.next({width = ui.pct(1), height = ui.px(MODEL_POPUP_FOOTER * scale), axis = .X, cross = .Center, gap = ui.Vec2 {6 * scale, 0}})
 	if ui.row(.Center, id = "###model_popup_footer") {
 		ui.spacer(ui.px(5 * scale))
 		if !compact {
@@ -390,7 +662,7 @@ model_popup_footer :: proc(p: ^Model_Popup, scale: f32, compact, has_efforts: bo
 			model_popup_hint("star", "Ctrl+F", i18n.tr("favorite"), scale)
 		}
 		ui.spacer(ui.fill())
-		done = model_popup_hint("###model_popup_done", "↵", i18n.tr("done"), scale, clickable = p.selected >= 0)
+		done = model_popup_hint("###model_popup_done", "↵", i18n.tr("done"), scale, clickable = p.selected >= 0 || p.approval != nil)
 		ui.spacer(ui.px(5 * scale))
 	}
 	return

@@ -62,20 +62,35 @@ artifact_link :: proc(c: ^Conn, it: ^Artifact, dir: string) -> string {
 	return fmt.temp("{}{}", c.http.base, artifact_asset_path(artifact_path(it.id, dir), it.entry))
 }
 
-artifact_open :: proc(app: ^App, pane: ^Chat_Pane, it: ^Artifact, dir: string) {
+artifact_unavailable :: proc(app: ^App) {
+	ui.announce(&app.announcer, .Bad, i18n.tr("Could not open the artifact"))
+}
+
+artifact_open :: proc(app: ^App, pane: ^Chat_Pane, it: ^Artifact, dir: string, view := Artifact_View_Target {}) {
 	if it.provider != "local" && artifact_web_url(it.url) { artifact_navigate(app, it.url); return }
-	if app.conn == nil || pane == nil || !artifact_id_safe(it.id) {
-		ui.announce(&app.announcer, .Bad, i18n.tr("Could not open the artifact"))
+	if app.conn == nil || conn_stopped(app.conn) || !(.Artifacts in app.conn.caps) || pane == nil || !artifact_id_safe(it.id) {
+		artifact_unavailable(app)
 		return
 	}
 	path := artifact_path(it.id, dir)
-	tag  := fmt.temp("{}:{}:{}", pane_index(app, pane), pane.chat.gen, path)
-	if !flying(app, .Artifact_Open, tag) { request(app, .Artifact_Open, "GET", path, tag = tag, pane = pane) }
+	tag  := fmt.temp("{}:{}:{}:{}:{}:{}{}", app.shown_seq, pane_index(app, pane), pane.chat.gen, path, len(view.entry), view.entry, view.suffix)
+	if !flying(app, .Artifact_Open, tag) {
+		request(app, .Artifact_Open, "GET", path, tag = tag, pane = pane, out = app.shown_seq, artifact_view = view)
+	}
 }
 
 @(private = "file")
-artifact_navigate :: proc(app: ^App, url: string) {
-	if !preview_available(app) { system_open(url, .Url); return }
+artifact_navigate :: proc(app: ^App, url: string, origin: Maybe(File_Link_Origin) = nil) {
+	if origin != nil && artifact_browser_page(url) {
+		artifacts_hide(app)
+		preview_open(app, url, file_fallback = origin)
+		return
+	}
+	if !preview_available(app) {
+		if origin == nil { system_open(url, .Url) }
+		else { artifact_unavailable(app) }
+		return
+	}
 	// A modal above a docked Preview would still hold the keyboard and cover the page.
 	artifacts_hide(app)
 	p := &app.preview
@@ -83,6 +98,15 @@ artifact_navigate :: proc(app: ^App, url: string) {
 	if !preview_tab_blank(t) { t = preview_tab_add(app, p) }
 	preview_show(app)
 	preview_go(app, t, url)
+}
+
+// A file URI can select a system file handler. Use browser fallback only for pages.
+@(private = "file")
+artifact_browser_page :: proc(url: string) -> bool {
+	cut  := strings.index_any(url, "?#")
+	path := url[:cut] if cut >= 0 else url
+	ext  := filepath.extension(path)
+	return strings.equal_fold(ext, ".html") || strings.equal_fold(ext, ".htm")
 }
 
 @(private = "file")
@@ -153,12 +177,15 @@ artifact_materialize :: proc(r: ^Request, v: json.Value) -> string {
 	if r.kind == .Artifact_Download && r.artifact_destination == "" do return ""
 	info  := json.path(v, "data", "info") or_else nil
 	entry := json.text(info, "entry")
+	if r.artifact_view.entry != "" { entry = r.artifact_view.entry }
 	if !artifact_path_safe(entry) do return ""
+	_, included := json.path(v, "data", "files", entry)
+	_, omitted  := json.path(v, "data", "omitted", entry)
+	if !included && !omitted do return ""
 	root := artifact_bundle_directory(r.artifact_destination, json.text(info, "title"))
 	if root == "" do return ""
 	complete := false
 	defer if !complete { _ = os.remove_all(root) }
-	found    := false
 	provider := json.text(info, "provider")
 
 	for field in ([]string { "files", "omitted" }) {
@@ -176,12 +203,11 @@ artifact_materialize :: proc(r: ^Request, v: json.Value) -> string {
 				content = body
 			} else if !ok { return "" }
 			if !artifact_write_asset(pjoin({ root, e.key }), transmute([]u8) content) { return "" }
-			if e.key == entry { found = true }
 		}
 	}
 
-	if !found || req_unwanted(r) do return ""
-	result     := root if r.artifact_destination != "" else file_uri(root, entry)
+	if req_unwanted(r) do return ""
+	result     := root if r.artifact_destination != "" else fmt.temp("{}{}", file_uri(root, entry), r.artifact_view.suffix)
 	owned, err := strings.clone(result, context.allocator)
 	complete    = err == nil && owned != ""
 	return owned if complete else ""
@@ -241,9 +267,10 @@ artifact_asset_path :: proc(path, name: string) -> string {
 }
 
 artifact_open_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
-	if app.visiting != nil do return
-	if r.artifact_url == "" { ui.announce(&app.announcer, .Bad, i18n.tr("Could not open the artifact")); return }
-	artifact_navigate(app, r.artifact_url)
+	origin := File_Link_Origin {{r.conn.number, r.out}, r.pane, r.gen}
+	if !file_link_origin_current(app, origin) || req_unwanted(r) do return
+	if r.artifact_url == "" { artifact_unavailable(app); return }
+	artifact_navigate(app, r.artifact_url, origin)
 }
 
 artifact_download_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {

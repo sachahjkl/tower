@@ -8,6 +8,7 @@ fmt :: #import "std:format"
 #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 #import "trame:ui"
+lucide :: #import "trame:lucide"
 
 @(test)
 model_popup_stages_model_and_effort :: proc(t: ^testing.T) {
@@ -100,26 +101,21 @@ model_popup_favorites_speed_and_panel :: proc(t: ^testing.T) {
 			app.conn = bench_conn(app)
 			defer { bench_clear(app); app.conn = nil }
 			model_popup_test_catalog(app)
-			a := context.allocator
-			collections.append(&app.speeds, Model_Speed {
-					id = (strings.clone("steady-fast", a) or_else ""), provider = (strings.clone("omega", a) or_else ""),
-					base = (strings.clone("steady", a) or_else ""), name = (strings.clone("fast", a) or_else ""), faster = true,
-				})
+			model_popup_test_speed(app)
 			main := main_pane(app)
 			choose_model(app, main, app.models.data[0])
 			before := bench_take(t, .Session_Choice)
 			bench_answer(app, before, 200, "{}")
-			_     = btw_open(app, "ses_3")
+			pane := btw_open(app, "ses_3")
 			page := bench_take(t, .Messages)
 			bench_answer(app, page, 200, `{"data":[{"id":"aside_prompt","type":"user","text":"The aside","time":{"created":1}}],"cursor":{"next":""}}`)
 			ui.view_present(&app.program_views, BTW_VIEW, .External)
 			session.wait_until(s, proc(s: ^session.Session) -> bool {
 					app := (^App)(s.user)
-					sw  := session.view_window(s, &app.program_views, BTW_VIEW)
+					sw  := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3")
 					return sw != nil && sw.win.active && session.find(sw, "model") != nil
 				}, "the external pane's composer is ready")
-			sw   := session.view_window(s, &app.program_views, BTW_VIEW)
-			pane := btw_pane(app)
+			sw := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3")
 			choose_model_effort(app, pane, "steady-fast", "omega", "high")
 			before = bench_take(t, .Session_Choice)
 			bench_answer(app, before, 200, "{}")
@@ -130,7 +126,7 @@ model_popup_favorites_speed_and_panel :: proc(t: ^testing.T) {
 			session.key(sw, .F, {.Ctrl})
 			testing.expect(t, model_is_favorite(app, "omega", "steady"), "Ctrl+F stars the highlighted base model")
 			session.key(sw, .Escape)
-			if !testing.expect(t, session.view_window(s, &app.program_views, BTW_VIEW) == sw, "Escape keeps the external pane open") { return }
+			if !testing.expect(t, session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3") == sw, "Escape keeps the session window open") { return }
 
 			session.click(sw, "model")
 			session.wait_box(sw, "model_popup_search")
@@ -141,9 +137,19 @@ model_popup_favorites_speed_and_panel :: proc(t: ^testing.T) {
 			session.wait_gone(sw, "model_popup_row_0")
 			session.wait_box(sw, "model_popup_row_1")
 			model_popup_wait_above_button(sw)
+			slider := session.get(sw, "model_popup_approval")
+			session.click_at(sw, {slider.rect.max.x - 1, session.center(slider).y})
+			session.key(sw, .Left)
+			testing.expect_value(t, slider.a11y.value, "Allow edits")
+			testing.expect_value(t, bench_count(.Action), 0)
+			testing.expect_value(t, approval_shown(app, main), .Configured)
+			testing.expect_value(t, shown_variant(app, pane), "high")
 			session.click_text(sw, "Max")
 			session.click(sw, "model_popup_done")
 			session.wait_gone(sw, "model_popup_search")
+			approval := bench_take(t, .Action)
+			testing.expect_value(t, approval.tag, "ses_3")
+			testing.expect_value(t, approval.body, `{"permissions":[{"action":"edit","resource":"*","effect":"allow"}]}`)
 			model, provider := shown_model(app, pane)
 			testing.expect(t, model == "steady-fast" && provider == "omega", "changing effort keeps the current speed tier")
 			testing.expect_value(t, shown_variant(app, pane), "max")
@@ -153,6 +159,259 @@ model_popup_favorites_speed_and_panel :: proc(t: ^testing.T) {
 			testing.expect_value(t, request.tag, "ses_3")
 			testing.expect_value(t, request.body, model_body("steady-fast", "omega", "max"))
 			testing.expect_value(t, bench_count(.Session_Choice), 0)
+		})
+}
+
+@(test)
+model_popup_groups_composer_controls :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			model_popup_test_catalog(app)
+			model_popup_test_speed(app)
+			pane := main_pane(app)
+			delete(app.models.data[1].efforts)
+			app.models.data[1].efforts = (strings.clone("low, medium, high, xhigh, max", context.allocator) or_else "")
+			choose_model_effort(app, pane, "steady-fast", "omega", "high")
+			bench_answer(app, bench_take(t, .Session_Choice), 200, "{}")
+			approval_seen(app, pane.chat.id, .Allow_Edits)
+			app.previews.host.available = true
+			caps := app.conn.caps
+			app.conn.caps -= {.Approval, .Browser, .Shells}
+			session.frame(s)
+			session.wait_box(s, "model")
+			bar := session.get(s, "tools_0")
+			testing.expect(t, session.find(s, "preview_btn", within = bar) == nil && session.find(s, "terminal_btn", within = bar) == nil,
+				"the toolbar hides the panel controls without their capabilities")
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_speed")
+
+			for id in ([]string { "model_popup_approval", "model_popup_panels_rule", "model_popup_preview", "model_popup_terminal" }) {
+				testing.expectf(t, session.find(s, id) == nil, "{} disappears without its capability", id)
+			}
+
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup")
+			app.conn.caps = caps
+			session.frame(s)
+			bar = session.get(s, "tools_0")
+
+			for id in ([]string { "variant", "speed", "approval" }) {
+				testing.expectf(t, session.find(s, id, within = bar) == nil, "{} belongs in the model popup", id)
+			}
+
+			right: f32
+
+			for id in ([]string { "attach", "agent", "model", "preview_btn", "terminal_btn", "send" }) {
+				button := session.find(s, id, within = bar)
+				if !testing.expectf(t, button != nil, "{} is available in the composer toolbar", id) do continue
+				testing.expectf(t, button.rect.min.x >= right, "{} follows the preceding toolbar button", id)
+				right = button.rect.max.x
+			}
+
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_1")
+
+			for id in ([]string { "model_popup_effort", "model_popup_speed", "model_popup_approval" }) {
+				testing.expectf(t, session.find(s, id) != nil, "{} is available in the model popup", id)
+			}
+
+			for id in ([]string { "model_popup_panels_rule", "model_popup_preview", "model_popup_terminal" }) {
+				testing.expectf(t, session.find(s, id) == nil, "{} stays out of the model popup", id)
+			}
+
+			if session.find(s, "model_popup_terminal") != nil do return
+			model_popup_wait_above_button(s)
+			speed_slider, approval_slider := session.get(s, "model_popup_speed"), session.get(s, "model_popup_approval")
+			testing.expect_value(t, speed_slider.a11y.name, "Speed: fast")
+			testing.expect_value(t, approval_slider.a11y.name, "Approvals: Allow edits")
+			speed_group, approval_group := speed_slider.parent, approval_slider.parent
+			testing.expect(t, speed_group.size == approval_group.size && speed_group.rect.max.x + 16 == approval_group.rect.min.x,
+				"the sliders use equal groups with a 16-pixel gap")
+			testing.expect(t, speed_slider.size.y == 26 && approval_slider.size.y == 26, "both sliders have a compact hit area")
+			testing.expect(t, word_in(s, speed_group, lucide.ZAP) != nil && word_in(s, approval_group, lucide.SHIELD) != nil,
+				"the slider icons identify both controls")
+			effort := session.get(s, "model_popup_effort")
+			footer := session.get(s, "model_popup_footer_rule")
+			testing.expect(t, speed_slider.rect.min.y - effort.rect.max.y >= 8 && footer.rect.min.y - speed_slider.rect.max.y >= 5,
+				"the slider row has space above and below")
+
+			session.move(s, {speed_slider.rect.min.x + 0.75 * speed_slider.font_size, session.center(speed_slider).y})
+			testing.expect_value(t, session.wait_box(s, "tooltip_text").text, "Speed: standard")
+			testing.expect(t, session.find(s, "shortcut_footer") == nil, "speed stops describe options, not shortcuts")
+			testing.expect_value(t, speed_slider.a11y.value, "fast")
+			session.move(s, {0, 0})
+			session.wait_gone(s, "tooltip_text")
+			session.move(s, {approval_slider.rect.min.x + 0.75 * approval_slider.font_size, session.center(approval_slider).y})
+			testing.expect_value(t, session.wait_box(s, "tooltip_text").text, "Approvals: Ask for everything · every action waits for you")
+			testing.expect(t, session.find(s, "shortcut_footer") == nil, "approval stops describe options, not shortcuts")
+			testing.expect_value(t, approval_slider.a11y.value, "Allow edits")
+			testing.expect_value(t, bench_count(.Action), 0)
+			session.move(s, {0, 0})
+			session.wait_gone(s, "tooltip_text")
+
+			session.click_at(s, {speed_slider.rect.min.x + 1, session.center(speed_slider).y})
+			testing.expect_value(t, speed_slider.a11y.value, "standard")
+			y        := session.center(approval_slider).y
+			from, to := [2]f32 {approval_slider.rect.min.x + 1, y}, [2]f32 {approval_slider.rect.max.x - 1, y}
+			session.press(s, from)
+			session.move(s, session.center(approval_slider))
+			testing.expect_value(t, bench_count(.Action), 0)
+			session.move(s, to)
+			testing.expect_value(t, approval_slider.a11y.value, "Allow everything")
+			testing.expect_value(t, bench_count(.Action), 0)
+			session.release(s, to)
+			testing.expect_value(t, bench_count(.Action), 0)
+			testing.expect_value(t, approval_shown(app, pane), .Allow_Edits)
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup")
+			model, _ := shown_model(app, pane)
+			testing.expect_value(t, model, "steady-fast")
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+			testing.expect_value(t, bench_count(.Action), 0)
+
+			approval_seen(app, pane.chat.id, .Custom)
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_1")
+			model_popup_wait_above_button(s)
+			approval_slider = session.get(s, "model_popup_approval")
+			testing.expect_value(t, approval_slider.a11y.value, "Custom rules")
+			session.click_at(s, {approval_slider.rect.max.x - 1, session.center(approval_slider).y})
+			session.key(s, .Home)
+			session.key(s, .Return)
+			session.wait_gone(s, "model_popup")
+			testing.expect_value(t, approval_shown(app, pane), .Custom)
+			testing.expect_value(t, bench_count(.Action), 0)
+
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_1")
+			session.type_text(s, "no matching model")
+			session.wait_gone(s, "model_popup_row_1")
+			model_popup_wait_above_button(s)
+			approval_slider = session.get(s, "model_popup_approval")
+			session.click_at(s, {approval_slider.rect.max.x - 1, session.center(approval_slider).y})
+			session.click(s, "model_popup_done")
+			session.wait_gone(s, "model_popup")
+			approval := bench_take(t, .Action)
+			testing.expect_value(t, approval.body, `{"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`)
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+
+			size := s.win.size
+			ui.view_close(&app.program_views, SIDEBAR_VIEW)
+			session.resize(s, {310, size.y})
+			if session.find(s, "model") == nil {
+				bar = session.get(s, "tools_0")
+				session.click_at(s, session.center(session.get(s, "toolbar_more", within = bar)))
+			}
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_effort")
+			popover := session.get(s, "model_popup")
+			testing.expect(t, popover.rect.min.x >= 0 && popover.rect.max.x <= s.state.window_size.x, "the menu stays inside the narrow window")
+			testing.expect(t, session.find_text(s, "Thinking: High") != nil, "the effort dropdown shows its full current value")
+			session.click(s, "model_popup_effort")
+			session.click_text(s, "Medium")
+			testing.expect(t, session.find_text(s, "Thinking: Medium") != nil, "the effort dropdown shows the staged choice")
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup")
+			testing.expect_value(t, shown_variant(app, pane), "high")
+			session.resize(s, size)
+
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_speed")
+			model_popup_wait_above_button(s)
+			speed_slider = session.get(s, "model_popup_speed")
+			session.click_at(s, {speed_slider.rect.min.x + 1, session.center(speed_slider).y})
+			session.key(s, .Return)
+			session.wait_gone(s, "model_popup")
+			speed := bench_take(t, .Session_Choice)
+			testing.expect_value(t, speed.body, model_body("steady", "omega", "high"))
+			bench_answer(app, speed, 200, "{}")
+
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_speed")
+			model_popup_wait_above_button(s)
+			session.key(s, .Up)
+			session.wait_gone(s, "model_popup_speed")
+			session.click(s, "terminal_btn")
+			session.wait_gone(s, "model_popup")
+			testing.expect(t, app.cx.terms.open, "the Terminal command opens the panel")
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+
+			terminal := session.wait_box(s, "terminal_btn")
+			testing.expect(t, .Held in terminal.flags, "the open Terminal is marked")
+			session.click(s, "preview_btn")
+			testing.expect(t, app.preview.open, "the Preview command opens the panel")
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+
+		})
+}
+
+@(test)
+model_popup_resize_keeps_the_preferred_height :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			model_popup_test_catalog(app)
+			model_popup_test_speed(app)
+			choose_model_effort(app, main_pane(app), "steady-fast", "omega", "high")
+
+			for i in 2..<20 {
+				collections.append(&app.models, Model_Info {id = (strings.clone(fmt.temp("model-{}", i), context.allocator) or_else "")})
+			}
+
+			app.cx.catalog_version += 1
+			session.resize(s, {1100, 770})
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_0")
+			grip := session.find(s, "model_popup_resize")
+			if !testing.expect(t, grip != nil, "the popup has a resize grip on its top edge") do return
+			model_popup_wait_above_button(s)
+			panel := session.get(s, "model_popup")
+			testing.expect(t, grip.rect.min.x >= panel.rect.min.x + panel.radius &&
+				grip.rect.max.x <= panel.rect.max.x - panel.radius, "the splitter line stays inside both rounded corners")
+			testing.expect_value(t, session.center(session.get(s, "model_popup_grip")).x, session.center(panel).x)
+			rows := session.get(s, "model_popup_rows")
+			testing.expect_value(t, rows.size.y, 162)
+			old_bottom := session.get(s, "model_popup").rect.max.y
+			from       := session.center(grip)
+			to         := from - {0, 114}
+			session.press(s, from)
+			session.move(s, to)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					rows := session.find(s, "model_popup_rows")
+					return rows != nil && rows.size.y == 276
+				}, "the list grows from four rows to seven")
+			testing.expect_value(t, session.get(s, "model_popup").rect.max.y, old_bottom)
+			testing.expect_value(t, app.prefs.model_rows, 4)
+			session.release(s, to)
+			testing.expect_value(t, app.prefs.model_rows, 7)
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup")
+
+			session.resize(s, {1100, 320})
+			session.click(s, "model")
+			rows = session.wait_box(s, "model_popup_rows")
+			session.wait_box(s, "model_popup_row_0")
+			testing.expect(t, rows.size.y < 276 && rows.size.y >= 38, "a short window clamps the list")
+			window := session.get(s, "model_popup")
+			testing.expect(t, window.rect.min.y >= 0 && window.rect.max.y <= s.state.window_size.y, "the resized popup remains visible")
+
+			for id in ([]string { "model_popup_speed", "model_popup_approval" }) {
+				box := session.get(s, id)
+				testing.expectf(t, box.rect.min.y >= window.rect.min.y && box.rect.max.y <= window.rect.max.y, "{} fits below the list", id)
+			}
+
+			testing.expect_value(t, app.prefs.model_rows, 7)
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup")
+
+			session.resize(s, {1100, 770})
+			session.set_dpi(s, 1.25)
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_0")
+			testing.expect_value(t, session.get(s, "model_popup_rows").size.y, 345)
 		})
 }
 
@@ -206,9 +465,11 @@ model_popup_fits_and_scrolls_at_high_dpi :: proc(t: ^testing.T) {
 
 				last := session.wait_box(s, "model_popup_row_19")
 				testing.expect(t, last.rect.min.y >= rows.rect.min.y && last.rect.max.y <= rows.rect.max.y, "keyboard selection reveals the last row")
-				testing.expect(t, session.find(s, "model_popup_effort") == nil &&
-					session.find(s, "model_popup_effort_rule") == nil && session.find(s, "arrows", within = panel) == nil,
-					"a model with no variants has no effort control, divider, or shortcut hint")
+				testing.expect(t, session.find(s, "model_popup_effort") == nil && session.find(s, "arrows", within = panel) == nil,
+					"a model with no variants has no effort control or shortcut hint")
+				rule := session.get(s, "model_popup_settings_rule")
+				testing.expect_value(t, rule.rect.min.y, rows.rect.max.y)
+				testing.expect_value(t, session.get(s, "model_popup_choices").rect.min.y, rule.rect.max.y)
 				testing.expect(t, session.find(s, "effort", within = last) == nil, "a model with no variants has no Default label")
 				session.key(s, .Escape)
 				session.wait_gone(s, "model_popup")
@@ -253,4 +514,13 @@ model_popup_test_catalog :: proc(app: ^App) {
 	}
 
 	app.cx.catalog_version += 1
+}
+
+@(private = "file")
+model_popup_test_speed :: proc(app: ^App) {
+	a := context.allocator
+	collections.append(&app.speeds, Model_Speed {
+			id = (strings.clone("steady-fast", a) or_else ""), provider = (strings.clone("omega", a) or_else ""),
+			base = (strings.clone("steady", a) or_else ""), name = (strings.clone("fast", a) or_else ""), faster = true,
+		})
 }

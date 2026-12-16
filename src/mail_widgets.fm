@@ -1,0 +1,158 @@
+#module tower
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:math"
+#import "std:strings"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:platform"
+#import "trame:ui"
+
+Mail_Action :: enum u8 { None, Send, Reply }
+Mail_Peer :: struct { name, session: string }
+Mail_Receipt :: struct { action: Mail_Action, session: string }
+
+mail_action :: proc(name: string) -> Mail_Action {
+	switch name {
+	case "mail.send", "mail_send": return .Send
+	case "mail.reply", "mail_reply": return .Reply
+	}
+	return .None
+}
+
+// The receipt has a fixed format. A session id elsewhere in the script's output does not establish a recipient.
+mail_receipt :: proc(output: string) -> Mail_Receipt {
+	action: Mail_Action
+	prefix, separator: string
+	switch {
+	case strings.has_prefix(output, "Reply "): action, prefix, separator = .Reply, "Reply ", " accepted by "
+	case strings.has_prefix(output, "Mail "): action, prefix, separator = .Send, "Mail ", " accepted by "
+	case strings.has_prefix(output, "Message "): action, prefix, separator = .Send, "Message ", " accepted by "
+	case strings.has_prefix(output, "Sent message "): action, prefix, separator = .Send, "Sent message ", " to "
+	case: return {}
+	}
+	id, found, session := strings.partition(output[len(prefix):], separator)
+	if strings.has_suffix(session, ").") {
+		name, bracket, target := strings.partition(session[:len(session) - 2], " (")
+		if name == "" || bracket == "" || strings.index_any(name, "()\r\n") >= 0 do return {}
+		session = target
+	}
+	if found == "" || len(id) != 36 || session_id_of(session) != session || session == "" do return {}
+
+	for c, i in transmute([]u8) id {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' do return {}
+		} else if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') { return {} }
+	}
+
+	return {action, session}
+}
+
+mail_index_add :: proc(c: ^Chat, m: Message) {
+	if m.event_mail_id == "" do return
+	if c.mail_from.entries == nil { c.mail_from = collections.map_make(string, Mail_Peer, allocator = c.alloc) }
+	peer := Mail_Peer {m.event_sender, m.event_session}
+	if prior, ok := collections.get(&c.mail_from, m.event_mail_id); ok && prior != peer { peer = {} }
+	collections.set(&c.mail_from, m.event_mail_id, peer)
+}
+
+mail_index_rebuild :: proc(c: ^Chat) {
+	clear(&c.mail_from)
+
+	for m in to_slice(c.messages) { mail_index_add(c, m) }
+}
+
+@(private = "file")
+mail_recipient :: proc(c: ^Chat, p: ^Part, action: Mail_Action, receipt: Mail_Receipt) -> Mail_Peer {
+	peer := Mail_Peer {p.mail_address, p.mail_session}
+	if action == .Reply {
+		peer.name = ""
+		if original, ok := collections.get(&c.mail_from, p.mail_address); ok && original.session != "" { return original }
+	}
+	if peer.session == "" && p.status == .Done {
+		result := p.output == "" ?receipt: p.mail_receipt
+		if result.action == action { peer.session = result.session }
+	}
+	if peer.name == "" { peer.name = peer.session }
+	return peer
+}
+
+// A mail alias belongs to the message. Use the title when the address is a session id.
+mail_peer_label :: proc(app: ^App, pane: ^Chat_Pane, peer: Mail_Peer) -> (name, project: string) {
+	name = peer.name
+	if peer.session == "" do return
+	source := find_session(app, peer.session)
+	if source == nil {
+		c     := &pane.chat
+		source = find_child(c, peer.session)
+		if source == nil && c.have_self && c.id == peer.session { source = &c.self }
+	}
+	if source == nil do return
+	if name == peer.session && source.title != "" { name = source.title }
+	project = source.project
+	return
+}
+
+mail_peer_view :: proc(app: ^App, pane: ^Chat_Pane, widget, name, id: string, ink: Color, font: Face_Id, size, room: f32) {
+	shown := ui.elide(font, size, name, room)
+	if id == "" {
+		text(widget, shown, ink, {.font, font_size = size})
+		if shown != name && ui.hovered_box_for(ui.parent_box().last) {
+			if ui.tooltip() { ui.tooltip_text(name) }
+		}
+		return
+	}
+	ui.next({width = ui.text_size(0), height = ui.pct(1), .font, font_size = size, text_pad = 0, fg = ink, cursor = .Hand})
+	ui.a11y({role = .Link, .name})
+	link := ui.signal(ui.build_box({.Draw_Text, .Clickable, .Focusable}, fmt.temp("{}###{}", label_safe(shown), widget)))
+	if link.clicked {
+		if w := session_window_for(app, id); w != nil && w.win != nil { platform.raise_window(w.win) }
+		else if id != pane.chat.id {
+			if find_child(&pane.chat, id) != nil { drill_down(app, id) } else { session_jump(app, id, back = true) }
+			if app.session_windows.building != nil && app.win != nil { platform.raise_window(app.win) }
+		}
+	}
+	if shown != name && ui.hovered_for(link) {
+		if ui.tooltip() { ui.tooltip_text(name) }
+	}
+}
+
+mail_body_view :: proc(id, body: string, grouped := false, em: f32 = 0) {
+	if body == "" do return
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	if ui.row(id = id) {
+		ui.space(ui.SPACE_3)
+		if grouped { ui.spacer(ui.px(math.round(em * TOOL_GROUP_INDENT_EM))) }
+		ui.next({width = ui.fill(), flags = {.Selectable}})
+		ui.paragraph(fmt.temp("{}###{}_text", label_safe(body), id))
+		ui.space(ui.SPACE_3)
+	}
+}
+
+mail_body_text :: proc(t: ^Copy_Text, body: string) {
+	if body != "" { copy_box(t, ui.display_part(label_safe(body))) }
+}
+
+mail_tool_view :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, action: Mail_Action, receipt: Mail_Receipt, em: f32, grouped: bool) {
+	peer := mail_recipient(&pane.chat, p, action, receipt)
+	name, project := mail_peer_label(app, pane, peer)
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###mail_header") {
+		tool_control_indent(em, grouped)
+		glyph(lucide.MAIL, tool_icon_color(p.status), math.round(em * ICON_REGULAR), ui.font_size() * TOOL_HEADER_ICON_EM)
+		ui.space(ui.SPACE_1)
+		small := math.round(em * FS_SMALL)
+		if logo_of(app, "###recipient_logo", project_logo(app, project), math.round(em * 1.15)) { ui.space(ui.SPACE_1) }
+		if name == "" { name = action == .Reply ?i18n.tr("Reply"): i18n.tr("Send") }
+		ink := peer.session != "" ?ui.theme_color("link"): ui.theme_color("soft text")
+		mail_peer_view(app, pane, "mail_recipient", name, peer.session, ink, app.mono_bold, small, min(30 * em, ui.parent_box().size.x * 0.7))
+		ui.spacer(ui.fill())
+		if status := part_status_name(p); status != "" {
+			text("state", status, tool_icon_color(p.status), {font = app.mono, font_size = math.round(em * FS_CAPTION)})
+			ui.space(ui.SPACE_2)
+		}
+	}
+	mail_body_view("mail_body", p.mail_body, grouped, em)
+	if p.status == .Error { mail_body_view("mail_error", p.output, grouped, em) }
+}

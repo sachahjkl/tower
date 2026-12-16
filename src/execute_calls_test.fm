@@ -1,0 +1,151 @@
+#module tower
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+execute_calls_history_shows_three_writes :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s  := bench_app(t, draw_frames = false)
+			pane    := main_pane(app)
+			page, _ := json.parse(transmute([]u8)(`{"data":[{"id":"execute_calls_history","type":"assistant","time":{"created":1700000000000,"completed":1700000000001},"content":[{"type":"tool","id":"execute_three_writes","name":"execute","state":{"status":"completed","input":{"code":"return 42;"},"content":[{"type":"text","text":"Script output."}],"metadata":{"toolCalls":[{"tool":"write","status":"completed","input":{"path":"src/parser.fm"}},{"tool":"write","status":"completed","input":{"path":"src/loader.fm"}},{"tool":"write","status":"completed","input":{"path":"tests/parser_test.fm"}}]}}}]}]}`), allocator = context.temp_allocator)
+			chat_load(app, pane, page, false)
+			chat_scroll_event(pane, Scroll_Signal.Snap)
+			session.wait_idle(s)
+
+			paths := ["src/parser.fm", "src/loader.fm", "tests/parser_test.fm"]
+			y: f32
+
+			for path in paths {
+				box := session.find_text(s, path)
+				if testing.expect(t, box != nil, path) {
+					testing.expect(t, box.rect.min.y > y, "the writes appear in server order")
+					y = box.rect.min.y
+				}
+			}
+
+			testing.expect(t, session.find_text(s, "Script output.") == nil, "the code and output stay folded")
+			shown, _ := message_text(pane, 0, context.temp_allocator, false)
+
+			for path in paths { testing.expect(t, strings.contains(shown, path), "copy includes each visible path") }
+
+			session.click(s, "head")
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, "Script output.") != nil, "the header still opens the script output")
+			testing.expect(t, session.find_text(s, paths[0]) != nil, "opening the script leaves the actions visible")
+		})
+}
+
+@(test)
+execute_calls_live_snapshots_replace_in_order :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			sid    := pane.chat.id
+			bench_event(app, fmt.temp(`{{"type":"session.tool.input.started","data":{{"sessionID":"{}","assistantMessageID":"execute_calls_live","id":"execute_live_call","name":"execute"}}}}`, sid))
+			bench_event(app, fmt.temp(`{{"type":"session.tool.called","data":{{"sessionID":"{}","assistantMessageID":"execute_calls_live","id":"execute_live_call","input":{{"code":"return 42;"}}}}}}`, sid))
+			progress :: proc(app: ^App, sid, calls: string) {
+				bench_event(app, fmt.temp(`{{"type":"session.tool.progress","data":{{"sessionID":"{}","assistantMessageID":"execute_calls_live","id":"execute_live_call","metadata":{{"toolCalls":{}}}}}}}`, sid, calls))
+			}
+			progress(app, sid, `[{"tool":"write","status":"running","input":{"path":"src/repeated.fm"}},{"tool":"write","status":"completed","input":{"path":"src/repeated.fm"}}]`)
+			chat_scroll_event(pane, Scroll_Signal.Snap)
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, "Running") != nil, "the running action has a status")
+
+			asked_at := pane.chat.seq
+			calls    := `[{"tool":"write","status":"completed","input":{"path":"src/repeated.fm"}},{"tool":"write","status":"completed","input":{"path":"src/repeated.fm"}},{"tool":"read","status":"error","input":{"path":"src/missing.fm"}},{"tool":"shell","status":"interrupted","input":{"command":"ls src"}},{"tool":"patch","status":"completed","input":{"patchText":"*** Begin Patch\n*** Update File: src/parser.fm\n@@\n"}}]`
+			progress(app, sid, calls)
+			progress(app, sid, calls)
+			stale, _ := json.parse(transmute([]u8)(`{"data":[{"id":"execute_calls_live","type":"assistant","time":{"created":1700000000000},"content":[{"type":"tool","id":"execute_live_call","name":"execute","state":{"status":"running","input":{"code":"return 42;"},"metadata":{"toolCalls":[{"tool":"write","status":"running","input":{"path":"src/repeated.fm"}}]}}}]}]}`), allocator = context.temp_allocator)
+			chat_load(app, pane, stale, false, asked_at)
+			bench_event(app, fmt.temp(`{{"type":"session.tool.success","data":{{"sessionID":"{}","assistantMessageID":"execute_calls_live","id":"execute_live_call","content":[{{"type":"text","text":"Script output."}}]}}}}`, sid))
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, "Failed") != nil, "a child failed")
+			testing.expect(t, session.find_text(s, "Stopped") != nil, "a different child stopped")
+			testing.expect(t, session.find_text(s, "Running") == nil, "the snapshot updated the running action")
+			details := ["src/missing.fm", "ls src", "src/parser.fm"]
+
+			for detail in details {
+				testing.expect(t, session.find_text(s, detail) != nil, detail)
+			}
+
+			for &m, i in to_slice(pane.chat.messages) {
+				if m.id != "execute_calls_live" do continue
+				shown, _        := message_text(pane, i, context.temp_allocator, false)
+				_, first, rest  := strings.partition(shown, "src/repeated.fm")
+				_, second, tail := strings.partition(rest, "src/repeated.fm")
+				testing.expect(t, first != "" && second != "" && !strings.contains(tail, "src/repeated.fm"), "two calls survive repeated snapshots, a stale page and completion without metadata")
+				testing.expect_value(t, to_slice(m.parts)[0].status, Tool_Status.Done)
+			}
+
+			bench_event(app, fmt.temp(`{{"type":"session.tool.input.started","data":{{"sessionID":"{}","assistantMessageID":"execute_calls_live","id":"execute_no_metadata","name":"execute"}}}}`, sid))
+			bench_event(app, fmt.temp(`{{"type":"session.tool.success","data":{{"sessionID":"{}","assistantMessageID":"execute_calls_live","id":"execute_no_metadata"}}}}`, sid))
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, "Failed: read") != nil, "the folded group signals the failed action")
+			testing.expect(t, session.find_text(s, "Stopped: shell") != nil, "the folded group signals the interrupted action")
+			testing.expect(t, session.find_text(s, "src/missing.fm") == nil, "the grouped actions stay folded")
+
+			for &m in to_slice(pane.chat.messages) {
+				if m.id == "execute_calls_live" {
+					testing.expect(t, to_slice(m.parts)[1].execute_calls == nil, "an execute without a snapshot has no actions")
+				}
+			}
+		})
+}
+
+@(test)
+execute_calls_large_batch_prioritizes_writes_and_failures :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			b      := strings.builder_make(allocator = context.temp_allocator)
+			strings.builder_write_string(&b, `{"data":[{"id":"execute_calls_batch","type":"assistant","time":{"created":1700000000000,"completed":1700000000001},"content":[{"type":"tool","id":"execute_batch","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[`)
+
+			for i in 0..<256 {
+				fmt.write(&b, `{{"tool":"read","status":"completed","input":{{"path":"src/read-{}.fm"}}}},`, i)
+			}
+
+			for i in 0..<3 {
+				fmt.write(&b, `{{"tool":"write","status":"completed","input":{{"path":"src/write-{}.fm"}}}},`, i)
+			}
+
+			strings.builder_write_string(&b, `{"tool":"read","status":"error","input":{"path":"src/missing.fm"}}]}}}]}]}`)
+			page, _ := json.parse(transmute([]u8)(strings.to_string(&b)), allocator = context.temp_allocator)
+			chat_load(app, pane, page, false)
+			chat_scroll_event(pane, Scroll_Signal.Snap)
+			session.wait_idle(s)
+
+			for index in 0..<3 {
+				path := fmt.temp("src/write-{}.fm", index)
+				testing.expect(t, session.find_text(s, path) != nil, path)
+			}
+
+			testing.expect(t, session.find_text(s, "src/missing.fm") != nil, "a late failure appears in the preview")
+			testing.expect(t, session.find_text(s, "src/read-2.fm") == nil, "only the first two successful reads fit")
+			testing.expect(t, session.find_text(s, "Show 254 more actions") != nil, "the expansion says how many remain")
+
+			hidden_path :: "src/read-180.fm"
+			shown, _ := message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, !strings.contains(shown, hidden_path), "copy omits hidden actions")
+			whole, _ := message_text(pane, 0, context.temp_allocator, true)
+			find     := Copy_Text {b = strings.builder_make(allocator = context.temp_allocator), whole = true, reveal = strings.index_string(whole, hidden_path)}
+			message_write(&find, pane, 0)
+			if testing.expect_value(t, len(find.opens), 1) {
+				testing.expect_value(t, find.opens[0], execute_calls_key("execute_batch"))
+			}
+
+			session.click(s, "execute_actions_more")
+			session.wait_idle(s)
+			shown, _ = message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, strings.contains(shown, hidden_path), "expansion exposes hidden actions")
+			testing.expect_value(t, shown, whole)
+			session.click(s, "execute_actions_more")
+			session.wait_idle(s)
+			shown, _ = message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, !strings.contains(shown, hidden_path), "collapse returns to the preview")
+		})
+}

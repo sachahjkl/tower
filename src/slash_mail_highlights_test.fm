@@ -1,0 +1,123 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+slash_mail_highlights_offer_available_commands :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := bench_new()
+	defer session_mail_close(app)
+	pane := main_pane(app)
+	open_chat(app, "ses_test")
+	bench_clear(app)
+	slash_load(app, nil)
+	plugins_ask(app)
+	bench_answer(app, bench_take(t, .Plugins), 200, `{"data":[{"id":"session-mail","features":{"rpc":true},"state":{"status":"failed"}}]}`)
+	testing.expect_value(t, len(slash_matches(app, pane, "mail")), 0)
+	composer_set(&pane.composer, "/mail")
+	submit_prompt(app, pane)
+	testing.expect_value(t, bench_count(.Session_Mail), 0)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/mail")
+
+	plugins_ask(app)
+	bench_answer(app, bench_take(t, .Plugins), 200, `{"data":[{"id":"session-mail","features":{"rpc":true},"state":{"status":"active"}}]}`)
+
+	hits := slash_matches(app, pane, "mail")
+	if testing.expect_value(t, len(hits), 1) { testing.expect_value(t, hits[0].description, "Read session mail") }
+	hits = slash_matches(app, pane, "highlights")
+	if testing.expect_value(t, len(hits), 1) { testing.expect_value(t, hits[0].description, "Show release highlights") }
+
+	composer_set(&pane.composer, "/mail")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	testing.expect_value(t, bench_count(.Prompt), 0)
+	r := bench_take(t, .Session_Mail)
+	testing.expect_value(t, r.method, "POST")
+	testing.expect_value(t, r.path, "/api/rpc/session-mail/inbox")
+	testing.expect_value(t, r.body, `{"input":{"sessionID":"ses_test"}}`)
+	bench_answer(app, r, 200, `{"output":{"messages":[]}}`)
+	testing.expect(t, !ui.view_is_open(&app.program_views, SESSION_MAIL_VIEW))
+
+	app.link = .Off
+	composer_set(&pane.composer, "/highlights")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	testing.expect(t, ui.view_is_open(&app.program_views, HIGHLIGHTS_VIEW))
+}
+
+@(test)
+slash_mail_highlights_reads_the_composer_sessions_mail :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { session_mail_close(app); bench_clear(app); app.conn = nil }
+			side        := &app.panes[1]
+			side.chat.id = "ses_side"
+			defer side.chat.id = ""
+			side.chat.have_self      = true
+			side.chat.self.directory = "/tmp/mail workspace"
+			slash_load(app, nil)
+			composer_set(&side.composer, "/mail")
+			submit_prompt(app, side)
+			r := bench_take(t, .Session_Mail)
+			testing.expect_value(t, r.path, "/api/rpc/session-mail/inbox?location[directory]=%2Ftmp%2Fmail%20workspace")
+			testing.expect_value(t, r.body, `{"input":{"sessionID":"ses_side"}}`)
+
+			page := strings.builder_make(allocator = context.temp_allocator)
+			strings.builder_write_string(&page, `{"output":{"messages":[`)
+
+			for i in 0..<50 {
+				if i > 0 { strings.builder_write_string(&page, ",") }
+				fmt.write(&page, `{{"id":"id_{}","title":"Sender {}","body":"Message {}\n\nFull body {}"}}`, i, i, i, i)
+			}
+
+			strings.builder_write_string(&page, "]}}")
+			bench_answer(app, r, 200, strings.to_string(&page))
+			BOUND :: 5_000_000_000
+			session.wait_box(s, "mail_older", bound = BOUND)
+			dialog := session.get(s, "modal_view_session-mail")
+			filter := session.get(s, "mail_filter")
+			if dialog == nil || filter == nil do return
+			left := filter.rect.min.x - dialog.rect.min.x
+			right := dialog.rect.max.x - filter.rect.max.x
+			testing.expect(t, left > 4 && left == right, "the mail search has equal space on both sides")
+			session.click(s, "mail_older")
+			r = bench_take(t, .Session_Mail)
+			testing.expect_value(t, r.body, `{"input":{"sessionID":"ses_side","before":"id_49"}}`)
+			older := `{"output":{"messages":[{"id":"older","title":"Older sender","body":"Old message\nFull body."}]}}`
+			bench_answer(app, r, 200, older)
+			row := session.wait_text(s, "Old message", bound = BOUND)
+			if row == nil do return
+			at := session.center(row)
+			session.press(s, at)
+			session.release(s, at)
+			session.wait_box(s, "mail_message_body_text", bound = BOUND)
+			session.click(s, "mail_message_ok")
+			session.wait_box(s, "mail_wait", bound = BOUND)
+			r = bench_take(t, .Session_Mail)
+			testing.expect_value(t, r.body, `{"input":{"sessionID":"ses_side","before":"id_49"}}`)
+			bench_answer(app, r, 200, older)
+			session.wait_box(s, "mail_newer", bound = BOUND)
+			session.click(s, "mail_newer")
+			r = bench_take(t, .Session_Mail)
+			testing.expect_value(t, r.body, `{"input":{"sessionID":"ses_side"}}`)
+			session_mail_close(app)
+			bench_answer(app, r, 200, `{"output":{"messages":[{"id":"late","title":"Late","body":"Late"}]}}`)
+			testing.expect_value(t, app.session_mail.count, 0)
+			testing.expect(t, !ui.view_is_open(&app.program_views, SESSION_MAIL_VIEW))
+
+			testing.expect(t, client_command_run(app, main_pane(app), "/highlights"))
+			session.wait_text(s, "What's new in 2.5.1", bound = BOUND)
+			session.wait_text(s, "Faster desktop tab strip", bound = BOUND)
+			session.wait_text(s, "Model picker follows other clients", bound = BOUND)
+			session.click(s, "highlights_ok")
+			testing.expect(t, !ui.view_is_open(&app.program_views, HIGHLIGHTS_VIEW))
+		})
+}

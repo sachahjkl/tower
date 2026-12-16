@@ -31,8 +31,15 @@ not the room left: the bar folds the button whole when it does not fit.
 **What the model button opens is a preference**, `composer.model_picker` (Behaviour page).
 Each choice targets the pane that opened it. The palette command always opens the form.
 
-- **Popup** (default): keep search, favorites and effort above the button. Stage the model and effort together
-  so that Escape leaves the session alone. A star changes the saved favorites immediately. Identify a favorite
+- **Popup** (default): stage the model, effort and speed together so Escape keeps the active choice.
+  Use discrete sliders for speed and session approvals. Apply both on confirmation so crossing a stop
+  never changes permissions. Preview and Terminal belong on the composer toolbar.
+  Let Trame draw and hit-test the stops. The tooltip describes the hovered stop. The value beside the
+  slider and the accessible value describe the staged choice until the user moves the thumb.
+  Drag the top edge to adjust the number of visible models. Keep the bottom anchored to the composer.
+  Remember the preferred row count across displays. A short window or a filter can reduce the visible list
+  without overwriting the preference.
+  A star changes the saved favorites immediately. Identify a favorite
   by provider and model ID, not its display name: two providers can serve the same model.
   The button and each row use the same vendor mark. For a routed model, the model identifies the vendor
   more precisely than the gateway. Bundle the marks so no request leaves the client to display a model.
@@ -87,6 +94,11 @@ source and no prefix: the toolkit's chooser (no Recent, no hint row). Its agents
 
 ## Decisions
 
+- **Session mail uses the mail plugin's RPC.** The server's prompt inbox has a different purpose.
+  Keep the session and page cursors from the composer that opened the reader. Close the reader on a server switch.
+- **OpenCode release highlights are client data.** Tower bundles the highlights of OpenCode 2.5.1,
+  so the command works without a connection.
+
 - **The shared table first.** Before, Tower had its own prefixes: `@` sessions and agents, `/` the server's commands,
   `#` models. Now `@` is Go to (the sessions), `#` is Choose (its one source, the agents, names it; the one in use
   marked), and the
@@ -130,7 +142,7 @@ source and no prefix: the toolkit's chooser (no Recent, no hint row). Its agents
   line (`run`) open its form, whatever `composer.model_picker` says: the preference is the button's.
 - **Shift+Enter goes to the button.** A button that runs a palette command names it (`ui.act_name(box,
   "command:<id>")`): the title bar's Back, Forward, Home and bell; the header's title, figures and Stop; the main
-  composer's attach, model, Preview and Terminal buttons and its activity strip; the sidebar's New session, Refresh
+  composer's attach and model buttons, panel actions and activity strip; the sidebar's New session, Refresh
   and Settings; the server strip's add button; the free limit's Connect provider. Only the main view's composer
   names its buttons: a command acts on the main view, and a name stated twice goes to the last one built.
 - **`palette_chosen` runs before the program's content** (`palette_choose`, from `palette_build` at the top of

@@ -63,13 +63,15 @@ take times with it off.
 Build the benchmark with `--define TOWER_BENCH=true`. Set `FORMULA_TEST_FILTER=composer_typing_bench` before running it.
 The benchmark opens the same headless conversation as the other cases. It inserts and removes one character at the end of a draft.
 Each frame starts with the same draft length, within one byte.
+Set these environment variables to override the build defaults without rebuilding the benchmark.
 
-| Define | Default | What it changes |
+| Variable | Default | What it changes |
 |---|---:|---|
 | `TOWER_BENCH_DRAFT_BYTES` | 4096 | Draft length in bytes |
 | `TOWER_BENCH_DRAFT_FRAMES` | 300 | Frames to measure |
 | `TOWER_BENCH_TURNS` | 150 | Turns in the transcript, with three rows per turn |
 | `TOWER_BENCH_DRAFT_DRAW` | true | Set to `false` to measure the frame build without draw or submission |
+| `TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH` | false | Set to `true` to remove paragraph breaks at the same draft length |
 
 On Linux with lavapipe, three rendered release runs of commit `4765333` at 1600 × 1000 gave these medians of build times.
 The draft had paragraphs of about 220 bytes.
@@ -94,6 +96,21 @@ The conversation still visits every row to look up its height, even when it buil
 Trame's variable-height `vlist` already uses a height index. The conversation's lazy column also needs scroll anchors, selection and find.
 
 For either draft size, Tower's draft tracking accounts for less than 0.5% of the samples.
+
+### Windows: paragraph wrapping
+
+Tower 0.110.0 ran offscreen on an RTX 4070 SUPER with Direct3D 12 and 15 conversation turns.
+Each cell gives the median of three run medians and the median of their 95th percentiles, in milliseconds.
+Each run alternated insertion and backspace for 300 frames. The test excludes desktop presentation and keyboard delivery.
+
+| Draft | Trame 0.425.0 frame (median / p95) | Wrapping candidate on d5d754a0 (median / p95) |
+|---|---:|---:|
+| 256 bytes | 2.64 / 3.25 | 2.73 / 3.04 |
+| 32 KiB in short paragraphs | 2.73 / 2.92 | 2.76 / 3.04 |
+| 32 KiB in one paragraph | 44.92 / 46.33 | 8.61 / 9.15 |
+
+With drawing disabled, the single paragraph took 43.79 ms to build before the change and 6.97 ms after it.
+The old wrapper measured the remaining paragraph for every visual line. The candidate stops at the first break that exceeds the line width.
 
 ## Home search: 100,000 local results
 

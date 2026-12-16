@@ -20,6 +20,10 @@ Diff_Full :: struct {
 	review:  diff.Review,
 	load:    ui.Task_Slot,
 	session: bool,
+	turn, truncated: bool,
+	recorded_read:   bool,
+	read_arena:      ^memory.Growing_Arena,
+	source: Read_Source,
 }
 
 @(private = "file")
@@ -27,26 +31,36 @@ Diff_Load :: struct {
 	app:         ^App,
 	path, patch: string,
 	doc:         diff.Doc,
+	recorded_read: bool,
+	read_arena:    ^memory.Growing_Arena,
+	source:        Read_Source,
 }
 
-diff_full_open :: proc(app: ^App, title, patch: string) {
+diff_full_open :: proc(app: ^App, title, patch: string, turn := false, truncated := false) {
 	diff_full_start(app, title, patch, "")
+	app.cx.diff_full.turn, app.cx.diff_full.truncated = turn, truncated
 }
 
 diff_full_open_file :: proc(app: ^App, path: string) {
 	diff_full_start(app, filepath.base_name(path), "", path)
 }
 
+read_full_open :: proc(app: ^App, title, output: string) {
+	diff_full_start(app, title, output, "", recorded_read = true)
+}
+
 @(private = "file")
-diff_full_start :: proc(app: ^App, title, patch, path: string) {
+diff_full_start :: proc(app: ^App, title, patch, path: string, recorded_read := false) {
 	d := &app.cx.diff_full
 	diff_full_close(d)
-	d.session = path == ""
-	d.title   = (strings.clone(title, context.allocator) or_else "")
+	d.session       = path == ""
+	d.recorded_read = recorded_read
+	d.title         = (strings.clone(title, context.allocator) or_else "")
 	ui.view_open(&app.program_views, DIFF_VIEW, d)
 	h      := os.heap_allocator()
 	job    := memory.new(Diff_Load, h) or_else nil
 	job.app = app
+	job.recorded_read = recorded_read
 	// A tool result can leave the session arena before the worker starts.
 	job.patch = strings.clone(patch, h) or_else ""
 	job.path  = strings.clone(path, h) or_else ""
@@ -57,6 +71,14 @@ diff_full_start :: proc(app: ^App, title, patch, path: string) {
 diff_load_work :: proc(data: rawptr) {
 	job   := (^Diff_Load)(data)
 	patch := job.patch
+	if job.recorded_read {
+		h := os.heap_allocator()
+		job.read_arena  = memory.new(memory.Growing_Arena, h) or_else nil
+		job.read_arena^ = memory.growing_arena_make(h)
+		a         := memory.allocator(job.read_arena)
+		job.source = read_source_parse(strings.clone(patch, a) or_else "", a, read_lines_in(patch), full = true)
+		return
+	}
 	if job.path != "" {
 		bytes, err := read_file_bytes(context.temp_allocator, job.path)
 		if err != nil do return
@@ -72,6 +94,7 @@ diff_load_free :: proc(data: rawptr) {
 	ctx.allocator = os.heap_allocator()
 	context       = ctx
 	diff.doc_destroy(&job.doc)
+	diff_read_destroy(job.read_arena)
 	delete(job.patch)
 	delete(job.path)
 	memory.free(job, context.allocator)
@@ -84,6 +107,11 @@ diff_load_done :: proc(data: rawptr, _: u64) {
 	app := job.app
 	d   := &app.cx.diff_full
 	if !ui.view_is_open(&app.program_views, DIFF_VIEW) { diff_full_close(d); return }
+	if job.recorded_read {
+		d.source, d.read_arena = job.source, job.read_arena
+		job.read_arena         = nil
+		return
+	}
 	if job.doc.version == 0 {
 		ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Cannot read {}"), job.path))
 		ui.view_close(&app.program_views, DIFF_VIEW)
@@ -107,7 +135,15 @@ diff_full_close :: proc(d: ^Diff_Full) {
 	ctx.allocator = os.heap_allocator()
 	context       = ctx
 	diff.doc_destroy(&d.doc)
+	diff_read_destroy(d.read_arena)
 	d^ = {}
+}
+
+@(private = "file")
+diff_read_destroy :: proc(a: ^memory.Growing_Arena) {
+	if a == nil do return
+	memory.destroy(a)
+	memory.free(a, os.heap_allocator())
 }
 
 // (closed by the user: views_answers frees what it showed)
@@ -115,6 +151,14 @@ diff_full_view :: proc(v: ^ui.View, d: ^Diff_Full) {
 	app := the_app
 	em  := ui.font_size()
 	ui.view_title(v, d.title)
+	if d.recorded_read {
+		if d.read_arena == nil { ui.label(i18n.tr("Loading…")); return }
+		if ui.view_header_tools(v) {
+			if ui.button("read_full_copy", i18n.tr("Copy")).clicked { clip_set(d.source.copy) }
+		}
+		read_full_rows(app, &d.source, d.title, em)
+		return
+	}
 	if d.doc.version == 0 { ui.label(i18n.tr("Loading…")); return }
 	{
 		if ui.view_header_tools(v) {
@@ -133,6 +177,8 @@ diff_full_view :: proc(v: ^ui.View, d: ^Diff_Full) {
 			if ui.segmented("###df_mode", labels, &sel) { pref_set(app, "conversation.diff_layout", diff_layout_name(diff.Layout(sel))) }
 		}
 		ui.space(ui.SPACE_2)
+		if d.turn { info_line(app, "###df_scope", i18n.tr("Changes across this turn"), em) }
+		if d.truncated { info_line(app, "###df_partial", i18n.tr("The server gave only the beginning of this file."), em) }
 		_ = diff.review_view("###df_list", &d.review, {}, &d.doc, app.prefs.diff_layout, diff_options(app, em, d.title))
 		ui.space(ui.SPACE_2)
 	}

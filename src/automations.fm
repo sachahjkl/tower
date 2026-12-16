@@ -509,7 +509,7 @@ artifact_read :: proc(app: ^App) {
 
 artifact_path :: proc(id, dir: string) -> string {
 	q := location_query(dir)
-	return fmt.temp("/api/experimental/artifacts/{}{}{}", tk_http.component_encode(id, context.temp_allocator), q != "" ?"?": "", q)
+	return fmt.temp("{}{}{}{}", ARTIFACT_API_PREFIX, tk_http.component_encode(id, context.temp_allocator), q != "" ?"?": "", q)
 }
 
 artifacts_changed :: proc(app: ^App) {
@@ -744,11 +744,12 @@ Plugin :: struct {
 }
 
 Plugins :: struct {
-	read:    remote.Remote, // the list
-	check:   remote.Remote, // Check for updates, on its way
-	builtin: bool,
-	list:    collections.Array(Plugin),
-	arena:   mem.Growing_Arena,
+	read:      remote.Remote, // the list
+	check:     remote.Remote, // Check for updates, on its way
+	builtin:   bool,
+	have_mail: bool,
+	list:      collections.Array(Plugin),
+	arena:     mem.Growing_Arena,
 }
 
 plugins_ask :: proc(app: ^App) {
@@ -761,6 +762,7 @@ plugins_forget :: proc(app: ^App) {
 	p := &app.cx.plugins
 	mem.growing_arena_destroy(&p.arena)
 	clear(&p.list)
+	p.have_mail = false
 	remote.reset(&p.read)
 	remote.reset(&p.check)
 }
@@ -770,6 +772,7 @@ plugins_load :: proc(app: ^App, v: json.Value) {
 	p := &app.cx.plugins
 	a := arena_renew(&p.arena)
 	clear(&p.list)
+	p.have_mail = false
 
 	for pass in 0..<2 {
 		for it in to_slice(json.array(v, "data")) {
@@ -779,6 +782,7 @@ plugins_load :: proc(app: ^App, v: json.Value) {
 			if target == "" { target = json.text(it, "source", "path") }
 			features := strings.builder_make(allocator = context.temp_allocator)
 			f        := (json.path(it, "features") or_else nil)
+			if json.text(it, "id") == "session-mail" && json.boolean(f, "rpc") && json.text(it, "state", "status") == "active" { p.have_mail = true }
 
 			for name in ([]string { "server", "tui", "rpc", "gui" }) {
 				if !json.boolean(f, name) do continue

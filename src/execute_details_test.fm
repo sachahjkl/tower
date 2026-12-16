@@ -1,0 +1,88 @@
+#module tower
+
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+execute_details_stay_inline_in_and_out_of_groups :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			pref_set(app, "conversation.detail", "standard")
+			pref_set(app, "conversation.tool_lines", "5")
+
+			check_inline :: proc(t: ^testing.T, s: ^session.Session, part, line: ^ui.Box, ink: Color) {
+				testing.expect(t, .Selectable in line.flags, "the line is selectable")
+				name := session.get(s, "nm", within = part)
+				testing.expect_value(t, line.rect.min.x, name.rect.min.x)
+				runs := ui.box_rich_runs(line)
+				if testing.expect(t, len(runs) > 0, "the line is monospace text") {
+					testing.expect_value(t, runs[0].style.font, the_app.mono)
+					testing.expect_value(t, runs[0].style.color, ink)
+				}
+
+				for box := line; box != nil && box != part; box = box.parent {
+					testing.expect(t, box.flags & {.Plate, .Sunken, .Draw_Border, .Draw_Background, .Custom_Ground} == {}, "execute details have no surface")
+					if box != line { testing.expect(t, box.custom == nil, "execute details have no custom frame or rail") }
+				}
+			}
+
+			detail_load_page(t, app, s, `{"data":[{"id":"inline_execute","type":"assistant","content":[
+			{"type":"tool","id":"inline_execute_call","name":"execute","state":{"status":"completed","input":{"code":"return 42;","background":true},"content":[{"type":"text","text":"first output line\nsecond output line\nthird output line\nfourth output line\nfifth output line\nsixth output line"}],"metadata":{"toolCalls":[{"tool":"write","status":"completed","input":{"path":"src/inline.fm"}}]}}}
+		]}]}`)
+			part := session.get(s, "tp_inline_execute_0")
+			testing.expect(t, session.find_text(s, "first output line") == nil, "the result starts folded")
+			session.click_at(s, session.center(session.get(s, "head", within = part)))
+			session.wait_idle(s)
+			part = session.get(s, "tp_inline_execute_0")
+			if code := session.find_text(s, "return 42;"); testing.expect(t, code != nil, "the script is visible") {
+				check_inline(t, s, part, code, ui.theme_lookup(&app.theme, nil, "text"))
+				ui.select_box(&app.state, code.key)
+				session.key(s, .C, {.Ctrl})
+				testing.expect_value(t, session.clipboard(s), "return 42;")
+			}
+			if output := session.find_text(s, "first output line"); testing.expect(t, output != nil, "the result is visible") {
+				check_inline(t, s, part, output, ui.theme_lookup(&app.theme, nil, "soft text"))
+			}
+			testing.expect(t, session.find_text(s, "src/inline.fm") != nil, "the action stays visible")
+			testing.expect(t, session.find_text(s, "sixth output line") == nil, "the line limit still applies")
+			testing.expect(t, session.find_text(s, "more lines") != nil, "the omitted lines are counted")
+			copied, _ := message_text(pane, 0, context.temp_allocator, false)
+			testing.expect_value(t, copied, "write\nsrc/inline.fm\nDone\nreturn 42;\nbackground\nyes\nfirst output line\nsecond output line\nthird output line\nfourth output line\nfifth output line")
+			ctx_open(app, .Tool, "inline_execute", 0, {}, pane)
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, "Inspect the output") != nil, "the output can be opened in its inspector")
+			session.key(s, .Escape)
+
+			detail_load_page(t, app, s, `{"data":[{"id":"grouped_execute","type":"assistant","content":[
+			{"type":"tool","id":"grouped_execute_call","name":"execute","native":{"custom":true},"state":{"status":"error","input":{"text":"const value = 42;\nreturn value;"},"error":{"message":"The script failed."}}},
+			{"type":"tool","id":"grouped_other","name":"execute","state":{"status":"completed","input":{"code":"return 0;"}}}
+		]}]}`)
+			part = session.get(s, "tp_grouped_execute_0")
+			if output := session.find_text(s, "The script failed."); testing.expect(t, output != nil, "the grouped error stays visible when folded") {
+				check_inline(t, s, part, output, ui.theme_lookup(&app.theme, nil, "bad text"))
+			}
+			testing.expect(t, session.find_text(s, "const value") == nil, "the grouped script starts folded")
+			session.click_at(s, session.center(session.get(s, "head", within = part)))
+			session.wait_idle(s)
+			part = session.get(s, "tp_grouped_execute_0")
+			if code := session.find_text(s, "const value"); testing.expect(t, code != nil, "the native source is visible") {
+				check_inline(t, s, part, code, ui.theme_lookup(&app.theme, nil, "text"))
+			}
+			if output := session.find_text(s, "The script failed."); testing.expect(t, output != nil, "the grouped error stays visible when open") {
+				check_inline(t, s, part, output, ui.theme_lookup(&app.theme, nil, "bad text"))
+			}
+			copied, _ = message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, strings.contains(copied, "const value = 42;\nreturn value;\nThe script failed."), "copy keeps native source and error")
+			ctx_open(app, .Tool, "grouped_execute", 0, {}, pane)
+			session.wait_idle(s)
+			session.click_text(s, "Inspect the output")
+			if testing.expect_value(t, app.cx.outputs.list.count, 1) {
+				inspected := to_slice(app.cx.outputs.list)[0]
+				testing.expect_value(t, string(to_slice(inspected.raw)), "The script failed.")
+			}
+		})
+}

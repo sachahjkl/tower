@@ -13,6 +13,12 @@ If the picture is unavailable, keep the caption and a usable link.
 A click opens a preview. Fetch bounded bytes on a worker and treat them as data. Use the image viewer for pictures
 and show text as selectable text, with no navigation or execution. If the file cannot be previewed, show why.
 Only the separate Download action asks where to save a copy.
+
+Open Markdown beside the conversation so the reader can refer to both. Start in Preview. Source
+shows the original text. The side panel and modal share one document and one mode. Moving between
+them must not fetch the file again. Resolve relative links from the document's folder on its original
+connection. Reuse the conversation renderer so headings, lists, links and code behave consistently.
+
 A linked image belongs to the pane that opened it. If that pane now shows another session or server,
 discard the late image instead of offering to attach it to the wrong draft.
 

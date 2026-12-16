@@ -151,12 +151,25 @@ panels_register :: proc(app: ^App) {
 			dialog = {quick = true, width_em = SWARM_EM, height_em = 40, min_width_em = PANEL_MIN_EM}})
 	// (/btw's fork: its tab, shown with the panel alone, says its title; its strip has "Open in the main view")
 	ui.view_register(vs, BTW_VIEW, btw_view, ui.View_Options {title = i18n.later("Aside"), icon = lucide.MESSAGE_CIRCLE, home = .Panel,
-			panel = {place = {space = SESSION_SPACE, edge = .Right}, extent_em = PREVIEW_EM, fold_below_em = PANEL_MIN_EM, tabs_always = true},
+			panel_grip = btw_caption_drag,
+			panel      = {place = {space = SESSION_SPACE, edge = .Right}, extent_em = PREVIEW_EM, fold_below_em = PANEL_MIN_EM, tabs_always = true},
 			dialog = {width_em = PREVIEW_EM, height_em = 40, min_width_em = PANEL_MIN_EM}})
 	// (the shells' strip shows with one shell too: its tab says which, its "+" makes another, as a terminal's does)
 	ui.view_register(vs, TERMINAL_VIEW, terminal_view, ui.View_Options {title = i18n.later("Terminal"), icon = lucide.SQUARE_TERMINAL, home = .Panel,
 			panel = { place = { edge = .Bottom }, extent_em = TERMINAL_EM, fold_below_em = PANEL_MIN_EM, tabs_always = true, new_tab = proc(data: rawptr) { term_create((^App)(data)) }, new_tab_label = i18n.later("New terminal") },
 			dialog = {quick = true, width_em = 60, height_em = 30, min_width_em = PANEL_MIN_EM}})
+}
+
+inset_dialog :: proc(v: ^ui.View, app: ^App, body: proc(v: ^ui.View, app: ^App)) {
+	ui.space(ui.SPACE_3)
+	ui.next({width = ui.fill(), height = ui.fill()})
+	if ui.row(id = "###dialog_row") {
+		ui.space(ui.SPACE_4)
+		ui.next({width = ui.fill(), height = ui.fill()})
+		if ui.column(id = "###dialog_body") { body(v, app) }
+		ui.space(ui.SPACE_4)
+	}
+	ui.space(ui.SPACE_3)
 }
 
 // The dialogs, each with the size it opens at and the least the user can make it (the views' memory keeps theirs).
@@ -170,12 +183,18 @@ dialogs_register :: proc(app: ^App) {
 				dialog = {width_em = size.x, height_em = size.y, min_width_em = least.x, min_height_em = least.y, resizable = true, quick = quick}})
 	}
 	sized(vs, SETTINGS_VIEW, settings_view, i18n.later("Settings"), lucide.SLIDERS_HORIZONTAL, {62, 44}, {40, 24}, quick = true)
+	ui.view_register(vs, SESSION_MAIL_VIEW, session_mail_view, ui.View_Options {title = i18n.later("Session mail"), icon = lucide.MAIL,
+			backdrop = view_backdrop, dialog = {width_em = 48, height_em = 28}})
+	ui.view_register(vs, SESSION_MAIL_MESSAGE_VIEW, session_mail_message_view, ui.View_Options {title = i18n.later("Session mail"), icon = lucide.MAIL,
+			backdrop = view_backdrop, dialog = {width_em = 48, height_em = 27}})
+	ui.view_register(vs, HIGHLIGHTS_VIEW, highlights_view, ui.View_Options {title = i18n.later("Show release highlights"), icon = lucide.SPARKLES,
+			backdrop = view_backdrop, dialog = {width_em = 43, height_em = 20}})
 	sized(vs, BLOCK_VIEW, block_view, i18n.later("Conversation blocks · This session"), lucide.LAYERS_2, {45, 37}, {33, 18})
 	sized(vs, CHANGES_VIEW, changes_view, i18n.later("What this session changed"), lucide.FILE, {62, 46}, {34, 20})
 	sized(vs, ARTIFACTS_VIEW, artifacts_view, i18n.later("Artifacts of this folder"), lucide.FILE, {70, 46}, {44, 22})
 	sized(vs, DIFF_VIEW, diff_full_view, i18n.later("Diff"), lucide.FILE, {130, 80}, {50, 24})
 	ui.view_register(vs, FILE_LINK_VIEW, file_link_view, ui.View_Options {title = i18n.later("File preview"), icon = lucide.FILE, backdrop = view_backdrop,
-			panel = {fold_below_em = 24, size_em = {54, 30}},
+			panel = {place = FILE_LINK_PLACE, fold_below_em = PANEL_MIN_EM, size_em = {PREVIEW_EM, 30}},
 			dialog = {width_em = 54, height_em = 30, min_width_em = 24, min_height_em = 14, resizable = true, single_line_title = true}})
 	sized(vs, OUTPUT_VIEW, output_view_view, i18n.later("Output"), lucide.SQUARE_TERMINAL, {96, 56}, {44, 20})
 	sized(vs, MISSED_VIEW, missed_view, i18n.later("What you missed"), lucide.BELL, {60, 42}, {36, 18}, quick = true)
@@ -230,8 +249,14 @@ views_answers :: proc(app: ^App) {
 	if _, ok := ui.view_ended(vs, CHANGES_VIEW); ok { changes_close(app) }
 	changes_follow(app)
 	if _, ok := ui.view_ended(vs, DIFF_VIEW); ok { diff_full_close(&app.cx.diff_full) }
-	if _, ok := ui.view_ended(vs, FILE_LINK_VIEW); ok { file_link_preview_clear(app) }
+	if _, ok := ui.view_ended(vs, FILE_LINK_VIEW); ok {
+		if app.file_preview.doc != nil { ui.clear_selection(&app.state) }
+		file_link_preview_clear(app)
+	}
+	file_link_follow(app)
 	if _, ok := ui.view_ended(vs, PAIR_VIEW); ok { pair_closed(app) }
+	if _, ok := ui.view_ended(vs, SESSION_MAIL_VIEW); ok { session_mail_close(app) }
+	if _, ok := ui.view_ended(vs, SESSION_MAIL_MESSAGE_VIEW); ok && ui.view_is_open(vs, SESSION_MAIL_VIEW) { session_mail_read(app) }
 	delete_answer(app)
 	rename_answer(app)
 }
@@ -243,12 +268,11 @@ overlay_open :: proc(app: ^App) -> bool {
 	return model_popup_shown(app) || ui.views_hold_keys(&app.program_views) || app.about_open || built_state(app).menus.count > 0 || ui.file_dialog_shown(&app.state)
 }
 
-// The State `pane` is built in: the panel's window of its own when it has one, else the main window's.
+// The State of the pane's session window, or the main window's.
 pane_window :: proc(app: ^App, pane: ^Chat_Pane) -> ^ui.State {
 	if app.visiting == nil && app.session_windows.slots[pane_index(app, pane)].app != nil {
 		return view_state(app, SESSION_WINDOW_VIEW, pane.chat.id)
 	}
-	if pane != main_pane(app) && pane == btw_pane(app) { return view_state(app, BTW_VIEW) }
 	return &app.state
 }
 

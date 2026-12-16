@@ -1,6 +1,5 @@
 // Slash commands, proposed as one types: `/` at the start of the composer opens a list of those whose name matches
-// what follows it (subsequence matching, the best first). Up and Down choose, Tab or Enter puts `/name ` in the composer,
-// Escape closes it for this word. Enter on a name typed in full sends it, as before (slash_send).
+// what follows it. Enter runs a selected Tower action that takes no arguments. Tab completes the name.
 #module tower
 
 #import "std:collections"
@@ -22,19 +21,56 @@ CLIENT_COMMANDS := [3]Slash {
 }
 
 @(private = "file")
-Session_Slash :: enum { Fork, New, Compact, Undo, Redo, Models, Agents, Share, Unshare }
+Session_Slash :: enum {
+	Fork, New, Clear, Compact, Undo, Models, Agents, Sessions, Open, Settings, Help, Diff, Stats, Terminal, Export, Copy,
+	Automation, Connect, Debug, Exit, Mcps, Pair, Plugins, Skills, Status, Themes, Timeline, Update, Usage, Variants,
+	Redo, Share, Unshare, Reload, Restart, Mail, Highlights, Cd, Editor,
+}
 
 @(private = "file")
-SESSION_SLASH := [Session_Slash]Slash {
-	.Fork = {"fork", i18n.later("Fork the session")},
-	.New = {"new", i18n.later("New session")},
-	.Compact = {"compact", i18n.later("Compact the conversation")},
-	.Undo = {"undo", i18n.later("Go back to here…")},
-	.Redo = {"redo", ""},
-	.Models = {"models", i18n.later("Set the model…")},
-	.Agents = {"agents", i18n.later("Agents")},
-	.Share = {"share", ""},
-	.Unshare = {"unshare", ""},
+Slash_Action :: struct { name, command, description: string, caps: Backend_Caps }
+
+@(private = "file")
+SESSION_SLASH := [Session_Slash]Slash_Action {
+	.Fork = {name = "fork", command = "session.fork"},
+	.New = {name = "new", command = "session.new", caps = {.Sessions}},
+	.Clear = {name = "clear", command = "session.clear"},
+	.Compact = {name = "compact", command = "session.compact"},
+	.Undo = {name = "undo", description = i18n.later("Go back to here…"), caps = {.Revert}},
+	.Models = {name = "models", command = "session.set_model"},
+	.Agents = {name = "agents", description = i18n.later("Agents"), caps = {.Agents}},
+	.Sessions = {name = "sessions", description = i18n.later("Sessions"), caps = {.Sessions}},
+	.Open = {name = "open", description = i18n.later("Sessions"), caps = {.Sessions}},
+	.Settings = {name = "settings", command = "app.settings"},
+	.Help = {name = "help", command = "app.help"},
+	.Diff = {name = "diff", command = "session.changes"},
+	.Stats = {name = "stats", command = "session.stats"},
+	.Terminal = {name = "terminal", command = "view.terminal_new"},
+	.Export = {name = "export", command = "session.export"},
+	.Copy = {name = "copy", description = i18n.later("Copy the last answer")},
+	.Automation = {name = "automation", command = "session.automations"},
+	.Connect = {name = "connect", command = "app.connections"},
+	.Debug = {name = "debug", command = "app.diagnostics"},
+	.Exit = {name = "exit", command = "app.quit"},
+	.Mcps = {name = "mcps", description = i18n.later("MCP servers"), caps = {.Server_Config}},
+	.Pair = {name = "pair", command = "app.pair"},
+	.Plugins = {name = "plugins", description = i18n.later("Plugins"), caps = {.Server_Config, .Plugins}},
+	.Skills = {name = "skills", description = i18n.later("Providers & skills"), caps = {.Server_Config}},
+	.Status = {name = "status", description = i18n.later("Server & shell"), caps = {.Server_Config}},
+	.Themes = {name = "themes", description = i18n.later("Appearance")},
+	.Timeline = {name = "timeline", description = i18n.later("Jump to a prompt")},
+	.Update = {name = "update", command = "app.update"},
+	.Usage = {name = "usage", description = i18n.later("Usage & limits"), caps = {.Server_Config}},
+	.Variants = {name = "variants", description = i18n.later("Choose a model variant"), caps = {.Models}},
+	.Redo = {name = "redo"},
+	.Share = {name = "share"},
+	.Unshare = {name = "unshare"},
+	.Cd = {name = "cd", description = i18n.later("Change working directory")},
+	.Editor = {name = "editor", description = i18n.later("Open editor")},
+	.Mail = {name = "mail", description = i18n.later("Read session mail"), caps = {.Plugins}},
+	.Highlights = {name = "highlights", description = i18n.later("Show release highlights")},
+	.Reload = {name = "reload", description = i18n.later("Reload configuration on this server"), caps = {.Server_Config}},
+	.Restart = {name = "restart", description = i18n.later("Restart the local OpenCode service. Open terminals can stop."), caps = {.Server_Config}},
 }
 
 @(private = "file")
@@ -48,19 +84,67 @@ slash_client_available :: proc(app: ^App, pane: ^Chat_Pane, name: string) -> boo
 }
 
 @(private = "file")
-slash_session_available :: proc(app: ^App, pane: ^Chat_Pane, action: Session_Slash) -> bool {
-	id   := pane.chat.id
-	idle := id != "" && !pane.chat.busy && !changes_held(&app.cx.changes)
-	switch action {
-	case .Fork: return idle && caps_has(app, .Fork) && !flying(app, .Forked, id)
-	case .New: return id != "" && pane == main_pane(app) && caps_has(app, .Sessions)
-	case .Compact: return idle && caps_have(app, {.Sessions, .Compact}) && !flying(app, .Action, id)
-	case .Undo: return idle && pane.chat.loaded && pane.chat.messages.count > 0 && caps_has(app, .Revert)
-	case .Models: return caps_has(app, .Models)
-	case .Agents: return caps_has(app, .Agents)
-	case .Redo, .Share, .Unshare: return false
+slash_action_problem :: proc(app: ^App, pane: ^Chat_Pane, action: Session_Slash, suggest := false) -> string {
+	item    := SESSION_SLASH[action]
+	command := item.command != "" ?command_find(item.command): nil
+	if !caps_have(app, item.caps) || (command != nil && !command_offered(app, command)) {
+		return i18n.later("The current connection does not support this action")
 	}
-	return false
+	if !online(app) {
+		switch action {
+		case .Settings, .Help, .Exit, .Debug, .Themes, .Update, .Copy, .Timeline, .Highlights, .Editor:
+		case: return i18n.later("Connect to the server and try again")
+		}
+	}
+	id := pane.chat.id
+	if action == .Mail {
+		if id == "" do return i18n.later("Open a session to read its mail.")
+		plugins := &app.cx.plugins
+		if !plugins.have_mail && (suggest || plugins.read.state == .Ready) {
+			return i18n.later("The session mail plugin is not active")
+		}
+	}
+	#partial switch action {
+	case .Fork, .New, .Compact, .Undo, .Diff, .Stats, .Export, .Copy, .Automation, .Timeline:
+		if id == "" do return i18n.later("Open a session and try again")
+	}
+	#partial switch action {
+	case .Fork, .Compact, .Undo, .Diff:
+		if changes_held(&app.cx.changes) do return i18n.later("Finish or cancel the pending revert and try again")
+	}
+	#partial switch action {
+	case .Compact, .Undo:
+		if pane.chat.busy do return i18n.later("Wait for the current run to finish and try again")
+	}
+	#partial switch action {
+	case .New, .Clear:
+		if pane != main_pane(app) do return i18n.later("Use this action in the main conversation")
+	case .Compact:
+		if flying(app, .Action, id) do return i18n.later("Wait for the pending session action and try again")
+	case .Undo, .Copy:
+		if !pane.chat.loaded do return i18n.later("Wait for the conversation to load and try again")
+		if pane.chat.messages.count == 0 do return i18n.later("The conversation has no messages yet")
+	case .Stats:
+		if id != main_pane(app).chat.id && session_window_for(app, id) == nil {
+			return i18n.later("Open this session in the main conversation to see its statistics")
+		}
+	case .Terminal:
+		if pane_dir(app, pane) != chat_dir(app) do return i18n.later("Open this session in the main conversation to use its terminal")
+	case .Timeline:
+		if !prompt_rail_on(app, pane) do return i18n.later("Enable Prompt marks in Settings and try again")
+		if prompt_rail_keyboard_key(app, pane) == 0 do return i18n.later("This conversation has no prompt marks to jump to")
+	case .Update:
+		if app.updates.updater == nil do return i18n.later("Use your package manager to check for Tower updates")
+	case .Cd:
+		cap := id == "" ?Backend_Cap.Files: .Move
+		if !caps_has(app, cap) do return i18n.later("The current connection does not support this action")
+		if id == "" && pane != main_pane(app) do return i18n.later("Use this action in the main conversation")
+	case .Reload, .Restart:
+		return lifecycle_problem(app, action == .Restart)
+	case .Redo, .Share, .Unshare:
+		return i18n.later("Tower does not have this action")
+	}
+	return ""
 }
 
 // Only the composer has the pane context needed to offer the session shortcuts.
@@ -76,8 +160,10 @@ slash_entries :: proc(app: ^App, pane: ^Chat_Pane = nil) -> []Slash {
 
 	if pane != nil {
 		for c, action in SESSION_SLASH {
-			if !slash_session_available(app, pane, action) || slash_server_takes(app, c.name) do continue
-			out[count] = {c.name, i18n.tr(c.description)}
+			if slash_action_problem(app, pane, action, suggest = true) != "" || slash_server_takes(app, c.name) do continue
+			description := c.description
+			if command := command_find(c.command); command != nil { description = command.title }
+			out[count] = {c.name, i18n.tr(description)}
 			count     += 1
 		}
 	}
@@ -93,19 +179,28 @@ slash_server_takes :: proc(app: ^App, name: string) -> bool {
 }
 
 // A local command returns true even if it cannot run, so it never falls through to a prompt.
-client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string) -> bool {
+client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string, selected := "") -> bool {
 	name, rest := slash_split(t) or_return
-	if slash_server_takes(app, name) do return pane.chat.id == ""
+	if selected != "" { name = selected }
+	if slash_server_takes(app, name) {
+		if pane.chat.id != "" do return false
+		slash_blocked(app, name, i18n.later("Open a session and try again"))
+		return true
+	}
 	switch name {
 	case "btw":
-		if rest == "" || !slash_client_available(app, pane, name) do return true
+		if !slash_client_ready(app, pane, name) do return true
+		if rest == "" {
+			slash_blocked(app, name, i18n.later("Add the question after the command"))
+			return true
+		}
 		btw_start(app, pane, rest)
 	case "rename":
-		if !slash_client_available(app, pane, name) do return true
+		if !slash_client_ready(app, pane, name) do return true
 		if strings.trim_space(rest) == "" { title_generate(app, pane.chat.id) } else { rename_to(app, pane.chat.id, rest) }
 	case "swarm":
 		// (the composer keeps "/swarm …" until the launch: a cancel loses nothing; swarm-launch.md)
-		if slash_client_available(app, pane, name) { swarm_launch_open(app, rest, pane) }
+		if slash_client_ready(app, pane, name) { swarm_launch_open(app, rest, pane) }
 		return true
 	case:
 		for c, action in SESSION_SLASH {
@@ -118,36 +213,118 @@ client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string) -> bool {
 	return true
 }
 
+slash_blocked :: proc(app: ^App, name, reason: string) {
+	slash_notice(app, built_state(app), .Warn, fmt.temp(i18n.tr("/{}: {}"), name, i18n.tr(reason)))
+}
+
+slash_notice :: proc(app: ^App, state: ^ui.State, kind: ui.Toast_Kind, text: string) {
+	announcer      := app.announcer
+	announcer.state = state
+	ui.announce(&announcer, kind, text, in_window = true)
+}
+
+@(private = "file")
+slash_client_ready :: proc(app: ^App, pane: ^Chat_Pane, name: string) -> bool {
+	reason := ""
+	switch {
+	case !online(app): reason = i18n.later("Connect to the server and try again")
+	case pane.chat.id == "" && name != "swarm": reason = i18n.later("Open a session and try again")
+	case !slash_client_available(app, pane, name): reason = i18n.later("The current connection does not support this action")
+	case attaching(app, pane): reason = i18n.later("Wait for the attachment to load and try again")
+	}
+	if reason == "" do return true
+	slash_blocked(app, name, reason)
+	return false
+}
+
 @(private = "file")
 slash_session_run :: proc(app: ^App, pane: ^Chat_Pane, action: Session_Slash, rest: string) -> bool {
-	if caps_has(app, .Commands) && !app.cx.have_slash {
-		if !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
+	name   := SESSION_SLASH[action].name
+	reason := slash_action_problem(app, pane, action)
+	if action == .Cd || action == .Editor {
+		if reason != "" { slash_blocked(app, name, reason); return true }
+		if action == .Cd { slash_cd(app, pane) } else { slash_editor(app, pane) }
 		return true
 	}
-	if rest != "" || pane.composer.attachments.count > 0 || !slash_session_available(app, pane, action) do return true
-
+	if reason == "" && rest != "" { reason = i18n.later("Remove the text after the command") }
+	if reason == "" && pane.composer.attachments.count > 0 { reason = i18n.later("Remove the attachments to run this action") }
+	if reason == "" && attaching(app, pane) { reason = i18n.later("Wait for the attachment to load and try again") }
+	if reason == "" && action == .Fork && flying(app, .Forked, pane.chat.id) { reason = i18n.later("A fork is already in progress") }
+	if reason != "" {
+		slash_blocked(app, name, reason)
+		return true
+	}
 	id := pane.chat.id
-	switch action {
-	case .Fork: fork_session(app, id, "")
-	case .New:
-		composer_set(&pane.composer, "")
-		new_session(app)
+	#partial switch action {
+	case .Fork:
+		fork_session(app, id, "", pane = pane, draft = ui.text_edit_string(&pane.composer.area))
 		return true
 	case .Compact: session_compact(app, id)
 	case .Undo:
+		target: ^Message
+
 		#reverse for &m in to_slice(pane.chat.messages) {
-			if m.kind != .User || m.id == "" do continue
-			revert_stage(app, id, m.id, m.text)
-			composer_set(&pane.composer, "")
-			return true
+			if m.kind == .User && m.id != "" { target = &m; break }
 		}
 
-		return true
+		if target == nil {
+			slash_blocked(app, name, i18n.later("There is no prompt to go back to"))
+			return true
+		}
+		revert_stage(app, id, target.id, target.text)
 	case .Models:
 		if !model_picker_shows(app, pane) { model_picker_toggle(app, pane) }
+	case .Variants:
+		model, provider := shown_model(app, pane)
+		if len(model_variants(app, model, provider)) == 0 {
+			slash_blocked(app, name, i18n.later("The current model has no variants"))
+			return true
+		}
+		if !variant_picker_open(app, pane) {
+			slash_blocked(app, name, i18n.later("Focus the composer and try again"))
+			return true
+		}
 	case .Agents:
 		if !chooser_shows(app, .Agents) { chooser_toggle(app, pane, .Agents) }
-	case .Redo, .Share, .Unshare: return true
+	case .Sessions, .Open: palette_show(app, "@")
+	case .Diff: changes_open(app, id)
+	case .Export: session_export(app, id)
+	case .Automation: automations_open(app, id)
+	case .Copy:
+		if !copy_last_answer(pane) {
+			slash_blocked(app, name, i18n.later("There is no answer text to copy"))
+			return true
+		}
+	case .Mcps: settings_open_on(app, "mcp")
+	case .Plugins: settings_open_on(app, "plugins")
+	case .Skills: settings_open_on(app, "catalog")
+	case .Status: settings_open_on(app, "server")
+	case .Themes: settings_open_on(app, "appearance")
+	case .Timeline:
+		key := prompt_rail_keyboard_key(app, pane)
+		if ui.current_state() == nil || !ui.box_current(built_state(app), ui.box_from_key(key)) {
+			slash_blocked(app, name, i18n.later("This conversation has no prompt marks to jump to"))
+			return true
+		}
+		ui.focus_by_keys(key)
+	case .Usage: settings_open_on(app, "usage")
+	case .Mail: session_mail_open(app, pane)
+	case .Highlights: ui.view_open(&app.program_views, HIGHLIGHTS_VIEW, app, owner = built_state(app))
+	case .Reload, .Restart:
+		lifecycle_start(app, pane, action == .Restart)
+		return true
+	case .Stats:
+		if pane != main_pane(app) {
+			if w := session_window_for(app, id); w != nil { session_window_body(w, STATS_VIEW); break }
+		}
+		command_run(app, command_find(SESSION_SLASH[action].command))
+	case:
+		if command := command_find(SESSION_SLASH[action].command); command != nil && command_enabled(app, command) {
+			command_run(app, command)
+		} else {
+			slash_blocked(app, name, i18n.later("This action is unavailable here"))
+			return true
+		}
 	}
 	composer_set(&pane.composer, "")
 	return true
@@ -222,7 +399,7 @@ slash_matches :: proc(app: ^App, pane: ^Chat_Pane, query: string) -> []Slash {
 
 	for c, i in CLIENT_COMMANDS { input.client[i] = slash_client_available(app, pane, c.name) }
 
-	for _, action in SESSION_SLASH { input.session[action] = slash_session_available(app, pane, action) }
+	for _, action in SESSION_SLASH { input.session[action] = slash_action_problem(app, pane, action, suggest = true) == "" }
 
 	if p.ranked && p.ranked_input == input && p.ranked_query == query do return to_slice(p.hits)
 
@@ -269,6 +446,7 @@ slash_track :: proc(app: ^App, pane: ^Chat_Pane) {
 	if !p.open {
 		p.sel, p.reveal = 0, true
 		if caps_has(app, .Commands) && !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
+		if pane.chat.id != "" && online(app) && caps_has(app, .Plugins) && app.cx.plugins.read.state == .Idle { plugins_ask(app) }
 	}
 	p.open = true
 }
@@ -292,7 +470,7 @@ slash_choose :: proc(pane: ^Chat_Pane, name: string) {
 }
 
 // Before the editor and before Enter sends: the list has the keys it needs.
-slash_keys :: proc(app: ^App, pane: ^Chat_Pane) {
+slash_keys :: proc(app: ^App, pane: ^Chat_Pane) -> (run: string) {
 	p    := &pane.composer.slash_pick
 	hits := slash_visible_hits(app, pane)
 	n    := len(hits)
@@ -302,9 +480,16 @@ slash_keys :: proc(app: ^App, pane: ^Chat_Pane) {
 	if ui.key_press(.Up) { p.sel, p.reveal = (p.sel + n - 1) % n, true }
 	if ui.key_press(.Escape) { p.open, p.dismissed = false, true; return }
 	if ui.key_press(.Tab) { slash_choose(pane, hits[p.sel].name); return }
-	// (Enter on a command typed in full sends it)
-	if hits[p.sel].name == p.query do return
-	if ui.key_press(.Return) { slash_choose(pane, hits[p.sel].name) }
+	if !ui.key_pressed_peek(.Return) do return
+	name := hits[p.sel].name
+	if !queue_editing(app, pane) && !slash_server_takes(app, name) {
+		for c, action in SESSION_SLASH {
+			if action != .Cd && c.name == name && ui.key_press(.Return) do return name
+		}
+	}
+	// Enter on a complete command with arguments uses the normal submit path.
+	if name != p.query && ui.key_press(.Return) { slash_choose(pane, name) }
+	return
 }
 
 SLASH_VISIBLE_ROWS :: 7

@@ -164,6 +164,57 @@ markdown_file_preview_geometry :: proc(t: ^testing.T) {
 }
 
 @(test)
+markdown_file_link_uses_side_preview_and_keeps_source_in_modal :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			CONTENTS :: "# Build report\n\nThe build is **ready**.\n\n- [Read the release details](details%20and%20notes.txt).\n- Check the release.\n\n```sh\n./build.sh\n```\n"
+			_, f := dl_fake_conn(app, CONTENTS)
+			detail_load_page(t, app, s, `{"data":[{"id":"notes","type":"assistant","content":[{"type":"text","text":"[Build report](file:///srv/reports/build.MARKDOWN)"}]}]}`)
+			link := session.get(s, "notes_0_b0")
+			session.click_at(s, {link.rect.min.x + ui.scale() * 14, session.center(link).y})
+			if !testing.expect_value(t, ui.view_presentation(&app.program_views, FILE_LINK_VIEW), ui.View_Presentation.Panel) do return
+			session.wait_box(s, "file_link_rendered_b0")
+			doc := app.file_preview.doc
+			session.wait_idle(s)
+			session.save_png(s, "markdown-file-side.png")
+			heading   := session.get(s, "file_link_rendered_b0")
+			paragraph := session.get(s, "file_link_rendered_b1")
+			session.drag(s, {heading.rect.min.x + 1, session.center(heading).y},
+				{paragraph.rect.max.x - 1, session.center(paragraph).y})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "Build report\n\nThe build is ready.")
+			session.click_at(s, session.center(session.get(s, "seg1", within = session.get(s, "file_link_mode"))))
+			session.wait_box(s, "file_link_content")
+			session.click(s, "file_link_modal")
+			session.wait_box(s, "modal_view_file_link_preview")
+			session.wait_box(s, "file_link_content")
+			testing.expect_value(t, ui.view_presentation(&app.program_views, FILE_LINK_VIEW), ui.View_Presentation.Dialog)
+			session.key(s, .A, {.Ctrl})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), CONTENTS)
+			session.click_at(s, session.center(session.get(s, "seg0", within = session.get(s, "file_link_mode"))))
+			session.wait_box(s, "file_link_rendered_b0")
+			session.wait_idle(s)
+			session.save_png(s, "markdown-file-modal.png")
+			session.click(s, "file_link_side")
+			session.wait_gone(s, "modal_view_file_link_preview")
+			session.wait_box(s, "file_link_rendered_b0")
+			testing.expect_value(t, f.paths.count, 1)
+			testing.expect(t, app.file_preview.doc == doc && doc.parses == 1, "both presentations reuse the parsed document")
+
+			_, other := dl_fake_conn(app, "wrong file")
+			child    := session.get(s, "file_link_rendered_b2")
+			session.click_at(s, {child.rect.min.x + 14 * ui.scale(), session.center(child).y})
+			session.wait_box(s, "file_link_content")
+			testing.expect_value(t, other.paths.count, 0)
+			if testing.expect_value(t, f.paths.count, 2) {
+				testing.expect_value(t, to_slice(f.paths)[1], "/api/fs/read/details%20and%20notes.txt?location[directory]=%2Fsrv%2Freports")
+			}
+		})
+}
+
+@(test)
 markdown_image_and_caption_open_the_original_file :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
@@ -222,6 +273,7 @@ markdown_file_link_local_preview :: proc(t: ^testing.T) {
 			pixels := png.encode(rgba, 64, 32, allocator = context.temp_allocator)
 			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/my #image.png", dir), pixels), os.Error.None)
 			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/report.pdf", dir), transmute([]u8) string("%PDF-1.6")), os.Error.None)
+			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/notes.mD", dir), transmute([]u8) string("# Local notes")), os.Error.None)
 			app, s     := bench_app(t)
 			c, f       := dl_fake_conn(app, "not read from the connection")
 			c.http.base = "http://127.0.0.1:4096"
@@ -253,6 +305,13 @@ markdown_file_link_local_preview :: proc(t: ^testing.T) {
 			file_link_preview_open(app, file_link_target(app, other, "my%20%23image.png", "my #image.png"))
 			session.wait_box(s, "view")
 			testing.expect(t, viewer_pane(app) == other, "the linked image belongs to the source draft")
+			session.key(s, .Escape)
+			session.wait_gone(s, "view")
+			item := Media_Item {kind = .File, file = {path = "notes.mD"}}
+			media_open(app, pane, &item)
+			session.wait_box(s, "file_link_rendered_b0")
+			testing.expect_value(t, ui.view_presentation(&app.program_views, FILE_LINK_VIEW), ui.View_Presentation.Panel)
+			testing.expect_value(t, f.paths.count, 0)
 		})
 }
 
@@ -268,6 +327,10 @@ markdown_file_link_keeps_its_pane_and_server :: proc(t: ^testing.T) {
 	testing.expect(t, origin != next && app.conn == next)
 	testing.expect_value(t, file_link_conn(app, tgt), origin)
 	testing.expect_value(t, file_link_read_path(tgt), "/api/fs/read/out/a%23b.txt?location[directory]=%2Fsrv%2Fother%20project")
+	child := file_link_child({path = "C:/docs/start.md", dir = "C:/docs"}, "../target.md")
+	testing.expect_value(t, child.path, "C:/target.md")
+	testing.expect_value(t, file_link_read_path(child), "/api/fs/read/target.md?location[directory]=C%3A%2F")
+	testing.expect_value(t, file_link_child({path = "/start.md"}, "target.md").path, "/target.md")
 	conn_stop(origin)
 	testing.expect_value(t, file_link_conn(app, tgt), nil)
 	testing.expect_value(t, file_link_read_path({path = "a.txt"}), "")
