@@ -39,7 +39,7 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 | ![The tray under the composer, the todo list](docs/screenshots/activity.webp) | ![Settings: updates](docs/screenshots/updates.webp) |
 | **What runs in the background** (Down from the composer, Ctrl+J) | **Updates**: signed, stable or beta |
 | ![The conversation of a sub-agent: where it comes from, the way back](docs/screenshots/subagent-session.webp) | ![The model chooser, searched as one types](docs/screenshots/picker.webp) |
-| **A sub-agent's own conversation**: the breadcrumb, Back | **The model chooser**: search by name or provider ("claude"), the matched letters lit |
+| **A sub-agent's own conversation**: the breadcrumb, Back | **The model picker**: search by name or provider, star favorites and select the reasoning effort |
 | ![Session statistics](docs/screenshots/statistics.webp) | ![Settings: the themes, each in its own colours](docs/screenshots/settings.webp) |
 | **Statistics** (click the token count): totals, context window, time, tools, models, the project | **Themes**: twenty-seven, dark and light or as the system, machined, edged or flat, and your own in themes.txt |
 | ![Gruvbox, light](docs/screenshots/theme-gruvbox-light.webp) | ![Nord, flat](docs/screenshots/theme-nord-flat.webp) |
@@ -85,9 +85,9 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Sub-agents**: a card for each launch (its agent, state, live activity, duration, model, tokens, cost, prompt and
   result), the result line where it came back, a strip of the running ones above the composer, a header menu of all of
   them; drill down into one and back (breadcrumb, Alt+Left).
-- **The composer**: Enter or Ctrl+Enter to send (a setting), the agent and the model of the session in choosers searched
-  as one types (the palette's matching, the matched letters lit, the keyboard or the wheel), Stop while it runs. Files
-  go with a prompt by the paperclip, a paste or a drop on the window: images, PDF and text files are attached.
+- **The composer**: select the agent and model for this session. In the model picker, use Ctrl+F to star a model.
+  Use Ctrl+Enter to switch between favorites and all models. Use Left and Right to select the reasoning effort.
+  Press Enter to apply the choice or Escape to cancel. To attach images, PDFs and text files, use **+**, paste or drop them.
 - **Several servers**: this computer's (found by itself), others added from the servers' menu (a name, an address, a
   password), `--url`. Each server is a tab at the top of the sidebar: a click on a tab connects to its server; the menu after
   the tabs, beside the state of the link, switches, adds a server or an agent, and edits. Another computer's server is named in the title bar. The bottom left of the status bar shows the

@@ -23,6 +23,7 @@ Composer :: struct {
 	history:     History, // Up and Down: the session's prompts
 	mentions:    Mentions, // @
 	slash_pick:  Slash_Pick, // /
+	shell:       Composer_Shell,
 	attachments: collections.Array(Attachment), // what goes with the prompt
 	attaching:   collections.Array(^Attach_Job), // files being read and encoded for a composer, on threads (attach_done takes them out)
 	fork_prompt: string, // the prompt a fork left out, for the composer of the new session (owned)
@@ -104,8 +105,9 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	// Enter sends, Shift+Enter breaks the line (the editor itself breaks on Enter and commits on Ctrl+Enter). While a turn runs
 	// one way queues and the other sends now: Enter and Ctrl+Enter, or in Ctrl+Enter mode Ctrl+Enter and Ctrl+Shift+Enter.
 	submit, other, first := false, false, false
-	keys    := pane.composer.focused
+	keys    := pane.composer.focused && !model_popup_shown(app)
 	is_main := pane == main_pane(app) // (the activity, and the keys typed with nothing focused, are the main view's)
+	composer_attach_key(app, pane)
 	// (the tray's keys with the focus nowhere too: a click on one of its rows leaves it there)
 	if is_main && app.activity.open && (pane.composer.focused || ui.focus_key() == 0) { activity_keys(app) }
 	if keys { mention_keys(app, pane) }
@@ -113,11 +115,11 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	if keys { history_track(app, pane) }
 	// (wherever the focus is: this Escape must not stop the run)
 	if queue_editing(app, pane) && !overlay_open(app) && !history_browsing(app, pane) && !mention_takes_escape(app, pane) && ui.key_press(.Escape) { queue_edit_end(app, pane, .Cancel) }
-	if pane.composer.focused && !app.prefs.ctrl_enter { // (Ctrl+Enter mode: Enter breaks the line, the editor commits on Ctrl+Enter)
+	if keys && !app.prefs.ctrl_enter { // (Ctrl+Enter mode: Enter breaks the line, the editor commits on Ctrl+Enter)
 		if ui.key_press(.Return) { submit = true }
 		if ui.key_press(.Return, { .Shift }) { composer_insert(&pane.composer, "\n") }
 	}
-	if pane.composer.focused && app.prefs.ctrl_enter && ui.key_press(.Return, { .Ctrl, .Shift }) { submit, other = true, true }
+	if keys && app.prefs.ctrl_enter && ui.key_press(.Return, { .Ctrl, .Shift }) { submit, other = true, true }
 	// Alt+Enter: queued first while a turn runs (queue_first_start), in either mode. Not while @ or / proposes: their Enter
 	// takes a choice, and Alt+Enter is not one.
 	if keys && !mention_shown(app, pane) && !slash_shown(app, pane) && ui.key_press(.Return, { .Alt }) { submit, first = true, true }
@@ -132,6 +134,7 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 		queue_edit_banner(app, pane, em)
 		mention_list(app, pane, em)
 		slash_list(app, pane, em)
+		composer_shell_field(app, pane, em)
 		attachments_row(app, pane, em)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 		if ui.row(id = "###edrow") {
@@ -174,7 +177,11 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 				pane.composer.focused  = res.focused
 				pane.composer.edit_key = res.box.key
 				if a, ok := ui.paste_answer(res.box.key, { .Files, .Image }); ok { composer_paste_take(app, pane, a) }
-				mention_track(app, pane)
+				if _, shell := composer_shell_input(&pane.composer); shell {
+					pane.composer.mentions.open = false
+				} else {
+					mention_track(app, pane)
+				}
 				slash_track(app, pane)
 				if pane.composer.focus_next { ui.set_focus(res.box.key); pane.composer.focus_next = false }
 				ctx_check(app, res.box, .Composer, pane = pane)
@@ -202,13 +209,13 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 	command :: proc(named: bool, id: string) -> ui.Command { return named ?ui.Command { .id }: {} }
 	label, name := composer_model_label(app, pane)
 	if label == "" { label, name = i18n.tr("default model"), i18n.tr("default model") }
-	_, provider := shown_model(app, pane)
-	agent       := shown_agent(app, pane)
+	model, provider := shown_model(app, pane)
+	agent := shown_agent(app, pane)
 	if agent == "" { agent = COMPOSER_DEFAULT_AGENT }
 	agent_set := agent != COMPOSER_DEFAULT_AGENT
 	variants  := composer_variants(app, pane)
 	variant   := shown_variant(app, pane)
-	base, _   := model_speed_of(app, shown_model(app, pane))
+	base, _   := model_speed_of(app, model, provider)
 	speeds    := model_speeds(app, base, provider)
 	mode      := approval_shown(app, pane)
 	id        := fmt.temp("tools_{}", pane_index(app, pane))
@@ -231,15 +238,18 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 		ui.space(ui.SPACE_1)
 		if ui.toolbar_group("prompt", { title = i18n.tr("Prompt") }) {
 			hex_tool(app, pane)
-			if caps_has(app, .Attachments) && ui.toolbar_tool("attach", { label = i18n.tr("Attach files"), icon = lucide.PAPERCLIP, command = command(named, "composer.attach"), tip = i18n.tr("Attach files: images, PDF, text  (or paste, or drop them here)") }) { attach_pick(app, pane) }
+			if composer_add_available(app) {
+				ui.toolbar_tool("attach", {label = i18n.tr("Add to prompt"), icon = lucide.PLUS, command = command(named, "composer.attach"), menu = composer_add_menu_id(app, pane)})
+			}
 			// (the bar says the state in a word, the "…" menu's row says what it is too: a menu filters on its label)
 			agent_label := fmt.temp(i18n.tr("Agent: {}"), agent)
 			if caps_has(app, .Agents) && ui.toolbar_tool("agent", { label = agent_label, bar_label = agent, icon = lucide.BOT, words = agent_set, priority = agent_set ?2: 0, lit = chooser_shows(app, .Agents), tip = agent_label }) {
 				chooser_toggle(app, pane, .Agents)
 			}
 			// (the bar: the name, as a person reads it, cut in its middle past a cap; the menu row and the tip: provider/name)
-			shown := ui.elide(ui.top_style().font, ui.font_size(), name, math.round(em * COMPOSER_MODEL_MAX_EM), .Middle)
-			if caps_has(app, .Models) && ui.toolbar_tool("model", { .label, bar_label = shown, icon = lucide.CPU, words = true, priority = 4, lit = model_picker_shows(app, pane), command = command(named, "session.set_model"), tip = label }) {
+			shown      := ui.elide(ui.top_style().font, ui.font_size(), name, math.round(em * COMPOSER_MODEL_MAX_EM), .Middle)
+			mark, face := model_vendor_icon(app, provider, model)
+			if caps_has(app, .Models) && ui.toolbar_tool("model", { .label, bar_label = shown, icon = mark, icon_font = face, words = true, priority = 4, lit = model_picker_shows(app, pane), command = command(named, "session.set_model"), tip = label }) {
 				model_picker_toggle(app, pane) // (for this pane: a panel's composer sets its own session's model)
 			}
 			if len(variants) > 0 && caps_has(app, .Models) {
@@ -279,6 +289,8 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 		ui.space(ui.SPACE_1)
 	}
 	// (the tools' menus, built where they always are: a tool opens its own under itself, or as its row's submenu in "…")
+	composer_add_menu(app, pane)
+	if model_popup_owns(app, pane) { model_popup_anchor(app, ui.prev_box(fmt.temp("###{}", id)), ui.parent_box()) }
 	if len(variants) > 0 { variant_menu(app, pane, em, variants, variant) }
 	speed_menu(app, pane, em, speeds)
 	if pane.chat.options.count > 0 { session_options_menu(app, pane, em) }
@@ -361,6 +373,10 @@ composer_hint :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: b
 		if hint_action("###hist_back", i18n.tr("Esc  back to your text"), em, app.mono) { history_leave(app, pane, true) }
 	} else if queue_editing(app, pane) {
 		if hint_action("###h_save", app.prefs.ctrl_enter ?i18n.tr("Ctrl+Enter  save"): i18n.tr("Enter  save"), em, app.mono, intent = .Success) { submit = true }
+	} else if _, shell := composer_shell_input(&pane.composer); shell {
+		if composer_shell_can_run(app, pane) {
+			text("hint", app.prefs.ctrl_enter ?i18n.tr("Ctrl+Enter  run command"): i18n.tr("Enter  run command"), faint, style)
+		}
 	} else if as := composer_send_as(app, pane); as != .Idle {
 		// (each says what it does, and does it)
 		first, second := as == .Queue ?i18n.tr("queue"): i18n.tr("steer"), as == .Queue ?i18n.tr("steer"): i18n.tr("queue")
@@ -376,9 +392,13 @@ composer_hint :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: b
 // Send, or what it does while that is not what it usually does (Save, Queue, Steer). Narrow, its glyph alone says it.
 @(private = "file")
 composer_send_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> bool {
-	empty := len(strings.trim_space(ui.text_edit_string(&pane.composer.area))) == 0 && pane.composer.attachments.count == 0
+	empty    := len(strings.trim_space(ui.text_edit_string(&pane.composer.area))) == 0 && pane.composer.attachments.count == 0
+	disabled := empty || !online(app) || composer_held(app, pane)
 	label, icon, intent := "", lucide.SEND_HORIZONAL, ui.Intent.Primary
-	if queue_editing(app, pane) {
+	if command, shell := composer_shell_input(&pane.composer); shell {
+		label, icon = i18n.tr("Run"), lucide.SQUARE_TERMINAL
+		disabled    = disabled || !composer_shell_can_run(app, pane) || strings.trim_space(command) == ""
+	} else if queue_editing(app, pane) {
 		label, icon, intent = i18n.tr("Save"), lucide.CHECK, .Success
 	} else {
 		switch composer_send_as(app, pane) {
@@ -389,7 +409,7 @@ composer_send_button :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> bool {
 	}
 	if pane.conversation.column_w <= em * QUEUE_WORDS_MIN_EM { label = "" }
 	width: ui.Size = label == "" ?ui.px(math.round(em * COMPOSER_BUTTON_W_EM)): {}
-	return ui.button("send", ui.text_shown(label), icon, {.intent, .width, height = math.round(em * BUTTON_H_EM), disabled = empty || !online(app) || composer_held(app, pane)}).clicked
+	return ui.button("send", ui.text_shown(label), icon, {.intent, .width, height = math.round(em * BUTTON_H_EM), .disabled}).clicked
 }
 
 // The label of the model shown for `pane` (model_label) and its name alone, "" with none; a model the server does not
@@ -424,23 +444,22 @@ choose_agent :: proc(app: ^App, pane: ^Chat_Pane, agent: string) {
 
 // (the variant stays when the new model has it too: "high" on one model is "high" on the next)
 choose_model :: proc(app: ^App, pane: ^Chat_Pane, m: Model_Info) {
-	c       := &pane.chat
 	variant := shown_variant(app, pane)
 	if !slice.contains(model_variants(app, m.id, m.provider), variant) { variant = "" }
-	variant = (strings.clone(variant, c.alloc) or_else "")
-	if c.id != "" { switch_model(app, pane, m.id, m.provider, variant) }
-	c.chose_model, c.chose_provider, c.chose_variant = (strings.clone(m.id, c.alloc) or_else ""), (strings.clone(m.provider, c.alloc) or_else ""), variant
-	choice_remember(app, pane)
+	choose_model_effort(app, pane, m.id, m.provider, variant)
 }
 
 // How hard the model shown thinks, picked in the composer's menu ("": the model's default). It goes with the model.
 choose_variant :: proc(app: ^App, pane: ^Chat_Pane, variant: string) {
-	c := &pane.chat
 	model, provider := shown_model(app, pane)
 	if model == "" do return // (the server's default model: its variants are not known)
-	model, provider = (strings.clone(model, c.alloc) or_else ""), (strings.clone(provider, c.alloc) or_else "")
+	choose_model_effort(app, pane, model, provider, variant)
+}
+
+choose_model_effort :: proc(app: ^App, pane: ^Chat_Pane, model, provider, variant: string) {
+	c := &pane.chat
 	if c.id != "" { switch_model(app, pane, model, provider, variant) }
-	c.chose_model, c.chose_provider, c.chose_variant = model, provider, (strings.clone(variant, c.alloc) or_else "")
+	c.chose_model, c.chose_provider, c.chose_variant = (strings.clone(model, c.alloc) or_else ""), (strings.clone(provider, c.alloc) or_else ""), (strings.clone(variant, c.alloc) or_else "")
 	choice_remember(app, pane)
 }
 
@@ -505,6 +524,10 @@ submit_prompt :: proc(app: ^App, pane: ^Chat_Pane, other := false, first := fals
 	if empty && other && !first && pane.chat.busy && caps_has(app, .Queue) && !queue_editing(app, pane) { queue_steer_first(app, pane); return }
 	if empty || !online(app) || composer_held(app, pane) do return
 	history_leave(app, pane, false)
+	if command, shell := composer_shell_input(&pane.composer); shell {
+		if !queue_editing(app, pane) { composer_shell_send(app, pane, command, false) }
+		return
+	}
 	if queue_editing(app, pane) { queue_edit_commit(app, pane, t); return }
 	// Dictation can turn speech into a leading slash. Only typed prompts can run commands.
 	if !pane.composer.hex && client_command_run(app, pane, t) do return

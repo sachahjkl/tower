@@ -1,0 +1,56 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+composer_models_command_opens_the_picker_above_the_button :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane := main_pane(app)
+			slash_load(app, nil)
+			pref_set(app, "appearance.mode", "dark")
+			a := context.allocator
+			collections.append(&app.models, Model_Info {
+					id       = (strings.clone("deepseek-v4.1-flash-1017", a) or_else ""),
+					provider = (strings.clone("opencode-go", a) or_else ""),
+					name     = (strings.clone("DeepSeek V4.1 Flash 1017", a) or_else ""),
+					efforts  = (strings.clone("low, high, max", a) or_else ""),
+				})
+			app.cx.catalog_version += 1
+			choose_model(app, pane, app.models.data[0])
+			session.wait_idle(s)
+			session.click(s, "composer")
+			session.type_text(s, "/models")
+			session.key(s, .Return)
+			session.wait_box(s, "model_popup_row_0")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					row := session.find(s, "model_popup_row_0")
+					return row != nil && row.rect.min.y > 0 && session.find(s, "slash_list") == nil
+				}, "the picker replaces the slash list")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+			testing.expect_value(t, bench_count(.Prompt), 0)
+			search := session.find(s, "model_popup_search")
+			if !testing.expect(t, search != nil, "the picker stays open after Enter") do return
+			testing.expect(t, search.rect.max.y < session.get(s, "model").rect.min.y)
+			session.save_png(s, "composer-models.png")
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup_search")
+			new_session(app)
+			session.wait_idle(s)
+			testing.expect_value(t, pane.chat.id, "")
+			session.click(s, "attach")
+			session.click_text(s, "Commands")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/")
+			testing.expect_value(t, len(slash_matches(app, pane, "models")), 1)
+			testing.expect_value(t, len(slash_matches(app, pane, "fork")), 0)
+		})
+}

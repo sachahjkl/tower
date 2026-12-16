@@ -1,0 +1,130 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:testing"
+#import "trame:ui"
+
+@(test)
+slash_fork_suggests_and_forks_the_composer_session :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	main := main_pane(app)
+	open_chat(app, "main")
+	side        := &app.panes[1]
+	side.chat.id = "side"
+	defer side.chat.id = ""
+	slash_load(app, nil)
+	testing.expect_value(t, len(slash_matches(app, side, "fork")), 1)
+
+	composer_set(&main.composer, "main draft")
+	composer_set(&side.composer, "/fork")
+	submit_prompt(app, side)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+	if !testing.expect_value(t, bench_count(.Forked), 1) do return
+	testing.expect_value(t, bench_take(t, .Forked).path, "/api/session/side/fork")
+	testing.expect_value(t, ui.text_edit_string(&side.composer.area), "")
+	testing.expect_value(t, ui.text_edit_string(&main.composer.area), "main draft")
+
+	composer_set(&side.composer, "/new")
+	submit_prompt(app, side)
+	testing.expect_value(t, ui.text_edit_string(&side.composer.area), "/new")
+	testing.expect_value(t, main.chat.id, "main")
+}
+
+@(test)
+slash_shortcuts_preserve_server_commands_and_block_unavailable_actions :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_clear(app)
+
+	composer_set(&pane.composer, "/fork")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/fork")
+	testing.expect_value(t, app.cx.outgoing.count, 0)
+	if !testing.expect_value(t, bench_count(.Slash), 1) do return
+	bench_answer(app, bench_take(t, .Slash), 200, `{"data":[{"name":"fork","description":"A server command"}]}`)
+	testing.expect_value(t, len(slash_matches(app, pane, "fork")), 1)
+	composer_set(&pane.composer, "/fork with arguments")
+	submit_prompt(app, pane)
+	if !testing.expect_value(t, bench_count(.Prompt), 1) do return
+	r := bench_take(t, .Prompt)
+	testing.expect_value(t, r.path, "/api/session/s/command")
+	testing.expect_value(t, r.body, `{"name":"fork","text":"with arguments"}`)
+	bench_answer(app, r, 200, "")
+
+	slash_load(app, nil)
+	app.conn.caps -= {.Fork}
+	testing.expect_value(t, len(slash_matches(app, pane, "fork")), 0)
+
+	for text in ([]string { "/fork", "/share", "/unshare", "/redo", "/new later", "/new\tlater" }) {
+		composer_set(&pane.composer, text)
+		submit_prompt(app, pane)
+		testing.expect_value(t, ui.text_edit_string(&pane.composer.area), text)
+	}
+
+	testing.expect_value(t, app.cx.outgoing.count, 0)
+	testing.expect_value(t, bench_count(.Forked), 0)
+	testing.expect_value(t, bench_count(.Revert_Cancelled), 0)
+	testing.expect_value(t, pane.chat.id, "s")
+
+	app.conn.caps += {.Fork}
+	collections.append(&pane.composer.attachments, Attachment {})
+	composer_set(&pane.composer, "/fork")
+	submit_prompt(app, pane)
+	testing.expect_value(t, pane.composer.attachments.count, 1)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/fork")
+	testing.expect_value(t, bench_count(.Forked), 0)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+}
+
+@(test)
+slash_session_actions_use_tower_navigation_picker_and_review :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_clear(app)
+	slash_load(app, nil)
+	pane.chat.loaded = true
+	collections.append(&pane.chat.messages, Message {id = "previous", kind = .User, text = "earlier"})
+	collections.append(&pane.chat.messages, Message {id = "latest", kind = .User, text = "question"})
+	collections.append(&pane.chat.messages, Message {id = "answer", kind = .Assistant})
+
+	pane.chat.busy = true
+	composer_set(&pane.composer, "/compact")
+	submit_prompt(app, pane)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/compact")
+	testing.expect_value(t, bench_count(.Action), 0)
+	pane.chat.busy = false
+	submit_prompt(app, pane)
+	if !testing.expect_value(t, bench_count(.Action), 1) do return
+	testing.expect_value(t, bench_take(t, .Action).path, "/api/session/s/compact")
+
+	pref_set(app, "composer.model_picker", "form")
+	composer_set(&pane.composer, "/models")
+	submit_prompt(app, pane)
+	testing.expect_value(t, app.palette.model_due, 1)
+
+	composer_set(&pane.composer, "/undo")
+	submit_prompt(app, pane)
+	if !testing.expect_value(t, bench_count(.Revert_Staged), 1) do return
+	r := bench_take(t, .Revert_Staged)
+	testing.expect_value(t, r.body, `{"messageID":"latest","files":true}`)
+	bench_answer(app, r, 200, `{"data":{"messageID":"latest","files":[]}}`)
+	testing.expect(t, changes_shown(&app.cx.changes), "undo opens the existing review")
+	testing.expect_value(t, bench_count(.Revert_Done), 0)
+
+	changes_close(app)
+	r = bench_take(t, .Revert_Cancelled)
+	testing.expect_value(t, r.path, "/api/session/s/revert")
+	bench_answer(app, r, 200, "")
+
+	composer_set(&pane.composer, "/new")
+	submit_prompt(app, pane)
+	testing.expect_value(t, pane.chat.id, "")
+	testing.expect_value(t, bench_count(.Created), 0)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+}

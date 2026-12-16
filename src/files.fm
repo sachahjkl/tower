@@ -233,6 +233,34 @@ Completion_Row :: struct { icon, label, detail: string }
 @(private = "file")
 Completion_Row_Draw :: struct { selected: bool }
 
+completion_row_height :: proc(em: f32) -> f32 { return math.round(em * 1.9) }
+
+completion_row :: proc(app: ^App, id: string, r: Completion_Row, selected: bool, em: f32) -> (clicked: bool) {
+	ui.next({width = ui.fill(), height = ui.px(completion_row_height(em)), axis = .X, cross = .Center, cursor = .Hand, bg = selected ?list_row_ground(ui.theme_color("background")): nil})
+	row       := chosen_box({.Clickable}, id, selected, .List)
+	d         := ui.frame_new(Completion_Row_Draw)
+	d.selected = selected
+	row.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+		if (^Completion_Row_Draw)(user).selected {
+			r := b.rect // (flush: a highlight runs from one edge of the list to the other)
+			if fill, own := chosen_fill(.List); own { draw.rect(dc, r, fill) } else { draw_well(dc, r, 0, ui.theme_color("background")) } // (square: a row)
+		}
+	}
+	row.custom_user = d
+	clicked         = ui.signal(row).clicked
+	if ui.parent(row) {
+		ui.space(ui.SPACE_4)
+		glyph(r.icon, inked(row, ui.theme_color("faint text")), math.round(em * ICON_SMALL), em * 1.1)
+		ui.space(ui.SPACE_1)
+		text("n", r.label, inked(row, ui.theme_color("text")), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
+		if r.detail != "" {
+			ui.space(ui.SPACE_3)
+			text("d", ellipsize(r.detail, MENTION_DETAIL_CHARS), inked(row, ui.theme_color("faint text")), ui.Style_Mod {font_size = math.round(em * FS_CAPTION)})
+		}
+	}
+	return
+}
+
 // The rows over the text of the composer, in its well, `sel` lit. The row clicked (-1: none), and the list's box.
 completion_list :: proc(app: ^App, id: string, rows: []Completion_Row, sel: int, em: f32) -> (clicked: int, list: ui.Key) {
 	clicked = -1
@@ -240,29 +268,8 @@ completion_list :: proc(app: ^App, id: string, rows: []Completion_Row, sel: int,
 	if ui.column(id = id) {
 		list = ui.parent_box().key
 
-		for &r, k in rows {
-			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center, cursor = .Hand, bg = k == sel ?list_row_ground(ui.theme_color("background")): nil})
-			row       := chosen_box({.Clickable}, fmt.temp("###row_{}", k), k == sel, .List)
-			d         := ui.frame_new(Completion_Row_Draw)
-			d.selected = k == sel
-			row.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-				if (^Completion_Row_Draw)(user).selected {
-					r := b.rect // (flush: a highlight runs from one edge of the list to the other)
-					if fill, own := chosen_fill(.List); own { draw.rect(dc, r, fill) } else { draw_well(dc, r, 0, ui.theme_color("background")) } // (square: a row)
-				}
-			}
-			row.custom_user = d
-			if ui.signal(row).clicked { clicked = k }
-			if ui.parent(row) {
-				ui.space(ui.SPACE_4)
-				glyph(r.icon, inked(row, ui.theme_color("faint text")), math.round(em * ICON_SMALL), em * 1.1)
-				ui.space(ui.SPACE_1)
-				text("n", r.label, inked(row, ui.theme_color("text")), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
-				if r.detail != "" {
-					ui.space(ui.SPACE_3)
-					text("d", ellipsize(r.detail, MENTION_DETAIL_CHARS), inked(row, ui.theme_color("faint text")), ui.Style_Mod {font_size = math.round(em * FS_CAPTION)})
-				}
-			}
+		for r, k in rows {
+			if completion_row(app, fmt.temp("###row_{}", k), r, k == sel, em) { clicked = k }
 		}
 	}
 	return
@@ -315,9 +322,7 @@ pane_mentions_destroy :: proc(app: ^App, pane: ^Chat_Pane) {
 	delete(m.chosen); delete(m.hits); delete(m.query); delete(m.dir); delete(m.folder); delete(m.read.message)
 	mem.growing_arena_destroy(&m.arena)
 	m^ = {}
-	delete(pane.composer.slash_pick.query) // (the other list over the composer: slash module)
-	ui.fuzzy_cache_destroy(&pane.composer.slash_pick.search)
-	pane.composer.slash_pick = {}
+	slash_pick_destroy(&pane.composer.slash_pick)
 }
 
 // What the server proposed, and what was chosen of it: a file's uri on the server left says nothing on the next one, and must not go with a

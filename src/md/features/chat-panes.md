@@ -191,11 +191,23 @@ person's caret under the other's typing, and the toolkit's undo would undo the o
 - **Refused: the last pane to close wins.** The draft was overwritten: the panel closed with its text, then the main
   view left the session with its own (or with none: the draft was dropped), and the panel's text was gone.
 
+## Composer slash commands
+
+- The composer's session shortcuts use the existing Tower actions. The command targets its own pane's session.
+  A fork opens in the main view, like **Fork from here**. **New session** is a main view navigation action.
+- A server command takes priority over a session shortcut of the same name. Until the first command list arrives,
+  leave the typed shortcut in the composer. This keeps it from taking the wrong action.
+- List local commands first when the query is empty. Limit the height of the list, and let the wheel and arrow
+  keys reach every match. Keep the ranking until the query or the available commands change.
+- An unavailable shortcut, extra arguments, or attached files leave the draft intact. Do not send a known
+  shortcut as a prompt. OpenCode V2 exposes no share or unshare action in Tower.
+- Undo stages a revert to the latest user prompt and opens Tower's review. That review can cancel the staged
+  revert. It blocks the composer until it closes. There is no redo action for a committed revert.
+
 ## Layer 3 decisions: /btw
 
-- **A client command** (`CLIENT_COMMANDS`, slash.fm): listed first in the composer's `/` list and the palette's `>`,
-  read before a server command (`submit_prompt` runs it before `slash_send`). With no text, or no session shown, it does
-  nothing: the text stays.
+- **A client command** (`CLIENT_COMMANDS`, slash.fm): listed in the composer's `/` list and the palette's `>`.
+  With no text, or no session shown, it does nothing: the text stays.
 - **One Outgoing** carries it (outgoing.fm, stages `Forking` then `Aside`): its text comes back to the composer it
   came from when the fork fails (`/btw ...` as typed), and to the fork's when the prompt fails. A server switch on the
   way gives it back to the home page, as any prompt not sent.

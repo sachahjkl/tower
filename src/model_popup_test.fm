@@ -1,0 +1,256 @@
+#module tower
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+model_popup_stages_model_and_effort :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			model_popup_test_catalog(app)
+			choose_model(app, pane, app.models.data[0])
+
+			session.click(s, "model")
+			if !testing.expect(t, session.find(s, "model_popup_search") != nil, "the default picker opens at the composer") { return }
+			session.type_text(s, "omega")
+			session.wait_box(s, "model_popup_row_1")
+			session.key(s, .Right)
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup_search")
+			model, provider := shown_model(app, pane)
+			testing.expect(t, model == "swift" && provider == "zeta", "Escape keeps the current model")
+			testing.expect_value(t, shown_variant(app, pane), "")
+
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_0")
+			session.type_text(s, "omega")
+			session.wait_box(s, "model_popup_row_1")
+			testing.expect(t, session.find(s, "model_popup_row_0") == nil, "search filters by provider")
+			session.key(s, .Right)
+			session.key(s, .Return)
+			session.wait_gone(s, "model_popup_search")
+			model, provider = shown_model(app, pane)
+			testing.expect(t, model == "steady" && provider == "omega", "Enter chooses the search result")
+			testing.expect_value(t, shown_variant(app, pane), "high")
+		})
+}
+
+@(test)
+model_popup_enter_waits_for_the_latest_query :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			model_popup_test_catalog(app)
+
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_1")
+			session.type_text(s, "omega")
+			session.wait_gone(s, "model_popup_row_0")
+			session.wait_box(s, "model_popup_row_1")
+			session.key(s, .A, {.Ctrl})
+
+			for letter in "ZETA" { session.event(s, { kind = .Text, text = letter }) }
+
+			session.event(s, {kind = .Key_Press, key = .Return})
+			session.frame(s)
+			testing.expect(t, session.find(s, "model_popup_search") != nil, "Enter leaves the popup open while the new query is pending")
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+
+			session.wait_gone(s, "model_popup_search")
+			r := bench_take(t, .Session_Choice)
+			testing.expect_value(t, r.body, model_body("swift", "zeta", ""))
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+			bench_answer(app, r, 200, "{}")
+
+			session.click(s, "model")
+			session.wait_box(s, "model_popup_row_0")
+
+			for letter in "omega" { session.event(s, { kind = .Text, text = letter }) }
+
+			session.event(s, {kind = .Key_Press, key = .Return})
+			session.frame(s)
+			app.models.data[0], app.models.data[1] = app.models.data[1], app.models.data[0]
+			app.cx.catalog_version += 1
+			session.wait_box(s, "model_popup_row_0")
+			testing.expect(t, session.find_text(s, "Steady") != nil, "the current revision resolves the model's new index")
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+			session.key(s, .Return)
+			session.wait_gone(s, "model_popup_search")
+			r = bench_take(t, .Session_Choice)
+			testing.expect_value(t, r.body, model_body("steady", "omega", ""))
+			bench_answer(app, r, 200, "{}")
+		})
+}
+
+@(test)
+model_popup_favorites_speed_and_panel :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			model_popup_test_catalog(app)
+			a := context.allocator
+			collections.append(&app.speeds, Model_Speed {
+					id = (strings.clone("steady-fast", a) or_else ""), provider = (strings.clone("omega", a) or_else ""),
+					base = (strings.clone("steady", a) or_else ""), name = (strings.clone("fast", a) or_else ""), faster = true,
+				})
+			main := main_pane(app)
+			choose_model(app, main, app.models.data[0])
+			before := bench_take(t, .Session_Choice)
+			bench_answer(app, before, 200, "{}")
+			_     = btw_open(app, "ses_3")
+			page := bench_take(t, .Messages)
+			bench_answer(app, page, 200, `{"data":[{"id":"aside_prompt","type":"user","text":"The aside","time":{"created":1}}],"cursor":{"next":""}}`)
+			ui.view_present(&app.program_views, BTW_VIEW, .External)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					sw  := session.view_window(s, &app.program_views, BTW_VIEW)
+					return sw != nil && sw.win.active && session.find(sw, "model") != nil
+				}, "the external pane's composer is ready")
+			sw   := session.view_window(s, &app.program_views, BTW_VIEW)
+			pane := btw_pane(app)
+			choose_model_effort(app, pane, "steady-fast", "omega", "high")
+			before = bench_take(t, .Session_Choice)
+			bench_answer(app, before, 200, "{}")
+
+			session.click(sw, "model")
+			session.wait_box(sw, "model_popup_row_1")
+			testing.expect(t, session.find(s, "model_popup_search") == nil, "the popup stays in its own window")
+			session.key(sw, .F, {.Ctrl})
+			testing.expect(t, model_is_favorite(app, "omega", "steady"), "Ctrl+F stars the highlighted base model")
+			session.key(sw, .Escape)
+			if !testing.expect(t, session.view_window(s, &app.program_views, BTW_VIEW) == sw, "Escape keeps the external pane open") { return }
+
+			session.click(sw, "model")
+			session.wait_box(sw, "model_popup_search")
+			testing.expect(t, session.find(sw, "model_popup_row_0") == nil, "the next opening lists the saved favorites")
+			session.key(sw, .Return, {.Ctrl})
+			session.wait_box(sw, "model_popup_row_0")
+			session.type_text(sw, "omega")
+			session.wait_gone(sw, "model_popup_row_0")
+			session.wait_box(sw, "model_popup_row_1")
+			model_popup_wait_above_button(sw)
+			session.click_text(sw, "Max")
+			session.click(sw, "model_popup_done")
+			session.wait_gone(sw, "model_popup_search")
+			model, provider := shown_model(app, pane)
+			testing.expect(t, model == "steady-fast" && provider == "omega", "changing effort keeps the current speed tier")
+			testing.expect_value(t, shown_variant(app, pane), "max")
+			model, provider = shown_model(app, main)
+			testing.expect(t, model == "swift" && provider == "zeta", "the main pane keeps its own model")
+			request := bench_take(t, .Session_Choice)
+			testing.expect_value(t, request.tag, "ses_3")
+			testing.expect_value(t, request.body, model_body("steady-fast", "omega", "max"))
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+		})
+}
+
+@(test)
+model_popup_fits_and_scrolls_at_high_dpi :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			capture := (os.lookup_env("TOWER_MODEL_POPUP_CAPTURE", context.temp_allocator) or_else "") == "1"
+			app, s  := bench_app(t, draw_frames = capture)
+			model_popup_test_catalog(app)
+
+			for i in 2..<20 {
+				collections.append(&app.models, Model_Info {id = (strings.clone(fmt.temp("model-{}", i), context.allocator) or_else "")})
+			}
+
+			app.cx.catalog_version += 1
+			pane := main_pane(app)
+			choose_model(app, pane, app.models.data[0])
+			model_toggle_favorite(app, "zeta", "swift")
+			pref_set(app, "appearance.mode", "dark")
+			pref_set(app, "appearance.animations", "off")
+
+			for dpi in ([2]f32 { 1, 5 }) {
+				session.set_dpi(s, dpi)
+				testing.expect_value(t, s.win.dpi_scale, dpi)
+				session.resize(s, {int(880 * dpi), int(440 * dpi)})
+				session.wait_box(s, "model")
+				session.click(s, "model")
+				panel := session.wait_box(s, "model_popup")
+				if panel == nil do return
+				session.wait_box(s, "model_popup_row_0")
+				if capture {
+					session.hover(s, "model_popup_search")
+					session.save_png(s, dpi == 1 ?"model-popup-100.png": "model-popup-500.png")
+				}
+				win := s.state.window_size
+				testing.expect(t, panel.rect.min.x >= 0 && panel.rect.min.y >= 0 &&
+					panel.rect.max.x <= win.x && panel.rect.max.y <= win.y, "the popup fits the viewport")
+				session.key(s, .Return, {.Ctrl})
+				session.wait_box(s, "model_popup_star_1")
+				model_popup_wait_above_button(s)
+				session.click(s, "model_popup_star_1")
+				testing.expect(t, model_is_favorite(app, "omega", "steady"), "the row star adds a favorite")
+				model_toggle_favorite(app, "omega", "steady")
+				session.wait_box(s, "model_popup_row_1")
+				rows := session.wait_box(s, "model_popup_rows")
+				session.wheel(s, rows.rect.min + rows.size * 0.5, {0, 20})
+				session.wait_box(s, "model_popup_row_19")
+
+				for _ in 0..<19 { session.key(s, .Down) }
+
+				last := session.wait_box(s, "model_popup_row_19")
+				testing.expect(t, last.rect.min.y >= rows.rect.min.y && last.rect.max.y <= rows.rect.max.y, "keyboard selection reveals the last row")
+				testing.expect(t, session.find(s, "model_popup_effort") == nil &&
+					session.find(s, "model_popup_effort_rule") == nil && session.find(s, "arrows", within = panel) == nil,
+					"a model with no variants has no effort control, divider, or shortcut hint")
+				testing.expect(t, session.find(s, "effort", within = last) == nil, "a model with no variants has no Default label")
+				session.key(s, .Escape)
+				session.wait_gone(s, "model_popup")
+			}
+
+			session.resize(s, {3000, 1600})
+			if session.find(s, "model") == nil {
+				bar  := session.wait_box(s, "tools_0")
+				more := session.find(s, "toolbar_more", within = bar)
+				if !testing.expect(t, more != nil, "the folded composer toolbar exposes its overflow button") { return }
+				session.click_at(s, more.rect.min + more.size * 0.5)
+			}
+			session.click(s, "model")
+			panel := session.wait_box(s, "model_popup")
+			testing.expect(t, panel.rect.max.x <= s.state.window_size.x, "the picker fits a narrow window at 500%")
+			session.click_at(s, {10, 300})
+			session.wait_gone(s, "model_popup")
+		})
+}
+
+@(private = "file")
+model_popup_wait_above_button :: proc(s: ^session.Session) {
+	session.wait_until(s, proc(s: ^session.Session) -> bool {
+			popover := session.find(s, "model_popup")
+			button  := session.find(s, "model")
+			return popover != nil && button != nil && popover.rect.max.y < button.rect.min.y
+		}, "the popup is above its anchor after its results change the height")
+}
+
+@(private = "file")
+model_popup_test_catalog :: proc(app: ^App) {
+	for m in ([2]Model_Info {
+			{id = "swift", provider = "zeta", name = "Swift", efforts = "low, high, max"},
+			{id = "steady", provider = "omega", name = "Steady", efforts = "high, max"},
+		}) {
+		collections.append(&app.models, Model_Info {
+				id       = (strings.clone(m.id, context.allocator) or_else ""),
+				provider = (strings.clone(m.provider, context.allocator) or_else ""),
+				name     = (strings.clone(m.name, context.allocator) or_else ""),
+				efforts  = (strings.clone(m.efforts, context.allocator) or_else ""),
+			})
+	}
+
+	app.cx.catalog_version += 1
+}

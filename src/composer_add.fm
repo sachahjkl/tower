@@ -1,0 +1,88 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:strings"
+i18n :: #import "trame:i18n"
+#import "trame:platform"
+#import "trame:ui"
+
+@(private = "file")
+composer_has_commands :: proc(app: ^App) -> bool {
+	return caps_has(app, .Commands) || caps_has(app, .Models) || caps_has(app, .Agents)
+}
+
+composer_add_available :: proc(app: ^App) -> bool {
+	return caps_has(app, .Attachments) || composer_has_commands(app) || caps_has(app, .Mentions) || caps_has(app, .Session_Shell)
+}
+
+composer_add_menu_id :: proc(app: ^App, pane: ^Chat_Pane) -> string {
+	return fmt.temp("composer_add_{}", pane_index(app, pane))
+}
+
+composer_attach_key :: proc(app: ^App, pane: ^Chat_Pane) {
+	if !caps_has(app, .Attachments) || overlay_open(app) do return
+	focus        := ui.focus_key()
+	default_pane := pane == main_pane(app) || (built_state(app) != &app.state && pane_window(app, pane) == built_state(app))
+	if !(focus != 0 && focus == pane.composer.edit_key) && !(focus == 0 && default_pane) do return
+	if command_shortcut(app, "composer.attach") != platform.key_text("Ctrl+U") do return
+	if ui.key_press(.U, { .Ctrl }) { attach_pick(app, pane) }
+}
+
+Composer_Add_Action :: enum { None, Attach, Commands, Context, Shell }
+
+COMPOSER_ADD_WIDTH :: 226
+COMPOSER_ADD_ROW :: 36
+
+composer_add_menu :: proc(app: ^App, pane: ^Chat_Pane) {
+	id := composer_add_menu_id(app, pane)
+	action: Composer_Add_Action
+	if ui.menu(id, COMPOSER_ADD_WIDTH * ui.scale()) {
+		state  := built_state(app)
+		height := state.feel.menu_item_em
+		state.feel.menu_item_em = COMPOSER_ADD_ROW * ui.scale() / ui.font_size()
+		defer state.feel.menu_item_em = height
+		if caps_has(app, .Attachments) {
+			if ui.menu_item(i18n.tr("Images and files"), command_shortcut(app, "composer.attach")).clicked { action = .Attach }
+			if composer_has_commands(app) || caps_has(app, .Mentions) || caps_has(app, .Session_Shell) { ui.menu_separator() }
+		}
+		if composer_has_commands(app) && ui.menu_item(i18n.tr("Commands"), "/", disabled = queue_editing(app, pane)).clicked { action = .Commands }
+		_, shell := composer_shell_input(&pane.composer)
+		if caps_has(app, .Mentions) && ui.menu_item(i18n.tr("Context"), "@", disabled = shell).clicked { action = .Context }
+		if caps_has(app, .Session_Shell) && ui.menu_item(i18n.tr("Shell command"), "!", disabled = !composer_shell_can_run(app, pane)).clicked { action = .Shell }
+	}
+	switch action {
+	case .None:
+	case .Attach: attach_pick(app, pane)
+	case .Commands: composer_add_prefix(&pane.composer, "/")
+	case .Context: composer_add_mention(&pane.composer)
+	case .Shell: composer_shell_open(pane)
+	}
+}
+
+@(private = "file")
+composer_add_prefix :: proc(c: ^Composer, prefix: string) {
+	a    := &c.area
+	text := ui.text_edit_string(a)
+	a.cursor, a.mark = 0, 0
+	if !strings.has_prefix(text, prefix) {
+		composer_insert(c, text == "" ?prefix: fmt.temp("{} ", prefix))
+	}
+	a.cursor, a.mark = len(prefix), len(prefix)
+	c.hex = false
+	c.slash_pick.dismissed = false
+	c.focus_next = true
+}
+
+@(private = "file")
+composer_add_mention :: proc(c: ^Composer) {
+	a    := &c.area
+	text := ui.text_edit_string(a)
+	at   := max(a.cursor, a.mark)
+	a.cursor, a.mark = at, at
+	before := at > 0 && !strings.contains_rune(" \n\t", rune(text[at - 1]))
+	after  := at < len(text) && !strings.contains_rune(" \n\t", rune(text[at]))
+	composer_insert(c, before ? (after ?" @ ": " @"): (after ?"@ ": "@"))
+	if after { a.cursor -= 1; a.mark = a.cursor }
+	c.mentions.dismissed = nil
+	c.focus_next         = true
+}

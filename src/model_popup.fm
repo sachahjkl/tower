@@ -1,0 +1,417 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:collections"
+#import "std:math"
+#import "std:strings"
+#import "trame:draw"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:platform"
+#import "trame:ui"
+
+Model_Popup :: struct {
+	pane:         ^Chat_Pane,
+	owner:        ^ui.State,
+	chat_gen:     u64,
+	opened_build: u64,
+	anchor:       ui.Key,
+	anchor_build: u64,
+	composer:     ui.Rect,
+	search:       ui.Line_Edit,
+	search_key:   ui.Key,
+	favorites_only: bool,
+	filter:         Model_Popup_Filter,
+	rows:     collections.Array(Model_Popup_Match),
+	selected: int,
+	selected_provider, selected_model, effort: string,
+	reveal: bool,
+}
+
+@(private = "file") MODEL_POPUP_ID :: "###model_popup"
+@(private = "file") MODEL_POPUP_SEARCH :: "###model_popup_search"
+
+model_popup_destroy :: proc(p: ^Model_Popup) {
+	ui.line_edit_destroy(&p.search)
+	model_popup_filter_destroy(p)
+	delete(p.selected_provider)
+	delete(p.selected_model)
+	delete(p.effort)
+}
+
+model_popup_owns :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	p := &app.palette.model_popup
+	return app.prefs.model_popup && p.owner == built_state(app) && p.pane == pane && p.chat_gen == pane.chat.gen
+}
+
+model_popup_shown :: proc(app: ^App) -> bool {
+	p := &app.palette.model_popup
+	return p.pane != nil && model_popup_owns(app, p.pane)
+}
+
+model_popup_toggle :: proc(app: ^App, pane: ^Chat_Pane) {
+	p := &app.palette.model_popup
+	if model_popup_owns(app, pane) { model_popup_close(p); return }
+	p.pane, p.owner, p.chat_gen = pane, built_state(app), pane.chat.gen
+	p.opened_build = p.owner.build_index
+	p.anchor, p.anchor_build, p.search_key = 0, 0, 0
+	ui.line_edit_clear(&p.search)
+	ui.line_edit_clear_history(&p.search)
+	p.favorites_only = app.prefs.model_favorites != ""
+	model_popup_filter_cancel(p)
+	model, provider := shown_model(app, pane)
+	base, _         := model_speed_of(app, model, provider)
+	model_popup_stage(p, provider, base, shown_variant(app, pane))
+	if !flying(app, .Models, "") { request(app, .Models, "GET", "/api/model") }
+}
+
+@(private = "file")
+model_popup_close :: proc(p: ^Model_Popup, restore_focus := false) {
+	if restore_focus && p.anchor != 0 { ui.set_focus(p.anchor) }
+	model_popup_filter_cancel(p)
+	p.pane, p.owner, p.anchor = nil, nil, 0
+}
+
+// The overflow button anchors the popup when the toolbar folds its model tool.
+model_popup_anchor :: proc(app: ^App, bar, composer: ^ui.Box) {
+	p := &app.palette.model_popup
+	if !ui.box_current(p.owner, bar) do return
+	key := bar.key
+
+	for part in ([4]string { "###tg_prompt", "###in", "###ti_model", "###model" }) { key = ui.key_from_string(key, part) }
+
+	if !ui.box_current(p.owner, ui.box_from_key(key)) { key = ui.key_from_string(bar.key, "###toolbar_more") }
+	p.anchor, p.anchor_build, p.composer = key, p.owner.build_index, composer.rect
+	// A detached view handles Escape before it builds its window overlays.
+	if ui.key_press(.Escape) { model_popup_close(p, restore_focus = true) }
+}
+
+@(private = "file")
+model_popup_model :: proc(app: ^App, p: ^Model_Popup) -> (m: Model_Info, ok: bool) {
+	if p.selected < 0 || p.selected >= p.rows.count do return
+	return app.models.data[p.rows.data[p.selected].index], true
+}
+
+@(private = "file")
+model_popup_efforts :: proc(m: Model_Info) -> []string {
+	if m.efforts == "" do return nil
+	return (strings.split(m.efforts, ", ", context.temp_allocator) or_else nil)
+}
+
+@(private = "file")
+model_popup_effort_word :: proc(effort: string) -> string {
+	switch effort {
+	case "": return i18n.tr("Default")
+	case "low": return i18n.tr("Low")
+	case "medium": return i18n.tr("Medium")
+	case "high": return i18n.tr("High")
+	case "max": return i18n.tr("Max")
+	}
+	return effort
+}
+
+@(private = "file")
+model_popup_stage :: proc(p: ^Model_Popup, provider, model, effort: string) {
+	delete(p.selected_provider)
+	delete(p.selected_model)
+	delete(p.effort)
+	p.selected_provider = (strings.clone(provider, context.allocator) or_else "")
+	p.selected_model    = (strings.clone(model, context.allocator) or_else "")
+	p.effort = (strings.clone(effort, context.allocator) or_else "")
+}
+
+model_popup_select :: proc(app: ^App, p: ^Model_Popup, row: int, reveal := true) {
+	p.selected, p.reveal = row, reveal
+	m, _ := model_popup_model(app, p)
+	model_popup_stage(p, m.provider, m.id, shown_variant(app, p.pane))
+}
+
+@(private = "file")
+model_popup_effort_index :: proc(efforts: []string, name: string) -> int {
+	for effort, i in efforts { if name == effort do return i + 1 }
+
+	return 0
+}
+
+@(private = "file")
+model_popup_apply :: proc(app: ^App, p: ^Model_Popup) {
+	if p.filter.favorites != app.prefs.model_favorites do return
+	m, ok := model_popup_model(app, p)
+	if !ok do return
+	efforts := model_popup_efforts(m)
+	index   := model_popup_effort_index(efforts, p.effort)
+	effort  := index > 0 ?efforts[index - 1]: ""
+	model, provider := shown_model(app, p.pane)
+	base, _         := model_speed_of(app, model, provider)
+	target := m.id
+	if m.id == base && m.provider == provider { target = model }
+	choose_model_effort(app, p.pane, target, m.provider, effort)
+	model_popup_close(p, restore_focus = true)
+}
+
+model_popup_build :: proc(app: ^App) {
+	p := &app.palette.model_popup
+	s := built_state(app)
+	if p.owner != s do return
+	// A composer command can open after the toolbar has supplied its anchor for this frame.
+	if p.anchor_build == 0 && p.opened_build == s.build_index {
+		ui.keep_animating()
+		return
+	}
+	anchor_box := ui.box_from_key(p.anchor)
+	if !model_popup_shown(app) || p.anchor_build != s.build_index || !ui.box_current(s, anchor_box) || ui.views_hold_keys(&app.program_views) ||
+	app.about_open || ui.file_dialog_shown(&app.state) {
+		model_popup_close(p)
+		return
+	}
+	if ui.menu_any_open() && p.search_key != 0 { model_popup_close(p); return }
+	if ui.key_press(.Escape) { model_popup_close(p, restore_focus = true); return }
+	if r, ok := ui.popover_rect(MODEL_POPUP_ID); ok && p.search_key != 0 {
+		for button in ([3]platform.Mouse_Button { .Left, .Right, .Middle }) {
+			if ui.mouse_pressed(button) && !draw.rect_contains(r, ui.mouse_pos()) &&
+			!draw.rect_contains(anchor_box.rect, ui.mouse_pos()) {
+				model_popup_close(p)
+				return
+			}
+		}
+	}
+
+	scale        := ui.scale()
+	room         := p.composer
+	width        := min(551 * scale, max(1, room.max.x - room.min.x), max(1, s.window_size.x - 8 * scale))
+	anchor       := anchor_box.rect
+	anchor.min.x  = clamp(anchor.min.x - scale, room.min.x, max(room.min.x, room.max.x - width))
+	anchor.min.y -= scale
+	compact      := width < 440 * scale
+	footer       := s.window_size.y >= 185 * scale
+	rows_room    := max(1, s.window_size.y - (footer ?157: 117) * scale)
+	if ui.key_press(.Return, { .Ctrl }) { p.favorites_only = !p.favorites_only }
+	favorite := ui.key_press(.F, {.Ctrl})
+	row_step, effort_step := 0, 0
+	if ui.key_press(.Down) { row_step += 1 }
+	if ui.key_press(.Up) { row_step -= 1 }
+	if ui.key_press(.Right) { effort_step += 1 }
+	if ui.key_press(.Left) { effort_step -= 1 }
+	apply := ui.key_press(.Return)
+
+	if ui.popover(MODEL_POPUP_ID, anchor, width, .Above, align_right = false) {
+		model_popup_header(p, scale, width)
+		model_popup_filter_update(app, p)
+		if row_step != 0 && p.rows.count > 0 {
+			to := clamp(p.selected + row_step, 0, p.rows.count - 1)
+			if to != p.selected { model_popup_select(app, p, to) }
+		}
+		if favorite {
+			if m, ok := model_popup_model(app, p); ok {
+				model_toggle_favorite(app, m.provider, m.id)
+				model_popup_filter_update(app, p)
+			}
+		}
+		model_popup_rule("###model_popup_top_rule", scale)
+		apply = model_popup_rows(app, p, scale, rows_room, compact) || apply
+		efforts: []string
+		if m, ok := model_popup_model(app, p); ok { efforts = model_popup_efforts(m) }
+		if len(efforts) > 0 {
+			model_popup_rule("###model_popup_effort_rule", scale)
+			model_popup_effort_bar(p, efforts, effort_step, scale)
+		}
+		if footer {
+			model_popup_rule("###model_popup_footer_rule", scale)
+			if model_popup_footer(p, scale, compact, has_efforts = len(efforts) > 0) { apply = true }
+		}
+		if apply { p.filter.enter = true }
+		if p.filter.enter && p.filter.phase == .Ready {
+			p.filter.enter = false
+			model_popup_apply(app, p)
+		}
+	}
+}
+
+@(private = "file")
+model_popup_header :: proc(p: ^Model_Popup, scale, width: f32) {
+	panel    := ui.parent_box()
+	in_panel := false
+
+	for b := ui.box_from_key(ui.focus_key()); b != nil; b = b.parent {
+		if b == panel { in_panel = true; break }
+	}
+
+	ui.next({width = ui.pct(1), height = ui.px(50 * scale), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###model_popup_header") {
+		ui.spacer(ui.px(12 * scale))
+		p.search_key = ui.key_from_string(ui.parent_box().key, MODEL_POPUP_SEARCH)
+		if !in_panel { ui.set_focus(p.search_key) }
+		if ui.tags("bare") {
+			ui.next({width = ui.fill(), height = ui.px(32 * scale), text_pad = 0})
+			_ = ui.line_edit(MODEL_POPUP_SEARCH, &p.search, {placeholder = i18n.tr("Search models"), placeholder_focused = true})
+		}
+		ui.spacer(ui.px(8 * scale))
+		labels := [2]string {i18n.tr("Favorites"), i18n.tr("All")}
+		scope  := p.favorites_only ?0: 1
+		ui.next({width = ui.px(min(ui.segmented_width(labels), width * 0.48)), height = ui.px(32 * scale), font_size = 14 * scale})
+		if ui.segmented("###model_popup_scope", labels, &scope) {
+			p.favorites_only = scope == 0
+			ui.set_focus(p.search_key)
+		}
+		ui.spacer(ui.px(12 * scale))
+	}
+}
+
+@(private = "file")
+model_popup_rule :: proc(id: string, scale: f32) {
+	ui.next({width = ui.pct(1), height = ui.px(max(1, math.round(scale))), bg = ui.theme_color("border"), radius = 0})
+	ui.build_box({.Draw_Background}, id)
+}
+
+@(private = "file")
+model_popup_rows :: proc(app: ^App, p: ^Model_Popup, scale, room: f32, compact: bool) -> (apply: bool) {
+	row_height := 38 * scale
+	pad        := 5 * scale
+	height     := min(f32(max(1, p.rows.count)) * row_height + 2 * pad, 162 * scale, room)
+	ui.next({width = ui.pct(1), height = ui.px(height)})
+	if ui.scroll_y("###model_popup_rows") {
+		view := ui.parent_box()
+		if p.reveal {
+			at := pad + f32(max(p.selected, 0)) * row_height
+			y  := ui.view_reveal_offset(view.view_off.y, at, at + row_height, height, pad)
+			ui.view_jump(view, max(0, y))
+			p.reveal = false
+		}
+		ui.spacer(ui.px(pad))
+		if p.rows.count == 0 {
+			message := p.favorites_only && ui.line_edit_string(&p.search) == "" ?i18n.tr("No favorite models"): i18n.tr("No matching models")
+			if p.filter.phase != .Ready { message = i18n.tr("Loading…") }
+			text("model_popup_empty", message, ui.theme_color("soft text"), {height = ui.px(row_height), text_align = .Center}, ui.fill())
+		} else {
+			model, provider := shown_model(app, p.pane)
+			base, _         := model_speed_of(app, model, provider)
+			start := clamp(int((view.view_off.y - pad) / row_height) - 1, 0, p.rows.count)
+			end   := min(p.rows.count, start + int(math.ceiling(height / row_height)) + 3)
+			ui.spacer(ui.px(f32(start) * row_height))
+
+			for row in start..<end {
+				m := app.models.data[p.rows.data[row].index]
+				if model_popup_row(app, p, row, scale, row_height, compact, current = m.id == base && m.provider == provider) { apply = true }
+			}
+
+			ui.spacer(ui.px(f32(p.rows.count - end) * row_height))
+		}
+		ui.spacer(ui.px(pad))
+	}
+	return
+}
+
+@(private = "file")
+model_popup_row :: proc(app: ^App, p: ^Model_Popup, row: int, scale, height: f32, compact, current: bool) -> (apply: bool) {
+	match  := p.rows.data[row]
+	index  := match.index
+	m      := app.models.data[index]
+	picked := row == p.selected
+	name   := m.name != "" ?m.name: m.id
+	ui.next({width = ui.pct(1), height = ui.px(height), axis = .X, cross = .Center})
+	if ui.row(.Center, id = fmt.temp("###model_popup_lane_{}", index)) {
+		ui.spacer(ui.px(5 * scale))
+		bg := draw.mix(ui.theme_color("card background"), ui.theme_color("text"), 0.035)
+		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center, radius = 6 * scale, .bg})
+		flags: ui.Box_Flags = {.Clickable, .Draw_Hot_Effects}
+		if picked { flags += { .Draw_Background } }
+		b := ui.build_box(flags, fmt.temp("###model_popup_row_{}", index))
+		ui.a11y_default(b, {role = .List_Item, name = model_label(m), selected = picked})
+		if sig := ui.signal(b); sig.clicked {
+			if !picked { model_popup_select(app, p, row, reveal = false) }
+			ui.set_focus(p.search_key)
+			apply = sig.double_clicked
+		}
+		if ui.parent(b) {
+			ui.spacer(ui.px(5 * scale))
+			icon, face := model_vendor_icon(app, m.provider, m.id)
+			text("vendor", icon, ui.theme_color("text"), {font = face, font_size = 16 * scale, text_align = .Center}, ui.px(22 * scale))
+			ui.spacer(ui.px(6 * scale))
+			text("name", name, ui.theme_color("text"), {font = ui.styled_face(app.font, true, false)}, ui.text_size(strictness = 0))
+			if !compact && m.efforts != "" {
+				effort := current ?shown_variant(app, p.pane): ""
+				if picked {
+					options := model_popup_efforts(m)
+					effort   = model_popup_effort_index(options, p.effort) > 0 ?p.effort: ""
+				}
+				text("effort", model_popup_effort_word(effort), ui.theme_color("soft text"), {font_size = 13 * scale, text_pad = 5 * scale})
+			}
+			ui.spacer(ui.fill())
+			starred := match.starred
+			tip     := starred ?i18n.tr("Remove favorite"): i18n.tr("Add favorite")
+			if ui.button(fmt.temp("###model_popup_star_{}", index), icon = lucide.STAR, o = {
+					face = .Ghost, width = ui.px(28 * scale), height = 28 * scale,
+					icon_color = starred ?ui.theme_color("accent"): ui.theme_color("soft text"), .tip,
+				}).clicked {
+				model_toggle_favorite(app, m.provider, m.id)
+				ui.set_focus(p.search_key)
+				ui.keep_animating()
+			}
+			mark := current ?lucide.CHECK: ""
+			text("check", mark, ui.theme_color("soft text"), {font = app.icons, font_size = 15 * scale, text_align = .Center}, ui.px(22 * scale))
+		}
+		ui.spacer(ui.px(5 * scale))
+	}
+	return
+}
+
+@(private = "file")
+model_popup_effort_bar :: proc(p: ^Model_Popup, efforts: []string, step: int, scale: f32) {
+	labels := collections.array_make(string, 0, context.temp_allocator)
+	collections.append(&labels, i18n.tr("Default"))
+
+	for effort in efforts { collections.append(&labels, model_popup_effort_word(effort)) }
+
+	index    := model_popup_effort_index(efforts, p.effort)
+	selected := clamp(index + step, 0, len(efforts))
+	ui.next({width = ui.pct(1), height = ui.px(53 * scale), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###model_popup_effort_bar") {
+		ui.spacer(ui.px(12 * scale))
+		ui.next({width = ui.fill(), height = ui.px(33 * scale)})
+		if ui.segmented("###model_popup_effort", to_slice(labels), &selected) { ui.set_focus(p.search_key) }
+		ui.spacer(ui.px(12 * scale))
+	}
+	if selected != index {
+		delete(p.effort)
+		p.effort = (strings.clone(selected > 0 ?efforts[selected - 1]: "", context.allocator) or_else "")
+		ui.keep_animating()
+	}
+}
+
+@(private = "file")
+model_popup_footer :: proc(p: ^Model_Popup, scale: f32, compact, has_efforts: bool) -> (done: bool) {
+	ui.next({width = ui.pct(1), height = ui.px(39 * scale), axis = .X, cross = .Center, gap = ui.Vec2 {6 * scale, 0}})
+	if ui.row(.Center, id = "###model_popup_footer") {
+		ui.spacer(ui.px(5 * scale))
+		if !compact {
+			if has_efforts { model_popup_hint("arrows", "← →", i18n.tr("effort"), scale) }
+			scope := p.favorites_only ?i18n.tr("all models"): i18n.tr("Favorites")
+			model_popup_hint("all", "Ctrl+↵", scope, scale)
+			model_popup_hint("star", "Ctrl+F", i18n.tr("favorite"), scale)
+		}
+		ui.spacer(ui.fill())
+		done = model_popup_hint("###model_popup_done", "↵", i18n.tr("done"), scale, clickable = p.selected >= 0)
+		ui.spacer(ui.px(5 * scale))
+	}
+	return
+}
+
+@(private = "file")
+model_popup_hint :: proc(id, keys, label: string, scale: f32, clickable := false) -> (clicked: bool) {
+	flags: ui.Box_Flags
+	if clickable { flags = { .Clickable, .Focusable, .Draw_Hot_Effects, .Draw_Focus_Ring } }
+	ui.next({width = ui.children_sum(), height = ui.px(22 * scale), axis = .X, cross = .Center,
+			gap = ui.Vec2 {4 * scale, 0}, .flags, radius = 4 * scale})
+	if ui.row(.Center, id = id) {
+		if clickable {
+			b := ui.parent_box()
+			ui.a11y_default(b, {role = .Button, name = label})
+			clicked = ui.signal(b).clicked
+		}
+		ui.next({width = ui.text_size(7 * scale), height = ui.px(19 * scale), radius = 4 * scale,
+				font_size = 12 * scale, text_align = .Center, bg = ui.theme_color("well")})
+		ui.build_box({.Draw_Text, .Draw_Background, .Draw_Border}, fmt.temp("{}###keys", keys))
+		text("label", label, ui.theme_color("soft text"), {font_size = 12 * scale})
+	}
+	return
+}

@@ -73,8 +73,8 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
     see that before a prompt runs.
   - **The agent, the thinking variant and the model's speed when they are not the default** (priority 2): `plan`,
     `high` or `fast` changes what a prompt does.
-  - **Attach, and the agent, the variant, the speed and the approvals at their default** (priority 0): rarely changed. Attach is
-    also a paste and a drop on the composer.
+  - **Add, and the agent, the variant, the speed and the approvals at their default** (priority 0): rarely changed.
+    Files can also come from paste or drop.
   - **The keys' hint** (priority −1, a group of words, not of items): it helps a new person and folds before any act.
     It is in the bar only; folded, it is in no menu (it does nothing that a key does not do).
 - **The header**: the session's title keeps the room. The actions take what the title leaves, at the bar's end.
@@ -115,6 +115,17 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
   tool opens its menu under itself in the bar, or as the submenu of its row in the "…" menu.
 - **A tool names its palette command only in the main view** (`ui.Command{id}`): a name stated twice goes to the last
   box built, and the palette's commands act on the main view.
+
+## Composer Add menu
+
+The plus button opens above the composer. Its rows act on the pane that built it, including in a detached window.
+Images and files opens the same picker as Ctrl+U. Commands and Context use the editor's slash and mention completion.
+Place the slash before existing draft text and leave the caret after the slash. Add a mention without replacing selected text.
+The menu's shell input is separate from the prompt editor. Keep the prompt text and attachments when a shell command runs.
+
+A typed leading exclamation mark addresses the session shell endpoint on its server. The composer never queues this text
+as a prompt. The endpoint needs an existing idle session and a backend that supports session shell commands.
+Keep the command on request failure. Dictated text does not invoke the endpoint.
 
 ## Refused
 

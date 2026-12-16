@@ -1,9 +1,10 @@
-// The server's commands, proposed as one types: `/` at the start of the composer opens a list of those whose name matches
+// Slash commands, proposed as one types: `/` at the start of the composer opens a list of those whose name matches
 // what follows it (subsequence matching, the best first). Up and Down choose, Tab or Enter puts `/name ` in the composer,
 // Escape closes it for this word. Enter on a name typed in full sends it, as before (slash_send).
 #module tower
 
 #import "std:collections"
+fmt :: #import "std:format"
 #import "std:memory"
 #import "std:encoding/json"
 #import "std:strings"
@@ -13,43 +14,147 @@ i18n :: #import "trame:i18n"
 
 Slash :: struct { name, description: string } // a command of the server (owned), or of this program (CLIENT_COMMANDS)
 
-// The commands this program runs itself, listed before the server's and run before a server's of the same name is looked up
-// (client_command_run). Their descriptions are English, translated where they are shown.
+// Tower commands that also appear in the palette. Their descriptions are translated where shown.
 CLIENT_COMMANDS := [3]Slash {
 	{"btw", i18n.later("Ask something aside: a fork of this session, in a panel")},
 	{"rename", i18n.later("Rename the session; with no title, the server writes one from the conversation")},
 	{"swarm", i18n.later("Launch a swarm: a coordinator and its sub-agents on a goal")},
 }
 
-// The client's commands, then the server's: what `/` and the palette's `>` list (temp memory, the descriptions translated).
-slash_entries :: proc(app: ^App) -> []Slash {
-	out := (memory.make_slice(Slash, int(len(CLIENT_COMMANDS) + app.cx.slash.count), context.temp_allocator) or_else nil)
+@(private = "file")
+Session_Slash :: enum { Fork, New, Compact, Undo, Redo, Models, Agents, Share, Unshare }
 
-	for c, i in CLIENT_COMMANDS { out[i] = { c.name, i18n.tr(c.description) } }
-
-	copy(out[len(CLIENT_COMMANDS):], to_slice(app.cx.slash))
-	return out
+@(private = "file")
+SESSION_SLASH := [Session_Slash]Slash {
+	.Fork = {"fork", i18n.later("Fork the session")},
+	.New = {"new", i18n.later("New session")},
+	.Compact = {"compact", i18n.later("Compact the conversation")},
+	.Undo = {"undo", i18n.later("Go back to here…")},
+	.Redo = {"redo", ""},
+	.Models = {"models", i18n.later("Set the model…")},
+	.Agents = {"agents", i18n.later("Agents")},
+	.Share = {"share", ""},
+	.Unshare = {"unshare", ""},
 }
 
-// `t` is a command of this program: it ran (true), or it stays in the composer, with nothing to act on (no text, no session).
+@(private = "file")
+slash_client_available :: proc(app: ^App, pane: ^Chat_Pane, name: string) -> bool {
+	switch name {
+	case "btw": return pane.chat.id != "" && caps_have(app, {.Fork, .Prompt})
+	case "rename": return pane.chat.id != "" && caps_has(app, .Rename)
+	case "swarm": return caps_have(app, {.Sessions, .Prompt, .Agents, .Models})
+	}
+	return false
+}
+
+@(private = "file")
+slash_session_available :: proc(app: ^App, pane: ^Chat_Pane, action: Session_Slash) -> bool {
+	id   := pane.chat.id
+	idle := id != "" && !pane.chat.busy && !changes_held(&app.cx.changes)
+	switch action {
+	case .Fork: return idle && caps_has(app, .Fork) && !flying(app, .Forked, id)
+	case .New: return id != "" && pane == main_pane(app) && caps_has(app, .Sessions)
+	case .Compact: return idle && caps_have(app, {.Sessions, .Compact}) && !flying(app, .Action, id)
+	case .Undo: return idle && pane.chat.loaded && pane.chat.messages.count > 0 && caps_has(app, .Revert)
+	case .Models: return caps_has(app, .Models)
+	case .Agents: return caps_has(app, .Agents)
+	case .Redo, .Share, .Unshare: return false
+	}
+	return false
+}
+
+// Only the composer has the pane context needed to offer the session shortcuts.
+slash_entries :: proc(app: ^App, pane: ^Chat_Pane = nil) -> []Slash {
+	out   := (memory.make_slice(Slash, int(len(CLIENT_COMMANDS) + len(SESSION_SLASH) + app.cx.slash.count), context.temp_allocator) or_else nil)
+	count := 0
+
+	for c in CLIENT_COMMANDS {
+		if pane != nil && (!slash_client_available(app, pane, c.name) || slash_server_takes(app, c.name)) do continue
+		out[count] = {c.name, i18n.tr(c.description)}
+		count     += 1
+	}
+
+	if pane != nil {
+		for c, action in SESSION_SLASH {
+			if !slash_session_available(app, pane, action) || slash_server_takes(app, c.name) do continue
+			out[count] = {c.name, i18n.tr(c.description)}
+			count     += 1
+		}
+	}
+	if pane == nil || (pane.chat.id != "" && caps_has(app, .Commands)) {
+		count += copy(out[count:], to_slice(app.cx.slash))
+	}
+	return out[:count]
+}
+
+@(private = "file")
+slash_server_takes :: proc(app: ^App, name: string) -> bool {
+	return caps_has(app, .Commands) && slash_known(app, name)
+}
+
+// A local command returns true even if it cannot run, so it never falls through to a prompt.
 client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string) -> bool {
 	name, rest := slash_split(t) or_return
+	if slash_server_takes(app, name) do return pane.chat.id == ""
 	switch name {
 	case "btw":
-		if rest == "" || pane.chat.id == "" do return true
+		if rest == "" || !slash_client_available(app, pane, name) do return true
 		btw_start(app, pane, rest)
 	case "rename":
-		if pane.chat.id == "" do return true
+		if !slash_client_available(app, pane, name) do return true
 		if strings.trim_space(rest) == "" { title_generate(app, pane.chat.id) } else { rename_to(app, pane.chat.id, rest) }
 	case "swarm":
 		// (the composer keeps "/swarm …" until the launch: a cancel loses nothing; swarm-launch.md)
-		swarm_launch_open(app, rest, pane)
+		if slash_client_available(app, pane, name) { swarm_launch_open(app, rest, pane) }
 		return true
 	case:
+		for c, action in SESSION_SLASH {
+			if name == c.name do return slash_session_run(app, pane, action, rest)
+		}
+
 		return false
 	}
 	composer_set(&pane.composer, "")
 	return true
+}
+
+@(private = "file")
+slash_session_run :: proc(app: ^App, pane: ^Chat_Pane, action: Session_Slash, rest: string) -> bool {
+	if caps_has(app, .Commands) && !app.cx.have_slash {
+		if !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
+		return true
+	}
+	if rest != "" || pane.composer.attachments.count > 0 || !slash_session_available(app, pane, action) do return true
+
+	id := pane.chat.id
+	switch action {
+	case .Fork: fork_session(app, id, "")
+	case .New:
+		composer_set(&pane.composer, "")
+		new_session(app)
+		return true
+	case .Compact: session_compact(app, id)
+	case .Undo:
+		#reverse for &m in to_slice(pane.chat.messages) {
+			if m.kind != .User || m.id == "" do continue
+			revert_stage(app, id, m.id, m.text)
+			composer_set(&pane.composer, "")
+			return true
+		}
+
+		return true
+	case .Models:
+		if !model_picker_shows(app, pane) { model_picker_toggle(app, pane) }
+	case .Agents:
+		if !chooser_shows(app, .Agents) { chooser_toggle(app, pane, .Agents) }
+	case .Redo, .Share, .Unshare: return true
+	}
+	composer_set(&pane.composer, "")
+	return true
+}
+
+session_compact :: proc(app: ^App, id: string) {
+	request(app, .Action, "POST", fmt.temp("/api/session/{}/compact", id), "{}", id)
 }
 
 // The server's commands read (stream_up): the composer's `/` list and the palette's (its version moves).
@@ -73,29 +178,71 @@ Slash_Pick :: struct {
 	dismissed: bool, // Escape: closed until the word changes
 	query:     string, // what follows the `/` (owned)
 	sel:       int,
+	reveal:    bool, // a key moved the selection; wheel scrolling does not move it
 	list:      ui.Key, // its box
-	search:    ui.Fuzzy_Cache, // the query and the names folded: the list is ranked several times a frame
+	search:    ui.Fuzzy_Cache,
+	ranked:    bool,
+	ranked_input: Slash_Rank_Input,
+	ranked_query: string,
+	hits:         collections.Array(Slash),
+}
+
+Slash_Rank_Input :: struct {
+	catalogue:   u64,
+	language:    u32,
+	server:      bool,
+	has_session: bool,
+	client:      [len(CLIENT_COMMANDS)]bool,
+	session:     [Session_Slash]bool,
+}
+
+slash_pick_destroy :: proc(p: ^Slash_Pick) {
+	delete(p.query); delete(p.ranked_query); delete(p.hits)
+	ui.fuzzy_cache_destroy(&p.search)
+	p^ = {}
 }
 
 // The command being typed: the composer starts with `/` and the caret is in its first word.
 slash_word :: proc(text: string, cursor: int) -> (query: string, ok: bool) {
 	if !strings.has_prefix(text, "/") || cursor < 1 || cursor > len(text) do return
 	q := text[1:cursor]
-	if strings.contains_any(q, " \n\t") do return
+	if strings.contains_any(q, " \r\n\t") do return
 	return q, true
 }
 
-// The commands that match `query`, best first (indices into slash_entries), at most MENTION_ROWS.
-slash_matches :: proc(app: ^App, pane: ^Chat_Pane, query: string) -> []int {
-	hits := ui.rank(query, slash_entries(app), proc(s: ^Slash, _: rawptr) -> ui.Rank_Entry { return { label = s.name } }, match = ui.rank_fuzzy, cache = &pane.composer.slash_pick.search)
-	out  := collections.array_make(int, allocator = context.temp_allocator)
-
-	for h in hits {
-		if out.count == MENTION_ROWS do break
-		collections.append(&out, h.index)
+// The catalogue owns the server strings. Its version changes before another call can use the cached hits.
+slash_matches :: proc(app: ^App, pane: ^Chat_Pane, query: string) -> []Slash {
+	p := &pane.composer.slash_pick
+	input := Slash_Rank_Input {
+		catalogue   = app.palette.server.version,
+		language    = i18n.version(),
+		server      = caps_has(app, .Commands),
+		has_session = pane.chat.id != "",
 	}
 
-	return to_slice(out)
+	for c, i in CLIENT_COMMANDS { input.client[i] = slash_client_available(app, pane, c.name) }
+
+	for _, action in SESSION_SLASH { input.session[action] = slash_session_available(app, pane, action) }
+
+	if p.ranked && p.ranked_input == input && p.ranked_query == query do return to_slice(p.hits)
+
+	entries := slash_entries(app, pane)
+	if query == "" {
+		collections.resize(&p.hits, len(entries))
+		copy(to_slice(p.hits), entries)
+	} else {
+		hits := ui.rank(query, entries, proc(s: ^Slash, _: rawptr) -> ui.Rank_Entry { return { label = s.name } }, match = ui.rank_fuzzy, cache = &p.search)
+		collections.resize(&p.hits, len(hits))
+
+		for h, i in hits { to_slice(p.hits)[i] = entries[h.index] }
+	}
+
+	if p.ranked_query != query {
+		delete(p.ranked_query)
+		p.ranked_query = (strings.clone(query, context.allocator) or_else "")
+	}
+	p.ranked, p.ranked_input = true, input
+	return to_slice(p.hits)
 }
 
 // After the editor: what the caret stands on now.
@@ -103,7 +250,7 @@ slash_track :: proc(app: ^App, pane: ^Chat_Pane) {
 	p         := &pane.composer.slash_pick
 	a         := &pane.composer.area
 	query, ok := slash_word(ui.text_edit_string(a), a.cursor)
-	if !ok || a.cursor != a.mark || pane.chat.id == "" || composer_has_hex(&pane.composer) {
+	if !ok || a.cursor != a.mark || composer_has_hex(&pane.composer) {
 		p.open, p.dismissed = false, false
 		return
 	}
@@ -114,58 +261,89 @@ slash_track :: proc(app: ^App, pane: ^Chat_Pane) {
 	if query != p.query {
 		delete(p.query)
 		p.query = (strings.clone(query, context.allocator) or_else "")
-		p.sel, p.dismissed = 0, false
+		p.sel, p.dismissed, p.reveal = 0, false, true
 	}
 	if p.dismissed do return
 	// (read again at each opening, whatever was read before: a server that has just started lists its commands before its
 	// plugins add theirs, and a list read once would stay that one for the program's life; the one read shows meanwhile)
-	if !p.open && !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
+	if !p.open {
+		p.sel, p.reveal = 0, true
+		if caps_has(app, .Commands) && !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
+	}
 	p.open = true
 }
 
-slash_shown :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+@(private = "file")
+slash_visible_hits :: proc(app: ^App, pane: ^Chat_Pane) -> []Slash {
 	p := &pane.composer.slash_pick
-	return p.open && !composer_has_hex(&pane.composer) && len(slash_matches(app, pane, p.query)) > 0
+	if !p.open || composer_has_hex(&pane.composer) do return nil
+	return slash_matches(app, pane, p.query)
 }
 
+slash_shown :: proc(app: ^App, pane: ^Chat_Pane) -> bool { return len(slash_visible_hits(app, pane)) > 0 }
+
 @(private = "file")
-slash_choose :: proc(app: ^App, pane: ^Chat_Pane, at: int) {
+slash_choose :: proc(pane: ^Chat_Pane, name: string) {
 	a     := &pane.composer.area
 	a.mark = 0 // (what was typed goes: `/` and the word)
-	composer_insert(&pane.composer, (strings.concatenate({"/", slash_entries(app)[at].name, " "}, context.temp_allocator) or_else ""))
+	composer_insert(&pane.composer, (strings.concatenate({"/", name, " "}, context.temp_allocator) or_else ""))
 	pane.composer.slash_pick.open = false
 	pane.composer.focus_next      = true
 }
 
 // Before the editor and before Enter sends: the list has the keys it needs.
 slash_keys :: proc(app: ^App, pane: ^Chat_Pane) {
-	p := &pane.composer.slash_pick
-	if !slash_shown(app, pane) do return
-	hits := slash_matches(app, pane, p.query)
+	p    := &pane.composer.slash_pick
+	hits := slash_visible_hits(app, pane)
 	n    := len(hits)
+	if n == 0 do return
 	p.sel = clamp(p.sel, 0, n - 1)
-	if ui.key_press(.Down) { p.sel = (p.sel + 1) % n }
-	if ui.key_press(.Up) { p.sel = (p.sel + n - 1) % n }
+	if ui.key_press(.Down) { p.sel, p.reveal = (p.sel + 1) % n, true }
+	if ui.key_press(.Up) { p.sel, p.reveal = (p.sel + n - 1) % n, true }
 	if ui.key_press(.Escape) { p.open, p.dismissed = false, true; return }
-	if ui.key_press(.Tab) { slash_choose(app, pane, hits[p.sel]); return }
+	if ui.key_press(.Tab) { slash_choose(pane, hits[p.sel].name); return }
 	// (Enter on a command typed in full sends it)
-	if slash_entries(app)[hits[p.sel]].name == p.query do return
-	if ui.key_press(.Return) { slash_choose(app, pane, hits[p.sel]) }
+	if hits[p.sel].name == p.query do return
+	if ui.key_press(.Return) { slash_choose(pane, hits[p.sel].name) }
 }
 
-// Over the text of the composer, in its well.
+SLASH_VISIBLE_ROWS :: 7
+
+// Keep the full scroll extent with spacers so the build visits only rows in the viewport.
 slash_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
-	p := &pane.composer.slash_pick
-	if !slash_shown(app, pane) do return
-	hits := slash_matches(app, pane, p.query)
-	rows := (memory.make_slice(Completion_Row, int(len(hits)), context.temp_allocator) or_else nil)
-	all  := slash_entries(app)
+	p    := &pane.composer.slash_pick
+	hits := slash_visible_hits(app, pane)
+	if len(hits) == 0 do return
+	row_height  := completion_row_height(em)
+	view_height := f32(min(len(hits), SLASH_VISIBLE_ROWS)) * row_height
+	ui.next({width = ui.fill(), height = ui.px(view_height)})
+	if ui.scroll_y("###slash_list") {
+		box    := ui.parent_box()
+		p.list  = box.key
+		p.sel   = clamp(p.sel, 0, len(hits) - 1)
+		target := box.view_target.y
+		if p.reveal {
+			top     := f32(p.sel) * row_height
+			target   = ui.view_reveal_offset(target, top, top + row_height, view_height)
+			p.reveal = false
+		}
+		offset := clamp(target, 0, f32(len(hits)) * row_height - view_height)
+		ui.view_jump(box, offset)
+		first  := int(offset / row_height)
+		bottom := (offset + view_height) / row_height
+		after  := int(bottom)
+		if f32(after) < bottom { after += 1 }
+		after = min(after, len(hits))
+		if first > 0 { ui.spacer(ui.px(f32(first) * row_height)) }
 
-	for at, k in hits { rows[k] = { lucide.SQUARE_TERMINAL, (strings.concatenate({ "/", all[at].name }, context.temp_allocator) or_else ""), all[at].description } }
+		for i in first..<after {
+			hit := hits[i]
+			row := Completion_Row {lucide.SQUARE_TERMINAL, fmt.temp("/{}", hit.name), hit.description}
+			if completion_row(app, fmt.temp("###slash_{}", hit.name), row, i == p.sel, em) { slash_choose(pane, hit.name) }
+		}
 
-	clicked: int
-	clicked, p.list = completion_list(app, "###slash_list", rows, p.sel, em)
-	if clicked >= 0 { slash_choose(app, pane, hits[clicked]) }
+		if after < len(hits) { ui.spacer(ui.px(f32(len(hits) - after) * row_height)) }
+	}
 }
 
 ////////////////////////////////
@@ -189,6 +367,7 @@ slash_on_fail :: proc(app: ^App, _: ^Request, _: Failure, _: string) -> (told: b
 // (outgoing_slash_wait), and goes as a prompt if the name is not one.
 slash_send :: proc(app: ^App, pane: ^Chat_Pane, t: string, fields := "") -> bool {
 	name, rest := slash_split(t) or_return
+	if !caps_has(app, .Commands) do return false
 	if !app.cx.have_slash { outgoing_slash_wait(app, pane, t, fields); return true }
 	if !slash_known(app, name) do return false
 	outgoing_command(app, pane, t, name, rest, fields)
@@ -199,7 +378,7 @@ slash_send :: proc(app: ^App, pane: ^Chat_Pane, t: string, fields := "") -> bool
 slash_split :: proc(t: string) -> (name, rest: string, ok: bool) {
 	if !strings.has_prefix(t, "/") do return
 	name = t[1:]
-	if i := strings.index_any(name, " \n"); i >= 0 { name, rest = name[:i], strings.trim_space(name[i:]) }
+	if i := strings.index_any(name, " \r\n\t"); i >= 0 { name, rest = name[:i], strings.trim_space(name[i:]) }
 	return name, rest, true
 }
 

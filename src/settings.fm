@@ -47,7 +47,7 @@ BUDGET_WARN_SHARE :: 0.8
 // The shells' family: the client's own setting, beside the toolkit's three (prefs_page.UI_FONT_PREF...).
 TERMINAL_FONT_PREF :: "appearance.text.terminal_font"
 
-PREF_DEFS := [46]config.Def {
+PREF_DEFS := [47]config.Def {
 	{name = "composer.hex", title = i18n.later("Hex dictation"), description = i18n.later("Show a microphone when Hex is running. Dictation goes to the original draft even if you switch windows."), kind = .Bool, default = {b = true}},
 	{name = "swarm.finished_limit", title = i18n.later("Finished sub-agent limit"), description = i18n.later("With Hide finished on, keep this many of the latest results, including unread ones. Selection and paths to live work stay visible."), kind = .Int, default = {i = 10}, bounded = true, min = 0, max = 100},
 	{name = "conversation.blocks", kind = .String, default = {s = ""}, hidden = true},
@@ -69,7 +69,8 @@ PREF_DEFS := [46]config.Def {
 	{name = "conversation.image_viewer_size", title = i18n.later("Image viewer size"), description = i18n.later("The size of the image viewer, as a share of the most the window gives a picture. A picture opens no larger than its pixels; drag the viewer's edges or corners to make it larger or smaller."), kind = .Float, default = {f = 1}, bounded = true, min = VIEWER_SCALE_MIN, max = 1},
 	{name = "conversation.clock", title = i18n.later("Clock"), description = i18n.later("Times of messages in 24-hour or 12-hour form."), kind = .String, default = {s = "24h"}, choices = {"24h", "12h"}},
 	{name = "composer.send", title = i18n.later("Send"), description = i18n.later("The key that sends: Enter (Shift+Enter breaks the line) or Ctrl+Enter (Enter breaks the line)."), kind = .String, default = {s = "enter"}, choices = {"enter", "ctrl+enter"}, choice_labels = {i18n.later("Enter"), i18n.later("Ctrl+enter")}},
-	{name = "composer.model_picker", title = i18n.later("Model picker"), description = i18n.later("What the composer's model button opens: the palette's Set the model form, or a list of the models with their context sizes."), kind = .String, default = {s = "form"}, choices = {"form", "list"}, choice_labels = {i18n.later("Form"), i18n.later("List")}},
+	{name = "composer.model_picker", title = i18n.later("Model picker"), description = i18n.later("Open a popup with favorites and effort, the Set the model form, or a list with context sizes."), kind = .String, default = {s = "popup"}, choices = {"popup", "form", "list"}, choice_labels = {i18n.later("Popup"), i18n.later("Form"), i18n.later("List")}},
+	{name = "composer.model_favorites", description = "Models starred in the model picker.", kind = .String, default = {s = ""}, hidden = true},
 	{name = "sidebar.subagents", title = i18n.later("Subagents"), description = i18n.later("Sub-agent sessions: under their parent, in the list with the others, or not shown."), kind = .String, default = {s = "nested"}, choices = {"nested", "flat", "hidden"}, choice_labels = {i18n.later("Nested"), i18n.later("Flat"), i18n.later("Not shown")}}, // ("Not shown", not the reasoning's "Hidden": in French these words agree with the sub-agents' sessions, a feminine plural)
 	{name = "swarm.layout", title = i18n.later("Swarm layout"), description = i18n.later("How the swarm lays its tree out: Auto picks the layout that shows the most of it at a zoom that reads, in the place it has; or always to the right, downward, upward, around the root, in a grid, or manual positions kept where you drag nodes."), kind = .String, default = {s = "auto"}, choices = {"auto", "right", "down", "up", "radial", "grid", "manual"}, choice_labels = {i18n.later("Auto"), i18n.later("Right"), i18n.later("Down"), i18n.later("Up"), i18n.later("Radial"), i18n.later("Grid"), i18n.later("Manual")}},
 	{name = "swarm.pane_mode", title = i18n.later("Swarm session pane"), description = i18n.later("Where the selected node's session shows in the swarm: side by side on the right, below the graph, or as an overlay drawer over the graph's right side."), kind = .String, default = {s = "side"}, choices = {"side", "bottom", "overlap"}, choice_labels = {i18n.later("Side by side"), i18n.later("Top and bottom"), i18n.later("Overlay drawer")}},
@@ -119,9 +120,11 @@ Prefs :: struct {
 	clock24:       bool,
 	ctrl_enter:    bool,
 	hex:         bool,
-	model_list:  bool, // composer.model_picker: the model button opens the models' chooser (else Set the model's form)
-	steer_first: bool, // while a turn runs, Enter sends into it (conversation.while_running)
-	subagents:   string,
+	model_list:  bool,
+	model_popup: bool,
+	model_favorites: string,
+	steer_first:     bool, // while a turn runs, Enter sends into it (conversation.while_running)
+	subagents:       string,
 	swarm_layout:    Swarm_Layout, // swarm.layout
 	swarm_pane_mode: Swarm_Pane_Mode, // swarm.pane_mode
 	swarm_level:     Swarm_Level, // swarm.level
@@ -244,6 +247,8 @@ prefs_refresh :: proc(app: ^App) {
 	}
 	s.ctrl_enter      = config.string_of(p, "composer.send") == "ctrl+enter"
 	s.model_list      = config.string_of(p, "composer.model_picker") == "list"
+	s.model_popup     = config.string_of(p, "composer.model_picker") == "popup"
+	s.model_favorites = config.string_of(p, "composer.model_favorites")
 	s.steer_first     = config.string_of(p, "conversation.while_running") == "steer"
 	s.subagents       = config.string_of(p, "sidebar.subagents")
 	s.swarm_layout    = swarm_layout_of(config.string_of(p, "swarm.layout"))
@@ -297,6 +302,39 @@ pref_set :: proc(app: ^App, name, value: string) {
 		return
 	}
 	prefs_refresh(app)
+}
+
+// Both IDs can contain slashes. Encode them separately so gateways keep their own stars.
+model_favorite_key :: proc(provider, model: string) -> string {
+	return fmt.temp("{}/{}", tk_http.component_encode(provider, context.temp_allocator), tk_http.component_encode(model, context.temp_allocator))
+}
+
+model_is_favorite :: proc(app: ^App, provider, model: string) -> bool {
+	rest := app.prefs.model_favorites
+	if rest == "" do return false
+	key := model_favorite_key(provider, model)
+
+	for item in strings.split_iterator(&rest, " ") { if item == key do return true }
+
+	return false
+}
+
+model_toggle_favorite :: proc(app: ^App, provider, model: string) {
+	if model == "" do return
+	rest  := app.prefs.model_favorites
+	key   := model_favorite_key(provider, model)
+	out   := strings.builder_make(allocator = context.temp_allocator)
+	found := false
+
+	for item in strings.split_iterator(&rest, " ") {
+		if item == key { found = true; continue }
+		if item == "" do continue
+		strings.builder_write_string(&out, item)
+		strings.builder_write_byte(&out, ' ')
+	}
+
+	if !found { strings.builder_write_string(&out, key) }
+	pref_set(app, "composer.model_favorites", strings.trim_space(strings.to_string(&out)))
 }
 
 // Sets a number preference to `v` at 3 decimals (the file shows 1.1, not the float's noise) and applies it.

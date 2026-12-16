@@ -1,0 +1,96 @@
+#module tower
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:math"
+#import "std:strings"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:ui"
+
+Composer_Shell :: struct {
+	field:       ui.Line_Edit,
+	open, focus: bool,
+}
+
+composer_shell_open :: proc(pane: ^Chat_Pane) {
+	pane.composer.shell.open, pane.composer.shell.focus = true, true
+}
+
+composer_shell_close :: proc(pane: ^Chat_Pane) {
+	s := &pane.composer.shell
+	if !s.open do return
+	ui.line_edit_destroy(&s.field)
+	s^ = {}
+}
+
+composer_shell_can_run :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	return caps_has(app, .Session_Shell) && online(app) && pane.chat.id != "" && !pane.chat.busy &&
+	!queue_editing(app, pane) && !flying(app, .Session_Shell, pane.chat.id)
+}
+
+composer_shell_input :: proc(c: ^Composer) -> (command: string, explicit: bool) {
+	text := strings.trim_space(ui.text_edit_string(&c.area))
+	if c.hex || !strings.has_prefix(text, "!") do return
+	return text[1:], true
+}
+
+composer_shell_field :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
+	s := &pane.composer.shell
+	if !s.open do return
+	command    := ui.line_edit_string(&s.field)
+	can_run    := composer_shell_can_run(app, pane) && strings.trim_space(command) != ""
+	run, close := false, false
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2.8)), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###composer_shell") {
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.fill(), font = app.mono})
+		field := ui.line_edit("###composer_shell_command", &s.field, {placeholder = i18n.tr("Shell command")})
+		if s.focus { ui.set_focus(field.box.key); s.focus = false }
+		ui.space(ui.SPACE_1)
+		run   = ui.button("shell_run", i18n.tr("Run"), lucide.SQUARE_TERMINAL, {disabled = !can_run}).clicked || field.committed
+		close = ui.button("shell_cancel", icon = lucide.X, o = {tip = i18n.tr("Cancel")}).clicked || field.cancelled
+		ui.space(ui.SPACE_2)
+	}
+	if close {
+		composer_shell_close(pane)
+		pane.composer.focus_next = true
+	} else if run {
+		composer_shell_send(app, pane, ui.line_edit_string(&s.field), true)
+	}
+}
+
+@(private = "file")
+composer_shell_body :: proc(command: string) -> string {
+	return fmt.temp(`{{"command":{}}}`, (json.quote(command, context.temp_allocator) or_else `""`))
+}
+
+composer_shell_send :: proc(app: ^App, pane: ^Chat_Pane, command: string, from_field: bool) {
+	if strings.trim_space(command) == "" do return
+	if !composer_shell_can_run(app, pane) {
+		if !flying(app, .Session_Shell, pane.chat.id) {
+			effect_toast(app, .Warn, i18n.tr("Shell commands need an idle OpenCode session"))
+		}
+		return
+	}
+	request(app, .Session_Shell, "POST", fmt.temp("/api/session/{}/shell", pane.chat.id), composer_shell_body(command),
+		tag = pane.chat.id, pane = pane, out = from_field ?1: 0)
+}
+
+composer_shell_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
+	if r.status != 204 {
+		effect_toast(app, .Warn, i18n.tr("The server did not acknowledge the shell command"))
+		return
+	}
+	pane := req_pane(app, r)
+	if pane.chat.gen != r.gen || pane.chat.id != r.tag do return
+	c := &pane.composer
+	if r.out == 1 {
+		if c.shell.open && composer_shell_body(ui.line_edit_string(&c.shell.field)) == r.body { composer_shell_close(pane) }
+	} else {
+		if command, explicit := composer_shell_input(c); explicit && composer_shell_body(command) == r.body {
+			composer_set(c, "")
+			drafts_save_soon(app)
+		}
+	}
+}

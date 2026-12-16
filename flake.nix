@@ -132,7 +132,7 @@
         for size in 16 32 64 256; do
           install -Dm644 assets/logo_$size.png "$out/share/icons/hicolor/''${size}x''${size}/apps/tower.png"
         done
-        install -Dm644 -t $out/share/doc/tower LICENSE assets/GHOSTTY-LICENSE.txt
+        install -Dm644 -t $out/share/doc/tower LICENSE assets/GHOSTTY-LICENSE.txt assets/fonts/LOBE-ICONS-LICENSE.txt
         runHook postInstall
       '';
 

@@ -58,6 +58,43 @@ about twice as long, its caches cold and the clock down: that is the machine, no
 The sampler is not free: under it `find` read 91 ms and `search` 7 ms where they take 41 and 2.6. Read its shares, not its times, and
 take times with it off.
 
+## Typing into a long draft
+
+Build the benchmark with `--define TOWER_BENCH=true`. Set `FORMULA_TEST_FILTER=composer_typing_bench` before running it.
+The benchmark opens the same headless conversation as the other cases. It inserts and removes one character at the end of a draft.
+Each frame starts with the same draft length, within one byte.
+
+| Define | Default | What it changes |
+|---|---:|---|
+| `TOWER_BENCH_DRAFT_BYTES` | 4096 | Draft length in bytes |
+| `TOWER_BENCH_DRAFT_FRAMES` | 300 | Frames to measure |
+| `TOWER_BENCH_TURNS` | 150 | Turns in the transcript, with three rows per turn |
+| `TOWER_BENCH_DRAFT_DRAW` | true | Set to `false` to measure the frame build without draw or submission |
+
+On Linux with lavapipe, three rendered release runs of commit `4765333` at 1600 × 1000 gave these medians of build times.
+The draft had paragraphs of about 220 bytes.
+
+| Draft | Build (ms) | Range (ms) |
+|---|---:|---:|
+| 256 B | 5.68 | 3.41–5.96 |
+| 4 KiB | 4.58 | 4.44–7.85 |
+| 32 KiB | 19.20 | 16.00–30.45 |
+| 128 KiB | 75.73 | 44.90–86.19 |
+
+With drawing disabled, `ui.text_visual_lines` took 89% of 14,697 CPU samples from typing frames with a 32 KiB draft and 150 turns.
+Sampling used gperftools at 1 kHz and counted stacks that reached `bench_frame`.
+In Trame's `src/ui/text_edit.fm`, `text_edit` calculates all visual lines before reading the key.
+It calculates them again after the edit, even when only the last paragraph changed.
+The wrapper measures progressively wider candidate lines at successive break points.
+`font.word_width`, `font.measure`, and `trame_line_breaks` account for 55%, 19%, and 7% of sampled self time.
+The Windows build uses the same editor and wrapping code. The timings above are Linux measurements.
+
+With 1,500 turns and a 256 B draft, `ui.__lazy_item_impl` took 29% of 3,025 samples from typing frames.
+The conversation still visits every row to look up its height, even when it builds only the visible rows.
+Trame's variable-height `vlist` already uses a height index. The conversation's lazy column also needs scroll anchors, selection and find.
+
+For either draft size, Tower's draft tracking accounts for less than 0.5% of the samples.
+
 ## Home search: 100,000 local results
 
 Run `nix develop -c ./build/towertool test home_search_range_100000`.

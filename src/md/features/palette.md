@@ -28,8 +28,20 @@ person reads before each prompt; its tooltip says "provider/name" and its row in
 in its right column (bars.md). A name past `COMPOSER_MODEL_MAX_EM` is cut in its middle (`ui.elide` `.Middle`). A cap,
 not the room left: the bar folds the button whole when it does not fit.
 
-**What the model button opens is a preference**, `composer.model_picker` (Behaviour page): **Form** (the default) or
-**List**. Both set the model of the composer's pane and read the same list (`model_choices`).
+**What the model button opens is a preference**, `composer.model_picker` (Behaviour page).
+Each choice targets the pane that opened it. The palette command always opens the form.
+
+- **Popup** (default): keep search, favorites and effort above the button. Stage the model and effort together
+  so that Escape leaves the session alone. A star changes the saved favorites immediately. Identify a favorite
+  by provider and model ID, not its display name: two providers can serve the same model.
+  The button and each row use the same vendor mark. For a routed model, the model identifies the vendor
+  more precisely than the gateway. Bundle the marks so no request leaves the client to display a model.
+  The catalog owns mutable strings. Copy each connection's catalog revision in bounded batches to an immutable
+  snapshot. A Trame worker folds and matches names and indexes the saved favorites. The window builds only nearby
+  rows from the result.
+  A result belongs to one popup opening, catalog revision, query, and favorites scope and value. Replace the
+  previous result as soon as any of those inputs changes. If Enter arrives during a search, apply it only to that
+  search's result. A later edit cancels the queued Enter.
 
 - **Form: Set the model's form** — the palette's own way, the same as its command, its key and its menu line.
 - **List: the models' chooser** — the chooser of the agent button on the models (`Chooser_Kind.Models`). One step and

@@ -352,6 +352,7 @@ bench_app_free_data :: proc(app: ^App) {
 	for &pane in app.panes {
 		chat_destroy(&pane.chat)
 		ui.text_edit_destroy(&pane.composer.area)
+		composer_shell_close(&pane)
 		delete(pane.composer.attachments)
 		delete(pane.composer.attaching)
 		delete(pane.composer.fork_prompt)
@@ -500,6 +501,46 @@ median :: proc(v: []f64) -> f64 {
 	return s[len(s) / 2]
 }
 
+TOWER_BENCH_DRAFT_BYTES :: #config(TOWER_BENCH_DRAFT_BYTES, 4096)
+TOWER_BENCH_DRAFT_FRAMES :: #config(TOWER_BENCH_DRAFT_FRAMES, 300)
+TOWER_BENCH_DRAFT_DRAW :: #config(TOWER_BENCH_DRAFT_DRAW, true)
+
+#if TOWER_BENCH {
+	@(test)
+	composer_typing_bench :: proc(t: ^testing.T) {
+		unwatched.run(t, proc(t: ^testing.T) {
+				{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+				app, s    := bench_app(t, draw_frames = TOWER_BENCH_DRAFT_DRAW)
+				pane      := main_pane(app)
+				paragraph := strings.repeat(BENCH_TYPED, 5, context.temp_allocator) or_else ""
+				paragraph  = fmt.temp("{}\n\n", paragraph)
+				seed      := strings.repeat(paragraph, TOWER_BENCH_DRAFT_BYTES / len(paragraph) + 1, context.temp_allocator) or_else ""
+				seed       = seed[:TOWER_BENCH_DRAFT_BYTES]
+				composer_set(&pane.composer, seed)
+				pane.composer.focus_next = true
+				session.wait_idle(s)
+				typing := Bench_Case {name = "type_draft"}
+				all_keys_applied := true
+				profile_begin()
+
+				for i in 0..<TOWER_BENCH_DRAFT_FRAMES {
+					insert := i % 2 == 0
+					if insert {
+						session.event(s, {kind = .Text, text = 'x'})
+					} else {
+						session.event(s, {kind = .Key_Press, key = .Backspace})
+					}
+					bench_frame(s, &typing)
+					all_keys_applied = all_keys_applied && pane.composer.area.buf.count == len(seed) + (insert ?1: 0)
+				}
+
+				profile_end(typing.name)
+				bench_report(&typing)
+				testing.expect(t, all_keys_applied, "each edit reaches the composer in its frame")
+			})
+	}
+}
+
 @(private = "file")
 bench_report :: proc(c: ^Bench_Case) {
 	#if TOWER_BENCH {
@@ -615,12 +656,14 @@ a_long_conversation_builds_what_is_seen :: proc(t: ^testing.T) {
 			// typing in the composer, a character a frame
 			session.click(s, "composer")
 			typing := Bench_Case {name = "type"}
+			profile_begin()
 
 			for i in 0..<BENCH_FRAMES {
 				session.event(s, {kind = .Text, text = char_at(BENCH_TYPED, i)})
 				bench_frame(s, &typing)
 			}
 
+			profile_end(typing.name)
 			bench_report(&typing)
 			testing.expect_value(t, len(ui.text_edit_string(&pane.composer.area)), BENCH_FRAMES)
 
@@ -958,11 +1001,14 @@ the_menus_have_their_icons :: proc(t: ^testing.T) {
 			app, s := bench_app(t)
 			session.click(s, "appmenu")
 			session.frames(s, 3)
+			vendor := session.get(s, "ico", within = session.get(s, "model"))
+			testing.expect(t, vendor.font == app.vendor_icons && vendor.text == "\ue902", "the composer shows the Claude mark")
 			icons := 0
 
 			for i := 0;; i += 1 {
 				b := session.find(s, "ico", i)
 				if b == nil do break
+				if b == vendor do continue
 				testing.expectf(t, b.font == app.icons, "an icon in Lucide's face ({}, not {})", int(b.font), int(app.icons))
 				icons += 1
 			}
@@ -3190,7 +3236,8 @@ the_commands_are_read_again_when_the_list_opens :: proc(t: ^testing.T) {
 			session.frames(s, 2)
 			bench_answer(app, bench_take(t, .Slash), 200, `{"data":[]}`) // (the server, just started)
 			session.frames(s, 2)
-			testing.expect_value(t, len(slash_matches(app, pane, "")), len(CLIENT_COMMANDS)) // (nothing of the server's: this program's own)
+			testing.expect_value(t, len(slash_matches(app, pane, "")), 9)
+			testing.expect_value(t, len(slash_matches(app, pane, "review")), 0)
 			session.key(s, .Backspace)
 			session.frames(s, 2)
 			session.type_text(s, "/")
@@ -3199,7 +3246,8 @@ the_commands_are_read_again_when_the_list_opens :: proc(t: ^testing.T) {
 			bench_answer(app, bench_take(t, .Slash), 200, `{"data":[{"name":"review","description":"Review the changes"}]}`)
 			session.frames(s, 2)
 			testing.expect(t, slash_shown(app, pane), "the commands that came since")
-			testing.expect_value(t, len(slash_matches(app, pane, "")), len(CLIENT_COMMANDS) + 1)
+			testing.expect_value(t, len(slash_matches(app, pane, "")), 10)
+			testing.expect_value(t, len(slash_matches(app, pane, "review")), 1)
 			session.type_text(s, "r")
 			session.frames(s, 2)
 			testing.expect_value(t, bench_count(.Slash), 0) // (a word typed further is the same list: one reading per opening)
@@ -3214,6 +3262,65 @@ the_commands_are_read_again_when_the_list_opens :: proc(t: ^testing.T) {
 			session.frames(s, 2)
 			palette_hide(app)
 			session.frames(s, 2)
+		})
+}
+
+@(test)
+slash_long_list_supports_keys_and_wheel :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			pane    := main_pane(app)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			server_count :: 40
+			local_count :: 9
+			commands := collections.array_make(Slash, allocator = context.temp_allocator)
+
+			for i in 0..<server_count {
+				collections.append(&commands, Slash {fmt.to_string("command{}", i, allocator = context.allocator), ""})
+			}
+
+			slash_load(app, to_slice(commands))
+			pane.composer.focus_next = true
+			session.wait_idle(s)
+			session.type_text(s, "/")
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "slash_list") != nil }, "slash list opens")
+			hits := slash_matches(app, pane, "")
+			if !testing.expect_value(t, len(hits), local_count + server_count) do return
+			testing.expect_value(t, hits[3].name, "fork")
+			testing.expect_value(t, hits[local_count].name, "command0")
+			last := "slash_command39"
+			testing.expect(t, session.find(s, last) == nil, "the last row starts outside the viewport")
+			visible := 0
+
+			for row := session.get(s, "slash_list").first; row != nil; row = row.next {
+				if .Clickable in row.flags { visible += 1 }
+			}
+
+			testing.expect_value(t, visible, SLASH_VISIBLE_ROWS)
+			session.key(s, .Up)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, last) != nil, "Up wraps to the last row and reveals it")
+			session.key(s, .Tab)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/command39 ")
+
+			composer_set(&pane.composer, "")
+			pane.composer.focus_next = true
+			session.wait_idle(s)
+			session.type_text(s, "/")
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "slash_list") != nil }, "slash list opens again")
+			session.wheel(s, session.center(session.get(s, "slash_list")), {0, 200})
+			session.wait_idle(s)
+			if !testing.expect(t, session.find(s, last) != nil, "the wheel reaches the last row") do return
+			testing.expect(t, session.find(s, "slash_btw") == nil, "the first row is outside the viewport")
+			session.click(s, last)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/command39 ")
+
+			testing.expect_value(t, len(slash_matches(app, pane, "command")), server_count)
+			scores := ui.rank_matched()
+			testing.expect_value(t, len(slash_matches(app, pane, "command")), server_count)
+			testing.expect_value(t, ui.rank_matched(), scores)
 		})
 }
 

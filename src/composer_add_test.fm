@@ -1,0 +1,157 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:testing"
+#import "trame:platform"
+#import "trame:ui"
+test_session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+composer_add_menu_opens_above_its_button :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			capture := (os.lookup_env("TOWER_COMPOSER_ADD_CAPTURE", context.temp_allocator) or_else "") != ""
+			app, s  := bench_app(t, draw_frames = capture)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			ui.a11y_capture(&app.state, true)
+			pref_set(app, "appearance.theme", "OpenCode")
+			pref_set(app, "appearance.mode", "dark")
+			pane := main_pane(app)
+			composer_set(&pane.composer, "Keep this draft.")
+			test_session.wait_idle(s)
+			button := test_session.get(s, "attach")
+			test_session.click_at(s, test_session.center(button))
+			test_session.wait_idle(s)
+
+			for label in ([]string { "Images and files", "Commands", "Context", "Shell command" }) {
+				row := test_session.find_text(s, label)
+				if testing.expectf(t, row != nil, "Add menu has {}", label) {
+					testing.expect(t, row.rect.max.y <= button.rect.min.y, "menu opens above Add")
+					height := row.parent.rect.max.y - row.parent.rect.min.y
+					testing.expectf(t, abs(height - 36) <= 1, "{} row height: {}", label, height)
+					node := ui.a11y_find(&app.state, row.parent.key)
+					testing.expect_value(t, platform.a11y_node_string(ui.a11y_tree(&app.state), node, .Label), label)
+				}
+			}
+
+			if capture {
+				test_session.move(s, test_session.center(test_session.wait_text(s, "Context")))
+				test_session.wait_idle(s)
+				test_session.save_png(s, "composer-add-dark.png")
+				pref_set(app, "appearance.mode", "light")
+				test_session.wait_idle(s)
+				test_session.save_png(s, "composer-add-light.png")
+				test_session.key(s, .Escape)
+				app.scale = 5
+				test_session.resize(s, {5600, 3600})
+				pref_set(app, "appearance.mode", "dark")
+				test_session.wait_idle(s)
+				test_session.click(s, "attach")
+				test_session.wait_text(s, "Images and files")
+				test_session.wait_idle(s)
+				test_session.save_png(s, "composer-add-native-500.png")
+				return
+			}
+			test_session.click_text(s, "Context")
+			test_session.wait_idle(s)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Keep this draft. @")
+			composer_set(&pane.composer, "Keep this draft.")
+			test_session.click(s, "attach")
+			test_session.click_text(s, "Commands")
+			test_session.wait_idle(s)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/ Keep this draft.")
+			testing.expect(t, pane.composer.slash_pick.open)
+			composer_set(&pane.composer, "Keep this draft.")
+			test_session.click(s, "attach")
+			test_session.click_text(s, "Shell command")
+			test_session.wait_box(s, "composer_shell_command")
+			test_session.type_text(s, "pwd")
+			test_session.key(s, .Return)
+			r := bench_take(t, .Session_Shell)
+			testing.expect_value(t, r.path, "/api/session/" + BENCH_CHAT_ID + "/shell")
+			bench_answer(app, r, 204, "")
+			test_session.wait_idle(s)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Keep this draft.")
+			test_session.click(s, "composer")
+			test_session.key(s, .U, {.Ctrl})
+			test_session.wait_box(s, "fb_act")
+			test_session.key(s, .Escape)
+		})
+}
+
+@(test)
+composer_shell_routes_leading_bang_only_to_session_shell :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "shell-target")
+	bench_clear(app)
+	composer_set(&pane.composer, `!printf "hello"`)
+	collections.append(&pane.composer.attachments, attachment_of("data:image/png;base64,AAAA", "keep.png"))
+	submit_prompt(app, pane, first = true)
+	submit_prompt(app, pane)
+	testing.expect_value(t, bench_count(.Session_Shell), 1)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+	r := bench_take(t, .Session_Shell)
+	testing.expect_value(t, r.method, "POST")
+	testing.expect_value(t, r.path, "/api/session/shell-target/shell")
+	testing.expect_value(t, r.body, `{"command":"printf \"hello\""}`)
+	bench_answer(app, r, 409, "{}")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), `!printf "hello"`)
+	submit_prompt(app, pane)
+	bench_answer(app, bench_take(t, .Session_Shell), 204, "")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	testing.expect_value(t, pane.composer.attachments.count, 1)
+	app.conn.caps -= {.Session_Shell}
+	composer_set(&pane.composer, "!pwd")
+	submit_prompt(app, pane)
+	testing.expect_value(t, bench_count(.Session_Shell), 0)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "!pwd")
+}
+
+@(private = "file") composer_detached_attachment: string
+
+@(test)
+composer_add_uses_the_detached_pane :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, main := bench_app(t, draw_frames = false)
+			app.conn   = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane := main_pane(app)
+			composer_set(&pane.composer, "Detached draft.")
+			session_window_detach(app, BENCH_CHAT_ID, nil)
+			test_session.wait_until(main, proc(s: ^test_session.Session) -> bool {
+					app := (^App)(s.user)
+					win := test_session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+					return win != nil && win.win.active && test_session.find(win, "attach") != nil
+				}, "the detached composer is active")
+			detached := test_session.view_window(main, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+			if !testing.expect(t, detached != nil) do return
+			test_session.click(detached, "attach")
+			test_session.click_text(detached, "Context")
+			test_session.wait_idle(detached)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Detached draft. @")
+			testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "")
+
+			path := test_session.out_path(main, "detached-attachment.txt")
+			if !testing.expect(t, os.write_entire_file(path, transmute([]u8) "attachment") == .None) do return
+			composer_detached_attachment = path
+			platform.dialog_test_hook = proc(_: int, _: platform.File_Dialog, allocator: Allocator) -> platform.Dialog_Result {
+				return platform.dialog_result_clone({status = .Chosen, paths = {composer_detached_attachment}}, allocator)
+			}
+			defer { platform.dialog_test_hook = nil; composer_detached_attachment = ""; _ = os.remove(path) }
+			test_session.click(detached, "composer")
+			test_session.key(detached, .U, {.Ctrl})
+			test_session.wait_until(main, proc(s: ^test_session.Session) -> bool {
+					app := (^App)(s.user)
+					w   := session_window_for(app, BENCH_CHAT_ID)
+					return w != nil && app.panes[w.slot].composer.attachments.count == 1
+				}, "the attachment enters the detached draft")
+			testing.expect_value(t, main_pane(app).composer.attachments.count, 0)
+		})
+}

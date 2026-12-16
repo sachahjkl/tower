@@ -1,0 +1,223 @@
+#module tower
+
+#import "base:intrinsics"
+#import "std:collections"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "trame:ui"
+
+Model_Popup_Match :: struct { index: int, starred: bool }
+Model_Popup_Filter_Phase :: enum { Idle, Copying, Searching, Received, Ready }
+
+Model_Popup_Filter :: struct {
+	catalog: ^Model_Popup_Catalog,
+	slot:    ui.Task_Slot,
+	serial:  u64,
+	phase:   Model_Popup_Filter_Phase,
+	query, favorites: string,
+	favorites_only, keep_selection, enter: bool,
+	selected: int,
+}
+
+@(private = "file") MODEL_POPUP_CATALOG_BATCH :: 128
+
+Model_Popup_Revision :: struct { connection, catalog: u64 }
+
+Model_Popup_Catalog :: struct {
+	refs:        int,
+	revision:    Model_Popup_Revision,
+	arena:       mem.Growing_Arena,
+	first, last: ^Model_Popup_Catalog_Batch,
+	count:       int,
+}
+
+@(private = "file")
+Model_Popup_Catalog_Row :: struct { provider, id, name: string }
+
+@(private = "file")
+Model_Popup_Catalog_Batch :: struct {
+	next:   ^Model_Popup_Catalog_Batch,
+	count:  int,
+	models: [MODEL_POPUP_CATALOG_BATCH]Model_Popup_Catalog_Row,
+}
+
+@(private = "file")
+Model_Popup_Filter_Job :: struct {
+	catalog: ^Model_Popup_Catalog,
+	serial:  u64,
+	query, favorites: string,
+	favorites_only:   bool,
+	provider, model:  string,
+	rows:     collections.Array(Model_Popup_Match),
+	selected: int,
+}
+
+@(private = "file")
+model_popup_revision :: proc(app: ^App) -> Model_Popup_Revision {
+	return {app.conn != nil ?app.conn.number: 0, app.cx.catalog_version}
+}
+
+@(private = "file")
+model_popup_catalog_release :: proc(catalog: ^Model_Popup_Catalog) {
+	if catalog == nil || intrinsics.atomic_sub(&catalog.refs, 1) != 1 do return
+	mem.growing_arena_destroy(&catalog.arena)
+	mem.free(catalog, os.heap_allocator())
+}
+
+// The server can replace and free app.models between frames. Give the worker its own strings,
+// with a fixed copy budget per build and no reallocation of earlier batches.
+@(private = "file")
+model_popup_catalog_step :: proc(app: ^App, catalog: ^Model_Popup_Catalog) -> bool {
+	if catalog.count == app.models.count do return true
+	a     := mem.allocator(&catalog.arena)
+	batch := (mem.new(Model_Popup_Catalog_Batch, a) or_else nil)
+	if catalog.last != nil { catalog.last.next = batch } else { catalog.first = batch }
+	catalog.last = batch
+	batch.count  = min(MODEL_POPUP_CATALOG_BATCH, app.models.count - catalog.count)
+
+	for i in 0..<batch.count {
+		m := app.models.data[catalog.count + i]
+		batch.models[i] = {
+			provider = (strings.clone(m.provider, a) or_else ""),
+			id       = (strings.clone(m.id, a) or_else ""),
+			name     = (strings.clone(m.name, a) or_else ""),
+		}
+	}
+
+	catalog.count += batch.count
+	return catalog.count == app.models.count
+}
+
+@(private = "file")
+model_popup_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
+	job       := (^Model_Popup_Filter_Job)(data)
+	needle    := (strings.to_lower(job.query, context.temp_allocator) or_else "")
+	stars     := collections.map_make(string, bool, allocator = context.temp_allocator)
+	favorites := job.favorites
+
+	for key in strings.split_iterator(&favorites, " ") {
+		if ui.read_cancelled(read) do return
+		if key != "" { collections.set(&stars, key, true) }
+	}
+
+	index := 0
+
+	for batch := job.catalog.first; batch != nil; batch = batch.next {
+		for i in 0..<batch.count {
+			if ui.read_cancelled(read) do return
+			m     := batch.models[i]
+			at    := index
+			index += 1
+			if needle != "" {
+				label := (strings.to_lower(fmt.temp("{} {} {}", m.provider, m.name, m.id), context.temp_allocator) or_else "")
+				if !strings.contains(label, needle) do continue
+			}
+			starred := false
+			if stars.count > 0 {
+				starred = collections.has(&stars, model_favorite_key(m.provider, m.id))
+			}
+			if job.favorites_only && !starred do continue
+			if m.provider == job.provider && m.id == job.model { job.selected = job.rows.count }
+			collections.append(&job.rows, Model_Popup_Match {index = at, .starred})
+		}
+	}
+}
+
+@(private = "file")
+model_popup_filter_release :: proc(data: rawptr) {
+	job := (^Model_Popup_Filter_Job)(data)
+	a   := os.heap_allocator()
+	model_popup_catalog_release(job.catalog)
+	collections.destroy(&job.rows)
+	mem.free(job.query, a)
+	mem.free(job.favorites, a)
+	mem.free(job.provider, a)
+	mem.free(job.model, a)
+	mem.free(job, a)
+}
+
+@(private = "file")
+model_popup_filter_done :: proc(user, data: rawptr) {
+	app, job := (^App)(user), (^Model_Popup_Filter_Job)(data)
+	p        := &app.palette.model_popup
+	f        := &p.filter
+	if p.pane == nil || p.chat_gen != p.pane.chat.gen || job.serial != f.serial || f.phase != .Searching ||
+	job.catalog.revision != model_popup_revision(app) || job.favorites_only != p.favorites_only ||
+	job.favorites != app.prefs.model_favorites || job.query != strings.trim_space(ui.line_edit_string(&p.search)) do return
+	p.rows, job.rows    = job.rows, {}
+	f.phase, f.selected = .Received, job.selected
+}
+
+model_popup_filter_cancel :: proc(p: ^Model_Popup) {
+	f := &p.filter
+	ui.task_cancel(&f.slot)
+	collections.destroy(&p.rows)
+	p.rows, p.selected = {}, -1
+	f.phase, f.enter   = .Idle, false
+}
+
+model_popup_filter_destroy :: proc(p: ^Model_Popup) {
+	model_popup_filter_cancel(p)
+	f := &p.filter
+	model_popup_catalog_release(f.catalog)
+	delete(f.query)
+	delete(f.favorites)
+}
+
+@(private = "file")
+model_popup_filter_submit :: proc(app: ^App, p: ^Model_Popup) {
+	f   := &p.filter
+	a   := os.heap_allocator()
+	job := (mem.new(Model_Popup_Filter_Job, a) or_else nil)
+	job^ = {
+		catalog = f.catalog, serial = f.serial, favorites_only = f.favorites_only, selected = -1,
+		query = (strings.clone(f.query, a) or_else ""), favorites = (strings.clone(f.favorites, a) or_else ""),
+		rows = collections.array_make(Model_Popup_Match, allocator = a),
+	}
+	if f.keep_selection {
+		job.provider = (strings.clone(p.selected_provider, a) or_else "")
+		job.model    = (strings.clone(p.selected_model, a) or_else "")
+	}
+	intrinsics.atomic_add(&f.catalog.refs, 1)
+	f.phase = .Searching
+	key    := fmt.temp("tower.model_popup:{}", f.serial)
+	ui.task_shared(p.owner, &f.slot, key, model_popup_filter_work, job, model_popup_filter_release, model_popup_filter_done, app, urgent = true)
+}
+
+model_popup_filter_update :: proc(app: ^App, p: ^Model_Popup) {
+	f         := &p.filter
+	query     := strings.trim_space(ui.line_edit_string(&p.search))
+	favorites := app.prefs.model_favorites
+	revision  := model_popup_revision(app)
+	new_catalog := f.catalog == nil || f.catalog.revision != revision
+	if f.phase == .Idle || new_catalog || query != f.query || favorites != f.favorites || p.favorites_only != f.favorites_only {
+		keep_selection := f.phase == .Idle || query == f.query
+		model_popup_filter_cancel(p)
+		if new_catalog {
+			model_popup_catalog_release(f.catalog)
+			a         := os.heap_allocator()
+			f.catalog  = (mem.new(Model_Popup_Catalog, a) or_else nil)
+			f.catalog^ = {refs = 1, .revision, arena = mem.growing_arena_make(a)}
+		}
+		delete(f.query)
+		delete(f.favorites)
+		f.query     = (strings.clone(query, context.allocator) or_else "")
+		f.favorites = (strings.clone(favorites, context.allocator) or_else "")
+		f.favorites_only, f.keep_selection = p.favorites_only, keep_selection
+		f.serial += 1
+		f.phase   = .Copying
+	}
+	if f.phase == .Copying {
+		if model_popup_catalog_step(app, f.catalog) { model_popup_filter_submit(app, p) } else { ui.keep_animating() }
+	}
+	if f.phase == .Received {
+		f.phase = .Ready
+		if f.selected >= 0 {
+			p.selected, p.reveal = f.selected, true
+		} else if p.rows.count > 0 {
+			model_popup_select(app, p, 0)
+		}
+	}
+}
