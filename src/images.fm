@@ -6,8 +6,6 @@
 #module tower
 
 #import "std:memory"
-#import "base:runtime"
-base64 :: #import "std:encoding/base"
 fmt :: #import "std:format"
 #import "std:hash"
 #import "std:math"
@@ -50,12 +48,12 @@ image_ref :: proc(data: string, encoding: Image_Encoding, mime, name: string) ->
 	b := transmute([]u8) data
 	n := len(b)
 	k := hash.fnv64a(b[:min(n, IMAGE_KEY_SAMPLE_BYTES)]) ~ hash.fnv64a(b[max(0, n - IMAGE_KEY_SAMPLE_BYTES):]) * 31 ~ u64(n) * HASH_MIX_A
-	return {key = k | 1, data = data, encoding = encoding, mime = mime, name = name}
+	return {key = k | 1, .data, .encoding, .mime, .name}
 }
 
 // A copy that owns its data, mime and name (image_ref_delete frees them).
 image_ref_clone :: proc(ref: Image_Ref, allocator := context.allocator) -> Image_Ref {
-	if ref.key == 0 { return {} }
+	if ref.key == 0 do return {}
 	return {key = ref.key, data = (strings.clone(ref.data, allocator) or_else ""), encoding = ref.encoding, mime = (strings.clone(ref.mime, allocator) or_else ""), name = (strings.clone(ref.name, allocator) or_else "")}
 }
 
@@ -70,11 +68,11 @@ image_ref_delete :: proc(ref: ^Image_Ref, allocator := context.allocator) {
 // no base64 is given as it is: the cache then says it is no picture file.
 image_bytes :: proc(ref: Image_Ref, allocator := context.allocator) -> (data: []u8, owned: bool) {
 	raw := transmute([]u8) ref.data
-	if ref.encoding == .Bytes { return raw, false }
+	if ref.encoding == .Bytes do return raw, false
 	text := ref.data
 	if ref.encoding == .Data_Url {
 		comma := strings.index_byte(text, ',')
-		if comma < 0 { return raw, false }
+		if comma < 0 do return raw, false
 		text = text[comma + 1:]
 	}
 	// (base64 split over lines, as a mail or a pasted block holds it)
@@ -86,7 +84,7 @@ image_bytes :: proc(ref: Image_Ref, allocator := context.allocator) -> (data: []
 		text = strings.to_string(&clean)
 	}
 	decoded, ok := base64_decode_alloc(text, allocator)
-	if !ok { return raw, false } // (base64_decode_alloc freed its buffer)
+	if !ok do return raw, false // (base64_decode_alloc freed its buffer)
 	return decoded, true
 }
 
@@ -94,7 +92,7 @@ image_bytes :: proc(ref: Image_Ref, allocator := context.allocator) -> (data: []
 // the viewer); nil: no image. Its text goes as it is: the cache's chores turn base64 into the file (pictures' prepare), so
 // the interface's thread never decodes it, and the cache copies it only at a miss.
 picture :: proc(app: ^App, ref: Image_Ref, need: f32) -> ^pictures.Picture {
-	if ref.key == 0 || ref.data == "" { return nil }
+	if ref.key == 0 || ref.data == "" do return nil
 	data := transmute([]u8) ref.data
 	switch ref.encoding {
 	case .Bytes: return pictures.get(&app.pictures, ref.key, data, need)
@@ -130,10 +128,10 @@ Copy_Job :: struct { app: ^App, ref: Image_Ref, img: image.Image, ok: bool }
 // The image's pixels on the system's clipboard, at the size of its file. (The cache's textures are scaled down, and the
 // GPU's are not read back: the file is decoded again whole, on the chores.)
 image_copy :: proc(app: ^App, ref: Image_Ref) {
-	if ref.key == 0 || ref.data == "" { return }
+	if ref.key == 0 || ref.data == "" do return
 	h   := os.heap_allocator()
 	job := (memory.new(Copy_Job, h) or_else nil)
-	job^ = {app = app, ref = image_ref_clone(ref, h)}
+	job^ = {.app, ref = image_ref_clone(ref, h)}
 	ui.task(&app.state, proc(data: rawptr) {
 			j := (^Copy_Job)(data)
 			h := os.heap_allocator()
@@ -213,7 +211,7 @@ image_thumb :: proc(app: ^App, id: string, ref: Image_Ref, max_w, max_h: f32, pa
 	ui.a11y({role = .Button, name = name != "" ?name: i18n.tr("Image")})
 	b       := ui.build_box({.Clickable, .Focusable}, id)
 	d       := ui.frame_new(Image_Draw)
-	d^       = {tex = tex, radius = 6, frame = true, state = state}
+	d^       = {.tex, radius = 6, frame = true, .state}
 	b.custom = image_draw
 	b.custom_user = d
 	sig := ui.signal(b)
@@ -236,7 +234,7 @@ image_thumb :: proc(app: ^App, id: string, ref: Image_Ref, max_w, max_h: f32, pa
 
 // A row of thumbnails that wraps (frame pixels for the size of each).
 image_strip :: proc(app: ^App, id: string, refs: []Image_Ref, max_w, max_h: f32, pane: ^Chat_Pane) {
-	if len(refs) == 0 { return }
+	if len(refs) == 0 do return
 	em := ui.font_size()
 	ui.next({width = ui.fill(), height = ui.children_sum()})
 	if ui.flow({ em * ui.SPACE_2, em * ui.SPACE_2 }, id) {
@@ -254,7 +252,7 @@ image_tile :: proc(app: ^App, id: string, ref: Image_Ref, side: f32) -> ui.Signa
 	ui.a11y({role = .Button, name = ref.name != "" ?ref.name: i18n.tr("Image")})
 	b := ui.build_box({.Clickable, .Focusable}, id)
 	d := ui.frame_new(Image_Draw)
-	d^ = {radius = 6, frame = true, state = state, cover = true}
+	d^ = {radius = 6, frame = true, .state, cover = true}
 	if state == .Ready { d.tex, d.size = p.texture, { f32(p.size.x), f32(p.size.y) } }
 	b.custom      = image_draw
 	b.custom_user = d
@@ -263,7 +261,7 @@ image_tile :: proc(app: ^App, id: string, ref: Image_Ref, side: f32) -> ui.Signa
 
 // A small square logo (a project's), drawn from its texture; nothing while it decodes.
 logo_of :: proc(app: ^App, id: string, ref: ^Image_Ref, size: f32) -> bool {
-	if ref == nil { return false }
+	if ref == nil do return false
 	p: ^pictures.Picture
 	if ref.encoding == .Data_Url && strings.has_prefix(ref.data, "data:image/svg+xml;") {
 		// The same URL can have a failed entry from a surface that only accepts raster images.
@@ -271,7 +269,7 @@ logo_of :: proc(app: ^App, id: string, ref: ^Image_Ref, size: f32) -> bool {
 	} else {
 		p = picture(app, ref^, size)
 	}
-	if p == nil || p.state != .Ready { return false }
+	if p == nil || p.state != .Ready do return false
 	ui.next({width = ui.px(size), height = ui.px(size)})
 	b       := ui.build_box({}, id)
 	d       := ui.frame_new(Image_Draw)
@@ -285,7 +283,7 @@ logo_of :: proc(app: ^App, id: string, ref: ^Image_Ref, size: f32) -> bool {
 @(private = "file")
 project_svg_file :: proc(data: []u8, allocator: Allocator) -> (file: []u8, ok: bool) {
 	bytes, decoded := image_file_of_data_url(data, allocator)
-	if !decoded { return }
+	if !decoded do return
 	defer delete(bytes, allocator)
 	// The cache uses this PNG to make each requested logo size.
 	RASTER_SIDE :: 256
@@ -295,7 +293,7 @@ project_svg_file :: proc(data: []u8, allocator: Allocator) -> (file: []u8, ok: b
 	w, h := doc.view[2], doc.view[3]
 	if !(w > 0 && h > 0) || math.is_inf(w, 0) || math.is_inf(h, 0) || doc.items.count == 0 { return }
 	scale := f32(RASTER_SIDE) / max(w, h)
-	if math.is_inf(scale, 0) { return }
+	if math.is_inf(scale, 0) do return
 	canvas := svg.raster(&doc, scale, nil, {}, allocator = allocator)
 	defer paint.canvas_destroy(&canvas)
 	file = png.encode(paint.to_rgba8(canvas, context.temp_allocator), canvas.width, canvas.height, .Fast, allocator)
@@ -315,7 +313,7 @@ image_view_start :: proc(app: ^App, path: string) {
 // What --image= waits for: open once decoded, said and given up on when it cannot be. (An empty file has nothing to decode: nothing would
 // ever come, and the wait would draw frames for good.)
 image_view_wait :: proc(app: ^App) {
-	if app.viewer.start.key == 0 { return }
+	if app.viewer.start.key == 0 do return
 	s := picture(app, app.viewer.start, 0)
 	if s != nil && s.state == .Pending {
 		animate(app)
@@ -333,9 +331,9 @@ image_view_wait :: proc(app: ^App) {
 // conversation shown starts its walk there (found by its key, the main view's first); another is shown alone.
 image_view_open :: proc(app: ^App, ref: Image_Ref, source: ^Chat_Pane = nil) {
 	for i in 0..<PANES_MAX {
-		if !pane_open(app, i) { continue }
+		if !pane_open(app, i) do continue
 		pane := &app.panes[i]
-		if source != nil && pane != source { continue }
+		if source != nil && pane != source do continue
 		media_sync(pane)
 		l := &pane.chat.media
 
@@ -358,7 +356,7 @@ image_view_walk :: proc(app: ^App, pane: ^Chat_Pane, i: int) {
 	l := &pane.chat.media
 
 	for w, k in to_slice(l.walk) {
-		if w != i { continue }
+		if w != i do continue
 		viewer_walk_set(app, pane_index(app, pane), k)
 		viewer_open_for(app, pane)
 		return
@@ -377,7 +375,7 @@ viewer_open_for :: proc(app: ^App, pane: ^Chat_Pane) {
 
 viewer_pane :: proc(app: ^App) -> ^Chat_Pane {
 	server := app.conn != nil ?app.conn.number: 0
-	if server != app.viewer.source_server { return nil }
+	if server != app.viewer.source_server do return nil
 	i := app.viewer.source_pane
 	if !pane_is_shown(app, i) || app.panes[i].chat.id != app.viewer.source_chat { return nil }
 	return &app.panes[i]
@@ -418,7 +416,7 @@ viewer_walk_set :: proc(app: ^App, slot, k: int) {
 	}
 
 	delete(app.viewer.spot.msg)
-	app.viewer.spot = {msg = (strings.clone(it.msg, context.allocator) or_else ""), part = it.part, nth = nth}
+	app.viewer.spot = {msg = (strings.clone(it.msg, context.allocator) or_else ""), part = it.part, .nth}
 	app.viewer.walk_pane, app.viewer.walk_at, app.viewer.walk_version = slot, k, l.version
 	viewer_show(app, it.kind == .Image ?it.image: {})
 }
@@ -428,8 +426,8 @@ viewer_walk_set :: proc(app: ^App, slot, k: int) {
 @(private = "file")
 viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool) {
 	vw := &app.viewer
-	if vw.walk_pane < 0 { return nil, nil, true }
-	if !pane_open(app, vw.walk_pane) { return }
+	if vw.walk_pane < 0 do return nil, nil, true
+	if !pane_open(app, vw.walk_pane) do return
 	pane := &app.panes[vw.walk_pane]
 	media_sync(pane)
 	l = &pane.chat.media
@@ -439,12 +437,12 @@ viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool)
 
 		for w, k in to_slice(l.walk) {
 			o := &to_slice(l.items)[w]
-			if o.msg != vw.spot.msg || o.part != vw.spot.part { continue }
+			if o.msg != vw.spot.msg || o.part != vw.spot.part do continue
 			if nth == vw.spot.nth { found = k; break }
 			nth += 1
 		}
 
-		if found < 0 { return }
+		if found < 0 do return
 		vw.walk_at, vw.walk_version = found, l.version
 	}
 	return &to_slice(l.items)[to_slice(l.walk)[vw.walk_at]], l, true
@@ -453,7 +451,7 @@ viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool)
 // A step to `k` of the walk; the ends stop it (session-media.md: no wrap).
 @(private = "file")
 viewer_step :: proc(app: ^App, l: ^Media_List, k: int) {
-	if k < 0 || k >= l.walk.count || k == app.viewer.walk_at { return }
+	if k < 0 || k >= l.walk.count || k == app.viewer.walk_at do return
 	viewer_walk_set(app, app.viewer.walk_pane, k)
 }
 
@@ -485,7 +483,7 @@ viewer_step_gestures :: proc(app: ^App, l: ^Media_List, area: ui.Rect) {
 @(private = "file")
 viewer_ahead :: proc(app: ^App, l: ^Media_List) {
 	for k in ([2]int { app.viewer.walk_at - 1, app.viewer.walk_at + 1 }) {
-		if k < 0 || k >= l.walk.count { continue }
+		if k < 0 || k >= l.walk.count do continue
 		if it := &to_slice(l.items)[to_slice(l.walk)[k]]; it.kind == .Image { _ = picture(app, it.image, 0) }
 	}
 }
@@ -503,7 +501,7 @@ viewer_side :: proc(app: ^App, l: ^Media_List, k: int, side: f32) -> ^ui.Box {
 	ui.push_tags("button")
 	defer ui.pop_tags()
 	ui.next({width = ui.px(side), height = ui.fill(), font = app.icons, cursor = disabled ? .Arrow: .Hand})
-	ui.a11y({role = .Button, name = name})
+	ui.a11y({role = .Button, .name})
 	b        := ui.custom(fmt.temp("{}{}", icon, id), viewer_side_draw, nil, flags)
 	b.ring_at = viewer_side_face
 	b.squish  = ui.press_squish(b)
@@ -523,13 +521,13 @@ viewer_side_face :: proc(b: ^ui.Box) -> (ring: draw.Rect, radii: [4]f32) {
 viewer_side_draw :: proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
 	face, radii := viewer_side_face(b)
 	radius      := radii[0]
-	if radius <= 0 { return }
+	if radius <= 0 do return
 	step := ui.face_step(ui.face_state(b), 0.14, 0.23)
 	draw.rect(dc, face, ui.srgb_step(b.bg, ui.state_tint(), step), radius)
 	// Centre the visible outline: the font's advance and line metrics include empty space.
 	size := radius * 1.72
 	run  := font.shape(dc.fonts, b.font, size, b.text, {}, context.temp_allocator)
-	if len(run.glyphs) == 0 { return }
+	if len(run.glyphs) == 0 do return
 	g := run.glyphs[0]
 	left, right, _ := font.glyph_ink_extent(dc.fonts, g.face, g.id, -1, 1)
 	bottom, top, _ := font.glyph_ink_extent(dc.fonts, g.face, g.id, -1, 1, across = true)
@@ -541,7 +539,7 @@ viewer_side_draw :: proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
 // "3 / 12": where the walk is, once, at the bar's start.
 @(private = "file")
 viewer_counter :: proc(app: ^App, l: ^Media_List, em: f32, room: f32 = -1) {
-	if l == nil { return }
+	if l == nil do return
 	count := fmt.temp(i18n.tr("{} / {}"), app.viewer.walk_at + 1, l.walk.count)
 	size  := math.round(em * FS_SMALL)
 	if room >= 0 && math.ceiling(ui.text_width(app.mono, size, count)) + math.round(em * ui.SPACE_3) > room { return }
@@ -641,9 +639,9 @@ viewer_scale_of :: proc(area, full: [2]f32) -> f32 {
 @(private = "file")
 viewer_bar_need :: proc() -> f32 {
 	around := ui.prev_box("###view_around")
-	if around == nil { return 0 }
+	if around == nil do return 0
 	bar := ui.box_from_key(ui.key_from_string(around.key, "###view_bar"))
-	if bar == nil { return 0 }
+	if bar == nil do return 0
 	return math.ceiling(ui.natural_width(bar))
 }
 
@@ -666,7 +664,7 @@ view_well_draw :: proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
 	radius: f32
 
 	for a := b.parent; a != nil; a = a.parent {
-		if a.name != fmt.temp("modal_view_{}", IMAGE_VIEW) { continue }
+		if a.name != fmt.temp("modal_view_{}", IMAGE_VIEW) do continue
 		inset := max(b.rect.min.x - a.rect.min.x, b.rect.min.y - a.rect.min.y)
 		radius = ui.concentric_radius(ui.box_drawn_radii(state, a)[0], inset)
 		break
@@ -885,17 +883,17 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 					ui.space(gap)
 					button :: proc(id, label, icon, compact_icon: string, h, w: f32, compact: bool, busy := false, hint: string = "") -> bool {
 						if compact {
-							return ui.button(id, icon = compact_icon, o = {width = ui.px(w), height = h, tip = hint != "" ?hint: label, busy = busy}).clicked
+							return ui.button(id, icon = compact_icon, o = {width = ui.px(w), height = h, tip = hint != "" ?hint: label, .busy}).clicked
 						}
-						return ui.button(id, label, icon, {height = h, busy = busy}).clicked
+						return ui.button(id, label, icon, {height = h, .busy}).clicked
 					}
 					// (the picture shown in the mark editor; its result goes to the composer: draw-on-images.md)
 					if button("view_draw", i18n.tr("Draw"), lucide.PENCIL, lucide.PENCIL, bh, button_w, compact, draw_asking(app, app.viewer.ref.key)) { draw_start(app, draw_viewer_pane(app), app.viewer.ref, true) }
 					ui.space(gap)
 					if can_attach {
-						name := i18n.tr("Attach to message")
-						face := compact ?ui.Button_Face.Ghost: ui.Button_Face.Raised
-						if ui.button("view_attach", icon = lucide.PAPERCLIP, o = { width = ui.px(button_w), height = bh, face = face, tip = name }).clicked {
+						tooltip := i18n.tr("Attach to message")
+						face    := compact ?ui.Button_Face.Ghost: ui.Button_Face.Raised
+						if ui.button("view_attach", icon = lucide.PAPERCLIP, o = { width = ui.px(button_w), height = bh, .face, tip = tooltip }).clicked {
 							attach_image(app, attach_pane, app.viewer.ref)
 							attach_pane.composer.focus_next = true
 							ui.view_end(v, ui.VIEW_CANCELLED)
@@ -923,7 +921,7 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 // The grip let go: the size chosen is saved (conversation.image_viewer_size), for the next pictures too.
 @(private = "file")
 viewer_resize_end :: proc(app: ^App) {
-	if ui.active_key() != 0 { return }
+	if ui.active_key() != 0 do return
 	if abs(f64(app.prefs.viewer_scale) - config.float_of(&app.cfg_prefs, "conversation.image_viewer_size")) > SLIDER_EPSILON {
 		pref_set_float(app, "conversation.image_viewer_size", app.prefs.viewer_scale)
 	}

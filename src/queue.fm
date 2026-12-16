@@ -112,8 +112,8 @@ send_as_fields :: proc(as: Send_As) -> string {
 
 delivery_of :: proc(s: string) -> Delivery { return s == "queue" ? .Queue: .Steer }
 
-queue_find :: proc(app: ^App, pane: ^Chat_Pane, id: string) -> ^Queue_Item {
-	for &it in to_slice(pane.queue.items) { if it.id == id { return &it } }
+queue_find :: proc(_: ^App, pane: ^Chat_Pane, id: string) -> ^Queue_Item {
+	for &it in to_slice(pane.queue.items) { if it.id == id do return &it }
 
 	return nil
 }
@@ -123,7 +123,7 @@ queue_holds :: proc(app: ^App, pane: ^Chat_Pane, id: string) -> bool {
 	return pane.queue.session == pane.chat.id && queue_find(app, pane, id) != nil
 }
 
-queue_editing :: proc(app: ^App, pane: ^Chat_Pane) -> bool { return pane.queue.edit.id != "" }
+queue_editing :: proc(_: ^App, pane: ^Chat_Pane) -> bool { return pane.queue.edit.id != "" }
 
 // What changes here without an event still counts on the stream's clock: a list asked before it is older.
 @(private = "file")
@@ -142,7 +142,7 @@ item_of :: proc(id: string, v: json.Value, born: Seq) -> Queue_Item {
 	text, _ := hex_voice_text(payload)
 	return {
 		id = (strings.clone(id, context.allocator) or_else ""), text = (strings.clone(text, context.allocator) or_else ""), payload = (strings.clone((json.marshal_string(payload, {sort_keys = true}, context.temp_allocator) or_else ""), context.allocator) or_else ""),
-		delivery = delivery_of(json.text(v, "delivery")), files = json.array(payload, "files").items.count, skills = json.array(payload, "skills").items.count > 0, born = born,
+		delivery = delivery_of(json.text(v, "delivery")), files = json.array(payload, "files").items.count, skills = json.array(payload, "skills").items.count > 0, .born,
 	}
 }
 
@@ -150,7 +150,7 @@ item_of :: proc(id: string, v: json.Value, born: Seq) -> Queue_Item {
 queue_add :: proc(app: ^App, pane: ^Chat_Pane, id: string, v: json.Value, born: Seq) {
 	q := &pane.queue
 	if id == "" || q.session != pane.chat.id || queue_find(app, pane, id) != nil { return }
-	if gone_find(&q.gone, id) != nil { return }
+	if gone_find(&q.gone, id) != nil do return
 	collections.append(&q.items, item_of(id, v, born))
 }
 
@@ -159,16 +159,16 @@ queue_prompt_answered :: proc(app: ^App, pane: ^Chat_Pane, r: ^Request, v: json.
 	session := r.tag
 	item    := (json.path(v, "data") or_else nil)
 	defer queue_first_admitted(app, pane, r.out, json.text(item, "id")) // (whatever the list does with it: the reorder reads it again)
-	if session != pane.chat.id || json.text(item, "type") != "user" { return }
+	if session != pane.chat.id || json.text(item, "type") != "user" do return
 	if !pane.chat.busy && delivery_of(json.text(item, "delivery")) == .Steer { return } // (it goes at once)
-	if queue_shown_as_sent(app, pane, json.text(item, "id")) { return }
+	if queue_shown_as_sent(app, pane, json.text(item, "id")) do return
 	queue_add(app, pane, json.text(item, "id"), item, queue_tick(app))
 }
 
 // It left the list: delivered, cancelled, here or elsewhere.
 queue_gone :: proc(app: ^App, pane: ^Chat_Pane, id: string, delivered: bool, at: Seq) {
 	q := &pane.queue
-	if id == "" { return }
+	if id == "" do return
 	if q.edit.id == id {
 		queue_edit_end(app, pane, .Lost)
 		ui.announce(&app.announcer, .Warn, delivered ?i18n.tr("That message was delivered meanwhile: what you wrote stays in the composer"): i18n.tr("That message is no longer waiting: what you wrote stays in the composer"))
@@ -184,7 +184,7 @@ queue_gone :: proc(app: ^App, pane: ^Chat_Pane, id: string, delivered: bool, at:
 
 queue_delivery_changed :: proc(app: ^App, pane: ^Chat_Pane, id: string, to: Delivery, at: Seq) {
 	it := queue_find(app, pane, id)
-	if it == nil { return }
+	if it == nil do return
 	it.delivery, it.changed = to, at
 }
 
@@ -192,7 +192,7 @@ queue_delivery_changed :: proc(app: ^App, pane: ^Chat_Pane, id: string, to: Deli
 queue_read :: proc(app: ^App, pane: ^Chat_Pane) {
 	q := &pane.queue
 	if q.session != pane.chat.id { queue_switch(app, pane) }
-	if pane.chat.id == "" { return }
+	if pane.chat.id == "" do return
 	remote.begin(&q.read)
 	request(app, .Queue_List, "GET", fmt.temp("/api/session/{}/inbox", pane.chat.id), tag = pane.chat.id, reading = &q.read, pane = pane)
 }
@@ -200,12 +200,12 @@ queue_read :: proc(app: ^App, pane: ^Chat_Pane) {
 // The answer replaces the list. Not what the stream said since it was asked for: what came since stays, what went does not return.
 queue_load :: proc(app: ^App, pane: ^Chat_Pane, session: string, v: json.Value, asked_at: Seq) {
 	q := &pane.queue
-	if session != q.session { return }
+	if session != q.session do return
 	next := collections.array_make(Queue_Item, max(q.items.count, 4), context.allocator)
 
 	for it in to_slice(json.array(v, "data")) {
 		id := json.text(it, "id")
-		if id == "" || json.text(it, "type") != "user" { continue }
+		if id == "" || json.text(it, "type") != "user" do continue
 		if g := gone_find(&q.gone, id); g != nil && newer(g.at, asked_at) { continue }
 		if old := queue_find(app, pane, id); old != nil {
 			if !newer(old.changed, asked_at) { old.delivery = delivery_of(json.text(it, "delivery")) }
@@ -221,7 +221,7 @@ queue_load :: proc(app: ^App, pane: ^Chat_Pane, session: string, v: json.Value, 
 	dropped := collections.array_make(string, allocator = context.temp_allocator)
 
 	for &old in to_slice(q.items) {
-		if old.id == "" { continue }
+		if old.id == "" do continue
 		if newer(old.born, asked_at) { collections.append(&next, old); continue }
 		if q.edit.id == old.id {
 			queue_edit_end(app, pane, .Lost)
@@ -316,11 +316,11 @@ queue_steer :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 // The first prompt that waits for the run's end, steered into the run (the composer's other way with nothing written).
 queue_steer_first :: proc(app: ^App, pane: ^Chat_Pane) {
 	q := &pane.queue
-	if q.session != pane.chat.id { return }
+	if q.session != pane.chat.id do return
 
 	// (the first one only: one already on its way is not skipped for the next, as the desktop does)
 	for &it in to_slice(q.items) {
-		if it.delivery != .Queue { continue }
+		if it.delivery != .Queue do continue
 		if it.act == .None { queue_steer(app, pane, it.id) }
 		return
 	}
@@ -338,7 +338,7 @@ queue_send_now :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 
 queue_remove :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	it := queue_find(app, pane, id)
-	if it == nil || it.act != .None || !online(app) { return }
+	if it == nil || it.act != .None || !online(app) do return
 	it.act = .Removing
 	request(app, .Queue_Cancel, "DELETE", fmt.temp("/api/session/{}/inbox/{}", pane.queue.session, id), "", id, pane = pane)
 }
@@ -369,7 +369,7 @@ Edit_End :: enum u8 {
 queue_edit :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	q  := &pane.queue
 	it := queue_find(app, pane, id)
-	if it == nil || it.act != .None || it.skills { return }
+	if it == nil || it.act != .None || it.skills do return
 	if queue_editing(app, pane) { queue_edit_end(app, pane, .Cancel) }
 	history_leave(app, pane, true)
 	it      = queue_find(app, pane, id)
@@ -392,7 +392,7 @@ queue_edit :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 
 queue_edit_end :: proc(app: ^App, pane: ^Chat_Pane, how: Edit_End) {
 	e := &pane.queue.edit
-	if e.id == "" { return }
+	if e.id == "" do return
 	history_leave(app, pane, how == .Lost)
 	if how == .Cancel {
 		for a in to_slice(pane.composer.attachments) { delete(a.name); delete(a.uri) }
@@ -445,7 +445,7 @@ queue_replace_failed :: proc(app: ^App, r: ^Request) {
 // Admitted before cancelled, so that a failure only has to take the copies back: nothing queued is ever lost.
 
 // Alt+Enter's prompt left (outgoing_composer): its reorder starts when its answer gives its id.
-queue_first_await :: proc(app: ^App, pane: ^Chat_Pane, out: u64) {
+queue_first_await :: proc(_: ^App, pane: ^Chat_Pane, out: u64) {
 	if out != 0 { collections.append(&pane.queue.first.outs, out) }
 }
 
@@ -454,7 +454,7 @@ queue_first_admitted :: proc(app: ^App, pane: ^Chat_Pane, out: u64, id: string) 
 	f := &pane.queue.first
 
 	for o, i in to_slice(f.outs) {
-		if o != out { continue }
+		if o != out do continue
 		collections.unordered_remove(&f.outs, i)
 		if id != "" { collections.append(&f.waiting, (strings.clone(id, context.allocator) or_else "")) }
 		queue_first_next(app, pane)
@@ -463,7 +463,7 @@ queue_first_admitted :: proc(app: ^App, pane: ^Chat_Pane, out: u64, id: string) 
 }
 
 // It failed: it comes back to the composer (outgoing_answered), there is nothing to move.
-queue_first_dropped :: proc(app: ^App, pane: ^Chat_Pane, out: u64) {
+queue_first_dropped :: proc(_: ^App, pane: ^Chat_Pane, out: u64) {
 	f := &pane.queue.first
 
 	for o, i in to_slice(f.outs) { if o == out { collections.unordered_remove(&f.outs, i); return } }
@@ -494,19 +494,19 @@ queue_first_start :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	ahead := false
 
 	for x in to_slice(q.items) {
-		if x.delivery != .Queue { continue }
+		if x.delivery != .Queue do continue
 		ahead = x.id != id
 		break
 	}
 
-	if !ahead { return } // (first already)
+	if !ahead do return // (first already)
 
 	for x in to_slice(q.items) {
 		if x.delivery == .Queue && x.id != id && (x.act != .None || q.edit.id == x.id) { return }
 	}
 
 	for &x in to_slice(q.items) {
-		if x.delivery != .Queue || x.id == id { continue }
+		if x.delivery != .Queue || x.id == id do continue
 		x.act = .Moving
 		collections.append(&f.moves, Queue_Move {original = (strings.clone(x.id, context.allocator) or_else ""), payload = (strings.clone(x.payload, context.allocator) or_else "")})
 	}
@@ -524,13 +524,13 @@ first_tag :: proc(run: u64, id: string) -> string { return fmt.temp("{}:{}", run
 @(private = "file")
 first_tag_read :: proc(tag: string) -> (run: u64, id: string) {
 	i := strings.index_byte(tag, ':')
-	if i < 0 { return }
+	if i < 0 do return
 	run, _ = strconv.parse_u64(tag[:i])
 	return run, tag[i + 1:]
 }
 
 @(private = "file")
-first_path :: proc(app: ^App, pane: ^Chat_Pane, id: string) -> string {
+first_path :: proc(_: ^App, pane: ^Chat_Pane, id: string) -> string {
 	return fmt.temp("/api/session/{}/inbox/{}", pane.queue.session, id)
 }
 
@@ -580,7 +580,7 @@ first_stop :: proc(app: ^App, pane: ^Chat_Pane) {
 
 	// (not the copy at `at`, on its way: a DELETE could reach the server before its POST. Its answer withdraws it)
 	for &m, k in to_slice(f.moves) {
-		if k >= f.at { break }
+		if k >= f.at do break
 		if m.copy != "" && !m.withdrawn { first_withdraw(app, pane, &m) }
 	}
 
@@ -592,7 +592,7 @@ first_stop :: proc(app: ^App, pane: ^Chat_Pane) {
 first_settle :: proc(app: ^App, pane: ^Chat_Pane) {
 	q := &pane.queue
 	f := &q.first
-	if f.phase != .Withdrawing || f.pending > 0 || f.copying { return }
+	if f.phase != .Withdrawing || f.pending > 0 || f.copying do return
 
 	for m in to_slice(f.moves) {
 		if it := queue_find(app, pane, m.original); it != nil && it.act == .Moving { it.act = .None }
@@ -636,7 +636,7 @@ queue_first_gone :: proc(app: ^App, pane: ^Chat_Pane, id: string, delivered: boo
 		}
 	case .Cancelling:
 		for &m, k in to_slice(f.moves) {
-			if m.original != id { continue }
+			if m.original != id do continue
 			// (its own cancel is the one at `at`, or one before: what else takes it out leaves its copy a duplicate.
 			// A cancel answers 204 for what was delivered too: only the event says it was)
 			if delivered || k > f.at {
@@ -701,7 +701,7 @@ queue_first_copy_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 
 // Refused, it is not in the inbox. Without an answer, or with one that cannot be read, the server may have it: it is
 // withdrawn by its id (a 404 says it never got there). Either way the queue is as it was; the toast says what failed.
-queue_first_copy_on_fail :: proc(app: ^App, r: ^Request, failure: Failure, message: string) -> (told: bool) {
+queue_first_copy_on_fail :: proc(app: ^App, r: ^Request, failure: Failure, _: string) -> (told: bool) {
 	pane    := req_pane(app, r)
 	f       := &pane.queue.first
 	run, id := first_tag_read(r.tag)
@@ -718,12 +718,12 @@ queue_first_copy_on_fail :: proc(app: ^App, r: ^Request, failure: Failure, messa
 
 // (the server left: unless it refused it, it is taken back there)
 queue_first_copy_on_left :: proc(app: ^App, r: ^Request) {
-	if r.ok && r.status >= 400 { return }
+	if r.ok && r.status >= 400 do return
 	_, id := first_tag_read(r.tag)
 	first_orphan(app, r, id)
 }
 
-queue_first_cancel_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+queue_first_cancel_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
 	pane    := req_pane(app, r)
 	f       := &pane.queue.first
 	run, id := first_tag_read(r.tag)
@@ -735,7 +735,7 @@ queue_first_cancel_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 
 // An original that cannot be cancelled stays, and so do those after it: their copies go back. The content is intact, the order
 // partly moved.
-queue_first_cancel_on_fail :: proc(app: ^App, r: ^Request, failure: Failure, message: string) -> (told: bool) {
+queue_first_cancel_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) {
 	pane    := req_pane(app, r)
 	f       := &pane.queue.first
 	run, id := first_tag_read(r.tag)
@@ -750,11 +750,11 @@ queue_first_cancel_on_fail :: proc(app: ^App, r: ^Request, failure: Failure, mes
 	return false
 }
 
-queue_first_withdraw_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+queue_first_withdraw_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
 	pane    := req_pane(app, r)
 	f       := &pane.queue.first
 	run, id := first_tag_read(r.tag)
-	if run == 0 || run != f.run { return }
+	if run == 0 || run != f.run do return
 	queue_gone(app, pane, id, false, queue_tick(app))
 	f.pending -= 1
 	first_settle(app, pane)
@@ -762,12 +762,12 @@ queue_first_withdraw_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 
 // The copy stays: a duplicate the reader sees (it is no longer hidden) and can remove. A 404 is no failure: the server never
 // took that copy (its POST failed on the way), or it left already.
-queue_first_withdraw_on_fail :: proc(app: ^App, r: ^Request, failure: Failure, message: string) -> (told: bool) {
+queue_first_withdraw_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) {
 	pane := req_pane(app, r)
 	if r.status == 404 { queue_first_withdraw_on_ok(app, r, nil); return true }
 	f       := &pane.queue.first
 	run, id := first_tag_read(r.tag)
-	if run == 0 || run != f.run { return false }
+	if run == 0 || run != f.run do return false
 
 	for &m in to_slice(f.moves) { if m.copy == id { m.withdrawn = false } }
 
@@ -834,7 +834,7 @@ queue_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Queue_Item, n: int, em: f32)
 // Its height is bounded, and it scrolls: a long list does not push the composer away.
 queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	q := &pane.queue
-	if q.session != pane.chat.id { return }
+	if q.session != pane.chat.id do return
 	n := 0
 
 	for it in to_slice(q.items) { if !queue_hidden(app, pane, it.id) { n += 1 } }
@@ -879,7 +879,7 @@ queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 
 				for id in ids {
 					it := queue_find(app, pane, id)
-					if it == nil || queue_hidden(app, pane, id) { continue }
+					if it == nil || queue_hidden(app, pane, id) do continue
 					if it.delivery == .Queue { shown += 1 }
 					queue_row(app, pane, it, shown, em)
 				}
@@ -891,7 +891,7 @@ queue_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 
 // In the composer, over what is written: what Enter will do is not what it usually does.
 queue_edit_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
-	if !queue_editing(app, pane) { return }
+	if !queue_editing(app, pane) do return
 	q    := &pane.queue
 	note := ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * QUEUE_ROW_H_EM)), axis = .X, cross = .Center})
@@ -919,7 +919,7 @@ queue_edit_banner :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 // taking fails it stays in the inbox. Nothing is lost. What was queued is left where it is: the reader stopped the run, and queued it
 // for after that run, not for a new one started without a word. It stays parked in the list over the composer, Steer at hand.
 inbox_resume :: proc(app: ^App, id: string) {
-	if !caps_has(app, .Queue) { return }
+	if !caps_has(app, .Queue) do return
 	request(app, .Inbox, "GET", fmt.temp("/api/session/{}/inbox", id), tag = id)
 }
 
@@ -932,21 +932,21 @@ inbox_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 		if t := json.number(item, "time", "created"); t >= last { last, newest = t, item }
 	}
 
-	if newest == nil { return }
+	if newest == nil do return
 	request(app, .Inbox_Take, "DELETE", fmt.temp("/api/session/{}/inbox/{}", r.tag, json.text(newest, "id")), prompt_of_payload((json.path(newest, "payload") or_else nil)), r.tag)
 }
 
 // (a server without one: nothing to say)
-inbox_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) { return f == .Refused }
+inbox_on_fail :: proc(_: ^App, _: ^Request, f: Failure, _: string) -> (told: bool) { return f == .Refused }
 
-inbox_take_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+inbox_take_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
 	// (what shows of it goes, in each pane that shows its session: the prompt comes back under its own id. The prompt is the first
 	// such pane's, else the main view's)
 	taken := r.path[strings.last_index_byte(r.path, '/') + 1:]
 	from: ^Chat_Pane
 
 	for &pane, i in app.panes {
-		if !pane_is_shown(app, i) || r.tag != pane.chat.id { continue }
+		if !pane_is_shown(app, i) || r.tag != pane.chat.id do continue
 		if queue_shown_as_sent(app, &pane, taken) { chat_drop(&pane.chat, taken) }
 		queue_gone(app, &pane, taken, false, app.cx.stream_seq)
 		if from == nil { from = &pane }
@@ -961,13 +961,13 @@ inbox_take_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 queue_list_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { queue_load(app, req_pane(app, r), r.tag, v, r.asked_at) }
 
 // A Steer or a Cancel.
-queue_item_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { queue_answered(app, r) }
+queue_item_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) { queue_answered(app, r) }
 
-queue_item_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) { return queue_failed(app, r) }
+queue_item_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) { return queue_failed(app, r) }
 
-queue_replace_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { queue_replaced(app, req_pane(app, r), r) }
+queue_replace_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) { queue_replaced(app, req_pane(app, r), r) }
 
-queue_replace_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+queue_replace_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) {
 	queue_replace_failed(app, r)
 	return true // (Outgoing says it)
 }

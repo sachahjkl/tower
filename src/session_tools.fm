@@ -14,7 +14,6 @@
 
 #import "std:collections"
 fsx :: #import "trame:fsx"
-#import "base:runtime"
 
 #import "std:encoding/json"
 fmt :: #import "std:format"
@@ -48,7 +47,7 @@ Session_Import_File :: struct {
 session_file_new :: proc(app: ^App, id := "", body := "") -> ^Session_File {
 	a := os.heap_allocator()
 	f := (mem.new(Session_File, a) or_else nil)
-	f^ = {app = app, id = (strings.clone(id, a) or_else ""), body = (strings.clone(body, a) or_else "")}
+	f^ = {.app, id = (strings.clone(id, a) or_else ""), body = (strings.clone(body, a) or_else "")}
 	return f
 }
 
@@ -74,7 +73,7 @@ session_export_save :: proc(app: ^App, id, raw: string) {
 	if s := find_session(app, id); s != nil && s.title != "" { title = s.title }
 	filters := []platform.File_Filter {{name = i18n.tr("Session"), patterns = {"*.json"}}}
 	// (the dialog, then the file written: both on the chores)
-	ui.file_dialog(&app.state, .Save, { owner = app.win, title = i18n.tr("Export the session"), filters = filters, suggested_name = export_name(title), default_ext = "json", remember_id = "session_export", overwrite_prompt = true }, proc(r: platform.Dialog_Result, user: rawptr) {
+	ui.file_dialog(&app.state, .Save, { owner = app.win, title = i18n.tr("Export the session"), .filters, suggested_name = export_name(title), default_ext = "json", remember_id = "session_export", overwrite_prompt = true }, proc(r: platform.Dialog_Result, user: rawptr) {
 			f := (^Session_File)(user)
 			if r.status != .Chosen || len(r.paths) == 0 { session_file_free(f); return }
 			f.path = (strings.clone(r.paths[0], os.heap_allocator()) or_else "")
@@ -103,9 +102,9 @@ session_import_pick :: proc(app: ^App) {
 	h       := os.heap_allocator()
 	f       := (mem.new(Session_Import_File, h) or_else nil)
 	dir     := files_dir(app, pane)
-	f^       = {app = app, origin = file_pick_origin(app), pane = pane_index(app, pane), gen = pane.chat.gen, dir = (strings.clone(dir, h) or_else "")}
+	f^       = {.app, origin = file_pick_origin(app), pane = pane_index(app, pane), gen = pane.chat.gen, dir = (strings.clone(dir, h) or_else "")}
 	filters := []platform.File_Filter {{name = i18n.tr("Session"), patterns = {"*.json"}}}
-	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("Import a session"), filters = filters, all_files = true, remember_id = "session_export" }, proc(r: platform.Dialog_Result, user: rawptr) {
+	ui.file_dialog(&app.state, .Open, { owner = app.win, title = i18n.tr("Import a session"), .filters, all_files = true, remember_id = "session_export" }, proc(r: platform.Dialog_Result, user: rawptr) {
 			f := (^Session_Import_File)(user)
 			if r.status != .Chosen || len(r.paths) == 0 || !session_import_current(f) { session_import_free(f); return }
 			h     := os.heap_allocator()
@@ -142,14 +141,14 @@ session_import_start :: proc(file: ^Session_Import_File) {
 			bytes, state := picked_file_read(f.conn, f.path, f.route, REQUEST_MAX_BYTES, h)
 			f.read        = state
 			f.body        = string(bytes)
-			if state != .Complete { return }
+			if state != .Complete do return
 			v, bad := json.parse(bytes, allocator = context.temp_allocator)
 			if bad == nil { f.id = (strings.clone(json.text(v, "info", "id"), h) or_else "") }
 		}, proc(data: rawptr, _: u64) {
 			f := (^Session_Import_File)(data)
 			defer session_import_free(f)
 			conn_release(f.app, f.conn)
-			if !session_import_current(f) { return }
+			if !session_import_current(f) do return
 			switch {
 			case f.read == .Truncated: ui.announce(&f.app.announcer, .Bad, i18n.tr("The session file is too large to import"))
 			case f.read == .Failed: ui.announce(&f.app.announcer, .Bad, i18n.tr("The file could not be read"))
@@ -256,7 +255,7 @@ changes_held :: proc(c: ^Changes) -> bool {
 // (What was clicked does not happen: it says why.)
 @(private = "file")
 changes_wait :: proc(app: ^App) -> bool {
-	if !changes_held(&app.cx.changes) { return false }
+	if !changes_held(&app.cx.changes) do return false
 	ui.announce(&app.announcer, .Warn, i18n.tr("Going back to a prompt is under way: try again in a moment"))
 	return true
 }
@@ -275,7 +274,7 @@ changes_shown :: proc(c: ^Changes) -> bool {
 // (What was being looked at gives way: its answers no longer count.)
 changes_open :: proc(app: ^App, id: string, from := "") {
 	c := &app.cx.changes
-	if changes_wait(app) { return }
+	if changes_wait(app) do return
 	view := Changes_Viewing {session = (strings.clone(id, context.allocator) or_else ""), from = (strings.clone(from, context.allocator) or_else "")}
 	changes_reset(c)
 	c.state = view
@@ -287,7 +286,7 @@ changes_open :: proc(app: ^App, id: string, from := "") {
 changes_read :: proc(app: ^App) {
 	c := &app.cx.changes
 	v, viewing := &c.state.(Changes_Viewing)
-	if !viewing { return }
+	if !viewing do return
 	changes_files_clear(c)
 	delete(v.first)
 	v.first = ""
@@ -311,9 +310,9 @@ changes_reread :: proc(app: ^App) {
 changes_range :: proc(app: ^App, v: json.Value) {
 	c := &app.cx.changes
 	s, viewing := &c.state.(Changes_Viewing)
-	if !viewing { return }
+	if !viewing do return
 	list := json.array(v, "data")
-	if list.items.count == 0 { return } // (no prompt yet)
+	if list.items.count == 0 do return // (no prompt yet)
 	msg := json.text(to_slice(list)[0], "id")
 	remote.begin(&c.read)
 	if s.step == .First {
@@ -330,7 +329,7 @@ changes_range :: proc(app: ^App, v: json.Value) {
 changes_refused :: proc(app: ^App) {
 	c := &app.cx.changes
 	s, viewing := &c.state.(Changes_Viewing)
-	if !viewing || s.step != .Diff || s.first == "" { return }
+	if !viewing || s.step != .Diff || s.first == "" do return
 	s.step = .Last_Turn
 	remote.begin(&c.read)
 	request(app, .Changes, "GET", fmt.temp("/api/session/{}/diff", s.session), reading = &c.read)
@@ -339,10 +338,10 @@ changes_refused :: proc(app: ^App) {
 // Back to the prompt `msg`: from this request on, the files are as they were then, until Go back or Cancel.
 revert_stage :: proc(app: ^App, id, msg, prompt: string) {
 	c := &app.cx.changes
-	if changes_wait(app) { return }
+	if changes_wait(app) do return
 	session, message, words := (strings.clone(id, context.allocator) or_else ""), (strings.clone(msg, context.allocator) or_else ""), (strings.clone(prompt, context.allocator) or_else "")
 	changes_reset(c)
-	c.state = Changes_Staging {session = session, message = message, prompt = words}
+	c.state = Changes_Staging {.session, .message, prompt = words}
 	remote.begin(&c.revert)
 	request(app, .Revert_Staged, "POST", fmt.temp("/api/session/{}/revert/stage", session), fmt.temp(`{{"messageID":{},"files":true}}`, (json.quote(message, context.temp_allocator) or_else `""`)), session, reading = &c.revert)
 }
@@ -357,8 +356,8 @@ changes_fill :: proc(c: ^Changes, list: json.Array) {
 		more, _ := (json.path(it, "more") or_else nil).(bool)
 		patch   := (strings.clone(json.text(it, "patch"), a) or_else "")
 		collections.append(&c.files, File_Change {
-				file = (strings.clone(json.text(it, "file"), a) or_else ""), patch = patch, diff = diff.parse(patch, a), status = (strings.clone(json.text(it, "status"), a) or_else ""),
-				additions = int(json.number(it, "additions")), deletions = int(json.number(it, "deletions")), more = bool(more), open = i < CHANGES_OPEN_FILES,
+				file = (strings.clone(json.text(it, "file"), a) or_else ""), .patch, diff = diff.parse(patch, a), status = (strings.clone(json.text(it, "status"), a) or_else ""),
+				additions = int(json.number(it, "additions")), deletions = int(json.number(it, "deletions")), .more, open = i < CHANGES_OPEN_FILES,
 			})
 	}
 }
@@ -373,7 +372,7 @@ changes_load :: proc(app: ^App, v: json.Value) {
 revert_staged :: proc(app: ^App, v: json.Value) {
 	c := &app.cx.changes
 	s, staging := c.state.(Changes_Staging)
-	if !staging { return }
+	if !staging do return
 	c.state = Changes_Staged {session = s.session, message = s.message, prompt = s.prompt, no_snapshot = json.text(v, "data", "snapshot") == ""}
 	if s.closed { revert_cancel(app); return }
 	changes_fill(c, json.array(v, "data", "files"))
@@ -411,7 +410,7 @@ revert_leaving :: proc(app: ^App, id: string) {
 revert_commit :: proc(app: ^App) {
 	c         := &app.cx.changes
 	s, staged := c.state.(Changes_Staged)
-	if !staged { return }
+	if !staged do return
 	delete(s.message)
 	c.state = Changes_Committing {session = s.session, prompt = s.prompt}
 	changes_files_clear(c)
@@ -424,7 +423,7 @@ revert_commit :: proc(app: ^App) {
 revert_cancel :: proc(app: ^App) {
 	c         := &app.cx.changes
 	s, staged := c.state.(Changes_Staged)
-	if !staged { return }
+	if !staged do return
 	delete(s.message); delete(s.prompt)
 	c.state = Changes_Cancelling {session = s.session}
 	changes_files_clear(c)
@@ -437,12 +436,12 @@ revert_cancel :: proc(app: ^App) {
 revert_done :: proc(app: ^App) {
 	c := &app.cx.changes
 	s, committing := c.state.(Changes_Committing)
-	if !committing { return }
+	if !committing do return
 	recent_chat_invalidate(app, s.session)
 	given := false // (the prompt goes back once: to the first pane that shows the session)
 
 	for &pane, i in app.panes {
-		if !pane_is_shown(app, i) || s.session != pane.chat.id { continue }
+		if !pane_is_shown(app, i) || s.session != pane.chat.id do continue
 		load_messages(app, &pane, s.session)
 		if !given && s.prompt != "" && strings.trim_space(ui.text_edit_string(&pane.composer.area)) == "" {
 			composer_set(&pane.composer, s.prompt)
@@ -591,12 +590,12 @@ changes_view :: proc(view: ^ui.View, app: ^App) {
 ////////////////////////////////
 // What the answers to its requests do (net module REQ_FACTS)
 
-session_moved_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+session_moved_on_ok :: proc(app: ^App, _: ^Request, _: json.Value) {
 	ui.announce(&app.announcer, .Good, i18n.tr("Session moved"))
 	refresh_soon(app)
 }
 
-session_export_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { session_export_save(app, r.tag, r.resp) }
+session_export_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) { session_export_save(app, r.tag, r.resp) }
 
 session_import_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	pane := req_pane(app, r)
@@ -606,33 +605,33 @@ session_import_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	ui.announce(&app.announcer, .Good, i18n.tr("Session imported"))
 }
 
-session_import_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+session_import_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) {
 	if r.status == 409 { session_import_conflict(app, r); return true }
 	return false
 }
 
-changes_range_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { changes_range(app, v) }
+changes_range_on_ok :: proc(app: ^App, _: ^Request, v: json.Value) { changes_range(app, v) }
 
-changes_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { changes_load(app, v) }
+changes_on_ok :: proc(app: ^App, _: ^Request, v: json.Value) { changes_load(app, v) }
 
-changes_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+changes_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) {
 	if r.status == 400 { changes_refused(app) }
 	return true
 }
 
-revert_staged_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { revert_staged(app, v) }
+revert_staged_on_ok :: proc(app: ^App, _: ^Request, v: json.Value) { revert_staged(app, v) }
 
 // A stage has written the files back: nobody waits for it any more, so they are put back as they were, on the server it went to.
 revert_staged_on_left :: proc(app: ^App, r: ^Request) {
-	if !r.ok || r.status >= 400 { return }
+	if !r.ok || r.status >= 400 do return
 	request(app, .Action, "DELETE", fmt.temp("/api/session/{}/revert", r.tag), tag = r.tag, conn = r.conn)
 }
 
-revert_done_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { revert_done(app) }
+revert_done_on_ok :: proc(app: ^App, _: ^Request, _: json.Value) { revert_done(app) }
 
-revert_cancelled_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { revert_cancelled(app) }
+revert_cancelled_on_ok :: proc(app: ^App, _: ^Request, _: json.Value) { revert_cancelled(app) }
 
-revert_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+revert_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) {
 	revert_failed(app, r.tag)
 	return false
 }

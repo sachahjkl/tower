@@ -8,15 +8,12 @@
 #import "std:memory"
 #import "std:encoding/json"
 #import "base:intrinsics"
-#import "base:runtime"
-base64 :: #import "std:encoding/base"
 fmt :: #import "std:format"
 #import "std:math"
 #import "std:os"
 filepath :: #import "std:path"
 #import "std:strings"
 #import "std:slice"
-#import "std:sync"
 utf8 :: #import "std:text/utf8"
 #import "std:text/ascii"
 tasks :: #import "trame:tasks"
@@ -76,8 +73,8 @@ Attach_Outcome :: enum u8 {
 
 // Whether a file for the composer shown is still being read: it does not send yet (composer_held), what it sends would
 // leave the file behind.
-attaching :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
-	for job in to_slice(pane.composer.attaching) { if job.chat == pane.chat.id { return true } }
+attaching :: proc(_: ^App, pane: ^Chat_Pane) -> bool {
+	for job in to_slice(pane.composer.attaching) { if job.chat == pane.chat.id do return true }
 
 	return false
 }
@@ -101,7 +98,7 @@ attach_start :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job) {
 attach_bytes :: proc(app: ^App, pane: ^Chat_Pane, data: []u8, mime, name: string) {
 	h   := os.heap_allocator()
 	job := (memory.new(Attach_Job, h) or_else nil)
-	job^ = {name = (strings.clone(name, h) or_else ""), mime = mime, data = slice_clone(data, h)}
+	job^ = {name = (strings.clone(name, h) or_else ""), .mime, data = slice_clone(data, h)}
 	attach_start(app, pane, job)
 }
 
@@ -155,10 +152,10 @@ attach_run :: proc(data: rawptr) {
 		}
 	case job.path != "":
 		if os.is_dir(job.path) { job.outcome = .Unread; break }
-		data, err := read_file_bytes(h, job.path)
+		bytes, err := read_file_bytes(h, job.path)
 		if err != nil { job.outcome = .Unread; break }
-		job.data = data
-		job.mime = attach_mime(job.path, data)
+		job.data = bytes
+		job.mime = attach_mime(job.path, bytes)
 		if job.mime == "" { job.outcome = .Not_Attachable }
 	case job.image.rgba != nil:
 		job.data = platform.png_encode(job.image, h)
@@ -192,7 +189,7 @@ attach_run :: proc(data: rawptr) {
 
 @(private = "file")
 attach_post :: proc(job: ^Attach_Job) {
-	if ui.post(&job.app.state, attach_done, job) { return }
+	if ui.post(&job.app.state, attach_done, job) do return
 	if job.conn != nil { conn_release_post(job.conn) }
 	attach_job_free(job)
 }
@@ -218,7 +215,7 @@ attach_job_free :: proc(job: ^Attach_Job) {
 
 // On the interface's thread: the attachment goes to the composer of its session, or what is said of the file.
 @(private = "file")
-attach_done :: proc(data: rawptr, word: u64) {
+attach_done :: proc(data: rawptr, _: u64) {
 	job     := (^Attach_Job)(data)
 	app     := job.app
 	current := !job.selection || file_pick_current(app, job.origin)
@@ -249,7 +246,7 @@ attach_done :: proc(data: rawptr, word: u64) {
 
 	if !current || (job.selection && (pane.chat.gen != job.gen || pane.chat.id != job.chat)) { return }
 
-	if duplicate { return }
+	if duplicate do return
 
 	switch job.outcome {
 	case .Attached:
@@ -291,17 +288,17 @@ attach_checks :: proc(job: ^Attach_Job, pane: ^Chat_Pane) -> (pending, duplicate
 	app := job.app
 
 	for &a in composer_attachments(app, pane, job.chat) {
-		if a.ref.key == 0 { continue }
+		if a.ref.key == 0 do continue
 		known := false
 
 		for check in to_slice(job.checks) {
-			if check.serial != a.serial { continue }
-			if check.same { return false, true }
+			if check.serial != a.serial do continue
+			if check.same do return false, true
 			known = true
 			break
 		}
 
-		if known { continue }
+		if known do continue
 		if a.serial == 0 {
 			app.attachment_serial += 1
 			a.serial = app.attachment_serial
@@ -322,7 +319,7 @@ attach_compare :: proc(data: rawptr) {
 	defer if owned { delete(file, h) }
 
 	for &check in to_slice(job.checks) {
-		if check.ref.key == 0 { continue }
+		if check.ref.key == 0 do continue
 		existing, copied := image_bytes(check.ref, h)
 		check.same        = slice.equal(file, existing)
 		if copied { delete(existing, h) }
@@ -350,7 +347,7 @@ attach_mime :: proc(path: string, data: []u8) -> string {
 	if mime := image_mime(path); mime != "" { return mime }
 	if (strings.to_lower(filepath.extension(path), context.temp_allocator) or_else "") == ".pdf" { return "application/pdf" }
 
-	for b in data { if b == 0 { return "" } }
+	for b in data { if b == 0 do return "" }
 
 	return utf8.is_valid_string(string(data)) ?"text/plain": ""
 }
@@ -382,12 +379,12 @@ attach_pick :: proc(app: ^App, pane: ^Chat_Pane) {
 			pick := (^Attach_Pick)(user)
 			defer { delete(pick.dir, os.heap_allocator()); memory.free(pick, os.heap_allocator()) }
 			app := pick.app
-			if !file_pick_current(app, pick.origin) { return }
+			if !file_pick_current(app, pick.origin) do return
 			if r.status == .Unsupported { ui.announce(&app.announcer, .Bad, i18n.tr("This system has no file dialog")); return }
-			if r.status != .Chosen { return }
+			if r.status != .Chosen do return
 			pane := &app.panes[pick.pane]
-			if pane.chat.gen != pick.gen { return }
-			if r.source == .Remote && !file_pick_remote(app) { return }
+			if pane.chat.gen != pick.gen do return
+			if r.source == .Remote && !file_pick_remote(app) do return
 
 			for path in r.paths { attach_picked_file(app, pane, path, pick.dir, r.source == .Remote) }
 		}, pick, sources = file_pick_sources(app, pick.dir, "attach"))
@@ -421,7 +418,7 @@ attach_drop_event :: proc(app: ^App, e: platform.Event) {
 	case .Drop:
 		defer platform.drop_data_release(app.win)
 		d := platform.drop_data(app.win)
-		if d == nil || overlay_open(app) { return }
+		if d == nil || overlay_open(app) do return
 		switch {
 		case d.files.count > 0: for p in to_slice(d.files) { attach_path(app, pane, p) }
 		case len(d.image) > 0: attach_bytes(app, pane, d.image, "image/png", fmt.temp("dropped-{}.png", attach_number(app, pane)))
@@ -441,7 +438,7 @@ composer_paste_take :: proc(app: ^App, pane: ^Chat_Pane, a: ui.Paste_Answer) {
 		for x in a.files { attach_path(app, pane, x) }
 	case .Image:
 		img := a.image
-		if len(img.data) == 0 { return }
+		if len(img.data) == 0 do return
 		n := attach_number(app, pane)
 		switch {
 		case ascii.equal_fold(img.mime, "image/png"): attach_bytes(app, pane, img.data, "image/png", fmt.temp("pasted-{}.png", n))
@@ -457,7 +454,7 @@ composer_paste_take :: proc(app: ^App, pane: ^Chat_Pane, a: ui.Paste_Answer) {
 
 // The number in the name of an image pasted or dropped: past those attached and those on their way.
 @(private = "file")
-attach_number :: proc(app: ^App, pane: ^Chat_Pane) -> int { return pane.composer.attachments.count + pane.composer.attaching.count + 1 }
+attach_number :: proc(_: ^App, pane: ^Chat_Pane) -> int { return pane.composer.attachments.count + pane.composer.attaching.count + 1 }
 
 // An attachment read back from a prompt's JSON.
 attachment_of :: proc(uri, name: string) -> Attachment {
@@ -493,9 +490,8 @@ prompt_fields_into :: proc(b: ^strings.Builder, attachments: []Attachment, menti
 	}
 
 	for &m in mentions {
-		if m.kind != .File { continue }
-		mention, ok := mention_json(&m, text, mention_offset)
-		if !ok { continue } // (taken out of the text since)
+		if m.kind != .File do continue
+		mention := mention_json(&m, text, mention_offset) or_continue // (taken out of the text since)
 		strings.builder_write_string(b, files == 0 ?`,"files":[`: ",")
 		fmt.write(b, `{{"uri":{},"name":{},"mention":{}}}`, (json.quote(m.target, context.temp_allocator) or_else `""`), (json.quote(m.name, context.temp_allocator) or_else `""`), mention)
 		files += 1
@@ -505,9 +501,8 @@ prompt_fields_into :: proc(b: ^strings.Builder, attachments: []Attachment, menti
 	agents := 0
 
 	for &m in mentions {
-		if m.kind == .File { continue }
-		mention, ok := mention_json(&m, text, mention_offset)
-		if !ok { continue }
+		if m.kind == .File do continue
+		mention := mention_json(&m, text, mention_offset) or_continue
 		strings.builder_write_string(b, agents == 0 ?`,"agents":[`: ",")
 		fmt.write(b, `{{"name":{},"mention":{}}}`, (json.quote(m.target, context.temp_allocator) or_else `""`), mention)
 		agents += 1
@@ -524,19 +519,19 @@ attachment_draw_button :: proc(app: ^App, pane: ^Chat_Pane, ref: Image_Ref, i: i
 	r    := thumb.rect
 	m    := ui.mouse_pos()
 	on   := m.x >= r.min.x && m.x < r.max.x && m.y >= r.min.y && m.y < r.max.y
-	if !on && !busy { return }
+	if !on && !busy do return
 	side := math.round(em * 1.8)
 	pad  := math.round(em * 0.3)
 	if ui.parent(thumb) {
 		ui.next({width = ui.px(side), height = ui.px(side), fixed_x = max(0, r.max.x - r.min.x - side - pad), fixed_y = pad})
 		ui.a11y({role = .Button, name = i18n.tr("Draw on the image")})
-		if ui.button(fmt.temp("att_draw{}", i), icon = lucide.PENCIL, o = { face = ui.Button_Face.Raised, busy = busy }).clicked { draw_start(app, pane, ref, false) }
+		if ui.button(fmt.temp("att_draw{}", i), icon = lucide.PENCIL, o = { face = ui.Button_Face.Raised, .busy }).clicked { draw_start(app, pane, ref, false) }
 	}
 }
 
 // Over the text of the composer, in its well.
 attachments_row :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
-	if pane.composer.attachments.count == 0 { return }
+	if pane.composer.attachments.count == 0 do return
 	sc     := ui.scale()
 	images := 0
 
@@ -549,7 +544,7 @@ attachments_row :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 			ui.next({width = ui.fill(), height = ui.children_sum()})
 			if ui.flow({ em * ui.SPACE_2, em * ui.SPACE_2 }, "###att") {
 				for a, i in to_slice(pane.composer.attachments) {
-					if a.ref.key == 0 { continue }
+					if a.ref.key == 0 do continue
 					sig := image_thumb(app, fmt.temp("###img{}", i), a.ref, ATTACH_THUMB_W_PX * sc, ATTACH_THUMB_H_PX * sc, pane)
 					attachment_draw_button(app, pane, a.ref, i, sig.box, em)
 				}

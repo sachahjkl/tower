@@ -7,7 +7,6 @@
 #import "std:strings"
 #import "std:text/utf8"
 #import "base:target"
-fmt :: #import "std:format"
 time :: #import "std:temporal"
 fsx :: #import "trame:fsx"
 img :: #import "trame:image"
@@ -81,14 +80,14 @@ file_link_read_path :: proc(t: File_Link_Target) -> string {
 	d      := server_folder_path(t.dir)
 	rooted := strings.has_prefix(p, "/")
 	drive  := len(p) >= 3 && p[1] == ':' && p[2] == '/'
-	if !rooted && !drive && d == "" { return "" }
-	if !t.local { return download_read_path(d, p) }
+	if !rooted && !drive && d == "" do return ""
+	if !t.local do return download_read_path(d, p)
 	#if target.OS == .Windows {
 		if rooted || (!drive && !(len(d) >= 3 && d[1] == ':' && d[2] == '/')) { return "" }
 	} else {
-		if drive || (!rooted && !strings.has_prefix(d, "/")) { return "" }
+		if drive || (!rooted && !strings.has_prefix(d, "/")) do return ""
 	}
-	if rooted || drive { return p }
+	if rooted || drive do return p
 	return fsx.path_join(d, p, sep = '/')
 }
 
@@ -159,9 +158,9 @@ file_link_preview_open :: proc(app: ^App, t: File_Link_Target) {
 	name := download_name(fresh.path)
 	mime := image_mime(name)
 	j^ = {
-		app = app, conn = fresh.local ? nil: c, local = fresh.local,
+		.app, conn = fresh.local ? nil: c, local = fresh.local,
 		read = (strings.clone(read, a) or_else ""), name = (strings.clone(name, a) or_else ""),
-		mime = mime, serial = p.serial,
+		.mime, serial = p.serial,
 		limit = mime == "" ?ui.FILE_PREVIEW_BYTES: ui.FILE_PREVIEW_IMAGE_BYTES,
 		data  = collections.array_make(u8, 0, a),
 	}
@@ -193,8 +192,8 @@ file_link_work :: proc(data: rawptr) {
 	if j.local {
 		ok = file_link_read_local(j)
 	} else {
-		data, status       := server_file_read_buffer(j.conn, j.read, j.limit, os.heap_allocator(), &j.stop)
-		j.data, j.truncated = data, status == .Truncated
+		bytes, status      := server_file_read_buffer(j.conn, j.read, j.limit, os.heap_allocator(), &j.stop)
+		j.data, j.truncated = bytes, status == .Truncated
 		ok = status != .Failed
 	}
 	if !ok { j.status = .Unread; return }
@@ -222,7 +221,7 @@ file_link_work :: proc(data: rawptr) {
 	// A bounded read can end inside a UTF-8 character.
 	if j.truncated {
 		for i := len(contents) - 1; i >= max(0, len(contents) - 4); i -= 1 {
-			if contents[i] < 0x80 { break }
+			if contents[i] < 0x80 do break
 			if contents[i] >= 0xc0 {
 				if !utf8.full_rune(contents[i:]) { j.data.count = i }
 				break
@@ -236,7 +235,7 @@ file_link_work :: proc(data: rawptr) {
 	lines := 0
 
 	for b, i in to_slice(j.data) {
-		if b != '\n' { continue }
+		if b != '\n' do continue
 		lines += 1
 		if lines == ui.FILE_PREVIEW_LINES && i + 1 < j.data.count {
 			j.data.count, j.truncated = i, true
@@ -249,8 +248,7 @@ file_link_work :: proc(data: rawptr) {
 
 @(private = "file")
 file_link_read_local :: proc(j: ^File_Link_Job) -> bool {
-	f, ok := file_link_open_regular(j.read)
-	if !ok { return false }
+	f := file_link_open_regular(j.read) or_return
 	defer os.close(f)
 	return file_link_read_open(j, f)
 }
@@ -262,9 +260,9 @@ file_link_read_open :: proc(j: ^File_Link_Job, f: os.File, stop: ^tk_http.Stop =
 	for !signal.asked.load(.Acquire) {
 		want   := min(len(buf), j.limit - j.data.count + 1)
 		n, err := os.read(f, buf[:want])
-		if n > 0 && !file_link_append(j, buf[:n]) { return true }
-		if err != .None && err != .EOF { return false }
-		if n == 0 || err == .EOF { return true }
+		if n > 0 && !file_link_append(j, buf[:n]) do return true
+		if err != .None && err != .EOF do return false
+		if n == 0 || err == .EOF do return true
 	}
 
 	return false
@@ -291,11 +289,11 @@ file_link_preview_stop :: proc(app: ^App) {
 	p := &app.file_preview
 	file_link_preview_clear(app)
 	file_link_free(&app.ctx_menu.target.file)
-	if !p.started { return }
+	if !p.started do return
 
 	for j in to_slice(p.jobs) { tk_http.stop_ask(&j.stop) }
 
-	if !tasks.stop(&p.pool, bound = 3 * time.Second) { return }
+	if !tasks.stop(&p.pool, bound = 3 * time.Second) do return
 
 	for j in to_slice(p.jobs) {
 		conn_release(app, j.conn)
@@ -383,7 +381,7 @@ file_link_page :: proc(app: ^App, p: ^File_Link_Preview) {
 		if ui.scroll_y("###file_link_text") {
 			runs := [1]ui.Rich_Run {{text = string(to_slice(p.data)), style = {font = app.mono}}}
 			ui.next({width = ui.fill(), text_pad = 0})
-			body := ui.rich_paragraph("###file_link_content", runs[:], version = p.serial)
+			body := ui.rich_paragraph("###file_link_content", runs, version = p.serial)
 			file_link_text_actions(app, body.box)
 		}
 		return
@@ -396,7 +394,7 @@ file_link_page :: proc(app: ^App, p: ^File_Link_Preview) {
 	case .Unread: icon, title = lucide.FILE_X, i18n.tr("The file could not be read")
 	case .Image, .Unsupported: icon, title = lucide.FILE_QUESTION_MARK, i18n.tr("Preview is not available for this file")
 	}
-	_ = ui.empty_state("file_link_status", {icon = icon, title = title})
+	_ = ui.empty_state("file_link_status", {.icon, .title})
 }
 
 @(private = "file")

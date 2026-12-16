@@ -9,7 +9,6 @@
 #import "std:memory"
 #import "std:encoding/json"
 tasks :: #import "trame:tasks"
-#import "std:os"
 #import "std:strings"
 fsx :: #import "trame:fsx"
 #import "trame:ui"
@@ -20,7 +19,7 @@ experimental_keys :: proc(spec: json.Value, allocator := context.temp_allocator)
 	keys     := collections.array_make(string, allocator = allocator)
 	props, _ := (json.path(spec, "components", "schemas", "Config.InfoEncoded", "properties", "experimental", "properties") or_else nil).(json.Object)
 
-	for _me in json.object_entries(&props) { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value;
+	for _me in json.object_entries(&props) { if _me.state != .Occupied do continue; k, v := _me.key, _me.value;
 		if json.text(v, "type") == "boolean" { collections.append(&keys, (strings.clone(k, allocator) or_else "")) }
 	}
 
@@ -67,20 +66,20 @@ skip_blank :: proc(s: ^Jsonc_Scan) {
 jsonc_value_of :: proc(text, key: string) -> int {
 	s := Jsonc_Scan {text, 0}
 	skip_blank(&s)
-	if s.at >= len(text) || text[s.at] != '{' { return -2 }
+	if s.at >= len(text) || text[s.at] != '{' do return -2
 	s.at  += 1
 	depth := 1
 
 	for s.at < len(text) && depth > 0 {
 		skip_blank(&s)
-		if s.at >= len(text) { break }
+		if s.at >= len(text) do break
 		switch text[s.at] {
 		case '{', '[': depth += 1; s.at += 1
 		case '}', ']': depth -= 1; s.at += 1
 		case '"':
 			start := s.at
 			skip_string(&s)
-			if depth != 1 || text[start + 1:s.at - 1] != key { continue }
+			if depth != 1 || text[start + 1:s.at - 1] != key do continue
 			skip_blank(&s)
 			if s.at < len(text) && text[s.at] == ':' {
 				s.at += 1
@@ -98,7 +97,7 @@ jsonc_value_of :: proc(text, key: string) -> int {
 // is not a file this can read.
 config_with_experimental :: proc(text: string, keys: []string, allocator := context.temp_allocator) -> string {
 	at := jsonc_value_of(text, "experimental")
-	if at == -2 { return "" }
+	if at == -2 do return ""
 	b := strings.builder_make(allocator = allocator)
 	if at < 0 {
 		// no such object: first in the file
@@ -123,7 +122,7 @@ config_with_experimental :: proc(text: string, keys: []string, allocator := cont
 		strings.builder_write_string(&b, text[open:])
 		return len(keys) > 0 ?strings.to_string(&b): ""
 	}
-	if at >= len(text) || text[at] != '{' { return "" }
+	if at >= len(text) || text[at] != '{' do return ""
 	object := text[at:]
 	// what the object says already: its keys are those at its own level
 	missing := collections.array_make(string, allocator = context.temp_allocator)
@@ -133,7 +132,7 @@ config_with_experimental :: proc(text: string, keys: []string, allocator := cont
 		if jsonc_value_of(inner, k) < 0 { collections.append(&missing, k) }
 	}
 
-	if missing.count == 0 { return "" }
+	if missing.count == 0 do return ""
 	s := Jsonc_Scan {text, at + 1}
 	skip_blank(&s)
 	empty := s.at < len(text) && text[s.at] == '}'
@@ -159,13 +158,13 @@ object_text :: proc(s: string) -> string {
 
 	for c.at < len(s) {
 		skip_blank(&c)
-		if c.at >= len(s) { break }
+		if c.at >= len(s) do break
 		switch s[c.at] {
 		case '{', '[': depth += 1; c.at += 1
 		case '}', ']':
 			depth -= 1
 			c.at  += 1
-			if depth == 0 { return s[:c.at] }
+			if depth == 0 do return s[:c.at]
 		case '"': skip_string(&c)
 		case: c.at += 1
 		}
@@ -214,9 +213,9 @@ experimental_check :: proc(app: ^App) {
 experimental_write :: proc(conn: ^Conn, keys: []string) -> bool {
 	a := context.temp_allocator
 	status, body, ok := conn.transport.fetch(conn, "GET", "/api/config", "", a)
-	if !ok || status >= 300 { return false }
+	if !ok || status >= 300 do return false
 	v, err := json.parse(transmute([]u8)(body), allocator = a)
-	if err != nil { return false }
+	if err != nil do return false
 	docs, _ := v.(json.Array)
 	path    := ""
 
@@ -224,21 +223,21 @@ experimental_write :: proc(conn: ^Conn, keys: []string) -> bool {
 		if json.text(d, "type") == "document" && json.text(d, "path") != "" { path = json.text(d, "path") }
 	}
 
-	if path == "" { return false }
+	if path == "" do return false
 	data, read_err := read_file_bytes(a, path)
-	if read_err != nil { return false }
+	if read_err != nil do return false
 	next := config_with_experimental(string(data), keys, a)
-	if next == "" { return false }
+	if next == "" do return false
 	if _, bad := json.parse(transmute([]u8)(next), allocator = a); bad.kind != .None { return false } // (never a file it could not read)
 	return fsx.write_atomic(path, transmute([]u8) next)
 }
 
 @(private = "file")
-experimental_answer :: proc(data: rawptr, word: u64) {
+experimental_answer :: proc(data: rawptr, _: u64) {
 	r   := (^Experimental_Answer)(data)
 	app := r.app
 	defer { conn_release(app, r.conn); memory.free(r, context.allocator) }
-	if !world_enter(app, r.conn) { return }
+	if !world_enter(app, r.conn) do return
 	defer world_leave(app, r.conn)
 	if r.known { app.cx.no_artifacts = !r.artifacts }
 	if r.changed { ui.announce(&app.announcer, .Good, i18n.tr("The server's experimental options are on")) }

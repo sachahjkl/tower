@@ -54,7 +54,7 @@ Home_Filter :: struct {
 
 home_filter_free :: proc(data: rawptr) {
 	job := (^Home_Filter)(data)
-	if job == nil || intrinsics.atomic_sub(&job.refs, 1) != 1 { return }
+	if job == nil || intrinsics.atomic_sub(&job.refs, 1) != 1 do return
 	sessions_release(job.prepared)
 	mem.free(job.query, os.heap_allocator())
 	delete(job.indices)
@@ -66,7 +66,7 @@ session_edits :: proc(first: ^Session_Change, stop: ^Session_Change = nil, read:
 	changes := collections.map_make(int, ^Session_Change, allocator = context.temp_allocator)
 
 	for c := first; c != nil && c != stop; c = c.previous {
-		if read != nil && ui.read_cancelled(read) { break }
+		if read != nil && ui.read_cancelled(read) do break
 		if _, found := collections.get(&changes, c.index); !found { collections.set(&changes, c.index, c) }
 	}
 
@@ -79,10 +79,10 @@ home_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
 	changes := session_edits(job.changes, read = read)
 
 	for original, i in job.prepared.titles {
-		if ui.read_cancelled(read) { return }
+		if ui.read_cancelled(read) do return
 		row := original
 		if edit, ok := collections.get(&changes, i); ok { row = home_title(&edit.row) }
-		if row.child || row.archived { continue }
+		if row.child || row.archived do continue
 		if strings.contains(strings.to_lower(row.title, context.temp_allocator) or_else "", needle) {
 			collections.append(&job.indices, i)
 		}
@@ -92,7 +92,7 @@ home_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
 home_filter_done :: proc(user, result: rawptr) {
 	app, job := (^App)(user), (^Home_Filter)(result)
 	h        := &app.home_search
-	if job.revision != home_revision(app) || h.query != job.query { return }
+	if job.revision != home_revision(app) || h.query != job.query do return
 	intrinsics.atomic_add(&job.refs, 1)
 	home_filter_free(h.result)
 	h.result, h.local = job, to_slice(job.indices)
@@ -121,7 +121,7 @@ home_filter_start :: proc(app: ^App) {
 }
 
 home_search_retry :: proc(h: ^Home_Search) {
-	if h.request_id == 0 { return }
+	if h.request_id == 0 do return
 	h.request_id = 0
 	ui.deferred_ask(&h.due, 150)
 }
@@ -172,7 +172,7 @@ home_search_update :: proc(app: ^App, query: string) {
 		}
 		ui.deferred_ask(&h.due, 150)
 	}
-	if query == "" { return }
+	if query == "" do return
 	if changed || h.revision != home_revision(app) { home_filter_start(app) }
 	if ui.deferred_take(&h.due) {
 		path := fmt.temp("/api/session?limit=50&order=desc&parentID=null&archived=false&search={}", tk_http.component_encode(query, context.temp_allocator))
@@ -187,7 +187,7 @@ home_search_update :: proc(app: ^App, query: string) {
 // Refreshing the latest 200 cannot remove an older match from the search page.
 home_search_remove :: proc(app: ^App, id: string) {
 	h := &app.home_search
-	if h.query == "" { return }
+	if h.query == "" do return
 
 	for &s, i in to_slice(h.page) {
 		if s.id == id { collections.ordered_remove(&h.page, i); break }
@@ -202,7 +202,7 @@ home_search_read :: proc(v: json.Value, a: Allocator) -> collections.Array(Sessi
 
 	for it in to_slice(json.array(v, "data")) {
 		s := session_from_json(it, a)
-		if s.id == "" || s.parent != "" || s.archived > 0 { continue }
+		if s.id == "" || s.parent != "" || s.archived > 0 do continue
 		s.lazy_id = fmt.to_string("###ls_{}", s.id, allocator = a)
 		collections.append(&page, s)
 	}
@@ -210,16 +210,16 @@ home_search_read :: proc(v: json.Value, a: Allocator) -> collections.Array(Sessi
 	return page
 }
 
-home_search_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+home_search_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
 	h := &app.home_search
-	if r.conn != app.conn || h.request_id == 0 || r.out != h.request_id { return }
+	if r.conn != app.conn || h.request_id == 0 || r.out != h.request_id do return
 	h.request_id = 0
 	home_search_clear_page(h)
 	h.page, h.arena, h.pending = r.matches, r.read_in, false
 	r.read_in = nil
 }
 
-home_search_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> bool {
+home_search_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> bool {
 	h := &app.home_search
 	if r.conn == app.conn && h.request_id != 0 && r.out == h.request_id {
 		h.request_id        = 0
@@ -233,19 +233,19 @@ Home_Row_Band :: struct { first, after: int }
 
 // Half-open bands keep a row that crosses an edge, but exclude one that starts at the bottom.
 home_row_bands :: proc(lz: ^ui.Lazy, count: int, height: f32) -> [2]Home_Row_Band {
-	if !lz.on { return { { 0, count }, {} } }
+	if !lz.on do return { { 0, count }, {} }
 	bounds := [2][2]f32 {{lz.lo, lz.hi}, {lz.tlo, lz.thi}}
 	if lz.tlo < lz.lo { bounds[0], bounds[1] = bounds[1], bounds[0] }
 	bands: [2]Home_Row_Band
 	cursor: int
 
 	for b, i in bounds {
-		if b[1] <= b[0] { continue }
+		if b[1] <= b[0] do continue
 		first  := int(clamp((b[0] - lz.y) / height, 0, f32(count)))
 		bottom := clamp((b[1] - lz.y) / height, 0, f32(count))
 		after  := int(bottom)
 		if f32(after) < bottom { after += 1 }
-		if after <= cursor { continue }
+		if after <= cursor do continue
 		bands[i] = {max(first, cursor), after}
 		cursor   = after
 	}
@@ -255,7 +255,7 @@ home_row_bands :: proc(lz: ^ui.Lazy, count: int, height: f32) -> [2]Home_Row_Ban
 
 home_search_local :: proc(app: ^App, em: f32, now: f64) {
 	job := app.home_search.result
-	if job == nil || job.indices.count == 0 { return }
+	if job == nil || job.indices.count == 0 do return
 	// Opening a session cancels the subscription inside home_session.
 	intrinsics.atomic_add(&job.refs, 1)
 	defer home_filter_free(job)
@@ -267,7 +267,7 @@ home_search_local :: proc(app: ^App, em: f32, now: f64) {
 		cursor: int
 
 		for band in home_row_bands(lz, len(rows), height) {
-			if band.first >= band.after { continue }
+			if band.first >= band.after do continue
 			if band.first > cursor { ui.spacer(ui.px(f32(band.first - cursor) * height)) }
 
 			for i in rows[band.first:band.after] {
@@ -289,7 +289,7 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 	ui.line_edit("###home_search", &h.field, {placeholder = i18n.tr("Search sessions by title"), clearable = true})
 	ui.space(ui.SPACE_3)
 	home_search_update(app, strings.trim_space(ui.line_edit_string(&h.field)))
-	if h.query == "" { return false }
+	if h.query == "" do return false
 	sessions_more(app, all = true)
 	p       := app.prepared
 	pending := h.pending || (p != nil && p.next != "" && !app.sessions_history_failed) || (p == nil && app.sessions_load != .Idle)
@@ -304,7 +304,7 @@ home_search_rows :: proc(app: ^App, em: f32, now: f64) -> bool {
 			lz := ui.lazy_begin()
 
 			for &s in to_slice(h.page) {
-				if find_session(app, s.id) != nil { continue }
+				if find_session(app, s.id) != nil do continue
 				if ui.lazy_item(lz, s.lazy_id) {
 					home_session(app, &s, f64(em), now, collections.get(&app.busy, s.id) or_else false)
 				}

@@ -12,7 +12,6 @@ fmt :: #import "std:format"
 #import "std:log"
 mem :: #import "std:memory"
 
-net :: #import "std:net/address"
 #import "std:os"
 filepath :: #import "std:path"
 #import "std:slice"
@@ -217,7 +216,7 @@ acp_conn_make :: proc(app: ^App, s: Server, env: []string = nil) -> ^Conn {
 acp_spawn_peer :: proc(a: ^Acp) {
 	dir := a.folder
 	if dir != "" && !os.is_dir(dir) { dir = "" } // (a folder gone: the agent starts where Tower runs; each session says its cwd)
-	a.peer = rpc.start({command = a.command, dir = dir, env = a.env, wake = acp_wake, wake_user = a})
+	a.peer = rpc.start({command = a.command, .dir, env = a.env, wake = acp_wake, wake_user = a})
 	// (sub-agents as sessions, questions as forms, a command's output as text: agents.md, "As built (step 4, what Claude
 	// Code offers)"; the terminal_output keys are the _meta extension of Claude's and Codex's adapters)
 	proto  := a.want_v2 ?ACP_PROTOCOL_V2: ACP_PROTOCOL
@@ -250,7 +249,7 @@ acp_stop :: proc(a: ^Acp) {
 @(private = "file")
 acp_close :: proc(c: ^Conn) {
 	a := c.acp
-	if a == nil { return }
+	if a == nil do return
 	sync.lock(&a.lock)
 	a.closing    = true // (a wake from now on queues nothing)
 	a.stopping   = true
@@ -279,7 +278,7 @@ acp_close :: proc(c: ^Conn) {
 }
 
 @(private = "file")
-acp_fetch :: proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (status: int, resp: string, ok: bool) { return 0, "", false }
+acp_fetch :: proc(_: ^Conn, _, _, _: string, _: Allocator) -> (status: int, resp: string, ok: bool) { return 0, "", false }
 
 // A peer's thread: messages wait. A drain goes to the agent's worker (never the interface's).
 @(private = "file")
@@ -357,7 +356,7 @@ acp_login_command :: proc(line: string) -> string {
 	program := len(parts) > 0 ? (strings.to_lower(filepath.stem(filepath.base_name(parts[0])), context.temp_allocator) or_else ""): ""
 
 	for p in AGENT_PRESETS {
-		if p.login == "" { continue }
+		if p.login == "" do continue
 		if p.program == program || (p.npx != "" && strings.trim_space(line) == p.npx) { return (strings.clone(p.login, context.allocator) or_else "") }
 	}
 
@@ -407,7 +406,7 @@ ev_simple :: proc(a: ^Acp, kind, sid: string) {
 // What the agent sends
 
 @(private = "file")
-acp_on_message :: proc(p: ^rpc.Peer, m: ^rpc.Message, user: rawptr) {
+acp_on_message :: proc(_: ^rpc.Peer, m: ^rpc.Message, user: rawptr) {
 	a := (^Acp)(user)
 	sync.lock(&a.lock)
 	defer sync.unlock(&a.lock)
@@ -442,11 +441,11 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		ui.post(&a.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, a.conn)
 		if a.can_list { rpc.call(a.peer, "session/list", "{}", tag = u64(Tag.List), timeout = ACP_CALL_TIMEOUT) }
 	case .List:
-		if !m.ok { return } // (the list is a help: new sessions work without it)
+		if !m.ok do return // (the list is a help: new sessions work without it)
 
 		for it in to_slice(json.array(m.result, "sessions")) {
 			id := json.text(it, "sessionId")
-			if id == "" || acp_session(a, id) != nil { continue }
+			if id == "" || acp_session(a, id) != nil do continue
 			s      := acp_session_add(a, id, json.text(it, "cwd"))
 			s.title = (strings.clone(json.text(it, "title"), a.alloc) or_else "")
 			if t := acp_time(json.text(it, "updatedAt")); t > 0 { s.created, s.updated = t, t }
@@ -523,7 +522,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		delete(call.value)
 		mem.free(call, context.allocator)
 		set.left -= 1
-		if set.left > 0 { return }
+		if set.left > 0 do return
 		acp_selected(a, s) // (before the answer: the composer says the session's own values when it is answered)
 		acp_options_post(a, s)
 		if set.failure != "" { acp_finish(set.r, 502, acp_error_body(set.failure)) } else { acp_finish(set.r, 200, "{}") }
@@ -577,7 +576,7 @@ acp_choices_read :: proc(a: ^Acp, s: ^Acp_Session, v: json.Value) {
 // kept on the session (s.extras) for the composer's Agent options menu.
 @(private = "file")
 acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
-	if options.items.count == 0 { return }
+	if options.items.count == 0 do return
 	clear(&s.extras)
 
 	for o in to_slice(options) {
@@ -600,7 +599,7 @@ acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
 			continue
 		}
 		id := json.text(o, "id")
-		if id == "" || (kind != "select" && kind != "boolean") { continue }
+		if id == "" || (kind != "select" && kind != "boolean") do continue
 		ex := Acp_Extra {
 			id   = (strings.clone(id, a.alloc) or_else ""),
 			name = (strings.clone(json.text(o, "name"), a.alloc) or_else ""),
@@ -612,7 +611,7 @@ acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
 		if ex.is_bool {
 			cur := (json.path(o, "currentValue") or_else nil)
 			on  := false
-			if b, is_b := cur.(bool); is_b { on = bool(b) } else if str, is_s := cur.(string); is_s { on = string(str) == "true" }
+			if b, is_b := cur.(bool); is_b { on = b } else if str, is_s := cur.(string); is_s { on = string(str) == "true" }
 			ex.current = on ?"true": "false"
 		} else {
 			ex.current = (strings.clone(json.text(o, "currentValue"), a.alloc) or_else "")
@@ -642,15 +641,15 @@ acp_choice_reset :: proc(a: ^Acp, c: ^Acp_Choice, current, option: string) {
 
 @(private = "file")
 acp_value_add :: proc(a: ^Acp, list: ^collections.Array(Acp_Value), id: string, it: json.Value) {
-	if id == "" { return }
+	if id == "" do return
 	collections.append(list, Acp_Value {(strings.clone(id, a.alloc) or_else ""), (strings.clone(json.text(it, "name"), a.alloc) or_else ""), (strings.clone(json.text(it, "description"), a.alloc) or_else "")})
 }
 
 @(private = "file")
 acp_values_same :: proc(x, y: []Acp_Value) -> bool {
-	if len(x) != len(y) { return false }
+	if len(x) != len(y) do return false
 
-	for v, i in x { if v != y[i] { return false } }
+	for v, i in x { if v != y[i] do return false }
 
 	return true
 }
@@ -679,7 +678,7 @@ acp_catalog_note :: proc(a: ^Acp, s: ^Acp_Session) {
 // What the agent announced, added to the connection's caps on the interface's thread (they never shrink in a run).
 @(private = "file")
 acp_caps_grow :: proc(a: ^Acp, caps: Backend_Caps) {
-	if caps <= a.caps_said { return }
+	if caps <= a.caps_said do return
 	a.caps_said += caps
 	Grow :: struct { conn: ^Conn, caps: Backend_Caps }
 	g := (mem.new(Grow, context.allocator) or_else nil)
@@ -696,7 +695,7 @@ acp_caps_grow :: proc(a: ^Acp, caps: Backend_Caps) {
 acp_standard_speed :: proc(values: []Acp_Value) -> string {
 	for v in values {
 		low := (strings.to_lower(v.id, context.temp_allocator) or_else "")
-		if low == "standard" || low == "normal" || low == "default" { return v.id }
+		if low == "standard" || low == "normal" || low == "default" do return v.id
 	}
 
 	return len(values) > 0 ?values[0].id: ""
@@ -712,21 +711,21 @@ acp_speed_slower :: proc(id: string) -> bool {
 // Encodes (model, speed) into the tier model id the speeds module expects (the base id alone for the standard speed). (Temp.)
 @(private = "file")
 acp_model_speed_id :: proc(model, speed, standard: string) -> string {
-	if model == "" || speed == "" || speed == standard { return model }
+	if model == "" || speed == "" || speed == standard do return model
 	return fmt.temp("{}{}{}", model, ACP_SPEED_SEP, speed)
 }
 
 @(private = "file")
 acp_model_speed_split :: proc(raw: string) -> (base, speed: string) {
 	b, sep, sp := strings.partition(raw, ACP_SPEED_SEP)
-	if sep == "" { return raw, "" }
+	if sep == "" do return raw, ""
 	return b, sp
 }
 
 // The agent and the model a session is set to, said as opencode says a choice (the model module reads them).
 @(private = "file")
 acp_selected :: proc(a: ^Acp, s: ^Acp_Session) {
-	if s.loading { return }
+	if s.loading do return
 	if s.choices[.Mode].values.count > 0 {
 		e: Ev
 		ev_start(&e, "session.agent.selected", s.id)
@@ -773,7 +772,7 @@ acp_options_json :: proc(w: ^json.Writer, extras: []Acp_Extra) {
 
 @(private = "file")
 acp_options_post :: proc(a: ^Acp, s: ^Acp_Session) {
-	if s.loading || s.extras.count == 0 { return }
+	if s.loading || s.extras.count == 0 do return
 	e: Ev
 	ev_start(&e, "session.options.updated", s.id)
 	json.write_key(&e.w, "options"); acp_options_json(&e.w, to_slice(s.extras))
@@ -820,7 +819,7 @@ acp_finish :: proc(r: ^Request, status: int, body: string) {
 
 @(private = "file")
 acp_session :: proc(a: ^Acp, id: string) -> ^Acp_Session {
-	for s in to_slice(a.sessions) { if s.id == id { return s } }
+	for s in to_slice(a.sessions) { if s.id == id do return s }
 
 	return nil
 }
@@ -844,7 +843,7 @@ acp_session_add :: proc(a: ^Acp, id, cwd: string) -> ^Acp_Session {
 @(private = "file")
 acp_time :: proc(iso: string) -> f64 {
 	t, consumed := parse_iso8601_utc(iso)
-	if consumed == 0 { return 0 }
+	if consumed == 0 do return 0
 	return f64(i64(time.instant_to_unix_nanoseconds(t))) / NS_PER_MS
 }
 
@@ -860,11 +859,11 @@ acp_id :: proc(a: ^Acp, prefix: string) -> string {
 // The open text or thinking ends: its whole text said.
 @(private = "file")
 acp_part_close :: proc(a: ^Acp, s: ^Acp_Session) {
-	if s.assistant < 0 || s.part < 0 { return }
+	if s.assistant < 0 || s.part < 0 do return
 	m     := &to_slice(s.messages)[s.assistant]
 	p     := &to_slice(m.parts)[s.part]
 	s.part = -1
-	if s.loading { return }
+	if s.loading do return
 	e: Ev
 	ev_start(&e, p.kind == .Text ?"session.text.ended": "session.reasoning.ended", s.id)
 	ev_text(&e, "assistantMessageID", m.id)
@@ -877,12 +876,12 @@ acp_part_close :: proc(a: ^Acp, s: ^Acp_Session) {
 @(private = "file")
 acp_answer_close :: proc(a: ^Acp, s: ^Acp_Session, finish: string) {
 	acp_part_close(a, s)
-	if s.assistant < 0 { return }
+	if s.assistant < 0 do return
 	m := &to_slice(s.messages)[s.assistant]
 	s.assistant = -1
 	m.completed = now_epoch_ms()
 	m.finish    = (strings.clone(finish, a.alloc) or_else "")
-	if s.loading { return }
+	if s.loading do return
 	e: Ev
 	ev_start(&e, "session.step.ended", s.id)
 	ev_text(&e, "assistantMessageID", m.id)
@@ -925,7 +924,7 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 
 		for p in to_slice(m.parts) { if p.kind == kind { n += 1 } }
 
-		collections.append(&m.parts, Acp_Part {kind = kind, ordinal = n, text = collections.array_make(u8, allocator = a.alloc)})
+		collections.append(&m.parts, Acp_Part {.kind, ordinal = n, text = collections.array_make(u8, allocator = a.alloc)})
 		s.part = m.parts.count - 1
 		if !s.loading {
 			e: Ev
@@ -937,7 +936,7 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 	}
 	p := &to_slice(m.parts)[s.part]
 	collections.append_slice(&p.text, transmute([]u8)(delta))
-	if s.loading { return }
+	if s.loading do return
 	e: Ev
 	ev_start(&e, kind == .Text ?"session.text.delta": "session.reasoning.delta", s.id)
 	ev_text(&e, "assistantMessageID", m.id)
@@ -989,7 +988,7 @@ acp_claude_tool :: proc(u: json.Value) -> string {
 // The child session a call operates on (a `session` reference in its content). "": none.
 @(private = "file")
 acp_tool_child :: proc(u: json.Value) -> string {
-	for c in to_slice(json.array(u, "content")) { if json.text(c, "type") == "session" { return json.text(c, "sessionId") } }
+	for c in to_slice(json.array(u, "content")) { if json.text(c, "type") == "session" do return json.text(c, "sessionId") }
 
 	return ""
 }
@@ -1008,17 +1007,17 @@ acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 		raw   = json.object(v)
 	}
 
-	for _me in json.object_entries(&raw) { if _me.state != .Occupied { continue }; k, v := _me.key, _me.value; json.write_key(&w, k); json.write_value(&w, v) }
+	for _me in json.object_entries(&raw) { if _me.state != .Occupied do continue; k, v := _me.key, _me.value; json.write_key(&w, k); json.write_value(&w, v) }
 
 	add :: proc(w: ^json.Writer, raw: json.Object, k, v: string) {
-		if v == "" || json.object_has(&raw, k) { return }
+		if v == "" || json.object_has(&raw, k) do return
 		json.write_key(w, k); json.write_string(w, v)
 	}
 	path := ""
 	if locs := json.array(update, "locations"); locs.items.count > 0 { path = json.text(to_slice(locs)[0], "path") }
 
 	for c in to_slice(json.array(update, "content")) {
-		if json.text(c, "type") != "diff" { continue }
+		if json.text(c, "type") != "diff" do continue
 		path = json.text(c, "path")
 		add(&w, raw, "oldString", json.text(c, "oldText"))
 		add(&w, raw, "newString", json.text(c, "newText"))
@@ -1051,7 +1050,7 @@ acp_tool_output :: proc(update: json.Value) -> string {
 		case "content": t = json.text(c, "content", "text")
 		case "diff": t = json.text(c, "path")
 		}
-		if t == "" { continue }
+		if t == "" do continue
 		if strings.builder_len(&b) > 0 { strings.builder_write_byte(&b, '\n') }
 		strings.builder_write_string(&b, t)
 	}
@@ -1067,7 +1066,7 @@ acp_tool_output :: proc(update: json.Value) -> string {
 @(private = "file")
 acp_tool_find :: proc(s: ^Acp_Session, id: string) -> (^Acp_Message, ^Acp_Part) {
 	#reverse for &m in to_slice(s.messages) {
-		for &p in to_slice(m.parts) { if p.kind == .Tool && p.tool_id == id { return &m, &p } }
+		for &p in to_slice(m.parts) { if p.kind == .Tool && p.tool_id == id do return &m, &p }
 	}
 
 	return nil, nil
@@ -1080,7 +1079,7 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 	m, p  := acp_tool_find(s, id)
 	fresh := p == nil
 	if fresh {
-		if !made && id == "" { return }
+		if !made && id == "" do return
 		m = acp_answer(a, s, "")
 		acp_part_close(a, s)
 		name := acp_claude_tool(u)
@@ -1143,7 +1142,7 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 @(private = "file")
 acp_tool_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^Acp_Message, p: ^Acp_Part, status: string) {
 	p.status = status
-	if s.loading { return }
+	if s.loading do return
 	e: Ev
 	if status == "completed" {
 		ev_start(&e, "session.tool.success", s.id)
@@ -1181,7 +1180,7 @@ acp_plan :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	acp_part_close(a, s)
 	collections.append(&m.parts, Acp_Part {kind = .Tool, tool_id = acp_id(a, "plan"), name = "todowrite", status = "completed", input = (strings.clone(strings.to_string(&b), a.alloc) or_else "")})
 	p := &to_slice(m.parts)[m.parts.count - 1]
-	if s.loading { return }
+	if s.loading do return
 	e: Ev
 	ev_start(&e, "session.tool.input.started", s.id)
 	ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id); ev_text(&e, "name", p.name)
@@ -1207,7 +1206,7 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 		return
 	}
 	s := acp_session(a, json.text(params, "sessionId"))
-	if s == nil { return } // (a session this connection never named: a sub-agent's, later)
+	if s == nil do return // (a session this connection never named: a sub-agent's, later)
 	mid := json.text(u, "messageId")
 	switch json.text(u, "sessionUpdate") {
 	case "agent_message_chunk": if t := json.text(u, "content", "text"); t != "" { acp_text(a, s, .Text, t, mid) }
@@ -1236,7 +1235,7 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 		s.updated = now_epoch_ms()
 		if !s.loading { ev_simple(a, "session.updated", s.id) }
 	case "usage_update":
-		if s.loading { return }
+		if s.loading do return
 		e: Ev
 		ev_start(&e, "session.usage.updated", s.id)
 		json.write_key(&e.w, "cost"); json.write_float(&e.w, json.number(u, "cost", "amount"))
@@ -1251,7 +1250,7 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 @(private = "file")
 acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
 	id := json.text(u, "sessionId")
-	if id == "" || id == parent.id { return }
+	if id == "" || id == parent.id do return
 	c     := acp_session(a, id)
 	fresh := c == nil
 	if fresh {
@@ -1269,21 +1268,21 @@ acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
 	c.updated = now_epoch_ms()
 	if !c.loading { ev_simple(a, fresh ?"session.created": "session.updated", c.id) }
 	state, is := (json.path(u, "state") or_else nil).(json.Object)
-	if !is { return }
+	if !is do return
 	switch json.text(state, "state") {
 	case "running", "requires_action":
-		if c.busy { return }
+		if c.busy do return
 		c.busy = true
 		if !c.loading { ev_simple(a, "session.execution.started", c.id) }
 	case "idle":
-		if !c.busy { return }
+		if !c.busy do return
 		reason := json.text(state, "stopReason")
 		acp_answer_close(a, c, reason)
 		c.busy = false
 		switch reason {
 		case "cancelled", "error", "refusal": acp_card_end(a, parent, c, "", "failed") // (no reply comes)
 		}
-		if c.loading { return }
+		if c.loading do return
 		switch reason {
 		case "cancelled": ev_simple(a, "session.execution.interrupted", c.id)
 		case "error", "refusal": ev_simple(a, "session.execution.failed", c.id)
@@ -1301,7 +1300,7 @@ acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
 
 	for c in to_slice(json.array(u, "content")) {
 		t := json.text(c, "text")
-		if strings.has_prefix(t, "<tools-used-before-summary>") { continue } // (the adapter's note for the model)
+		if strings.has_prefix(t, "<tools-used-before-summary>") do continue // (the adapter's note for the model)
 		strings.builder_write_string(&b, t)
 	}
 
@@ -1342,7 +1341,7 @@ acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
 // A sub-agent's card ended: with its report, or failed. Once: a later reply finds no card.
 @(private = "file")
 acp_card_end :: proc(a: ^Acp, parent, c: ^Acp_Session, report, status: string) {
-	if c.card == "" { return }
+	if c.card == "" do return
 	vb := strings.builder_make(allocator = context.temp_allocator)
 	w  := json.writer_make(&vb)
 	json.write_object_begin(&w)
@@ -1377,7 +1376,7 @@ acp_turn_end_reason :: proc(a: ^Acp, s: ^Acp_Session, reason: string, ok: bool) 
 	if ok && reason == "max_tokens" && !s.loading {
 		acp_notice_post(a, s.id, "warning", "", i18n.tr("Stopped: maximum tokens reached"))
 	}
-	if s.loading { return }
+	if s.loading do return
 	switch {
 	case reason == "cancelled": ev_simple(a, "session.execution.interrupted", s.id)
 	case !ok || reason == "refusal" || reason == "error": ev_simple(a, "session.execution.failed", s.id)
@@ -1390,7 +1389,7 @@ acp_turn_end_reason :: proc(a: ^Acp, s: ^Acp_Session, reason: string, ok: bool) 
 
 @(private = "file")
 acp_notice_post :: proc(a: ^Acp, sid, level, title, message: string) {
-	if title == "" && message == "" { return }
+	if title == "" && message == "" do return
 	e: Ev
 	ev_start(&e, "session.notice", sid)
 	ev_text(&e, "level", level != "" ?level: "info")
@@ -1401,7 +1400,7 @@ acp_notice_post :: proc(a: ^Acp, sid, level, title, message: string) {
 
 @(private = "file")
 acp_notice :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
-	if s.loading { return }
+	if s.loading do return
 	level := json.text(u, "level")
 	if level == "" { level = json.text(u, "severity") }
 	title := json.text(u, "title")
@@ -1415,11 +1414,11 @@ acp_notice :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 acp_compaction :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	st := json.text(u, "status")
 	if st == "" { st = json.text(u, "state") }
-	if st != "" && st != "completed" && st != "done" { return }
+	if st != "" && st != "completed" && st != "done" do return
 	acp_answer_close(a, s, "")
 	id := acp_id(a, "cmp")
-	collections.append(&s.messages, Acp_Message {id = id, kind = .Compaction, created = now_epoch_ms()})
-	if s.loading { return }
+	collections.append(&s.messages, Acp_Message {.id, kind = .Compaction, created = now_epoch_ms()})
+	if s.loading do return
 	e: Ev
 	ev_start(&e, "session.compaction.ended", s.id)
 	ev_text(&e, "id", id)
@@ -1428,7 +1427,7 @@ acp_compaction :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 
 @(private = "file")
 acp_job_find :: proc(a: ^Acp, id: string) -> ^Acp_Job {
-	for j in to_slice(a.jobs) { if j.id == id { return j } }
+	for j in to_slice(a.jobs) { if j.id == id do return j }
 
 	return nil
 }
@@ -1445,7 +1444,7 @@ acp_job_status_norm :: proc(raw: string) -> string {
 
 @(private = "file")
 acp_job_upsert :: proc(a: ^Acp, s: ^Acp_Session, id, call, command, status: string, exit_code: int, has_exit: bool) -> ^Acp_Job {
-	if id == "" { return nil }
+	if id == "" do return nil
 	st    := acp_job_status_norm(status)
 	now   := now_epoch_ms()
 	j     := acp_job_find(a, id)
@@ -1487,7 +1486,7 @@ acp_job_upsert :: proc(a: ^Acp, s: ^Acp_Session, id, call, command, status: stri
 @(private = "file")
 acp_job_output :: proc(a: ^Acp, id, data: string, replace: bool) {
 	j := acp_job_find(a, id)
-	if j == nil || data == "" { return }
+	if j == nil || data == "" do return
 	if replace { clear(&j.output) }
 	collections.append_slice(&j.output, transmute([]u8)(data))
 }
@@ -1526,7 +1525,7 @@ acp_state_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 		for it in to_slice(bg_list) {
 			id := json.text(it, "id")
 			if id == "" { id = json.text(it, "taskId") }
-			if id == "" { continue }
+			if id == "" do continue
 			collections.set(&seen, id, true)
 			cmd := json.text(it, "title")
 			if cmd == "" { cmd = json.text(it, "description") }
@@ -1587,7 +1586,7 @@ acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
 	props  := json.object(schema, "properties")
 	keys   := collections.array_make(string, allocator = context.temp_allocator)
 
-	for _me in json.object_entries(&props) { if _me.state != .Occupied { continue }; k := _me.key; collections.append(&keys, k) }
+	for _me in json.object_entries(&props) { if _me.state != .Occupied do continue; k := _me.key; collections.append(&keys, k) }
 
 	slice.sort(to_slice(keys))
 	required := json.array(schema, "required")
@@ -1649,7 +1648,7 @@ acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
 
 	json.write_array_end(&w)
 	json.write_object_end(&w)
-	form := Acp_Form {id = id, rpc_id = m.id, session = (strings.clone(sid, a.alloc) or_else ""), json = (strings.clone(strings.to_string(&b), a.alloc) or_else "")}
+	form := Acp_Form {.id, rpc_id = m.id, session = (strings.clone(sid, a.alloc) or_else ""), json = (strings.clone(strings.to_string(&b), a.alloc) or_else "")}
 	collections.append(&a.forms, form)
 	acp_caps_grow(a, {.Questions})
 	e: Ev
@@ -1698,7 +1697,7 @@ acp_permission_ask :: proc(a: ^Acp, m: ^rpc.Message) {
 
 	// (the agent keeps the rule itself: the list only says that an "Always" exists, as opencode's save does)
 	for o in to_slice(perm.options) {
-		if o.kind != "allow_always" { continue }
+		if o.kind != "allow_always" do continue
 		json.write_key(&e.w, "save"); json.write_array_begin(&e.w); json.write_string(&e.w, o.id); json.write_array_end(&e.w)
 		break
 	}
@@ -1741,7 +1740,7 @@ acp_permission_answer :: proc(a: ^Acp, i: int, decision: string) {
 acp_sign_in :: proc(a: ^Acp) {
 	ui.post(&a.app.state, proc(data: rawptr, word: u64) {
 			c := (^Conn)(data)
-			if !world_enter(the_app, c) { return }
+			if !world_enter(the_app, c) do return
 			the_app.link = .Agent_Sign_In
 			world_leave(the_app, c)
 		}, a.conn)
@@ -1759,11 +1758,11 @@ acp_down :: proc(a: ^Acp, why: string, ended, suspended: bool) {
 			d := (^Down)(data)
 			defer { delete(d.why); mem.free(d, context.allocator) }
 			c := d.conn
-			if c.acp == nil { return }
+			if c.acp == nil do return
 			delete(c.acp.end_text)
 			c.acp.end_text  = (strings.clone(d.why, context.allocator) or_else "")
 			c.acp.suspended = d.suspended
-			if !world_enter(the_app, c) { return }
+			if !world_enter(the_app, c) do return
 			if the_app.link != .Agent_Sign_In { the_app.link = .Agent_Ended }
 			world_leave(the_app, c)
 		}, d) {delete(d.why); mem.free(d, context.allocator)}
@@ -1780,10 +1779,10 @@ acp_retrying :: proc(a: ^Acp, why: string) {
 			d := (^Retry)(data)
 			defer { delete(d.why); mem.free(d, context.allocator) }
 			c := d.conn
-			if c.acp == nil { return }
+			if c.acp == nil do return
 			delete(c.acp.end_text)
 			c.acp.end_text = (strings.clone(d.why, context.allocator) or_else "")
-			if !world_enter(the_app, c) { return }
+			if !world_enter(the_app, c) do return
 			if the_app.link != .Agent_Sign_In { the_app.link = .Retrying }
 			world_leave(the_app, c)
 		}, d) {delete(d.why); mem.free(d, context.allocator)}
@@ -1858,7 +1857,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 	a := c.acp
 	path, _, query := strings.partition(r.path, "?")
 	// (the disk, outside the lock: a walk takes time, and the drains must not wait for it)
-	if strings.has_prefix(path, "/api/fs/") && r.method == "GET" { if acp_files(a, r, path, query) { return true } }
+	if strings.has_prefix(path, "/api/fs/") && r.method == "GET" { if acp_files(a, r, path, query) do return true }
 	sync.lock(&a.lock)
 	defer sync.unlock(&a.lock)
 	if r.method == "GET" {
@@ -1878,7 +1877,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 			if len(parts) == 2 && parts[1] == "output" { return acp_answer_now(r, 200, acp_shell_output_json(j, query)) }
 		}
 	}
-	if !strings.has_prefix(path, "/api/session") { return acp_unsupported(a, r) }
+	if !strings.has_prefix(path, "/api/session") do return acp_unsupported(a, r)
 	rest  := strings.trim_prefix(strings.trim_prefix(path, "/api/session"), "/")
 	parts := (strings.split(rest, "/", context.temp_allocator) or_else nil)
 	sid   := parts[0]
@@ -1920,18 +1919,18 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 				clear(&s.messages)
 				s.assistant, s.part = -1, -1
 
-				for c in to_slice(a.sessions) {
-					if c.parent != s.id { continue }
-					clear(&c.messages)
-					c.assistant, c.part = -1, -1
-					c.loading = true
+				for child in to_slice(a.sessions) {
+					if child.parent != s.id do continue
+					clear(&child.messages)
+					child.assistant, child.part = -1, -1
+					child.loading = true
 				}
 
 				params := fmt.temp(`{{"sessionId":{},"cwd":{},"mcpServers":[]}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(acp_cwd(a, s.cwd), context.temp_allocator) or_else `""`))
 				if _, err := rpc.call(a.peer, "session/load", params, tag = u64(Tag.Load), user = s, timeout = ACP_CALL_TIMEOUT); err != .None {
 					s.loading = false
 
-					for c in to_slice(a.sessions) { if c.parent == s.id { c.loading = false } }
+					for child in to_slice(a.sessions) { if child.parent == s.id { child.loading = false } }
 
 					(collections.pop(&s.waiting) or_else {})
 					return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running")))
@@ -1967,7 +1966,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		n := 0
 
 		for f in to_slice(a.forms) {
-			if f.session != s.id { continue }
+			if f.session != s.id do continue
 			if n > 0 { strings.builder_write_byte(&b, ',') }
 			strings.builder_write_string(&b, f.json)
 			n += 1
@@ -1977,7 +1976,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		return acp_answer_now(r, 200, strings.to_string(&b))
 	case what == "form" && len(parts) >= 3 && (r.method == "DELETE" || (len(parts) == 4 && parts[3] == "reply" && r.method == "POST")):
 		for f, i in to_slice(a.forms) {
-			if f.id != parts[2] { continue }
+			if f.id != parts[2] do continue
 			result := `{"action":"decline"}`
 			if r.method == "POST" {
 				v, _   := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
@@ -1995,7 +1994,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		n := 0
 
 		for perm in to_slice(a.perms) {
-			if perm.session != s.id { continue }
+			if perm.session != s.id do continue
 			fmt.write(&b, `{}{{"id":{},"sessionID":{}}}`, n > 0 ?",": "", (json.quote(perm.id, context.temp_allocator) or_else `""`), (json.quote(perm.session, context.temp_allocator) or_else `""`))
 			n += 1
 		}
@@ -2025,8 +2024,8 @@ acp_unsupported :: proc(a: ^Acp, r: ^Request) -> bool {
 // The folder a session runs in: the one asked, else the agent's, else the person's home (ACP wants it absolute). (Temp.)
 @(private = "file")
 acp_cwd :: proc(a: ^Acp, asked: string) -> string {
-	if asked != "" { return asked }
-	if a.folder != "" { return a.folder }
+	if asked != "" do return asked
+	if a.folder != "" do return a.folder
 	home := os.get_env(target.OS == .Windows ?"USERPROFILE": "HOME", context.temp_allocator)
 	return home != "" ?home: "."
 }
@@ -2082,7 +2081,7 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	s.prompts_in_flight += 1
 	acp_answer_close(a, s, "")
 	id := acp_id(a, "msg")
-	m  := Acp_Message {id = id, kind = .User, created = now_epoch_ms(), text = collections.array_make(u8, allocator = a.alloc)}
+	m  := Acp_Message {.id, kind = .User, created = now_epoch_ms(), text = collections.array_make(u8, allocator = a.alloc)}
 	collections.append_slice(&m.text, transmute([]u8)(text))
 	if files.items.count > 0 { m.files = (strings.clone((json.marshal_string(files, { sort_keys = true }, context.temp_allocator) or_else ""), a.alloc) or_else "") }
 	collections.append(&s.messages, m)
@@ -2168,7 +2167,7 @@ acp_models_json :: proc(a: ^Acp) -> string {
 		json.write_key(&w, "variants"); json.write_array_begin(&w)
 
 		for e in to_slice(a.catalog[.Effort]) {
-			if e.id == ACP_DEFAULT { continue } // (the composer's own "default" is it: acp_choose)
+			if e.id == ACP_DEFAULT do continue // (the composer's own "default" is it: acp_choose)
 			json.write_object_begin(&w); json.write_key(&w, "id"); json.write_string(&w, e.id); json.write_object_end(&w)
 		}
 
@@ -2177,7 +2176,7 @@ acp_models_json :: proc(a: ^Acp) -> string {
 		// (ACP speed tiers exposed as opencode experimental.speed models so the speeds module drives them with no second control)
 		if a.catalog[.Speed].count > 1 {
 			for sp in to_slice(a.catalog[.Speed]) {
-				if sp.id == std { continue }
+				if sp.id == std do continue
 				json.write_object_begin(&w)
 				json.write_key(&w, "id"); json.write_string(&w, acp_model_speed_id(v.id, sp.id, std))
 				json.write_key(&w, "providerID"); json.write_string(&w, a.name)
@@ -2228,7 +2227,7 @@ acp_shells_json :: proc(a: ^Acp) -> string {
 	n := 0
 
 	for j in to_slice(a.jobs) {
-		if j.status != "running" { continue }
+		if j.status != "running" do continue
 		if n > 0 { strings.builder_write_byte(&b, ',') }
 		strings.builder_write_string(&b, acp_shell_json(j))
 		n += 1
@@ -2279,10 +2278,10 @@ acp_jobs_json :: proc(a: ^Acp, query: string) -> string {
 	json.write_key(&w, "data"); json.write_array_begin(&w)
 
 	for j in to_slice(a.jobs) {
-		if want_status != "" && j.status != want_status { continue }
+		if want_status != "" && j.status != want_status do continue
 		if want_sid != "" && j.session != want_sid {
 			c := acp_session(a, j.session)
-			if c == nil || c.parent != want_sid { continue }
+			if c == nil || c.parent != want_sid do continue
 		}
 		json.write_object_begin(&w)
 		json.write_key(&w, "id"); json.write_string(&w, j.id)
@@ -2324,11 +2323,11 @@ acp_commands_json :: proc(a: ^Acp) -> string {
 // A data URL's type and base64 text; false: not a base64 data URL.
 @(private = "file")
 acp_data_url :: proc(uri: string) -> (mime, data: string, ok: bool) {
-	if !strings.has_prefix(uri, "data:") { return }
+	if !strings.has_prefix(uri, "data:") do return
 	head, comma, rest := strings.partition(uri[len("data:"):], ",")
-	if comma == "" { return }
+	if comma == "" do return
 	kind, _, encoding := strings.partition(head, ";")
-	if encoding != "base64" { return }
+	if encoding != "base64" do return
 	return kind, rest, true
 }
 
@@ -2350,17 +2349,17 @@ acp_choose :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, agent: bool) -> bool {
 		}
 	}
 	set := (mem.new(Acp_Set, context.allocator) or_else nil)
-	set^ = {r = r, s = s}
+	set^ = {.r, .s}
 
 	for setting in Acp_Setting {
 		value := wanted[setting]
 		c     := &s.choices[setting]
-		if value == "" || value == c.current { continue }
+		if value == "" || value == c.current do continue
 		offered := false
 
 		for x in to_slice(c.values) { if x.id == value { offered = true; break } }
 
-		if !offered { continue }
+		if !offered do continue
 		method, params: string
 		switch {
 		case c.option != "":
@@ -2403,7 +2402,7 @@ acp_choose_option :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request) -> bool {
 	val_json := is_bool ?val_str: (json.quote(val_str, context.temp_allocator) or_else `""`)
 	params   := fmt.temp(`{{"sessionId":{},"configId":{},"value":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(id, context.temp_allocator) or_else `""`), val_json)
 	call     := (mem.new(Acp_Option_Call, context.allocator) or_else nil)
-	call^     = {r = r, s = s, id = (strings.clone(id, context.allocator) or_else ""), value = (strings.clone(val_str, context.allocator) or_else "")}
+	call^     = {.r, .s, id = (strings.clone(id, context.allocator) or_else ""), value = (strings.clone(val_str, context.allocator) or_else "")}
 	if _, err := rpc.call(a.peer, "session/set_config_option", params, tag = u64(Tag.Set_Option), user = call, timeout = ACP_CALL_TIMEOUT); err != .None {
 		delete(call.id); delete(call.value); mem.free(call, context.allocator)
 		return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running")))
@@ -2442,7 +2441,7 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 		if err != nil { return acp_answer_now(r, 404, acp_error_body(i18n.tr("No such folder"))) }
 
 		for e in entries {
-			if n == ACP_LIST_BOUND { break }
+			if n == ACP_LIST_BOUND do break
 			if !e.hidden { entry(&b, &n, e.name, e.kind == .Directory) }
 		}
 	case "/api/fs/find":
@@ -2454,17 +2453,17 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 		walk: for i := 0; i < queue.count && read < ACP_FIND_BOUND; i += 1 {
 			rel := to_slice(queue)[i]
 			entries, err := fsx.read_folder(rel == "" ?dir: fsx.path_join(dir, rel), context.temp_allocator)
-			if err != nil { continue }
+			if err != nil do continue
 
 			for e in entries {
 				read += 1
-				if e.hidden { continue }
+				if e.hidden do continue
 				child := rel == "" ?e.name: (strings.concatenate({rel, "/", e.name}, context.temp_allocator) or_else "")
 				if e.kind == .Directory {
 					if e.name != "node_modules" { collections.append(&queue, child) }
 				} else if e.kind == .File && strings.contains((strings.to_lower(child, context.temp_allocator) or_else ""), words) {
 					entry(&b, &n, child, false)
-					if n == limit { break walk }
+					if n == limit do break walk
 				}
 			}
 		}
@@ -2483,7 +2482,7 @@ acp_list :: proc(a: ^Acp, parent: string, children: bool) -> string {
 	n := 0
 
 	for s in to_slice(a.sessions) {
-		if children && s.parent != parent { continue }
+		if children && s.parent != parent do continue
 		if n > 0 { strings.builder_write_byte(&b, ',') }
 		strings.builder_write_string(&b, acp_session_json(a, s))
 		n += 1

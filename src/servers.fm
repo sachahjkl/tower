@@ -4,13 +4,11 @@
 #module tower
 
 #import "std:collections"
-#import "std:os"
 fmt :: #import "std:format"
 tasks :: #import "trame:tasks"
 #import "std:math"
 mem :: #import "std:memory"
 #import "std:strings"
-#import "std:sync"
 thread :: #import "std:threads"
 time :: #import "std:temporal"
 store :: #import "trame:store"
@@ -80,7 +78,7 @@ servers_path :: proc() -> string {
 // A sealed field that cannot be opened here gives no password: the field stays, and the next connection asks again.
 // Blocks on the system: a chore's.
 password_from_field :: proc(field: string) -> (password: string, clear_text: bool) {
-	if field == "" { return "", false }
+	if field == "" do return "", false
 	p, opened := secrets.open(SECRETS_APP, field, context.temp_allocator)
 	switch opened {
 	case .Opened: return p, false
@@ -99,7 +97,7 @@ servers_init :: proc(app: ^App) {
 	has_local := false
 
 	for e in store.list(&app.stores.servers) { // (read at the start, stores_open: the name, then "url<TAB>field")
-		if strings.trim_space(e.key) == "" { continue }
+		if strings.trim_space(e.key) == "" do continue
 		s := server_entry_read(e.key, e.value)
 		if s.local {
 			if has_local { server_free(s); continue }
@@ -134,7 +132,7 @@ servers_visible :: proc(app: ^App) -> []int {
 }
 
 server_first_visible :: proc(app: ^App) -> int {
-	for s, i in to_slice(app.servers) { if !s.hidden { return i } }
+	for s, i in to_slice(app.servers) { if !s.hidden do return i }
 
 	return 0
 }
@@ -149,7 +147,7 @@ server_hideable :: proc(app: ^App, i: int) -> bool {
 server_hide :: proc(app: ^App, i: int, hide: bool) {
 	if i < 0 || i >= app.servers.count || to_slice(app.servers)[i].hidden == hide { return }
 	if hide {
-		if !server_hideable(app, i) { return }
+		if !server_hideable(app, i) do return
 		to_slice(app.servers)[i].hidden = true
 		if live := live_find(app, i); live != nil { conn_disconnect(app, live) }
 		roster_forget(app, to_slice(app.servers)[i].name)
@@ -165,9 +163,9 @@ REDISCOVER_MS :: 2500
 // While this computer's server does not answer, look again every few seconds where it runs: the service may have
 // started since, or restarted on another port. A new address reconnects at once. Its files are read on a chore, one look at a time.
 servers_rediscover :: proc(app: ^App) {
-	if !rediscovering(app) || app.rediscover_busy { return }
+	if !rediscovering(app) || app.rediscover_busy do return
 	now := ui.now_ms()
-	if now - app.rediscover_ms < REDISCOVER_MS { return }
+	if now - app.rediscover_ms < REDISCOVER_MS do return
 	app.rediscover_ms   = now
 	app.rediscover_busy = true
 	tasks.add(&app.cx.chores, rediscover_work, app)
@@ -184,12 +182,12 @@ rediscover_work :: proc(data: rawptr) {
 }
 
 @(private = "file")
-rediscover_found :: proc(data: rawptr, word: u64) {
+rediscover_found :: proc(data: rawptr, _: u64) {
 	found    := (^Rediscovered)(data)
 	app, cfg := found.app, found.cfg
 	defer { delete(cfg.host); delete(cfg.password); mem.free(found, context.allocator) }
 	app.rediscover_busy = false
-	if !rediscovering(app) { return } // (it answered meanwhile, or another server was chosen)
+	if !rediscovering(app) do return // (it answered meanwhile, or another server was chosen)
 	url := server_url(cfg)
 	s   := &to_slice(app.servers)[app.server]
 	if url == s.url && cfg.password == s.password { delete(url); return }
@@ -206,7 +204,7 @@ rediscovering :: proc(app: ^App) -> bool {
 
 // When the next look is due (deferred_tick). 0: not looking.
 rediscover_in_ms :: proc(app: ^App) -> int {
-	if !rediscovering(app) { return 0 }
+	if !rediscovering(app) do return 0
 	return max(int(app.rediscover_ms + REDISCOVER_MS - ui.now_ms()) + 1, 1)
 }
 
@@ -217,7 +215,7 @@ reopen_keep :: proc(app: ^App) {
 	pane := main_pane(app)
 	cx   := &app.cx
 	reopen_clear(app)
-	if pane.chat.id == "" { return }
+	if pane.chat.id == "" do return
 	cx.reopen = {id = (strings.clone(pane.chat.id, context.allocator) or_else ""), msg = (strings.clone(pane.chat.view_msg, context.allocator) or_else ""), dy = pane.chat.view_dy, bottom = chat_following(pane)}
 }
 
@@ -236,7 +234,7 @@ servers_save :: proc(app: ^App, forget := "") {
 	job.forget = (strings.clone(forget, context.allocator) or_else "")
 
 	for s in to_slice(app.servers) {
-		if s.argv { continue }
+		if s.argv do continue
 		collections.append(&job.servers, Server {name = (strings.clone(s.name, context.allocator) or_else ""), url = (strings.clone(s.url, context.allocator) or_else ""), password = (strings.clone(s.password, context.allocator) or_else ""), field = (strings.clone(s.field, context.allocator) or_else ""), local = s.local, command = (strings.clone(s.command, context.allocator) or_else ""), folder = (strings.clone(s.folder, context.allocator) or_else ""), hidden = s.hidden})
 	}
 
@@ -272,15 +270,15 @@ servers_save_work :: proc(data: rawptr) {
 
 // Whether a save forgets `forget`: not when a field just written is the same one (Linux: the item a seal under that name just replaced).
 server_forget_after :: proc(forget: string, written: []Server) -> bool {
-	if forget == "" { return false }
+	if forget == "" do return false
 
-	for s in written { if s.field == forget { return false } }
+	for s in written { if s.field == forget do return false }
 
 	return true
 }
 
 @(private = "file")
-servers_saved :: proc(data: rawptr, word: u64) {
+servers_saved :: proc(data: rawptr, _: u64) {
 	job := (^Servers_Save)(data)
 	defer servers_save_free(job)
 	app := job.app
@@ -290,7 +288,7 @@ servers_saved :: proc(data: rawptr, word: u64) {
 
 	// (by name and password: a server edited meanwhile keeps its own, which its own save writes)
 	for saved in to_slice(job.servers) {
-		if saved.password == "" { continue } // (nothing sealed: its field was the server's own)
+		if saved.password == "" do continue // (nothing sealed: its field was the server's own)
 
 		for &s in to_slice(app.servers) {
 			if s.local || s.argv || s.name != saved.name || s.password != saved.password || s.field == saved.field { continue }
@@ -355,7 +353,7 @@ servers_read_free :: proc(job: ^Servers_Read) {
 }
 
 @(private = "file")
-servers_read_done :: proc(data: rawptr, word: u64) {
+servers_read_done :: proc(data: rawptr, _: u64) {
 	job := (^Servers_Read)(data)
 	app := job.app
 	defer servers_read_free(job)
@@ -371,7 +369,7 @@ servers_read_done :: proc(data: rawptr, word: u64) {
 		case !s.local && !s.argv && s.password == "":
 			// (by its name and the field read: a server renamed or edited meanwhile keeps what it has now)
 			for f in to_slice(job.fields) {
-				if f.name != s.name || f.field != s.field || f.password == "" { continue }
+				if f.name != s.name || f.field != s.field || f.password == "" do continue
 				s.password = (strings.clone(f.password, context.allocator) or_else "")
 				if f.clear_text { app.servers_in_clear = true }
 			}
@@ -392,7 +390,7 @@ server_normalize :: proc(url: string) -> string {
 
 // The base of the server connected ("" : none); an agent's command line.
 server_base :: proc(app: ^App) -> string {
-	if app.conn != nil && app.conn.acp != nil { return app.conn.acp.command_line }
+	if app.conn != nil && app.conn.acp != nil do return app.conn.acp.command_line
 	return app.conn != nil ?app.conn.http.base: ""
 }
 
@@ -403,7 +401,7 @@ server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server 
 // `all`: every saved password is read, not only this server's (the start: those in clear are sealed then).
 // `again`: its live connection is dropped first, with its world (Try again, a new address or password).
 server_connect :: proc(app: ^App, i: int, all := false, again := false) {
-	if i < 0 || i >= app.servers.count { return }
+	if i < 0 || i >= app.servers.count do return
 	// (a server shown has its tab: a hidden one asked for comes back, hidden-servers.md)
 	if to_slice(app.servers)[i].hidden { to_slice(app.servers)[i].hidden = false; servers_save(app) }
 	app.connect_seq += 1
@@ -421,7 +419,7 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 		return
 	}
 	job := (mem.new(Servers_Read, context.allocator) or_else nil)
-	job^ = {app = app, seq = app.connect_seq, index = i}
+	job^ = {.app, seq = app.connect_seq, index = i}
 
 	for s, k in to_slice(app.servers) {
 		if s.local && s.url == "" && (all || k == i) { job.local = true }
@@ -445,7 +443,7 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 // Connects to server `i`, all it needs known.
 @(private = "file")
 server_connect_now :: proc(app: ^App, i: int) {
-	if i < 0 || i >= app.servers.count { return }
+	if i < 0 || i >= app.servers.count do return
 	s := to_slice(app.servers)[i]
 	c: ^Conn
 	#if TOWER_DEMO {
@@ -706,7 +704,7 @@ server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
 				if ui.style({ font_size = fs }) {
 					// (strictness 0 px width keeps the strip from inflating past ###srv_tab_room when a single tab is wider than the sidebar)
 					if room_w > 0 { ui.next({ width = ui.px(room_w, 0), height = ui.pct(1) }) }
-					tab_ctx := Server_Tab_Ctx {icons = icons, fs = fs}
+					tab_ctx := Server_Tab_Ctx {.icons, .fs}
 					res     := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline, reorder = true, content = server_tab_content, user = &tab_ctx})
 					if res.moved.from >= 0 {
 						server_move(app, shown[res.moved.from], shown[res.moved.to])
@@ -750,7 +748,7 @@ server_tab_menu :: proc(app: ^App, key: string, em: f32) {
 }
 
 server_tab_actions :: proc(app: ^App, i: int) {
-	if i < 0 || i >= app.servers.count { return }
+	if i < 0 || i >= app.servers.count do return
 	if live := live_find(app, i); live != nil {
 		if ui.menu_item(i18n.tr("Disconnect"), icon = lucide.UNPLUG).clicked { conn_disconnect(app, live) }
 	} else {
@@ -833,7 +831,7 @@ server_menu :: proc(app: ^App, key: string, em: f32) {
 		if hidden > 0 {
 			if ui.menu_submenu(i18n.tr("Hidden servers"), lucide.EYE_OFF, icon_font = ui.lucide_icons()) {
 				for s, i in to_slice(app.servers) {
-					if !s.hidden { continue }
+					if !s.hidden do continue
 					label := fmt.temp("{}   {}###srvh{}", label_safe(i18n.tr(s.name)), label_safe(s.command != "" ?s.command: s.url), i)
 					if ui.menu_item(label, icon = lucide.EYE).clicked { server_hide(app, i, false) }
 				}
@@ -873,7 +871,7 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 				if ui.well("###w", .X) {
 					if ui.tags("bare") {
 						ui.next({width = ui.fill(), height = ui.pct(1), text_pad = em * 0.5})
-						res = ui.line_edit("###e", f, {placeholder = hint, kind = secret ? .Secret: .Plain, reveal = reveal})
+						res = ui.line_edit("###e", f, {placeholder = hint, kind = secret ? .Secret: .Plain, .reveal})
 					}
 				}
 				ui.space(ui.PAGE_MARGIN)
@@ -984,7 +982,7 @@ secret_ask_work :: proc(data: rawptr) {
 // (App.passwords_in_clear): a keyring unlocked since, and the next save moves the password there.
 password_note :: proc(app: ^App) -> string {
 	up, known := secret_available(app)
-	if !known || (up && !app.passwords_in_clear) { return "" } // (not known yet: nothing said rather than a warning that may be wrong)
+	if !known || (up && !app.passwords_in_clear) do return "" // (not known yet: nothing said rather than a warning that may be wrong)
 	return i18n.tr("No usable Secret Service (none here, or its keyring is locked): the password stays in clear in servers.txt, which only you can read (mode 0600).")
 }
 
@@ -992,7 +990,7 @@ password_note :: proc(app: ^App) -> string {
 // keyring) keeps its field, which names its item whatever the server is called: it is the only copy, and renaming must not lose it. A
 // password typed or removed leaves the old field to forget, after the new one is sealed.
 server_password_moves :: proc(old, new: Server) -> (field, forget: string) {
-	if new.password == "" && old.password == "" { return old.field, "" }
+	if new.password == "" && old.password == "" do return old.field, ""
 	return "", old.field
 }
 
@@ -1019,7 +1017,7 @@ server_move :: proc(app: ^App, from, to: int) {
 }
 
 server_remove :: proc(app: ^App, i: int) {
-	if i < 0 || i >= app.servers.count || to_slice(app.servers)[i].local { return }
+	if i < 0 || i >= app.servers.count || to_slice(app.servers)[i].local do return
 	if live := live_find(app, i); live != nil { conn_disconnect(app, live) }
 
 	for c in to_slice(app.live) { if c.server > i { c.server -= 1 } }

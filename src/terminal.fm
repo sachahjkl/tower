@@ -18,7 +18,6 @@
 
 #import "std:collections"
 #import "std:memory"
-#import "std:os"
 host :: #import "trame:host"
 #import "std:encoding/json"
 fmt :: #import "std:format"
@@ -141,7 +140,7 @@ term_colours :: proc() -> vt.Colours {
 }
 
 term_recolour :: proc(t: ^Term) {
-	if t.emulation == nil { return }
+	if t.emulation == nil do return
 	vt.recolour(t.emulation, term_colours())
 	term.recolour(&t.view) // (the rows hold the colours they were built with)
 }
@@ -164,14 +163,14 @@ term_free :: proc(t: ^Term) {
 @(private = "file")
 term_title_changed :: proc(user: rawptr, title: string) {
 	t := (^Term)(user)
-	if title == "" { return }
+	if title == "" do return
 	delete(t.title)
 	t.title = (strings.clone(title, context.allocator) or_else "")
 }
 
 // (Nothing reads the outbox of a shell without a socket: keys typed then are dropped, and they would run later, unseen.)
 term_send :: proc(t: ^Term, s: string) {
-	if t.conn == nil || len(s) == 0 || t.link >= .Lost { return }
+	if t.conn == nil || len(s) == 0 || t.link >= .Lost do return
 	sync.lock(&t.conn.lock)
 	if t.conn.out.count + len(s) <= TERM_OUT_MAX { collections.append_slice(&t.conn.out, transmute([]u8)(s)) }
 	sync.unlock(&t.conn.lock)
@@ -202,7 +201,7 @@ Term_News :: struct { conn: ^Term_Conn, text: string, is_link: bool, link: Term_
 // A frame of the socket: the output it holds moves the cursor. The server counts what a JavaScript string counts, 16-bit units, whatever
 // the bytes on the wire; a frame with a zero first and a cursor says where it stands and is not output. (A zero that only starts the output is.)
 term_frame :: proc(c: ^Term_Conn, frame: string) -> (output: bool) {
-	if len(frame) == 0 { return false }
+	if len(frame) == 0 do return false
 	if frame[0] == 0 {
 		v, err := json.parse(transmute([]u8)(frame[1:]), allocator = context.temp_allocator)
 		if err == nil && (json.path(v, "cursor") or_else nil) != nil {
@@ -225,7 +224,7 @@ term_backoff_ms :: proc(tries: int) -> int { return min(TERM_RETRY_MS << uint(cl
 // Whether the server's list of shells has this one running.
 term_listed :: proc(list: string, id: string) -> bool {
 	v, err := json.parse(transmute([]u8)(list), allocator = context.temp_allocator)
-	if err != nil { return true } // (nothing can be said from that: tried again)
+	if err != nil do return true // (nothing can be said from that: tried again)
 
 	for it in to_slice(json.array(v, "data")) { if json.text(it, "id") == id { return json.text(it, "status") == "running" } }
 
@@ -268,8 +267,8 @@ term_thread :: proc(job: ^Term_Thread) {
 			WS_OPS.close(ws)
 			if time.duration_milliseconds(time.monotonic_since(began)) >= TERM_STABLE_MS { tries = 0 }
 		}
-		if c.stop.load(.Acquire) { break }
-		if c.renew.exchange(false, .Acq_Rel) { continue } // (asked for: nothing happened to the shell)
+		if c.stop.load(.Acquire) do break
+		if c.renew.exchange(false, .Acq_Rel) do continue // (asked for: nothing happened to the shell)
 		status, body, reached := job.server.transport.fetch(job.server, "GET", job.list_path, "", context.allocator)
 		gone := reached && status == 200 && !term_listed(body, job.id)
 		delete(body)
@@ -297,7 +296,7 @@ terminals_renew :: proc(app: ^App) {
 @(private = "file")
 term_connect :: proc(app: ^App, t: ^Term) {
 	if t.conn == nil { t.conn = (memory.new(Term_Conn, context.allocator) or_else nil) }
-	if t.server.transport.ws_open == nil { return } // (a transport without sockets, a test's: it says what the thread would)
+	if t.server.transport.ws_open == nil do return // (a transport without sockets, a test's: it says what the thread would)
 	job := (memory.new(Term_Thread, context.allocator) or_else nil)
 	job^ = {app, t.conn, t.server, (strings.clone(t.id, context.allocator) or_else ""), (strings.clone(term_path(t, "/connect"), context.allocator) or_else ""), (strings.clone(term_list_path(t.dir), context.allocator) or_else "")}
 	conn_hold(t.server)
@@ -306,12 +305,12 @@ term_connect :: proc(app: ^App, t: ^Term) {
 
 // On the interface's thread.
 @(private = "file")
-term_news :: proc(data: rawptr, word: u64) {
+term_news :: proc(data: rawptr, _: u64) {
 	app := the_app
 	d   := (^Term_News)(data)
 	defer { delete(d.text); memory.free(d, context.allocator) }
 	t := term_of_conn(app, d.conn)
-	if t == nil { return } // (a shell closed, a server left)
+	if t == nil do return // (a shell closed, a server left)
 	if d.is_link { term_link_set(app, t, d.link, d.given_up) } else { term_feed(t, d.text) }
 	if t.told_ms != 0 { ui.deferred_ask(&app.cx.due[.Term_Size], TERM_PAINT_QUIET_MS, TERM_PAINT_MOST_MS) }
 	host.host_settle(&app.window)
@@ -331,29 +330,29 @@ term_link_set :: proc(app: ^App, t: ^Term, link: Term_Link, given_up := false) {
 }
 
 term_feed :: proc(t: ^Term, s: string) {
-	if t.emulation == nil || len(s) == 0 { return }
+	if t.emulation == nil || len(s) == 0 do return
 	t.fed_ms = ui.now_ms()
 	vt.feed(t.emulation, s)
 }
 
 term_find :: proc(app: ^App, id: string) -> ^Term {
-	for t in to_slice(app.cx.terms.list) { if t.id == id { return t } }
+	for t in to_slice(app.cx.terms.list) { if t.id == id do return t }
 
 	return nil
 }
 
 @(private = "file")
 term_of_conn :: proc(app: ^App, c: ^Term_Conn) -> ^Term {
-	for t in to_slice(app.cx.terms.list) { if t.conn == c { return t } }
+	for t in to_slice(app.cx.terms.list) { if t.conn == c do return t }
 
 	return nil
 }
 
 // Whether `t` is one of the shells (a pointer kept across frames may name one closed since).
 term_alive :: proc(app: ^App, t: ^Term) -> bool {
-	if t == nil { return false }
+	if t == nil do return false
 
-	for o in to_slice(app.cx.terms.list) { if o == t { return true } }
+	for o in to_slice(app.cx.terms.list) { if o == t do return true }
 
 	return false
 }
@@ -383,7 +382,7 @@ term_focus_ask :: proc(app: ^App, t: ^Term = nil) {
 // (a build of `t` asks: the request ends here, whichever way. A shell on its way is not the one already shown.)
 term_takes_focus :: proc(s: ^Terminals, t: ^Term, focus: ui.Key) -> bool {
 	a := &s.ask
-	if !a.on || a.term != t { return false }
+	if !a.on || a.term != t do return false
 	a.on = false
 	return focus == a.from
 }
@@ -419,7 +418,7 @@ term_front :: proc(app: ^App, t: ^Term) {
 // Whether one of the shells can be seen.
 @(private = "file")
 terminals_seen :: proc(app: ^App) -> bool {
-	for t in to_slice(app.cx.terms.list) { if view_seen(app, TERMINAL_VIEW, t.view.group_shown, t.id) { return true } }
+	for t in to_slice(app.cx.terms.list) { if view_seen(app, TERMINAL_VIEW, t.view.group_shown, t.id) do return true }
 
 	return view_seen(app, TERMINAL_VIEW, app.cx.terms.waiting_built)
 }
@@ -481,7 +480,7 @@ terminals_hide :: proc(app: ^App) {
 term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 	s  := &app.cx.terms
 	id := json.text(it, "id")
-	if id == "" || term_find(app, id) != nil { return nil }
+	if id == "" || term_find(app, id) != nil do return nil
 	t := term_new(id, json.text(it, "title"), dir)
 	t.view.zone.memory = &app.term_zooms // (its grid's zoom is remembered by its id: term.build's zoom_key)
 	t.server = app.conn
@@ -530,7 +529,7 @@ term_create :: proc(app: ^App) {
 @(private = "file")
 term_make :: proc(app: ^App, dir, title: string) {
 	s := &app.cx.terms
-	if s.made.state == .Loading { return }
+	if s.made.state == .Loading do return
 	remote.begin(&s.made)
 	request(app, .Pty_Made, "POST", term_list_path(dir), fmt.temp(`{{"title":{}}}`, (json.quote(title, context.temp_allocator) or_else `""`)), dir, reading = &s.made)
 }
@@ -547,7 +546,7 @@ term_made :: proc(app: ^App, dir: string, v: json.Value) {
 	replaced  := term_alive(app, s.replaces) ?s.replaces: nil
 	s.replaces = nil
 	if replaced != nil { term_forget_one(app, replaced) } // (the new one opens where the shells go: the views' memory)
-	if !s.open { return }
+	if !s.open do return
 	terminals_views(app)
 	term_front(app, t)
 }
@@ -561,10 +560,10 @@ term_made_failed :: proc(app: ^App) -> (told: bool) {
 
 // A shell made on a server left, with nobody to use it: it does not stay there.
 pty_made_on_left :: proc(app: ^App, r: ^Request) {
-	if !r.ok || r.status >= 400 { return }
+	if !r.ok || r.status >= 400 do return
 	v, _ := json.parse(transmute([]u8)(r.resp), allocator = context.temp_allocator)
 	id   := json.text(v, "data", "id")
-	if id == "" { return }
+	if id == "" do return
 	q := location_query(r.tag)
 	request(app, .Action, "DELETE", fmt.temp("/api/pty/{}{}{}", tk_http.component_encode(id, context.temp_allocator), q != "" ?"?": "", q), conn = r.conn)
 }
@@ -607,7 +606,7 @@ term_close :: proc(app: ^App, t: ^Term) {
 // A shell that ended begins again, in the same folder.
 term_restart :: proc(app: ^App, t: ^Term) {
 	s := &app.cx.terms
-	if s.made.state == .Loading { return }
+	if s.made.state == .Loading do return
 	s.replaces = t
 	term_focus_ask(app)
 	term_make(app, t.dir, t.title)
@@ -615,7 +614,7 @@ term_restart :: proc(app: ^App, t: ^Term) {
 
 // A socket given up on is tried again.
 term_reconnect :: proc(app: ^App, t: ^Term) {
-	if t.link != .Lost || !t.given_up { return }
+	if t.link != .Lost || !t.given_up do return
 	t.link, t.given_up = .Connecting, false
 	term_connect(app, t)
 }
@@ -678,7 +677,7 @@ term_source :: proc(t: ^Term) -> term.Source {
 @(private = "file")
 term_grid_resized :: proc(data: rawptr, cols, rows: int, cell: [2]int, changed: bool) {
 	e := (^vt.Terminal)(data)
-	if e == nil { return }
+	if e == nil do return
 	if changed { vt.resize(e, cols, rows, cell) }
 	t := (^Term)(e.callbacks.user)
 	if t.app != nil { term_size_send(t.app, t) }
@@ -714,7 +713,7 @@ term_group :: proc(app: ^App) -> ^term.Group {
 		// Main-window overlays (views, modals, menus) cover docked shells.
 		g.is_covered = proc(user: rawptr, st: ^ui.State) -> bool {
 			app := (^App)(user)
-			if st == &app.state { return overlay_open(app) }
+			if st == &app.state do return overlay_open(app)
 			return st.modals_open.count > 0 || st.menus.count > 0
 		}
 		// A shell presented as a dialog belongs to the overlay, so its press stays active.
@@ -756,7 +755,7 @@ terminals_end :: proc(app: ^App) {
 @(private = "file")
 term_banner :: proc(app: ^App, t: ^Term, em: f32) {
 	s := &app.cx.terms
-	if t.link < .Lost { return }
+	if t.link < .Lost do return
 	words := t.link == .Closed ?i18n.tr("This shell ended."): t.given_up ?i18n.tr("The connection to this shell was lost."): i18n.tr("The connection to this shell was lost: trying again…")
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * TERM_BANNER_H_EM)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###term_banner") {
@@ -793,7 +792,7 @@ terminal_view :: proc(v: ^ui.View, app: ^App) {
 		return
 	}
 	t := term_find(app, v.instance)
-	if t == nil { return } // (closed in this frame: its view goes)
+	if t == nil do return // (closed in this frame: its view goes)
 	ui.view_title(v, term_label(t))
 	// (docked, the strip's "+" makes another: View_Options.new_tab. Floating or in a window of its own, the view holds one
 	// shell and has no strip: its header has the "+")
@@ -874,8 +873,8 @@ term_label :: proc(t: ^Term) -> string {
 
 // Is what the shell paints after a new size still coming? The picture before it stays until then: never one of its pieces.
 term_painting :: proc(now, told_ms, fed_ms, asked_ms: f64) -> bool {
-	if asked_ms != 0 && now - asked_ms < TERM_PAINT_MOST_MS { return true } // (an answer that never comes holds nothing for long)
-	if told_ms == 0 || now - told_ms >= TERM_PAINT_MOST_MS { return false }
+	if asked_ms != 0 && now - asked_ms < TERM_PAINT_MOST_MS do return true // (an answer that never comes holds nothing for long)
+	if told_ms == 0 || now - told_ms >= TERM_PAINT_MOST_MS do return false
 	return now - max(told_ms, fed_ms) < TERM_PAINT_QUIET_MS
 }
 
@@ -890,7 +889,7 @@ term_size_send :: proc(app: ^App, t: ^Term) {
 // Refused, it is not asked again for the same size: the frames would ask for ever.
 term_size_answered :: proc(app: ^App, id: string) {
 	t := term_find(app, id)
-	if t == nil { return }
+	if t == nil do return
 	t.size_flying, t.size_sent = false, t.size_asked
 	t.told_ms, t.asked_ms      = ui.now_ms(), 0
 	ui.deferred_ask(&app.cx.due[.Term_Size], TERM_PAINT_QUIET_MS, TERM_PAINT_MOST_MS)
@@ -912,7 +911,7 @@ terms_size_due :: proc(app: ^App) {
 
 	for t in to_slice(s.list) {
 		term_size_send(app, t)
-		if t.told_ms == 0 { continue }
+		if t.told_ms == 0 do continue
 		if term_painting(now, t.told_ms, t.fed_ms, t.asked_ms) {
 			ui.deferred_ask(&app.cx.due[.Term_Size], TERM_PAINT_QUIET_MS, TERM_PAINT_MOST_MS)
 		} else {
@@ -928,18 +927,18 @@ terms_size_due :: proc(app: ^App) {
 
 pty_list_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { terminals_load(app, r.tag, v) }
 
-pty_list_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+pty_list_on_fail :: proc(app: ^App, _: ^Request, _: Failure, _: string) -> (told: bool) {
 	return app.cx.terms.open // (the panel says it, with its Try again)
 }
 
 pty_made_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { term_made(app, r.tag, v) }
 
-pty_made_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) { return term_made_failed(app) }
+pty_made_on_fail :: proc(app: ^App, _: ^Request, _: Failure, _: string) -> (told: bool) { return term_made_failed(app) }
 
-pty_size_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { term_size_answered(app, r.tag) }
+pty_size_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) { term_size_answered(app, r.tag) }
 
 // The grid has its size; a server that refuses it says nothing worth a toast at each step of a drag.
-pty_size_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+pty_size_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: bool) {
 	term_size_answered(app, r.tag)
 	return true
 }
@@ -950,7 +949,7 @@ term_mcp_list_path :: proc(dir: string) -> string { return term_list_path(dir) }
 // Adopts a PTY created by tools.tower.tabs_open into the Terminal panel.
 term_mcp_add :: proc(app: ^App, dir: string, v: json.Value, focus: bool) -> ^Term {
 	t := term_add(app, (json.path(v, "data") or_else nil), dir)
-	if t == nil { return nil }
+	if t == nil do return nil
 	app.cx.terms.open = true
 	terminals_views(app)
 	if focus { term_front(app, t) }

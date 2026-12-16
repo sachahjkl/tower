@@ -33,14 +33,13 @@ slash_entries :: proc(app: ^App) -> []Slash {
 
 // `t` is a command of this program: it ran (true), or it stays in the composer, with nothing to act on (no text, no session).
 client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string) -> bool {
-	name, rest, ok := slash_split(t)
-	if !ok { return false }
+	name, rest := slash_split(t) or_return
 	switch name {
 	case "btw":
-		if rest == "" || pane.chat.id == "" { return true }
+		if rest == "" || pane.chat.id == "" do return true
 		btw_start(app, pane, rest)
 	case "rename":
-		if pane.chat.id == "" { return true }
+		if pane.chat.id == "" do return true
 		if strings.trim_space(rest) == "" { title_generate(app, pane.chat.id) } else { rename_to(app, pane.chat.id, rest) }
 	case "swarm":
 		// (the composer keeps "/swarm …" until the launch: a cancel loses nothing; swarm-launch.md)
@@ -80,9 +79,9 @@ Slash_Pick :: struct {
 
 // The command being typed: the composer starts with `/` and the caret is in its first word.
 slash_word :: proc(text: string, cursor: int) -> (query: string, ok: bool) {
-	if !strings.has_prefix(text, "/") || cursor < 1 || cursor > len(text) { return }
+	if !strings.has_prefix(text, "/") || cursor < 1 || cursor > len(text) do return
 	q := text[1:cursor]
-	if strings.contains_any(q, " \n\t") { return }
+	if strings.contains_any(q, " \n\t") do return
 	return q, true
 }
 
@@ -92,7 +91,7 @@ slash_matches :: proc(app: ^App, pane: ^Chat_Pane, query: string) -> []int {
 	out  := collections.array_make(int, allocator = context.temp_allocator)
 
 	for h in hits {
-		if out.count == MENTION_ROWS { break }
+		if out.count == MENTION_ROWS do break
 		collections.append(&out, h.index)
 	}
 
@@ -117,7 +116,7 @@ slash_track :: proc(app: ^App, pane: ^Chat_Pane) {
 		p.query = (strings.clone(query, context.allocator) or_else "")
 		p.sel, p.dismissed = 0, false
 	}
-	if p.dismissed { return }
+	if p.dismissed do return
 	// (read again at each opening, whatever was read before: a server that has just started lists its commands before its
 	// plugins add theirs, and a list read once would stay that one for the program's life; the one read shows meanwhile)
 	if !p.open && !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
@@ -141,7 +140,7 @@ slash_choose :: proc(app: ^App, pane: ^Chat_Pane, at: int) {
 // Before the editor and before Enter sends: the list has the keys it needs.
 slash_keys :: proc(app: ^App, pane: ^Chat_Pane) {
 	p := &pane.composer.slash_pick
-	if !slash_shown(app, pane) { return }
+	if !slash_shown(app, pane) do return
 	hits := slash_matches(app, pane, p.query)
 	n    := len(hits)
 	p.sel = clamp(p.sel, 0, n - 1)
@@ -150,14 +149,14 @@ slash_keys :: proc(app: ^App, pane: ^Chat_Pane) {
 	if ui.key_press(.Escape) { p.open, p.dismissed = false, true; return }
 	if ui.key_press(.Tab) { slash_choose(app, pane, hits[p.sel]); return }
 	// (Enter on a command typed in full sends it)
-	if slash_entries(app)[hits[p.sel]].name == p.query { return }
+	if slash_entries(app)[hits[p.sel]].name == p.query do return
 	if ui.key_press(.Return) { slash_choose(app, pane, hits[p.sel]) }
 }
 
 // Over the text of the composer, in its well.
 slash_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	p := &pane.composer.slash_pick
-	if !slash_shown(app, pane) { return }
+	if !slash_shown(app, pane) do return
 	hits := slash_matches(app, pane, p.query)
 	rows := (memory.make_slice(Completion_Row, int(len(hits)), context.temp_allocator) or_else nil)
 	all  := slash_entries(app)
@@ -172,7 +171,7 @@ slash_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 ////////////////////////////////
 // What the answers to its requests do (net module REQ_FACTS)
 
-slash_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+slash_on_ok :: proc(app: ^App, _: ^Request, v: json.Value) {
 	list := collections.array_make(Slash, allocator = context.temp_allocator)
 
 	for it in to_slice(json.array(v, "data")) { collections.append(&list, Slash { (strings.clone(json.text(it, "name"), context.allocator) or_else ""), (strings.clone(json.text(it, "description"), context.allocator) or_else "") }) }
@@ -181,7 +180,7 @@ slash_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	outgoing_catalog(app)
 }
 
-slash_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (told: bool) {
+slash_on_fail :: proc(app: ^App, _: ^Request, _: Failure, _: string) -> (told: bool) {
 	outgoing_catalog(app) // (what waited for the commands goes as a prompt: nothing is lost)
 	return false
 }
@@ -189,24 +188,23 @@ slash_on_fail :: proc(app: ^App, r: ^Request, f: Failure, message: string) -> (t
 // "/name what follows", when the server has a command of that name. The server's commands not read yet: it waits for them
 // (outgoing_slash_wait), and goes as a prompt if the name is not one.
 slash_send :: proc(app: ^App, pane: ^Chat_Pane, t: string, fields := "") -> bool {
-	name, rest, ok := slash_split(t)
-	if !ok { return false }
+	name, rest := slash_split(t) or_return
 	if !app.cx.have_slash { outgoing_slash_wait(app, pane, t, fields); return true }
-	if !slash_known(app, name) { return false }
+	if !slash_known(app, name) do return false
 	outgoing_command(app, pane, t, name, rest, fields)
 	return true
 }
 
 // "/name what follows" as its name and what follows; ok: it starts with "/".
 slash_split :: proc(t: string) -> (name, rest: string, ok: bool) {
-	if !strings.has_prefix(t, "/") { return }
+	if !strings.has_prefix(t, "/") do return
 	name = t[1:]
 	if i := strings.index_any(name, " \n"); i >= 0 { name, rest = name[:i], strings.trim_space(name[i:]) }
 	return name, rest, true
 }
 
 slash_known :: proc(app: ^App, name: string) -> bool {
-	for s in to_slice(app.cx.slash) { if s.name == name { return true } }
+	for s in to_slice(app.cx.slash) { if s.name == name do return true }
 
 	return false
 }

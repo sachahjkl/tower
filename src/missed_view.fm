@@ -37,27 +37,26 @@ missed_rows_refresh :: proc(app: ^App) {
 	m.new_here = 0
 
 	for e in to_slice(log.entries) {
-		if e.state != .New { continue }
+		if e.state != .New do continue
 		if _, mine := missed_unscoped(app, e.key); mine { m.new_here += 1 }
 	}
 
 	for g in notices.groups(log, m.history) {
-		root, mine := missed_unscoped(app, g.group)
-		if !mine { continue }
+		root := missed_unscoped(app, g.group) or_continue
 		open := 0
 
 		for e in g.entries { if e.state != .Acknowledged && !missed_is_wait(e) { open += 1 } }
 
-		collections.append(&m.rows, Missed_Row {root = root, group = g.group, open = open})
+		collections.append(&m.rows, Missed_Row {.root, group = g.group, .open})
 		collections.append(&m.ids, hash.fnv64a(transmute([]u8) g.group) | MISSED_HEADER_BIT)
 		collections.append(&m.selectable, false)
 
 		// what waits first: it cannot go on without the person
 		for waits_pass in ([2]bool { true, false }) {
 			for e in g.entries {
-				if missed_is_wait(e) != waits_pass { continue }
+				if missed_is_wait(e) != waits_pass do continue
 				collections.append(&m.cards_rows, m.rows.count)
-				collections.append(&m.rows, Missed_Row {entry = e, root = root, group = g.group})
+				collections.append(&m.rows, Missed_Row {entry = e, .root, group = g.group})
 				collections.append(&m.ids, e.id | ((collections.get(&m.unfolded, e.id) or_else {}) ?MISSED_OPEN_BIT: 0))
 				collections.append(&m.selectable, true)
 			}
@@ -72,7 +71,7 @@ missed_rows_refresh :: proc(app: ^App) {
 
 		gone := collections.array_make(u64, allocator = context.temp_allocator)
 
-		for _me in m.unfolded.entries { if _me.state != .Occupied { continue }; id := _me.key; if !collections.has(&listed, id) { collections.append(&gone, id) } }
+		for _me in m.unfolded.entries { if _me.state != .Occupied do continue; id := _me.key; if !collections.has(&listed, id) { collections.append(&gone, id) } }
 
 		for id in to_slice(gone) { collections.remove(&m.unfolded, id) }
 	}
@@ -90,7 +89,7 @@ missed_rows_free :: proc(app: ^App) {
 }
 
 // The bell of the title bar: what was missed and not shown yet, counted on it.
-missed_bell :: proc(app: ^App, size, em: f32) {
+missed_bell :: proc(app: ^App, size, _: f32) {
 	missed_rows_refresh(app)
 	n := app.missed.new_here
 	ui.a11y({role = .Button, name = i18n.tr("What you missed")})
@@ -168,7 +167,7 @@ missed_view :: proc(v: ^ui.View, app: ^App) {
 			modes := [2]string {i18n.tr("Cards"), i18n.tr("List")}
 			mode  := cards ?0: 1
 			ui.next({height = ui.px(small)})
-			if ui.segmented("###mi_mode", modes[:], &mode) { act = mode == 0 ? .Cards: .List }
+			if ui.segmented("###mi_mode", modes, &mode) { act = mode == 0 ? .Cards: .List }
 			ui.space(ui.SPACE_2)
 			ui.a11y({role = .Button, name = i18n.tr("Acknowledged")})
 			if ui.button("mi_hist", i18n.tr("Acknowledged"), lucide.HISTORY, { face = m.history ? .Toggled: .Raised, height = small, lit = m.history }).clicked { m.history = !m.history }
@@ -291,7 +290,7 @@ missed_cards :: proc(app: ^App, em: f32) -> (act: Missed_Act, act_row: int) {
 @(private = "file")
 missed_card_waits :: proc(app: ^App) -> bool {
 	m := &app.missed
-	if m.cards_rows.count == 0 || app.conn == nil { return false }
+	if m.cards_rows.count == 0 || app.conn == nil do return false
 	e   := to_slice(m.rows)[to_slice(m.cards_rows)[clamp(m.cards.at, 0, m.cards_rows.count - 1)]].entry
 	sid := e != nil ?missed_report_session(app, e): ""
 	return sid != "" && missed_report_waits(missed_report_find(app, sid))
@@ -337,7 +336,7 @@ missed_act :: proc(app: ^App, act: Missed_Act, at: int) {
 		}
 	case .Open, .Acknowledge_Row, .Acknowledge_Group, .Fold_Toggle, .Retry, .Settle:
 	}
-	if at < 0 || at >= m.rows.count { return }
+	if at < 0 || at >= m.rows.count do return
 	r := to_slice(m.rows)[at]
 	#partial switch act {
 	case .Open:
@@ -352,7 +351,7 @@ missed_act :: proc(app: ^App, act: Missed_Act, at: int) {
 		if r.entry != nil { missed_report_ask(app, missed_report_session(app, r.entry)) }
 	case .Settle:
 		e := r.entry
-		if e == nil { return }
+		if e == nil do return
 		if missed_is_wait(e) && e.state != .Acknowledged { missed_open_row(app, &r); return }
 		// (acknowledged, it leaves the open entries: the next takes its place; one that stays in the history is passed)
 		if !missed_acknowledge(app, e.key) || m.history { m.cards.at += 1 }
@@ -417,7 +416,7 @@ missed_header :: proc(app: ^App, r: ^Missed_Row, k: int, h, em: f32) -> (acknowl
 
 @(private = "file")
 missed_title :: proc(s: ^Session_Info, root: string) -> string {
-	if s == nil { return root }
+	if s == nil do return root
 	return s.title != "" ?s.title: i18n.tr("Untitled")
 }
 
@@ -507,7 +506,7 @@ missed_brief :: proc(app: ^App, e: ^notices.Entry, em: f32) -> (retry: bool) {
 	case .End, .Sub, .Automation:
 		rep := missed_report_find(app, missed_report_session(app, e))
 		if missed_report_waits(rep) { missed_faint("rd", i18n.tr("Reading…"), em); return }
-		if rep.state == .Failed { return missed_failed(em) }
+		if rep.state == .Failed do return missed_failed(em)
 		if rep.request_head != "" {
 			section_label("rq", i18n.tr("REQUEST"), em)
 			missed_para("rq_t", rep.request_head, ui.theme_color("soft text"), em)
@@ -596,9 +595,8 @@ missed_card :: proc(app: ^App, r: ^Missed_Row, now: f64, em: f32) -> (retry: boo
 // answered or gone (its words alone are shown).
 @(private = "file")
 missed_answer_card :: proc(app: ^App, e: ^notices.Entry, em: f32) -> bool {
-	if e.state == .Acknowledged { return false }
-	id, _, mine := missed_key_parts(app, e.key)
-	if !mine { return false }
+	if e.state == .Acknowledged do return false
+	id, _ := missed_key_parts(app, e.key) or_return
 	// (a few at most: what waits on this server)
 	if Missed_Kind(e.kind) == .Permission {
 		for &p in to_slice(app.permissions) { if p.id == id { permission_card(app, &p, em); return true } }
@@ -612,7 +610,7 @@ missed_answer_card :: proc(app: ^App, e: ^notices.Entry, em: f32) -> bool {
 @(private = "file")
 missed_report_card :: proc(app: ^App, rep: ^Missed_Report, em: f32) -> (retry: bool) {
 	if missed_report_waits(rep) { missed_faint("rd", i18n.tr("Reading…"), em); return }
-	if rep.state == .Failed { return missed_failed(em) }
+	if rep.state == .Failed do return missed_failed(em)
 	if rep.request != "" {
 		section_label("rq", i18n.tr("REQUEST"), em)
 		missed_para("rq_t", rep.request_card, ui.theme_color("soft text"), em)
@@ -661,9 +659,9 @@ missed_report_card :: proc(app: ^App, rep: ^Missed_Report, em: f32) -> (retry: b
 @(private = "file")
 missed_shell_job :: proc(app: ^App, e: ^notices.Entry) -> ^Shell_Job {
 	id, _, ok := missed_key_parts(app, e.key)
-	if !ok { return nil }
+	if !ok do return nil
 
-	for &j in to_slice(app.activity.jobs) { if j.id == id { return &j } }
+	for &j in to_slice(app.activity.jobs) { if j.id == id do return &j }
 
 	return nil
 }
@@ -677,7 +675,7 @@ missed_shell_exit :: proc(app: ^App, e: ^notices.Entry, em: f32) {
 @(private = "file")
 missed_shell_tail :: proc(app: ^App, e: ^notices.Entry, em: f32) {
 	j := missed_shell_job(app, e)
-	if j == nil || j.tail.count == 0 { return }
+	if j == nil || j.tail.count == 0 do return
 	out       := strings.trim_right_space(string(to_slice(j.tail)))
 	at, lines := len(out), 0
 
