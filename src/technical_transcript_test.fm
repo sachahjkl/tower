@@ -1,0 +1,199 @@
+#module tower
+
+#import "std:os"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(private = "file")
+TECHNICAL_PAGE :: `{"data":[
+	{"id":"reply","type":"assistant","agent":"build","time":{"created":1797163210000,"completed":1797163222000},"content":[
+		{"type":"text","text":"\u0060\u0060\u0060rust\nlet host = \"localhost\";\nlet port = 8080;\n\u0060\u0060\u0060\n\n\u0060\u0060\u0060mermaid\nflowchart LR\n    Client([Client]) --> Server[Server]\n\u0060\u0060\u0060\n\n| Check | Result |\n| --- | --- |\n| Startup | Pass |\n| Requests | Pass |"},
+		{"type":"tool","id":"shell","name":"bash","state":{"status":"completed","input":{"command":"cargo test"},"content":[{"type":"text","text":"test result: ok. 2 passed"}]}},
+		{"type":"tool","id":"read","name":"read","state":{"status":"completed","input":{"filePath":"src/config.rs"},"content":[{"type":"text","text":"1: pub const PORT: u16 = 8080;\n2: pub const HOST: &str = \"localhost\";"}]}},
+		{"type":"tool","id":"search","name":"grep","state":{"status":"completed","input":{"pattern":"PORT"},"content":[{"type":"text","text":"src/config.rs:\n  Line 1: pub const PORT: u16 = 8080;"}]}},
+		{"type":"tool","id":"edit","name":"edit","state":{"status":"completed","input":{"filePath":"src/config.rs","oldString":"pub const PORT: u16 = 8080;","newString":"pub const PORT: u16 = 8081;"}}},
+		{"type":"tool","id":"input","name":"configure","state":{"status":"completed","input":{"host":"localhost","port":"8081"}}}
+	]},
+	{"id":"prompt","type":"user","time":{"created":1797163200000},"text":"Check the server configuration."}
+]}`
+
+@(test)
+technical_transcript_uses_theme_corners_and_native_bands :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			session.resize(s, {1280, 1320})
+			picture_scale, _ := os.lookup_env("TOWER_TRANSCRIPT_SCALE", context.temp_allocator)
+			if picture_scale == "5" { session.set_dpi(s, 5) }
+			picture_theme, _ := os.lookup_env("TOWER_TRANSCRIPT_THEME", context.temp_allocator)
+			picture_theme     = picture_theme == "light" ?"light": "dark"
+			pref_set(app, "appearance.mode", picture_theme)
+			picture_finish, _ := os.lookup_env("TOWER_TRANSCRIPT_FINISH", context.temp_allocator)
+			flat   := picture_finish == "flat"
+			square := picture_finish == "square"
+			if square { pref_set(app, "appearance.theme", "Kernel") }
+			pref_set(app, "appearance.finish", flat ?"flat": "machined")
+			pref_set(app, "conversation.detail", "full")
+			app.prefs.expand_tools = true
+			detail_load_page(t, app, s, TECHNICAL_PAGE)
+			session.wait_idle(s)
+			testing.expect_value(t, app.theme.finish, square ?ui.Finish.Edged: flat ?ui.Finish.Flat: ui.Finish.Machined)
+			session.save_png(s, fmt.temp("transcript-soft-{}{}{}.png", picture_theme, square ?"-square": flat ?"-flat": "", picture_scale == "5" ?"-500": ""))
+			image := session.capture(s)
+
+			frames := []string {"reply_0_b0", "reply_0_b1", "reply_0_b2", "cmd", "output", "read", "search", "diff", "input"}
+			chat   := session.get(s, "chat")
+
+			for id in frames {
+				b := session.find(s, id, within = chat)
+				if !testing.expectf(t, b != nil, "{} is built", id) do continue
+				testing.expectf(t, b.rect.min.y >= chat.rect.min.y && b.rect.max.y <= chat.rect.max.y, "{} is fully visible", id)
+				radii  := ui.box_drawn_radii(&app.state, b)
+				radius := ui.rad(b.font_size * ui.shape_of(.Control))
+				want   := ui.box_radii(radius, id == "cmd" ? {.Bottom_Left, .Bottom_Right}: id == "output" ? {.Top_Left, .Top_Right}: {})
+				if id == "diff" { want = {} }
+				testing.expectf(t, radii == want, "{} uses the theme's outside corners: {}, want {}", id, radii, want)
+				testing.expectf(t, b.flags & {.Draw_Shadow, .Sunken, .Plate} == {}, "{} has no relief or shadow", id)
+				testing.expectf(t, .Draw_Border not_in b.flags || b.border.a == 0, "{} has no visible border", id)
+				left, top     := int(b.rect.min.x), int(b.rect.min.y)
+				right, bottom := int(b.rect.max.x) - 1, int(b.rect.max.y) - 1
+				inset         := 3 * int(s.win.dpi_scale)
+
+				for corner, i in ([][3]int { { left, top, 1 }, { left, bottom, 1 }, { right, top, -1 }, { right, bottom, -1 } }) {
+					x, y, dx     := corner[0], corner[1], corner[2]
+					edge         := session.pixel(image, x, y)
+					fill         := session.pixel(image, x + dx * (int(want[i]) + inset), y)
+					outside      := session.pixel(image, x - dx, y)
+					surround     := session.pixel(image, x - dx * (inset + 1), y)
+					corner_color := want[i] > 0 ?surround: fill
+					testing.expectf(t, session.near(edge, corner_color, 2), "{} corner at {},{}: {} versus {}", id, x, y, edge, corner_color)
+					testing.expectf(t, session.near(outside, surround, 1), "{} paints no relief outside {},{}: {} versus {}", id, x, y, outside, surround)
+					if want[i] > 0 {
+						antialiased := false
+
+						for step in 1..<int(want[i]) + inset {
+							pixel := session.pixel(image, x + dx * step, y)
+							if !session.near(pixel, surround, 1) && !session.near(pixel, fill, 1) {
+								antialiased = true
+								break
+							}
+						}
+
+						testing.expectf(t, antialiased, "{} has an antialiased curve at {},{}", id, x, y)
+					}
+					if id != "reply_0_b2" {
+						testing.expectf(t, !session.near(fill, outside, 1), "{} has a distinct fill at {},{}", id, x, y)
+					}
+				}
+			}
+
+			testing.expect(t, session.get(s, "u_prompt").radius > 0, "the prompt still has rounded corners")
+
+			expect_band :: proc(t: ^testing.T, image: session.Image, b: ^ui.Box, flat: bool) {
+				x      := int(b.rect.min.x + b.font_size)
+				top    := session.pixel(image, x, int(b.rect.min.y) + 1)
+				bottom := session.pixel(image, x, int(b.rect.max.y) - 2)
+				testing.expectf(t, session.near(top, bottom, 1) == flat, "{} follows the finish: {} versus {}", b.name, top, bottom)
+			}
+
+			expect_seam :: proc(t: ^testing.T, image: session.Image, b: ^ui.Box, y: int) {
+				left, right := int(b.rect.min.x), int(b.rect.max.x) - 1
+				inset       := int(b.font_size)
+
+				for py in y - 1..=y {
+					left_fill  := session.pixel(image, left + inset, py)
+					right_fill := session.pixel(image, right - inset, py)
+					testing.expectf(t, session.near(session.pixel(image, left, py), left_fill, 1), "{} joins at its left edge", b.name)
+					testing.expectf(t, session.near(session.pixel(image, right, py), right_fill, 1), "{} joins at its right edge", b.name)
+					testing.expectf(t, !session.near(left_fill, session.pixel(image, left - 1, py), 1), "{} has no gap at the seam", b.name)
+				}
+			}
+
+			for id in ([]string { "reply_0_b0", "reply_0_b1" }) {
+				block   := session.get(s, id)
+				toolbar := session.get(s, "hdr", within = block)
+				if !square { expect_band(t, image, toolbar, flat) }
+				expect_seam(t, image, block, int(toolbar.rect.max.y))
+				label := session.get(s, "lang", within = toolbar)
+				ratio := ui.contrast(label.text_color, toolbar.bg)
+				testing.expectf(t, ratio >= 4.5, "{} toolbar label contrast: {:.2f}", id, ratio)
+			}
+
+			command      := session.get(s, "cmd", within = chat)
+			output_frame := session.get(s, "output", within = chat)
+			if !square { expect_band(t, image, command, flat) }
+			testing.expect_value(t, command.rect.max.y, output_frame.rect.min.y)
+			expect_seam(t, image, command, int(command.rect.max.y))
+
+			for id in ([]string { "read", "search", "input" }) {
+				frame := session.get(s, id, within = chat)
+				label := session.get(s, id == "input" ?"l": "n", within = frame)
+				ratio := ui.contrast(label.text_color, frame.bg)
+				testing.expectf(t, ratio >= 4.5, "{} label contrast: {:.2f}", id, ratio)
+			}
+
+			table  := session.get(s, "reply_0_b2")
+			rule   := session.get(s, "hl", within = table)
+			plain  := session.get(s, "tr1", within = table)
+			stripe := session.get(s, "tr2", within = table)
+			x      := int(table.rect.max.x) - 24
+			plain_color := session.pixel(image, x, int(session.center(plain).y))
+			header      := session.get(s, "tr0", within = table)
+			heading     := md_config(app, ui.theme_color("text")).colors.table_header
+			testing.expectf(t, ui.contrast(heading, table.bg) >= 4.5, "column headings stay readable on the table surface")
+			testing.expect(t, session.near(session.pixel(image, x, int(session.center(header).y)), plain_color, 1), "the heading shares the paper of the table")
+			testing.expect(t, session.near(session.pixel(image, x, int(header.rect.min.y) + 2), plain_color, 1), "the table has no toolbar bevel")
+			second_column := session.get(s, "tc1", within = header)
+			testing.expectf(t, abs(second_column.rect.max.x - table.rect.max.x) < 1, "the table columns fill the frame")
+			testing.expect(t, !session.near(session.pixel(image, x, int(session.center(rule).y)), plain_color, 1), "the table keeps its rule")
+			testing.expect(t, !session.near(session.pixel(image, x, int(session.center(stripe).y)), plain_color, 1), "the table keeps its stripe")
+			if picture_scale == "5" do return
+			session.hover(s, "reply_0_b2")
+			session.click_at(s, session.center(session.get(s, "copy", within = table)))
+			testing.expect(t, strings.contains(session.clipboard(s), "| Check | Result |"), "the table copy button copies Markdown")
+
+			code := session.get(s, "reply_0_b0")
+
+			for id in ([]string { "reply_0_b0", "reply_0_b1" }) {
+				block        := session.get(s, id)
+				toolbar      := session.get(s, "hdr", within = block)
+				frame_x      := int(block.rect.min.x) + 3
+				header_color := session.pixel(image, frame_x, int(session.center(toolbar).y))
+				body_color   := session.pixel(image, frame_x, int(block.rect.max.y) - 3)
+				testing.expectf(t, !session.near(header_color, body_color, 2), "{} has a distinct toolbar band", id)
+			}
+
+			copy_code := session.get(s, "copy", within = code)
+			testing.expect(t, copy_code.radius > 0, "the copy button still has rounded corners")
+			session.click_at(s, session.center(copy_code))
+			testing.expect(t, strings.contains(session.clipboard(s), "let port = 8080;"), "the code copy button copies the code")
+
+			shell := session.get(s, "tp_reply_1")
+			testing.expect(t, session.find(s, "sj", within = shell) == nil, "the command appears only in the terminal")
+			output := session.get(s, "t", within = output_frame)
+			y      := session.center(output).y
+			session.drag(s, {output.rect.min.x + 1, y}, {output.rect.max.x - 1, y})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "test result: ok. 2 passed")
+
+			diagram := session.get(s, "diagram")
+			session.click_at(s, session.center(diagram), .Right)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return ui.menu_depth() > 0 }, "the diagram menu opens")
+			session.click_text(s, "Copy the text")
+			testing.expect(t, strings.contains(session.clipboard(s), "Client([Client]) --> Server[Server]"), "the diagram menu copies its source")
+			session.click_at(s, session.center(session.get(s, "head", within = shell)))
+			testing.expect_value(t, session.get(s, "sj", within = shell).text, "cargo test")
+
+			detail_load_page(t, app, s, `{"data":[{"id":"only_command","type":"assistant","content":[
+				{"type":"tool","id":"standalone_shell","name":"bash","state":{"status":"completed","input":{"command":"cargo test"}}}
+			]}]}`)
+			standalone := session.get(s, "cmd")
+			radius     := ui.rad(standalone.font_size * ui.shape_of(.Control))
+			testing.expect_value(t, ui.box_drawn_radii(&app.state, standalone), ui.box_radii(radius, {}))
+			testing.expect(t, session.find(s, "output") == nil, "the command without output has no output frame")
+		})
+}

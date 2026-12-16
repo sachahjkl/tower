@@ -1,0 +1,58 @@
+#module tower
+
+#import "std:os"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+terminal_message_keeps_inspect_beside_the_command :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			session.resize(s, {1216, 1000})
+			pref_set(app, "appearance.finish", "machined")
+			pref_set(app, "conversation.detail", "full")
+			app.prefs.expand_tools = true
+			detail_load_page(t, app, s, `{"data":[{"id":"reply","type":"assistant","content":[
+			{"type":"tool","id":"shell","name":"bash","state":{"status":"completed","input":{"command":"cargo test --lib config"},"content":[{"type":"text","text":"running 3 tests\ntest result: ok"}]}}
+		]}]}`)
+
+			for width in ([2]int { 1216, 790 }) {
+				session.resize(s, {width, 1000})
+				session.wait_idle(s)
+				shell   := session.get(s, "tp_reply_0")
+				command := session.get(s, "cmd", within = shell)
+				output  := session.get(s, "output", within = shell)
+				line    := session.get(s, "t", within = command)
+				inspect := session.get(s, "inspect", within = shell)
+				y       := session.center(inspect).y
+				testing.expect(t, y >= line.rect.min.y && y <= line.rect.max.y, "Inspect sits on the command line")
+				testing.expect(t, inspect.rect.min.x >= line.rect.max.x && inspect.rect.max.x <= command.rect.max.x, "Inspect fits to the right of the command")
+				testing.expect_value(t, command.rect.max.y, output.rect.min.y)
+				testing.expect(t, session.find(s, "nm", within = shell) == nil, "the expanded terminal has no duplicate tool name")
+				testing.expect(t, .Focusable in inspect.flags && .Selectable in line.flags, "Inspect accepts focus and the command remains selectable")
+				testing.expect_value(t, .Draw_Text in inspect.flags, width == 790)
+			}
+
+			shell   := session.get(s, "tp_reply_0")
+			command := session.get(s, "cmd", within = shell)
+			line    := session.get(s, "t", within = command)
+			y       := session.center(line).y
+			session.drag(s, {line.rect.min.x + 1, y}, {line.rect.max.x - 1, y})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "$ cargo test --lib config")
+			fold := session.get(s, "head", within = shell)
+			testing.expect(t, .Focusable in fold.flags, "the fold control accepts focus")
+			ui.set_focus(fold.key)
+			session.key(s, .Return)
+			testing.expect(t, session.find(s, "cmd", within = shell) == nil, "the fold control closes the terminal")
+			testing.expect_value(t, session.get(s, "sj", within = shell).text, "cargo test --lib config")
+			session.key(s, .Return)
+			inspect := session.get(s, "inspect", within = shell)
+			ui.set_focus(inspect.key)
+			session.key(s, .Return)
+			testing.expect_value(t, app.cx.outputs.list.count, 1)
+		})
+}

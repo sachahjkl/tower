@@ -18,6 +18,13 @@ program keeps no spacing constant of its own for these.
 - **The inline diff background ends at the rows.** The square well fills the space from the first row to the last.
   The tool body shares the well's top edge, so its layout box must also have square corners.
   Context rows show the well colour. The Full view link follows the last row on the parent background.
+- **Give each technical block its own reading order.** The code gutter helps readers locate a line without adding
+  characters to copied text. The diagram canvas separates the drawing from the source view.
+  A table reads like a page, with a quiet alternating tint and an accent rule under its column names.
+  Keep the command, fold control and output action together. The output follows directly below the command.
+  File rows and inputs align by gutter. Machined lights the toolbars from above. Flat keeps them solid.
+  The theme shapes each outer corner of a technical frame. A toolbar or joined shell seam stays square inside the frame.
+  The diff stays square. Diagram nodes, prompt bubbles and controls keep their own shapes.
 - **Dialogs and panels** (servers, schedules, artifacts, session tools, statistics) use `PAGE_MARGIN` at their sides;
   the tray under the composer uses `CARD_PAD`; a sub-agent's card uses `ICON_GAP` on its first line.
 

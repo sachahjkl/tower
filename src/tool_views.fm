@@ -59,9 +59,14 @@ line_shown :: proc(s: string) -> string {
 	return ellipsize(t, TOOL_LINE_CHARS)
 }
 
+@(private = "file")
+transcript_label_color :: proc() -> Color {
+	return ui.srgb_step(ui.theme_color("weak text"), ui.theme_color("text"), 0.18)
+}
+
 gutter :: proc(id: string, n: int, em: f32) {
 	s := n > 0 ?fmt.temp("{}", n): ""
-	text(id, s, ui.theme_color("diff line_number"), ui.Style_Mod {font = the_app.mono, font_size = math.round(em * FS_CAPTION), text_align = .Right}, ui.px(em * GUTTER_EM))
+	text(id, s, transcript_label_color(), ui.Style_Mod {font = the_app.mono, font_size = math.round(em * FS_SMALL), text_align = .Right}, ui.px(em * GUTTER_EM))
 }
 
 // A diff's rows at our sizes, the code in its colours when `file` names a language.
@@ -148,11 +153,13 @@ diff_more :: proc(n: int, em: f32) -> (clicked: bool) {
 
 @(private = "file")
 code_row :: proc(app: ^App, no: int, s: string, k: int, em: f32) {
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.3)), axis = .X, cross = .Center})
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), axis = .X, cross = .Center})
 	if ui.row(.Center, id = fmt.temp("###cl{}", k)) {
+		ui.space(ui.SPACE_1)
 		gutter("n", no, em)
 		ui.space(ui.SPACE_3)
-		text("t", line_shown(s), ui.theme_color("soft text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL), flags = {.Selectable}}, ui.fill())
+		text("t", line_shown(s), ui.theme_color("soft text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_NOTE), flags = {.Selectable}}, ui.fill())
+		ui.space(ui.SPACE_3)
 	}
 }
 
@@ -172,7 +179,8 @@ numbered_line :: proc(l: string) -> (no: int, rest: string, ok: bool) {
 read_view :: proc(app: ^App, id, output: string, em: f32, max_lines: int, cut: ^Text_Cut) {
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.well(id) {
-		ui.space(ui.SPACE_2)
+		transcript_frame(ui.parent_box())
+		ui.space(ui.SPACE_3)
 		known := text_cut_known(cut, output, max_lines, .Read)
 		rest  := output
 		k     := 0
@@ -191,7 +199,7 @@ read_view :: proc(app: ^App, id, output: string, em: f32, max_lines: int, cut: ^
 
 		if known { left = cut.extra } else { text_cut_keep(cut, output, max_lines, .Read, len(output), left) }
 		more_lines(left, em)
-		ui.space(ui.SPACE_2)
+		ui.space(ui.SPACE_3)
 	}
 }
 
@@ -225,7 +233,8 @@ read_lines_in :: proc(output: string) -> bool {
 search_view :: proc(app: ^App, id, output: string, em: f32, max_lines: int, cut: ^Text_Cut) {
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.well(id) {
-		ui.space(ui.SPACE_2)
+		transcript_frame(ui.parent_box())
+		ui.space(ui.SPACE_3)
 		known   := text_cut_known(cut, output, max_lines, .Search)
 		rest    := output
 		k, left := 0, 0
@@ -242,18 +251,19 @@ search_view :: proc(app: ^App, id, output: string, em: f32, max_lines: int, cut:
 				no, s, ok := numbered_line(t[len("Line "):])
 				if ok { code_row(app, no, strings.trim_space(s), k, em); k += 1; continue }
 			}
-			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.4)), axis = .X, cross = .Center})
+			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.55)), axis = .X, cross = .Center})
 			if ui.row(.Center, id = fmt.temp("###sf{}", k)) {
 				ui.space(ui.SPACE_3)
 				is_file := strings.has_suffix(t, ":") || strings.contains_any(t, "\\/")
-				text("f", strings.trim_suffix(t, ":"), is_file ?ui.theme_color("soft text"): ui.theme_color("faint text"), ui.Style_Mod {font = is_file ?app.mono_bold: app.mono, font_size = math.round(em * FS_SMALL), flags = {.Selectable}}, ui.fill())
+				text("f", strings.trim_suffix(t, ":"), is_file ?ui.theme_color("soft text"): ui.theme_color("weak text"), ui.Style_Mod {font = is_file ?app.mono_bold: app.mono, font_size = math.round(em * FS_NOTE), flags = {.Selectable}}, ui.fill())
+				ui.space(ui.SPACE_3)
 			}
 			k += 1
 		}
 
 		if known { left = cut.extra } else { text_cut_keep(cut, output, max_lines, .Search, len(output), left) }
 		more_lines(left, em)
-		ui.space(ui.SPACE_2)
+		ui.space(ui.SPACE_3)
 	}
 }
 
@@ -277,12 +287,62 @@ search_view_text :: proc(t: ^Copy_Text, output: string, max_lines: int) {
 ////////////////////////////////
 // The others
 
-// A command, as one would have typed it.
 @(private = "file")
-command_view :: proc(_: ^App, pane: ^Chat_Pane, id: string, p: ^Part, em: f32) {
-	if p.command_line == "" do return
-	mono_well(id, p.command_line, em, TOOL_INPUT_LINES_MAX, ui.theme_color("soft text"), &p.command_well, pane.chat.alloc)
-	ui.space(ui.SPACE_1)
+terminal_inspect :: proc(app: ^App, p: ^Part, em, height, room: f32) {
+	if !output_view_can(p) do return
+	label := i18n.tr("Inspect the output")
+	fs    := math.round(em * FS_NOTE)
+	wide  := room >= em * 30 + ui.text_width(ui.parent_box().font, fs, label)
+	ui.next({width = ui.children_sum(), height = ui.px(height)})
+	if ui.row(.Center, id = "###cmd_more") {
+		if wide { ui.next({ font_size = fs }) }
+		if ui.button("inspect", wide ?label: "", lucide.SQUARE_TERMINAL, {
+				face = .Ghost, .height, quiet = true, tip = label, width = wide ?ui.Size {}: ui.px(height),
+			}).clicked {output_view_open_part(app, p)}
+	}
+}
+
+terminal_message :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: string, anchor: ^ui.Box, def_open, running: bool, subject: string) {
+	container := ui.parent_box()
+	height    := math.round(em * 1.55)
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+	if ui.well("###cmd", edge = false) {
+		band := container.last
+		transcript_frame(band, p.output != "" ? .Joined_Band: .Band, inset = false)
+		ui.space(ui.SPACE_1)
+		ui.next({width = ui.fill(), height = ui.children_sum()})
+		if ui.row(id = "###command") {
+			ui.space(ui.SPACE_1)
+			// Keep keyboard focus on the same fold control when its parent changes.
+			ui.current_state().key_under = anchor.key
+			fold := ui.button("head", icon = lucide.CHEVRON_DOWN, o = {
+					width = ui.px(height), .height, face = .Ghost, quiet = true, tip = i18n.tr("Fold"),
+				})
+			if fold.clicked { part_toggle(app, pane, key, anchor, def_open) }
+			ui.space(ui.SPACE_1)
+			ui.next({width = ui.fill(), height = ui.children_sum()})
+			if ui.column(id = "###command_text") {
+				ui.space(ui.SPACE_1 * 0.5)
+				body, extra := mono_cut_kept(&p.command_well.cut, p.command_line, TOOL_INPUT_LINES_MAX)
+				mono_text(body, extra, em, ui.theme_color("text"), &p.command_well.runs, pane.chat.alloc, prompt = ui.hue(.Accent))
+			}
+			ui.space(ui.SPACE_2)
+			tool_time_control(app, pane, p, em, key, anchor, def_open, running, ui.px(height), 30)
+			terminal_inspect(app, p, em, height, band.size.x)
+			ui.space(ui.SPACE_1)
+		}
+		if subject != "" {
+			ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.45))})
+			if ui.row(.Center, id = "###subject") {
+				ui.space(ui.SPACE_3)
+				text("sj", subject, ui.theme_color("weak text"), ui.Style_Mod {font_size = math.round(em * FS_SMALL)}, ui.fill())
+				ui.space(ui.SPACE_3)
+			}
+		}
+		tool_background_row(app, pane, p, em, true, running, true)
+		ui.space(ui.SPACE_1)
+	}
+	tool_output(pane, p, em, app.prefs.tool_lines, .Joined_Body)
 }
 
 @(private = "file")
@@ -305,15 +365,18 @@ input_view :: proc(_: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
 		ui.space(ui.SPACE_2)
 		return
 	}
+	container := ui.parent_box()
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.well("###input", pad = ui.INNER_PAD) {
+		transcript_frame(container.last)
+
 		for &f, i in p.fields {
 			k, s := f.key, f.value
 			if f.long {
 				if i > 0 { ui.space(ui.SPACE_1) }
-				ui.next({width = ui.fill(), height = ui.px(em * 1.4), axis = .X, cross = .Center})
+				ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center})
 				if ui.row(.Center, id = fmt.temp("###ik{}", i)) {
-					text("l", k, ui.theme_color("faint text"), ui.Style_Mod {font = the_app.mono_bold, font_size = math.round(em * FS_CAPTION)})
+					text("l", k, transcript_label_color(), ui.Style_Mod {font = the_app.mono_bold, font_size = math.round(em * FS_SMALL)})
 				}
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 				if ui.column(id = fmt.temp("###iv{}", i)) {
@@ -322,8 +385,8 @@ input_view :: proc(_: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
 				}
 				if i + 1 < len(p.fields) { ui.space(ui.SPACE_1) }
 			} else {
-				if ui.style({ font_size = math.round(em * FS_SMALL) }) {
-					ui.stat_row(fmt.temp("kv{}", i), k, s, {height = em * 1.4, key_width = em * 7, label_size = math.round(em * FS_CAPTION), value_color = ui.theme_color("soft text"), selectable = true, inset = [2]f32 {0, 0}})
+				if ui.style({ font_size = math.round(em * FS_NOTE) }) {
+					ui.stat_row(fmt.temp("kv{}", i), k, s, {height = em * 1.55, key_width = em * 8, label_size = math.round(em * FS_SMALL), label_color = transcript_label_color(), value_color = ui.theme_color("soft text"), selectable = true, inset = [2]f32 {0, 0}})
 				}
 			}
 		}
@@ -353,19 +416,21 @@ tool_diff_title :: proc(p: ^Part) -> string {
 	return p.tool_name != "" ?p.tool_name: i18n.tr("Diff")
 }
 
+@(private = "file")
+tool_output :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, lines: int, surface := Transcript_Surface.Body) {
+	if p.output == "" do return
+	mono_well("###output", p.output, em, lines, p.status == .Error ?ui.theme_color("bad text"): ui.theme_color("soft text"), &p.output_well, pane.chat.alloc, surface)
+}
+
 // The body of a call that is open, by what it does.
 tool_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
 	failed := p.status == .Error
 	lines  := app.prefs.tool_lines
-	output :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, lines: int) {
-		if p.output == "" do return
-		mono_well("###output", p.output, em, lines, p.status == .Error ?ui.theme_color("bad text"): ui.theme_color("soft text"), &p.output_well, pane.chat.alloc)
-	}
 	switch tool_kind(p.tool_name) {
 	case .Edit:
 		if patch := part_patch(p, pane.chat.alloc); patch != "" {
 			diff_view(app, "###diff", p.diff, patch, em, lines, tool_diff_title(p))
-			if failed { ui.space(ui.SPACE_2); output(app, pane, p, em, lines) }
+			if failed { ui.space(ui.SPACE_2); tool_output(pane, p, em, lines) }
 			return
 		}
 	case .Read:
@@ -373,14 +438,14 @@ tool_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
 	case .Search:
 		if !failed && p.output != "" { search_view(app, "###search", p.output, em, lines, &p.output_well.cut); return }
 	case .Shell:
-		command_view(app, pane, "###cmd", p, em)
-		output(app, pane, p, em, lines)
-		if output_view_can(p) {
-			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
-			if ui.row(.Center, id = "###cmd_more") {
-				ui.spacer(ui.fill())
-				if ui.button("inspect", i18n.tr("Inspect the output"), lucide.SQUARE_TERMINAL, { face = .Ghost, height = math.round(em * BUTTON_SMALL_H_EM), quiet = true }).clicked { output_view_open_part(app, p) }
-			}
+		// The command can arrive after the call or its output.
+		tool_output(pane, p, em, lines)
+		if !output_view_can(p) do return
+		room := ui.parent_box().size.x
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+		if ui.row(.Center, id = "###shell_actions") {
+			ui.spacer(ui.fill())
+			terminal_inspect(app, p, em, math.round(em * BUTTON_SMALL_H_EM), room)
 		}
 		return
 	case .Todo:
@@ -394,7 +459,7 @@ tool_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32) {
 		mono_well("###input", t, em, TOOL_INPUT_LINES_MAX, kept = &p.stream_well, kept_in = pane.chat.alloc)
 		ui.space(ui.SPACE_2)
 	}
-	output(app, pane, p, em, lines)
+	tool_output(pane, p, em, lines)
 }
 
 // tool_body's selectable boxes as a copy reads them (message_text), view by view.

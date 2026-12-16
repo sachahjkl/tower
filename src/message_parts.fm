@@ -83,12 +83,57 @@ TOOL_IMAGE_OPEN_H_PX :: 360
 TOOL_IMAGE_W_PX :: 240
 TOOL_IMAGE_H_PX :: 150
 
+@(private = "file")
+terminal_subject :: proc(p: ^Part) -> string {
+	subject := p.subject
+	if subject != "" && strings.has_prefix(p.command, subject) {
+		tail := p.command[len(subject):]
+		if tail == "" || tail[0] == '\n' do return ""
+	}
+	return subject
+}
+
+tool_time_control :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: string, anchor: ^ui.Box, def_open, running: bool, height: ui.Size, reserve: f32) {
+	now := now_epoch_ms()
+	if took := tool_elapsed(p, running, now); took != "" {
+		ui.next({width = ui.text_size(0), .height, fg = running ?ui.theme_color("soft text"): ui.theme_color("faint text"), font = app.mono, font_size = math.round(em * FS_CAPTION), text_pad = 0})
+		label := timeline_stamp(app, p.started_ms, took, em, reserve)
+		tk    := ui.signal(ui.build_box({.Draw_Text, .Clickable}, fmt.temp("{}###tk", label)))
+		if tk.clicked { part_toggle(app, pane, key, anchor, def_open) }
+		if ui.hovered_for(tk) { if ui.tooltip() { ui.tooltip_text(tool_when(p, running, now, app.prefs.clock24)) } }
+		ui.space(ui.SPACE_2)
+	}
+}
+
+tool_background_row :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, shell, running, terminal: bool) {
+	bg, bg_running := part_background(app, p)
+	if !bg && !(running && shell) && !script_call_running(p) do return
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###bgrow") {
+		ui.space(ui.SPACE_2)
+		if bg {
+			if bg_running { session_lamp("###bgl", LAMP_BACKGROUND, em); ui.space(ui.SPACE_1) }
+			text("bgt", bg_running ?i18n.tr("in background"): i18n.tr("finished in background"), ui.theme_color(bg_running ?"soft text": "faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
+		} else if hint_action("###bgpush", i18n.tr("push to background"), em, app.mono, lucide.SEND_TO_BACK) {
+			background_session(app, pane.chat.id)
+		}
+		if shell && !terminal && output_view_can(p) {
+			ui.space(ui.SPACE_4)
+			if hint_action("###bginspect", "inspect", em, app.mono, lucide.SQUARE_TERMINAL) { output_view_open_part(app, p) }
+		}
+	}
+}
+
 // A tool call on the timeline: a flat row (its header lights under the pointer), its input and output in wells when
 // open. `above`, `below`: calls right before and after it, joined by the rail.
 tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, above := false, below := false) {
 	def_open := tool_default_open(app, pane, p)
-	open     := part_open(app, p.tool_id != "" ?p.tool_id: pid, def_open)
-	head_h   := math.round(em * 2.0)
+	key      := p.tool_id != "" ?p.tool_id: pid
+	open     := part_open(app, key, def_open)
+	kind     := tool_kind(p.tool_name)
+	shell    := kind == .Shell
+	terminal := open && shell && p.command_line != ""
+	head_h   := math.round(em * (terminal ?1.9: 2.0))
 	running  := p.status == .Running || p.status == .Pending
 	if running { animate(app) }
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
@@ -101,60 +146,35 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 		gb.custom_user = rd
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column(id = "###col") {
-			// header (click to open)
-			ui.next({width = ui.fill(), height = ui.px(head_h), axis = .X, cross = .Center})
-			hb       := ui.build_box({.Clickable, .Focusable}, "###head")
-			hb.custom = part_head_draw
-			hs       := ui.signal(hb)
-			if hs.clicked { part_toggle(app, pane, p.tool_id != "" ?p.tool_id: pid, hb, def_open) }
-			edits := tool_kind(p.tool_name) == .Edit
+			col   := ui.parent_box()
+			edits := kind == .Edit
 			if edits { _ = part_patch(p, pane.chat.alloc) }
-			if ui.parent(hb) {
-				ui.space(ui.SPACE_2)
-				failed := p.status == .Error
-				glyph(tool_icon(p.tool_name), failed ?ui.hue(.Red): ui.theme_color("faint text"), math.round(em * ICON_REGULAR))
-				ui.space(ui.SPACE_1)
-				text("nm", p.tool_name != "" ?p.tool_name: "tool", failed ?ui.theme_color("bad text"): running ?ui.theme_color("text"): ui.theme_color("weak text"), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_NOTE)})
-				ui.space(ui.SPACE_2)
-				text("sj", p.subject, ui.theme_color("weak text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
-				ui.space(ui.SPACE_2)
-				if edits && p.added + p.removed > 0 {
-					st := ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}
-					if p.added > 0 { text("ad", fmt.temp("+{}", p.added), ui.hue(.Green), st); ui.space(ui.SPACE_1) }
-					if p.removed > 0 { text("rm", fmt.temp("−{}", p.removed), ui.hue(.Red), st); ui.space(ui.SPACE_1) }
+			if !terminal {
+				ui.next({width = ui.fill(), height = ui.px(head_h), axis = .X, cross = .Center})
+				hb       := ui.build_box({.Clickable, .Focusable}, "###head")
+				hb.custom = part_head_draw
+				hs       := ui.signal(hb)
+				if hs.clicked { part_toggle(app, pane, key, hb, def_open) }
+				if ui.parent(hb) {
+					ui.space(ui.SPACE_2)
+					failed := p.status == .Error
+					glyph(tool_icon(p.tool_name), failed ?ui.hue(.Red): ui.srgb_step(ui.theme_color("weak text"), ui.hue(.Accent), 0.45), math.round(em * ICON_REGULAR))
 					ui.space(ui.SPACE_1)
-				}
-				// how long it took, or has taken so far (it counts while it runs: animate above)
-				// (and when, under the pointer: its start and its end. A click on it is the header's)
-				if took := tool_elapsed(p, running, now_epoch_ms()); took != "" {
-					ui.next({width = ui.text_size(0), height = ui.pct(1), fg = running ?ui.theme_color("soft text"): ui.theme_color("faint text"), font = app.mono, font_size = math.round(em * FS_CAPTION), text_pad = 0})
-					label := timeline_stamp(app, p.started_ms, took, em, 14)
-					tk    := ui.signal(ui.build_box({.Draw_Text, .Clickable}, fmt.temp("{}###tk", label)))
-					if tk.clicked { part_toggle(app, pane, p.tool_id != "" ?p.tool_id: pid, hb, def_open) }
-					if ui.hovered_for(tk) { if ui.tooltip() { ui.tooltip_text(tool_when(p, running, now_epoch_ms(), app.prefs.clock24)) } }
+					text("nm", p.tool_name != "" ?p.tool_name: "tool", failed ?ui.theme_color("bad text"): running ?ui.theme_color("text"): ui.theme_color("soft text"), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_NOTE)})
 					ui.space(ui.SPACE_2)
-				}
-				glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
-				ui.space(ui.ICON_GAP)
-			}
-			// a shell call or a Code Mode script: it can go to the background while it holds the turn, and says so once it is there
-			if bg, bg_running := part_background(app, p); bg || (running && tool_kind(p.tool_name) == .Shell) || script_call_running(p) {
-				ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.5)), axis = .X, cross = .Center})
-				if ui.row(.Center, id = "###bgrow") {
+					text("sj", p.subject, ui.theme_color("weak text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_NOTE)}, ui.fill())
 					ui.space(ui.SPACE_2)
-					if bg {
-						if bg_running { session_lamp("###bgl", LAMP_BACKGROUND, em); ui.space(ui.SPACE_1) }
-						text("bgt", bg_running ?i18n.tr("in background"): i18n.tr("finished in background"), ui.theme_color(bg_running ?"soft text": "faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
-					} else if hint_action("###bgpush", i18n.tr("push to background"), em, app.mono, lucide.SEND_TO_BACK) {
-						background_session(app, pane.chat.id)
+					if edits && p.added + p.removed > 0 {
+						st := ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}
+						if p.added > 0 { text("ad", fmt.temp("+{}", p.added), ui.hue(.Green), st); ui.space(ui.SPACE_1) }
+						if p.removed > 0 { text("rm", fmt.temp("−{}", p.removed), ui.hue(.Red), st); ui.space(ui.SPACE_1) }
+						ui.space(ui.SPACE_1)
 					}
-					// (what it prints, as it prints it: the command at work, whether it holds the turn or runs in the background)
-					// (a script has no output stream of its own: its shells are their own rows)
-					if tool_kind(p.tool_name) == .Shell && output_view_can(p) {
-						ui.space(ui.SPACE_4)
-						if hint_action("###bginspect", "inspect", em, app.mono, lucide.SQUARE_TERMINAL) { output_view_open_part(app, p) }
-					}
+					tool_time_control(app, pane, p, em, key, hb, def_open, running, ui.pct(1), 14)
+					glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
+					ui.space(ui.ICON_GAP)
 				}
+				tool_background_row(app, pane, p, em, shell, running, false)
 			}
 			show_error := p.status == .Error && p.output != ""
 			// (what changed in a file shows even folded, as images do: a screenshot, a diff are what one looks for)
@@ -165,11 +185,13 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 				if ui.row(id = "###bodyrow") {
 					ui.space(ui.SPACE_2)
 					radius: Maybe(f32)
-					// The diff inherits its top corners from this layout box.
-					if show_diff || (open && has_diff) { radius = 0 }
+					// The first technical block inherits its top corners from this layout box.
+					if open || show_diff || show_error { radius = 0 }
 					ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, .radius})
 					if ui.column() {
-						if open {
+						if terminal {
+							terminal_message(app, pane, p, em, key, col, def_open, running, terminal_subject(p))
+						} else if open {
 							tool_body(app, pane, p, em)
 						} else if show_diff {
 							diff_view(app, "###diff", p.diff, p.patch, em, DIFF_FOLDED_LINES, tool_diff_title(p))

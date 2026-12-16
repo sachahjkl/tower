@@ -1,0 +1,67 @@
+#module tower
+
+#import "std:os"
+#import "std:math"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(private = "file")
+CODE_DIAGRAM_SOURCE :: "fn port() -> Result<u16, ParseIntError> {\n    env::var(\"PORT\")\n        .unwrap_or_else(|_| \"8080\".into())\n        .parse()\n}"
+
+@(test)
+transcript_has_source_rail_and_drafting_grid :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			session.resize(s, {1216, 1000})
+			pref_set(app, "appearance.mode", "dark")
+			detail_load_page(t, app, s, `{"data":[
+			{"id":"draft","type":"assistant","content":[{"type":"text","text":"Le serveur lit le port au démarrage.\n\n\u0060\u0060\u0060rust\nfn port() -> Result<u16, ParseIntError> {\n    env::var(\u0022PORT\u0022)\n        .unwrap_or_else(|_| \u00228080\u0022.into())\n        .parse()\n}\n\u0060\u0060\u0060\n\n\u0060\u0060\u0060mermaid\nflowchart LR\n    A([Client]) --> B[Serveur HTTP] --> C[Routeur] --> D[(Cache)]\n\u0060\u0060\u0060"}]},
+			{"id":"prompt","type":"user","text":"Rends le port configurable."}
+		]}`)
+			session.wait_idle(s)
+
+			rail := session.find(s, "source_rail")
+			grid := session.find(s, "diagram_grid")
+			testing.expect(t, rail != nil, "multiline code has an alignment rail")
+			testing.expect(t, grid != nil, "the rendered diagram has a drafting grid")
+			if rail == nil || grid == nil do return
+
+			code := session.get(s, "code")
+			testing.expect(t, .Selectable in code.flags && .Selectable not_in rail.flags, "only source participates in selection")
+			testing.expect(t, rail.rect.max.x < code.rect.min.x, "the rail has an inset before the source")
+			diagram := session.get(s, "diagram", within = grid)
+			testing.expect(t, diagram.rect.min.y > grid.rect.min.y && diagram.rect.max.y < grid.rect.max.y, "the canvas surrounds the diagram")
+
+			image := session.capture(s)
+			step  := math.round(grid.font_size * 1.1)
+			x, y  := int(grid.rect.min.x + step * 0.5), int(grid.rect.min.y + step * 0.5)
+			testing.expect(t, !session.near(session.pixel(image, x, y), session.pixel(image, x + 3, y), 2), "the drafting dots are visible at 100%")
+			rx, ry := int(session.center(rail).x), int(code.rect.min.y) + 2
+			testing.expect(t, !session.near(session.pixel(image, rx, ry), session.pixel(image, int(code.rect.min.x) - 2, ry), 2), "the alignment rail contrasts with the code surface")
+
+			session.save_png(s, "code-diagram-dark.png")
+			pref_set(app, "appearance.mode", "light")
+			session.wait_idle(s)
+			session.save_png(s, "code-diagram-light.png")
+
+			code_frame := session.get(s, "draft_0_b1")
+			copy       := session.get(s, "copy", within = code_frame)
+			testing.expect(t, copy.first != nil, "the wide toolbar labels its copy action")
+			session.click_at(s, session.center(copy))
+			testing.expect_value(t, session.clipboard(s), CODE_DIAGRAM_SOURCE)
+			ui.select_box(&app.state, code.key)
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), CODE_DIAGRAM_SOURCE)
+
+			session.resize(s, {600, 1100})
+			session.wait_idle(s)
+			copy = session.get(s, "copy", within = session.get(s, "draft_0_b1"))
+			testing.expect(t, copy.first == nil, "the narrow toolbar uses the copy icon")
+			session.save_png(s, "code-diagram-narrow.png")
+			session.click(s, "as_text")
+			testing.expect(t, session.find(s, "diagram_grid") == nil, "the drafting grid is not part of Mermaid source")
+		})
+}

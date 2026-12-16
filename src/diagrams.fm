@@ -154,19 +154,15 @@ diagrams_free :: proc(app: ^App) {
 
 // A ```mermaid block: its diagram, or its text (the header's button; still being written; not a diagram). `pane`: the one it
 // is built in (its column's width).
-mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: bool, version: u64) {
+mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: bool, version: u64, transcript: bool) {
 	em := ui.font_size()
 	k  := hash.fnv64a(transmute([]u8) id)
 	d, as_text := mermaid_diagram(app, id, code, closed)
 	ok         := d != nil && d.why == ""
 	ui.next({width = ui.fill(), height = ui.children_sum()})
 	if ui.well(id) {
-		ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center})
-		if ui.row(.Center, id = "###hdr") {
-			ui.space(ui.SPACE_3)
-			glyph(lucide.GIT_FORK, ui.theme_color("faint text"), math.round(em * ICON_SMALL), em)
-			ui.space(ui.SPACE_1)
-			text("lang", "mermaid", ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
+		if transcript { transcript_frame(ui.parent_box(), inset = false) }
+		if block_toolbar("mermaid", lucide.GIT_FORK, app.mono, transcript) {
 			if d != nil && d.why != "" {
 				ui.space(ui.SPACE_2)
 				text("why", fmt.temp(i18n.tr("not a diagram: {}"), first_line(d.why)), ui.hue(.Yellow), ui.Style_Mod {font_size = math.round(em * FS_SMALL)}, ui.fill())
@@ -175,29 +171,27 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 			}
 			if closed && (d == nil || d.why == "") { // (what is no diagram shows its text already)
 				ui.a11y({role = .Button, name = as_text ?i18n.tr("Show the diagram"): i18n.tr("Show its text")})
-				ui.next({width = ui.px(math.round(em * 1.6)), height = ui.px(math.round(em * 1.6))})
-				sig := ui.button("as_text", icon = as_text ?lucide.GIT_FORK: lucide.CODE)
+				sig := block_toolbar_action("as_text", as_text ?lucide.GIT_FORK: lucide.CODE, transcript)
 				if sig.clicked { collections.set(&app.expanded, k, !as_text) }
 				if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(as_text ?i18n.tr("Show the diagram"): i18n.tr("Show its text")) } }
+				if transcript { ui.space(ui.SPACE_1) }
 			}
 			if ok {
 				ui.a11y({role = .Button, name = i18n.tr("Open in the viewer")})
-				ui.next({width = ui.px(math.round(em * 1.6)), height = ui.px(math.round(em * 1.6))})
-				sig := ui.button("open", icon = lucide.ZOOM_IN)
+				sig := block_toolbar_action("open", lucide.ZOOM_IN, transcript)
 				if sig.clicked { diagram_view_open(app, code) }
 				if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(i18n.tr("Open in the viewer")) } }
+				if transcript { ui.space(ui.SPACE_1) }
 			}
 			ui.a11y({role = .Button, name = i18n.tr("Copy")})
-			ui.next({width = ui.px(math.round(em * 1.6)), height = ui.px(math.round(em * 1.6))})
-			if ui.button("copy", icon = lucide.COPY).clicked {
+			if block_toolbar_action("copy", lucide.COPY, transcript, i18n.tr("Copy")).clicked {
 				if ok { ctx_open(app, .Diagram, msg = code) } else { clip_set(code); ui.announce(&app.announcer, .Good, i18n.tr("Copied")) }
 			}
-			ui.space(ui.SPACE_1)
+			ui.space(transcript ?ui.SPACE_3: ui.SPACE_1)
 		}
-		ui.next({width = ui.fill(), height = ui.px(2)})
-		ui.build_box({}, "")
+		block_toolbar_gap(transcript)
 		if ok {
-			diagram_box(app, pane, d, code, em)
+			diagram_box(app, pane, d, code, em, transcript)
 		} else {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 			if ui.row(id = "###body") {
@@ -208,7 +202,7 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 				ui.space(ui.SPACE_4)
 			}
 		}
-		ui.space(ui.SPACE_3)
+		ui.space(transcript ?ui.SPACE_4: ui.SPACE_3)
 	}
 }
 
@@ -242,28 +236,69 @@ diagram_draw :: proc(dc: ^draw.Context, d: ^Diagram, r: ui.Rect, scale: f32) {
 // The diagram at the conversation's size, centred, never wider than the column (its width is the last layout's). A click opens
 // it in the viewer; a right click, its menu.
 @(private = "file")
-diagram_box :: proc(app: ^App, pane: ^Chat_Pane, d: ^Diagram, code: string, em: f32) {
+diagram_box :: proc(app: ^App, pane: ^Chat_Pane, d: ^Diagram, code: string, em: f32, drafting: bool) {
 	ui.space(ui.SPACE_2)
 	avail  := max(pane.conversation.column_w - em * 1.8, em * 8)
 	extent := diagram_extent(d)
 	scale  := min(em / DIAGRAM_FONT_PX, avail / max(extent.x, 1))
 	sz     := extent * scale
-	ui.next({width = ui.fill(), height = ui.px(math.ceiling(sz.y)), axis = .X})
+	pad    := drafting ?math.round(em * 0.9): 0
+	ui.next({width = ui.fill(), height = ui.px(math.ceiling(sz.y) + 2 * pad), axis = .X})
 	if ui.row(id = "###diagram_row") {
-		ui.spacer(ui.fill())
-		ui.a11y({role = .Image, name = i18n.tr("A diagram")})
-		ui.next({width = ui.px(math.ceiling(sz.x)), height = ui.px(math.ceiling(sz.y)), cursor = .Zoom_In})
-		b := ui.build_box({.Clickable}, "###diagram")
-		if ui.signal(b).clicked { diagram_view_open(app, code) }
-		ctx_check(app, b, .Diagram, msg = code)
-		dd := ui.frame_new(Diagram_Draw)
-		dd^ = {d, scale}
-		b.custom_user = dd
-		b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-			dd := (^Diagram_Draw)(user)
-			diagram_draw(dc, dd.d, b.rect, dd.scale)
+		if drafting {
+			ui.space(ui.SPACE_3)
+			grid := ui.frame_new(Drafting_Grid)
+			bg   := ui.srgb_step(transcript_color(), ui.theme_color("background"), 0.32)
+			grid^ = {bg, ui.srgb_step(bg, ui.theme_color("text"), 0.17), math.round(em * 1.1), max(1, ui.scale()) * 0.8}
+			ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
+			if ui.parent(ui.custom("###diagram_grid", drafting_grid_draw, grid)) {
+				diagram_inline(app, d, code, sz, scale)
+			}
+			ui.space(ui.SPACE_3)
+		} else {
+			diagram_inline(app, d, code, sz, scale)
 		}
-		ui.spacer(ui.fill())
+	}
+}
+
+@(private = "file")
+diagram_inline :: proc(app: ^App, d: ^Diagram, code: string, sz: Vec2, scale: f32) {
+	ui.spacer(ui.fill())
+	ui.a11y({role = .Image, name = i18n.tr("A diagram")})
+	ui.next({width = ui.px(math.ceiling(sz.x)), height = ui.px(math.ceiling(sz.y)), cursor = .Zoom_In})
+	b := ui.build_box({.Clickable}, "###diagram")
+	if ui.signal(b).clicked { diagram_view_open(app, code) }
+	ctx_check(app, b, .Diagram, msg = code)
+	dd := ui.frame_new(Diagram_Draw)
+	dd^ = {d, scale}
+	b.custom_user = dd
+	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+		dd := (^Diagram_Draw)(user)
+		diagram_draw(dc, dd.d, b.rect, dd.scale)
+	}
+	ui.spacer(ui.fill())
+}
+
+@(private = "file")
+Drafting_Grid :: struct { fill, dot: Color, step, radius: f32 }
+
+@(private = "file")
+drafting_grid_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+	grid := (^Drafting_Grid)(user)
+	draw.rect(dc, b.rect, grid.fill)
+	r      := draw.rect_intersect(b.rect, draw.current_clip(dc))
+	origin := b.rect.min + grid.step * 0.5
+	start := origin + grid.step * [2]f32 {
+		math.ceiling((r.min.x - origin.x) / grid.step),
+		math.ceiling((r.min.y - origin.y) / grid.step),
+	}
+	dot := [2]f32 {grid.radius, grid.radius}
+
+	for y := start.y; y <= r.max.y - grid.radius; y += grid.step {
+		for x := start.x; x <= r.max.x - grid.radius; x += grid.step {
+			at: Vec2 = {x, y}
+			draw.rect(dc, {at - dot, at + dot}, grid.dot, grid.radius)
+		}
 	}
 }
 
