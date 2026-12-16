@@ -83,6 +83,9 @@ the first text arrives. An empty end event must not discard a streamed summary o
   individual tool calls and reasoning. Clicking a group header toggles it in place and anchors the scroll position
   (`part_toggle`) so the header stays under the pointer.
 - **Grouped calls**: a single leading chevron controls the group. Child icons carry status without extra marks.
+  Grouped shell output belongs to the command line. Align its selectable text with the label above it.
+  A second panel interrupts the list, especially for a one-line error. Keep errors red and other output
+  secondary on the conversation background. Standalone commands keep their code surface and controls.
 - **Live and error state**: the group reflects its tools in priority order: `Running` / `Pending`
   (amber with live elapsed time), `Error` (red with an error count on the header), `Done` (neutral),
   then `Unknown`. A group that contains an errored tool opens by default so the error stays visible even in Compact;

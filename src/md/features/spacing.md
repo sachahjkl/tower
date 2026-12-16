@@ -22,8 +22,8 @@ program keeps no spacing constant of its own for these.
   The plate clips the toolbar, code surface, diagram grid and table rows to its inner edge. Only text and controls
   have padding. A second inset around the body makes the toolbar and its content look like separate panels.
   One hairline separates the header from a solid code surface, white in light mode and black in dark mode.
-  The surface and its separator stop inside the translucent Machined rim. Painting under the rim
-  makes the junction brighter than either line and changes the edge colour below the header.
+  Meet the visible vertical line. In dark mode this is the lit inner rim. In light mode the rim blends into
+  the white surface, so the separator continues to the outer border. Never paint across that border.
   This applies to fenced code, Mermaid source, file reads and writes, search results and terminal output.
   Derive text, line numbers, links and syntax colours from the active palette against that surface.
   The toolbar keeps the prompt face. A rendered diagram keeps its grid. Ordinary fields keep the card surface.

@@ -470,8 +470,9 @@ tool_group_icons_and_keyboard_fold :: proc(t: ^testing.T) {
 			app, s := bench_app(t)
 			pref_set(app, "conversation.detail", "standard")
 			detail_load_page(t, app, s, `{"data":[{"id":"check","type":"assistant","content":[
-			{"type":"tool","id":"fmt","name":"shell","state":{"status":"completed","input":{"command":"cargo fmt --check"},"content":[{"type":"text","text":"ok"}]}},
-			{"type":"tool","id":"test","name":"shell","state":{"status":"running","input":{"command":"cargo test"}}}
+			{"type":"tool","id":"fmt","name":"shell","state":{"status":"completed","input":{"command":"cargo fmt --check","description":"Check Rust formatting"},"content":[{"type":"text","text":"Checking server\nok"}]},"time":{"created":1797163210000,"completed":1797163212000}},
+			{"type":"tool","id":"test","name":"shell","state":{"status":"running","input":{"command":"cargo test"}}},
+			{"type":"tool","id":"read","name":"read","state":{"status":"error","input":{"filePath":"src/config.rs"},"error":"File not found"}}
 		]},{"id":"prompt","type":"user","text":"Check the server."}]}`)
 
 			head    := session.get(s, "tgh_check_0")
@@ -506,9 +507,56 @@ tool_group_icons_and_keyboard_fold :: proc(t: ^testing.T) {
 			card   := session.get(s, "terminal", within = first)
 			prompt := session.get(s, "u_prompt")
 			testing.expect(t, card.rect.min.x == prompt.rect.min.x && card.rect.max.x == prompt.rect.max.x, "the grouped terminal keeps the transcript width")
+			command := session.get(s, "t", within = session.get(s, "command_text", within = first))
+			output  := session.get(s, "output", within = first)
+			body    := session.get(s, "t", within = output)
+			expect_inline_tool_output(t, body, first, command)
+			testing.expect_value(t, command.rect.min.x, session.get(s, "nm", within = second).rect.min.x)
+			testing.expect_value(t, output.rect.min.y, session.get(s, "command", within = first).rect.max.y)
+			testing.expect_value(t, ui.box_text(body), "Checking server\nok")
+			testing.expect(t, session.find(s, "tk", within = first) != nil, "the command keeps its elapsed time")
+			testing.expect_value(t, session.get(s, "sj", within = first).text, "Check Rust formatting")
+			inspect := session.get(s, "inspect", within = first)
+			testing.expect(t, .Focusable in inspect.flags && .Clickable in inspect.flags, "Inspect is still a control")
 			session.key(s, .Return)
 			testing.expect(t, session.find(s, "terminal", within = first) == nil, "the child keeps keyboard focus when folded")
+
+			bench_event(app, `{"type":"session.tool.failed","data":{"sessionID":"ses_detail","assistantMessageID":"check","id":"test","error":"Test failed\nInvalid port"}}`)
+			session.wait_idle(s)
+			second = session.get(s, "tp_check_1")
+			output = session.get(s, "output", within = second)
+			body   = session.get(s, "t", within = output)
+			expect_inline_tool_output(t, body, second, session.get(s, "nm", within = second))
+			testing.expect_value(t, output.rect.min.y, session.get(s, "head", within = second).rect.max.y)
+			testing.expect_value(t, ui.box_text(body), "Test failed\nInvalid port")
+
+			pref_set(app, "conversation.detail", "compact")
+			session.wait_idle(s)
+			read  := session.get(s, "tp_check_2")
+			output = session.get(s, "output", within = read)
+			body   = session.get(s, "t", within = output)
+			expect_inline_tool_output(t, body, read, session.get(s, "nm", within = read))
+			testing.expect_value(t, ui.box_text(body), "File not found")
+
+			first = session.get(s, "tp_check_0")
+			child = session.get(s, "head", within = first)
+			session.click_at(s, session.center(child))
+			inspect = session.get(s, "inspect", within = first)
+			ui.set_focus(inspect.key)
+			session.key(s, .Return)
+			testing.expect_value(t, app.cx.outputs.list.count, 1)
 		})
+}
+
+@(private = "file")
+expect_inline_tool_output :: proc(t: ^testing.T, body, row, label: ^ui.Box) {
+	testing.expect_value(t, body.rect.min.x, label.rect.min.x)
+	testing.expect(t, body.rect.min.y >= label.rect.max.y, "output sits below the label")
+	testing.expect(t, .Selectable in body.flags && body.text_pad == 0, "output remains selectable and flush with its label")
+
+	for box := body.parent; box != row && box != nil; box = box.parent {
+		testing.expectf(t, box.flags & {.Plate, .Draw_Border, .Draw_Background, .Sunken, .Custom_Ground} == {} && box.plate == nil && box.custom == nil, "{} does not paint a frame", box.name)
+	}
 }
 
 // An errored group opens by default so the error stays visible. Its header still closes it on the first click.
