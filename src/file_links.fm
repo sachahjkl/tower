@@ -1,9 +1,11 @@
 #module tower
 
 #import "std:collections"
+fmt :: #import "std:format"
 #import "std:math"
 #import "std:memory"
 #import "std:os"
+strconv :: #import "std:text/strconv"
 #import "std:strings"
 #import "std:text/utf8"
 #import "base:target"
@@ -143,15 +145,18 @@ File_Link_Style :: struct {
 }
 
 File_Link_Preview :: struct {
-	target: File_Link_Target,
-	follow: File_Link_Target,
-	owner:  ^ui.State,
-	text:   ^File_Link_Text,
-	runs:   collections.Array(ui.Rich_Run),
+	find_view: ui.Key,
+	target:   File_Link_Target,
+	follow:   File_Link_Target,
+	follow_side: bool,
+	location: string,
+	owner:    ^ui.State,
+	text:     ^File_Link_Text,
+	runs:     collections.Array(ui.Rich_Run),
 	style, wanted_style: File_Link_Style,
 	run_version:         u64,
 	doc: ^markdown.Doc,
-	markdown_file, source: bool,
+	source: bool,
 	status:    File_Link_Status,
 	truncated: bool,
 	serial:    u64,
@@ -182,9 +187,12 @@ File_Link_Job :: struct {
 
 file_link_preview_clear :: proc(app: ^App) {
 	p := &app.file_preview
+	file_link_find_close(app)
 	if p.active != nil { tk_http.stop_ask(&p.active.stop); p.active = nil }
 	file_link_free(&p.target)
 	file_link_free(&p.follow)
+	delete(p.location, os.heap_allocator())
+	p.location = ""
 	file_link_doc_free(p.doc)
 	p.doc, p.owner = nil, nil
 	collections.destroy(&p.runs)
@@ -195,21 +203,29 @@ file_link_preview_clear :: proc(app: ^App) {
 }
 
 file_link_preview_open :: proc(app: ^App, t: File_Link_Target) {
+	file_link_open(app, t, side = file_link_is_markdown(t.path))
+}
+
+file_link_preview_open_side :: proc(app: ^App, t: File_Link_Target) {
+	file_link_open(app, t, side = true)
+}
+
+@(private = "file")
+file_link_open :: proc(app: ^App, t: File_Link_Target, side: bool) {
 	fresh := file_link_clone(t)
 	p     := &app.file_preview
-	md    := file_link_is_markdown(fresh.path)
-	owner := md ? & app.state: built_state(app)
+	owner := side ? &app.state: built_state(app)
 	if p.doc != nil { ui.clear_selection(view_state(app, FILE_LINK_VIEW)) }
 	// The session dock belongs to the main window, even when the link is in a detached session.
 	if p.owner != nil && p.owner != owner { ui.view_close(&app.program_views, FILE_LINK_VIEW) }
 	file_link_preview_clear(app)
-	p.target = fresh
-	p.owner  = owner
-	p.status, p.truncated     = .Loading, false
-	p.markdown_file, p.source = md, false
+	p.target   = fresh
+	p.location = strings.clone(file_link_location(fresh), os.heap_allocator()) or_else ""
+	p.owner    = owner
+	p.status, p.truncated, p.source = .Loading, false, false
 	ui.clear_selection(owner)
 	ui.view_open(&app.program_views, FILE_LINK_VIEW, app, owner = owner)
-	file_link_present(app, p.markdown_file)
+	file_link_present(app, side)
 	read := file_link_read_path(fresh)
 	c    := file_link_conn(app, fresh)
 	if read == "" || (!fresh.local && c == nil) {
@@ -248,18 +264,38 @@ file_link_submit :: proc(j: ^File_Link_Job) {
 }
 
 file_link_present :: proc(app: ^App, side: bool) {
+	file_link_find_close(app)
+	p := &app.file_preview
+	if !ui.view_is_open(&app.program_views, FILE_LINK_VIEW) do return
 	if side {
+		// The session dock does not exist in a detached session window.
+		if p.owner != &app.state {
+			ui.view_close(&app.program_views, FILE_LINK_VIEW)
+			p.owner = &app.state
+			ui.view_open(&app.program_views, FILE_LINK_VIEW, app, owner = p.owner)
+		}
 		ui.view_present(&app.program_views, FILE_LINK_VIEW, .Panel, FILE_LINK_PLACE)
 	} else {
 		ui.view_present(&app.program_views, FILE_LINK_VIEW, .Dialog)
 	}
 }
 
+file_link_location :: proc(t: File_Link_Target) -> string {
+	path := file_action_path(t).full
+	if path == "" { path = t.path }
+	_, _, fragment := strings.partition(strings.trim(t.original, "<>"), "#")
+	if !strings.has_prefix(fragment, "L") do return path
+	line, _, _ := strings.partition(fragment[1:], "-L")
+	if number, ok := strconv.parse_int(line); ok && number > 0 { return fmt.temp("{}:{}", path, number) }
+	return path
+}
+
 // Finish the current build before a link can replace the document used by its selection rows.
-file_link_queue :: proc(app: ^App, t: File_Link_Target) {
+file_link_queue :: proc(app: ^App, t: File_Link_Target, side := false) {
 	fresh := file_link_clone(t)
 	file_link_free(&app.file_preview.follow)
 	app.file_preview.follow = fresh
+	app.file_preview.follow_side = side
 	ui.wake_within(&app.state, ANIMATION_WAIT_MS)
 }
 
@@ -268,7 +304,7 @@ file_link_follow :: proc(app: ^App) {
 	if p.follow.path == "" do return
 	t       := p.follow
 	p.follow = {}
-	file_link_preview_open(app, t)
+	if p.follow_side { file_link_preview_open_side(app, t) } else { file_link_preview_open(app, t) }
 	file_link_free(&t)
 }
 
@@ -498,36 +534,64 @@ file_link_take_runs :: proc(p: ^File_Link_Preview, j: ^File_Link_Job) {
 file_link_view :: proc(v: ^ui.View, app: ^App) {
 	p    := &app.file_preview
 	name := download_name(p.target.path)
-	ui.view_title(v, name)
+	ui.view_title(v, label_safe(name))
 	if ui.view_header_tools(v) {
+		if v.presentation == .Dialog {
+			header := ui.parent_box().parent
+			if ui.context_take(header) {
+				// The header otherwise replaces this menu with the docking menu on release.
+				s := built_state(app)
+				if s.active_key[.Right] == header.key { s.active_key[.Right] = 0 }
+				ui.menu_open(FILE_LINK_TEXT_MENU, ui.mouse_pos(), header.key)
+			}
+		}
 		// Trame gives the dialog header a heading role. Expose its buttons as children for assistive technology.
 		if v.presentation == .Dialog { ui.a11y_set(ui.parent_box().parent, { no_children = false }) }
-		if file_link_tool("file_link_copy", lucide.LINK, i18n.tr("Copy the link")) {
-			platform.set_clipboard(built_state(app).window, p.target.original)
-			ui.announce(&app.announcer, .Good, i18n.tr("Link copied"))
+		if p.target.original == "" {
+			if file_link_tool("file_link_copy", lucide.COPY, i18n.tr("Copy full path")) {
+				copied(file_action_path(p.target).full, i18n.tr("Path copied"))
+			}
+		} else if file_link_tool("file_link_copy", lucide.LINK, i18n.tr("Copy the link")) {
+			copied(p.target.original, i18n.tr("Link copied"))
 		}
 		ui.space(ui.TOOL_GAP)
 		if file_link_tool("file_link_download", lucide.DOWNLOAD, i18n.tr("Download…")) {
 			file_link_download(app, p.target)
 		}
-		if p.markdown_file {
-			ui.space(ui.TOOL_GAP)
-			if v.presentation == .Panel {
-				if file_link_tool("file_link_modal", lucide.APP_WINDOW, i18n.tr("Open in modal")) { file_link_present(app, false) }
-			} else {
-				if file_link_tool("file_link_side", lucide.PANEL_RIGHT_OPEN, i18n.tr("Open in side panel")) { file_link_present(app, true) }
-			}
+		ui.space(ui.TOOL_GAP)
+		if v.presentation == .Panel {
+			if file_link_tool("file_link_modal", lucide.APP_WINDOW, i18n.tr("Open in modal")) { file_link_present(app, false) }
+		} else {
+			if file_link_tool("file_link_side", lucide.PANEL_RIGHT_OPEN, i18n.tr("Open in side panel")) { file_link_present(app, true) }
 		}
 	}
-	ui.space(p.status == .Text && p.truncated ?ui.LINE_GAP: ui.PAGE_MARGIN)
-	ui.next({width = ui.fill(), height = ui.fill()})
-	if ui.row(id = "###file_link_body") {
-		ui.space(ui.PAGE_MARGIN)
+	bg := ui.with_alpha(ui.theme_color("background"), 1)
+	ui.next({width = ui.fill(), height = ui.fill(), .bg, radius = 0})
+	if ui.column(flags = {.Draw_Background}, id = "###file_link_body") {
+		ui.space(p.status == .Text && p.truncated ?ui.LINE_GAP: ui.PAGE_MARGIN)
 		ui.next({width = ui.fill(), height = ui.fill()})
-		if ui.column(id = "###file_link_page") { file_link_page(app, v, p) }
+		if ui.row(id = "###file_link_margins") {
+			ui.space(ui.PAGE_MARGIN)
+			ui.next({width = ui.fill(), height = ui.fill()})
+			if ui.column(id = "###file_link_page") {
+				ui.next({width = ui.fill(), height = ui.fill()})
+				if ui.column(id = "###file_link_document") { file_link_page(app, v, p) }
+				ui.space(ui.LINE_GAP)
+				file_link_path_label(p.location)
+			}
+			ui.space(ui.PAGE_MARGIN)
+		}
 		ui.space(ui.PAGE_MARGIN)
+		file_reader_context(ui.parent_box())
 	}
-	ui.space(ui.PAGE_MARGIN)
+	file_reader_menu(app, v)
+}
+
+@(private = "file")
+file_link_path_label :: proc(location: string) {
+	ui.next({width = ui.fill(), height = ui.text_size(), text_pad = 0, fg = ui.theme_color("weak text")})
+	label := ui.build_box({.Draw_Text}, fmt.temp("{}###file_link_path", label_safe(location)))
+	if ui.hovered_box_for(label) { if ui.tooltip() { ui.tooltip_text(location) } }
 }
 
 @(private = "file")
@@ -559,16 +623,19 @@ file_link_page :: proc(app: ^App, v: ^ui.View, p: ^File_Link_Preview) {
 		if p.doc != nil && !p.source {
 			if ui.scroll_y("###file_link_markdown") {
 				scroll := ui.parent_box()
+				file_link_find(app, v, scroll)
 				md_file_view(app, p, scroll)
-				file_link_text_actions(app, scroll, false)
 			}
 			return
 		}
 		if ui.scroll_y("###file_link_text") {
 			file_link_restyle(app, p)
+			file_link_find(app, v, ui.parent_box())
 			ui.next({width = ui.fill(), text_pad = 0})
 			body := ui.rich_paragraph("###file_link_content", to_slice(p.runs), version = p.run_version)
-			file_link_text_actions(app, body.box, v.presentation != .Panel || ui.view_has_focus(&app.program_views, FILE_LINK_VIEW))
+			if (v.presentation != .Panel || ui.view_has_focus(&app.program_views, FILE_LINK_VIEW)) && ui.key_press(.A, {.Ctrl}) {
+				ui.select_box(built_state(app), body.box.key)
+			}
 		}
 		return
 	}
@@ -596,13 +663,61 @@ file_link_restyle :: proc(app: ^App, p: ^File_Link_Preview) {
 }
 
 @(private = "file")
-file_link_text_actions :: proc(app: ^App, b: ^ui.Box, select_all: bool) {
+file_link_find_close :: proc(app: ^App) {
+	p := &app.file_preview
+	if p.find_view == 0 do return
+	s := view_state(app, FILE_LINK_VIEW)
+	if ui.find_is_open(s, p.find_view) { ui.find_close(s) }
+	p.find_view = 0
+}
+
+@(private = "file")
+file_link_find :: proc(app: ^App, v: ^ui.View, scroll: ^ui.Box) {
+	p := &app.file_preview
 	s := built_state(app)
-	if select_all && ui.key_press(.A, { .Ctrl }) { ui.select_box(s, b.key) }
-	if ui.context_take(b) { ui.menu_open(FILE_LINK_TEXT_MENU, ui.mouse_pos(), b.key) }
-	if ui.menu(FILE_LINK_TEXT_MENU) {
-		if ui.menu_item(i18n.tr("Copy"), "Ctrl+C", icon = lucide.COPY, disabled = !ui.has_selection(s)).clicked {
-			platform.set_clipboard(s.window, ui.selected_text(s, context.temp_allocator))
+	if v.presentation == .Panel && ui.mouse_pressed() && ui.pointer_on(scroll) && !ui.view_has_focus(&app.program_views, FILE_LINK_VIEW) {
+		ui.set_focus(scroll.key)
+	}
+	if p.find_view != scroll.key {
+		file_link_find_close(app)
+		p.find_view = scroll.key
+	}
+	if (v.presentation != .Panel || ui.view_has_focus(&app.program_views, FILE_LINK_VIEW)) && ui.key_press(.F, {.Ctrl}) {
+		ui.find_open(s, scroll.key)
+	}
+	ui.find_bar(scroll, {placeholder = i18n.tr("Find in file")})
+	// At the start of the document there is no scroll range above the first match.
+	if ui.find_is_open(s, scroll.key) {
+		if bar := ui.box_from_key(s.find.bar_key); bar != nil && bar.size.y > 0 {
+			ui.spacer(ui.px(bar.size.y + 2 * math.round(ui.font_size() * ui.SPACE_2)))
 		}
+	}
+}
+
+@(private = "file")
+file_reader_context :: proc(b: ^ui.Box) {
+	if ui.context_take(b) { ui.menu_open(FILE_LINK_TEXT_MENU, ui.mouse_pos(), b.key) }
+}
+
+@(private = "file")
+file_reader_menu :: proc(app: ^App, v: ^ui.View) {
+	s := built_state(app)
+	p := &app.file_preview
+	if ui.menu(FILE_LINK_TEXT_MENU) {
+		if ui.has_selection(s) {
+			if ui.menu_item(i18n.tr("Copy"), "Ctrl+C", icon = lucide.COPY).clicked {
+				platform.set_clipboard(s.window, ui.selected_text(s, context.temp_allocator))
+			}
+		}
+		if p.find_view != 0 && ui.menu_item(i18n.tr("Find in file"), "Ctrl+F", icon = lucide.SEARCH).clicked {
+			ui.find_open(s, p.find_view)
+		}
+		if v.presentation == .Panel {
+			if ui.menu_item(i18n.tr("Open in modal"), icon = lucide.APP_WINDOW).clicked { file_link_present(app, false) }
+		} else {
+			if ui.menu_item(i18n.tr("Open in side panel"), icon = lucide.PANEL_RIGHT_OPEN).clicked { file_link_present(app, true) }
+		}
+		ui.menu_separator()
+		file_link_menu(app, p.target, false, reader = true)
 	}
 }

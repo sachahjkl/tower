@@ -50,9 +50,9 @@ execute_turn_diff_clear :: proc(d: ^Execute_Turn_Diff) {
 	d^ = {ticket = d.ticket}
 }
 
-execute_child_file_kind :: proc(child: ^Part) -> Tool_Kind {
-	if child.status != .Done || child.tool_id == "" || child.file_path == "" || len(child.file_path) > EXECUTE_CHILD_PATH_BYTES do return .Other
-	switch child.tool_name {
+tool_file_kind :: proc(p: ^Part) -> Tool_Kind {
+	if p.file_path == "" || len(p.file_path) > EXECUTE_CHILD_PATH_BYTES do return .Other
+	switch p.tool_name {
 	case "read", "view": return .Read
 	case "write", "edit", "multiedit", "patch", "apply_patch": return .Edit
 	}
@@ -126,15 +126,41 @@ execute_child_scope_dir :: proc(dir: string) -> string {
 	return dir
 }
 
-execute_child_file_target :: proc(app: ^App, pane: ^Chat_Pane, message_id: string, child: ^Part) -> (File_Link_Target, bool) {
-	if execute_child_file_kind(child) == .Other || app.conn == nil || conn_stopped(app.conn) do return {}, false
+tool_file_target :: proc(app: ^App, pane: ^Chat_Pane, message_id, input: string) -> (File_Link_Target, bool) {
+	if input == "" || len(input) > EXECUTE_CHILD_PATH_BYTES || app.conn == nil || conn_stopped(app.conn) do return {}, false
+	for c in transmute([]u8) input { if c < 32 do return {}, false }
+
 	dir, _ := execute_child_scope(app, pane, message_id)
 	dir     = execute_child_scope_dir(dir)
-	rel    := execute_child_relative(dir, child.file_path)
-	if rel == "" do return {}, false
-	t    := file_link_target(app, pane, child.file_path, rel)
+	path   := input
+	windows := execute_child_drive(dir) || execute_child_drive(path_clean(input))
+	if windows { path, _ = strings.replace_all(input, "\\", "/", context.temp_allocator) }
+	if strings.has_prefix(path, "//") || strings.has_suffix(path, "/") ||
+	(!windows && strings.contains(path, "\\")) || strings.contains(path[execute_child_drive(path) ?2:0:], ":") do return {}, false
+	path = ui.file_path_clean(path, '/')
+	if path == "" || path == "." || path == ".." do return {}, false
+	if !strings.has_prefix(path, "/") && !execute_child_drive(path) {
+		if dir == "" do return {}, false
+		if strings.has_prefix(path, "../") {
+			path = ui.file_path_clean(fmt.temp("{}/{}", strings.trim_suffix(dir, "/"), path), '/')
+		}
+	}
+	t := file_link_target(app, pane, input, path)
 	t.dir = dir
-	return t, (t.local || file_pick_remote(app)) && file_link_read_path(t) != ""
+	return t, file_link_read_path(t) != ""
+}
+
+tool_file_context :: proc(app: ^App, pane: ^Chat_Pane, b: ^ui.Box, message_id, path: string) {
+	if path == "" || b == nil || !ui.mouse_pressed(.Right) || !ui.pointer_on(b) || overlay_open(app) do return
+	if t, ok := tool_file_target(app, pane, message_id, path); ok && ui.context_take(b) { ctx_open_file_link(app, pane, t) }
+}
+
+tool_file_view :: proc(app: ^App, pane: ^Chat_Pane, message_id, path: string) {
+	if t, ok := tool_file_target(app, pane, message_id, path); ok {
+		file_link_preview_open(app, t)
+	} else {
+		ui.announce(&app.announcer, .Warn, i18n.tr("Cannot locate this file"))
+	}
 }
 
 execute_child_diff_key :: proc(dir, relative: string, a := context.temp_allocator) -> string {
@@ -231,12 +257,12 @@ execute_turn_diff_toggle :: proc(app: ^App, pane: ^Chat_Pane, message_id: string
 }
 
 execute_child_file_actions :: proc(app: ^App, pane: ^Chat_Pane, message_id: string, child: ^Part, em: f32, full: Source_Full = {}, inset := true) {
-	kind := execute_child_file_kind(child)
+	kind := tool_file_kind(child)
 	c    := app.conn
-	if kind == .Other || c == nil || conn_stopped(c) { source_full_action(app, full, em); return }
+	if kind == .Other || c == nil || conn_stopped(c) { source_full_action(app, pane, full, em); return }
 	view_file := file_source_local(app) || file_pick_remote(app)
-	turn_diff := kind == .Edit && child.patch == "" && !child.has_old && !child.has_content && child.write_source == "" && .Revert in c.caps
-	if !view_file && !turn_diff { source_full_action(app, full, em); return }
+	turn_diff := kind == .Edit && child.status == .Done && child.patch == "" && !child.has_old && !child.has_content && child.write_source == "" && .Revert in c.caps
+	if !view_file && !turn_diff { source_full_action(app, pane, full, em); return }
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 	if ui.row(id = fmt.temp("###execute_files_{}", child.tool_id)) {
 		if inset { tool_nested_indent(em) }
@@ -244,16 +270,11 @@ execute_child_file_actions :: proc(app: ^App, pane: ^Chat_Pane, message_id: stri
 		if ui.column(id = "###file_controls") {
 			ui.next({width = ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center})
 			if ui.row(.Center, id = "###actions") {
-				source_full_action(app, full, em, compact = true)
+				source_full_action(app, pane, full, em, compact = true)
 				ui.space(ui.SPACE_3)
 				if view_file {
-					if hint_action("execute_view_file", i18n.tr("View file"), em) {
-						if t, ok := execute_child_file_target(app, pane, message_id, child); ok {
-							file_link_preview_open(app, t)
-						} else {
-							ui.announce(&app.announcer, .Warn, i18n.tr("Cannot locate this file"))
-						}
-					}
+					if hint_action("execute_view_file", i18n.tr("View file"), em) { tool_file_view(app, pane, message_id, child.file_path) }
+					tool_file_context(app, pane, ui.prev_box("execute_view_file"), message_id, child.file_path)
 					if turn_diff { ui.space(ui.SPACE_3) }
 				}
 				if turn_diff && hint_action("execute_turn_diff", i18n.tr("Turn diff"), em) {
@@ -279,7 +300,9 @@ execute_turn_diff_view :: proc(app: ^App, pane: ^Chat_Pane, open: ^Execute_Turn_
 		f, found := collections.get(&d.files, open.relative)
 		if found && f.patch != "" {
 			info_line(app, "###turn_label", i18n.tr("Changes across this turn"), em)
-			diff_view(app, "###turn_patch", f.diff, f.patch, em, DIFF_FOLDED_LINES, f.file, turn = true, truncated = f.more)
+			diff_view(app, "###turn_patch", f.diff, f.patch, em, DIFF_FOLDED_LINES, f.file, turn = true, truncated = f.more,
+					pane = pane, message_id = open.message, file_path = open.input_path)
+			tool_file_context(app, pane, ui.prev_box("###turn_patch"), open.message, open.input_path)
 		}
 		if found && f.more {
 			info_line(app, "###turn_more", i18n.tr("The server gave only the beginning of this file."), em)

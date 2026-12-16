@@ -21,16 +21,26 @@ Only the current file and requested style can accept the replacement. Do not fet
 Plain text and highlighted code share the same wrapping and scrolling. Copy always returns the original text.
 
 Open Markdown beside the conversation so the reader can refer to both. Start in Preview. Source
-shows the original text. The side panel and modal share one document and one mode. Moving between
-them must not fetch the file again. Resolve relative links from the document's folder on its original
-connection. Reuse the conversation renderer so headings, lists, links and code behave consistently.
+shows the original text. Open other text files in the modal by default. An explicit side panel action
+opens any file in the side panel. The modal and side panel share the loaded document and its mode.
+Moving between them must not fetch the file again. Resolve relative links from the document's
+folder on its original connection. Reuse the conversation renderer for headings, lists, links and code.
 
 A linked image belongs to the pane that opened it. If that pane now shows another session or server,
 discard the late image instead of offering to attach it to the wrong draft.
 
 The preview stays visible and can close while the worker reads. The title occupies one line so a long file name
-cannot move the header controls. Copy link and Download stay in the header across preview states.
-If the preview is truncated, show one secondary line directly below the title bar. The line follows the
-interface font scale and takes only its line height. Give the scroll area the remaining space.
-The text scrolls inside page margins. Ctrl+A selects the preview text. Ctrl+C and the text context menu copy
-the selection as it was read, including line breaks.
+cannot move the header controls. The status line shows the path and the line from the link.
+Hover over the status line to read the full path if the available width cuts it.
+Copy link and Download stay in the header across preview states.
+
+Use one opaque reading surface across the full width and height of the body in both presentations.
+Keep page margins inside this surface. If the preview is truncated, show one secondary line directly below
+the title bar. The line follows the interface font scale and takes only its line height.
+Give the scroll area the remaining space. Ctrl+A selects the preview text. Ctrl+C and the text context menu
+copy the selection as it was read, including line breaks.
+
+The file name and the whole reading surface share the same file actions. A selection adds Copy before
+the file actions. A nested link takes priority over its document. In a session, opening a file beside
+the conversation is an explicit choice. Inside the reader, changing presentation moves the current
+document instead of reading it again. Find searches the visible document, not the conversation behind it.

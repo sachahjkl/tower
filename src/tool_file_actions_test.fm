@@ -1,0 +1,157 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+#import "std:testing"
+#import "base:target"
+#import "trame:ui"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+tool_file_reference_menu_keeps_the_call_directory :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t)
+			to_slice(app.servers)[0].local = false
+			c, _ := dl_fake_conn(app, "Current source")
+			c.caps += {.Files}
+			collections.append(&bench_conns, c)
+			collections.append(&app.cx.conns, c)
+			defer bench_clear(app)
+			session.resize(s, {1280, 1000})
+			detail_load_page(t, app, s, `{"data":[{"id":"files","type":"assistant","content":[
+			{"type":"tool","id":"read","name":"read","state":{"status":"error","input":{"filePath":"./src/missing#1.fm"},"error":"File not found"}},
+			{"type":"tool","id":"edit","name":"multiedit","state":{"status":"completed","input":{"filePath":"src/edit.fm"},"metadata":{"files":[{"patch":"@@ -1 +1 @@\n-old\n+new\n"}]}}},
+			{"type":"tool","id":"script","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+				{"tool":"view","status":"completed","input":{"path":"src/script.fm"}}
+			]}}},
+			{"type":"tool","id":"patch","name":"apply_patch","state":{"status":"error","error":"Patch failed","input":{"patchText":"*** Begin Patch\n*** Delete File: src/first.fm\n*** Update File: ../second.fm\n@@\n-old\n+new\n*** End Patch"}}}
+		]}]}`)
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, "/srv/current"
+			collections.append(&pane.chat.messages, Message {id = "move", kind = .Switch, switched = .Location, text = "/srv/current", previous = "/srv/old"})
+			session.wait_idle(s)
+			check :: proc(t: ^testing.T, s: ^session.Session, app: ^App, row_id, box_id, path: string, c: ^Conn, capture := "") {
+				row := row_id != "" ?session.get(s, row_id): nil
+				box := session.get(s, box_id, within = row)
+				session.click_at(s, session.center(box), .Right)
+				f := app.ctx_menu.target.file
+				testing.expect_value(t, app.ctx_menu.target.kind, .File_Link)
+				testing.expect_value(t, f.original, path)
+				testing.expect_value(t, f.dir, "/srv/old")
+				testing.expect_value(t, f.server, c.number)
+				if capture != "" { session.save_png(s, capture) }
+				session.key(s, .Escape)
+				session.wait_idle(s)
+			}
+			check(t, s, app, "tp_files_0", "sj", "./src/missing#1.fm", c)
+			row := session.get(s, "tp_files_0")
+			session.click_at(s, session.center(session.get(s, "sj", within = row)))
+			check(t, s, app, "tp_files_0", "sr_kv0", "./src/missing#1.fm", c)
+			row = session.get(s, "tp_files_1")
+			diff := session.get(s, "diff", within = row)
+			old := session.get(s, "t", within = diff)
+			at := session.center(old)
+			session.drag(s, {old.rect.min.x, at.y}, {old.rect.min.x + 40, at.y})
+			selected := ui.selected_text(&app.state, context.allocator)
+			defer delete(selected)
+			testing.expect_value(t, selected, "old")
+			check(t, s, app, "tp_files_1", "diff", "src/edit.fm", c, "tool-file-inline-diff.png")
+			testing.expect_value(t, ui.selected_text(&app.state, context.temp_allocator), selected)
+			check(t, s, app, "tp_script_action_0", "sj", "src/script.fm", c)
+			check(t, s, app, "tp_patch_file_0", "sj", "src/first.fm", c)
+			check(t, s, app, "tp_patch_file_1", "sj", "../second.fm", c, "tool-file-failed-patch.png")
+			testing.expect_value(t, file_link_read_path(app.ctx_menu.target.file), "/api/fs/read/second.fm?location[directory]=%2Fsrv")
+
+			row = session.get(s, "tp_files_1")
+			session.click_at(s, session.center(session.get(s, "more", within = row)))
+			session.wait_box(s, "df_list")
+			check(t, s, app, "", "df_list", "src/edit.fm", c, "tool-file-full-diff.png")
+			ui.view_close(&app.program_views, DIFF_VIEW)
+			session.wait_gone(s, "df_list")
+
+			row = session.get(s, "tp_files_0")
+			session.click_at(s, session.center(session.get(s, "tool_view_file", within = row)))
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).file_preview.status == .Text
+				}, "the View file button opened the file from the failed call")
+			testing.expect_value(t, app.file_preview.target.original, "./src/missing#1.fm")
+			testing.expect(t, session.find(s, "sr_kv0", within = session.get(s, "tp_files_0")) != nil)
+			ui.view_close(&app.program_views, FILE_LINK_VIEW)
+			session.wait_gone(s, "modal_view_file_link_preview")
+
+			row = session.get(s, "tp_script_action_0")
+			session.click_at(s, session.center(session.get(s, "sj", within = row)))
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).file_preview.status == .Text
+				}, "the path-only child opened the file")
+			testing.expect_value(t, app.file_preview.target.dir, "/srv/old")
+			testing.expect_value(t, file_link_text_bytes(app.file_preview.text), "Current source")
+
+			// A connection change after the click must not retarget the menu.
+			other, _ := dl_fake_conn(app, "Other source")
+			collections.append(&bench_conns, other)
+			collections.append(&app.cx.conns, other)
+			testing.expect_value(t, file_link_conn(app, app.ctx_menu.target.file), c)
+
+			#if target.OS == .Linux {
+				to_slice(app.servers)[0].local = true
+				other.http.base = "http://127.0.0.1:4096"
+				absolute, absolute_ok := tool_file_target(app, pane, "files", "/tmp/file with #.fm")
+				relative, relative_ok := tool_file_target(app, pane, "files", "../file with #.fm")
+				testing.expect(t, absolute_ok && relative_ok && absolute.local && relative.local)
+				testing.expect_value(t, file_link_read_path(absolute), "/tmp/file with #.fm")
+				testing.expect_value(t, file_link_read_path(relative), "/srv/file with #.fm")
+			}
+		})
+}
+
+@(test)
+tool_file_reference_extracts_git_and_metadata_targets :: proc(t: ^testing.T) {
+	a := context.temp_allocator
+	p := Part {tool_id = "batch", tool_name = "patch"}
+	tool_patch_input(&p, `diff --git a/one b/one
+--- a/one
++++ b/one
+@@ -1 +1 @@
+--- sample
++++ text
+diff --git a/a file b/a file
+--- a/a file
++++ /dev/null
+@@ -1 +0,0 @@
+-last
+`, a)
+	if !testing.expect_value(t, len(p.patch_targets), 2) do return
+	testing.expect_value(t, p.patch_targets[0].file_path, "one")
+	testing.expect_value(t, p.patch_targets[0].patch, `diff --git a/one b/one
+--- a/one
++++ b/one
+@@ -1 +1 @@
+--- sample
++++ text
+`)
+	testing.expect_value(t, p.patch_targets[1].file_path, "a file")
+
+	plain := Part {tool_id = "plain", tool_name = "apply_patch"}
+	tool_patch_input(&plain, `--- old
++++ new
+@@ -1 +1 @@
+--- sample
++++ text
+--- /dev/null
++++ "caf\303\251"
+@@ -0,0 +1 @@
++new file
+`, a)
+	if !testing.expect_value(t, len(plain.patch_targets), 2) do return
+	testing.expect_value(t, plain.patch_targets[0].file_path, "new")
+	testing.expect_value(t, plain.patch_targets[1].file_path, "café")
+
+	edit := Part {tool_id = "edit", tool_name = "multiedit", status = .Error}
+	meta, _ := json.parse(transmute([]u8)(`{"files":[{"file":"first.fm"},{"file":"second.fm"}]}`), allocator = a)
+	tool_set_meta(&edit, meta, a)
+	if !testing.expect_value(t, len(edit.patch_targets), 2) do return
+	testing.expect_value(t, edit.patch_targets[0].file_path, "first.fm")
+	testing.expect_value(t, edit.patch_targets[1].file_path, "second.fm")
+}

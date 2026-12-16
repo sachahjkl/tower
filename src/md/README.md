@@ -72,7 +72,9 @@ purpose, the decisions, what was refused.
   old server's values until the new one says its own; the changes morph.
 - [features/session-links.md](features/session-links.md): a session's id in a message is a link that opens it, with
   Back.
-- [features/file-links.md](features/file-links.md): preview and download files named in a Markdown reply.
+- [features/file-actions.md](features/file-actions.md): resolve file names and folders on the originating server.
+- [features/tool-file-actions.md](features/tool-file-actions.md): retain file targets in tool calls and multi-file patches.
+- [features/file-links.md](features/file-links.md): read, search and download session files in a dialog or side panel.
 - [features/moshi.md](features/moshi.md): recognise a Moshi visual and open its isolated HTML page on request.
 - [features/session-jump.md](features/session-jump.md): a session's id pasted in the palette, or an
   `opencode://session/<id>` link, opens it on whichever server has it: the list, the rosters, then a read on each live

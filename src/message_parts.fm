@@ -161,7 +161,7 @@ execute_source_choice :: proc(app: ^App, key: string) -> (source_open, chosen: b
 }
 
 @(private = "file")
-tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key: string, anchor: ^ui.Box, open, def_open, edits, running, grouped, child, foldable: bool, source_key := "", source_open := false) {
+tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key, message_id: string, anchor: ^ui.Box, open, def_open, edits, running, grouped, child, foldable: bool, source_key := "", source_open := false) {
 	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
 	// The heading can move into a plate without changing its keyboard focus key.
 	ui.current_state().key_under = anchor.key
@@ -181,9 +181,34 @@ tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key:
 		text("nm", p.tool_name != "" ?p.tool_name: "tool", failed ?ui.theme_color("bad text"): running ?ui.theme_color("text"): ui.theme_color("soft text"), style)
 		ui.space(ui.SPACE_2)
 		style.font = app.mono
-		if !child || p.subject != "" { text("sj", p.subject, ui.theme_color("weak text"), style, ui.fill()) }
+		file_kind := tool_file_kind(p)
+		if file_kind != .Other {
+			opens_file := !foldable && (file_source_local(app) || file_pick_remote(app))
+			style.width, style.height = ui.fill(), ui.pct(1)
+			style.fg, style.text_pad = ui.theme_color("weak text"), 0
+			if opens_file { style.cursor = .Hand }
+			ui.next(style)
+			path := ui.build_box(opens_file ? {.Draw_Text, .Clickable, .Focusable}: {.Draw_Text}, fmt.temp("{}###sj", label_safe(p.file_path)))
+			tool_file_context(app, pane, path, message_id, p.file_path)
+			if opens_file {
+				ui.a11y_set(path, {role = .Button, name = p.file_path})
+				if ui.signal(path).clicked { tool_file_view(app, pane, message_id, p.file_path) }
+			}
+		} else if !child || p.subject != "" { text("sj", p.subject, ui.theme_color("weak text"), style, ui.fill()) }
 		else { ui.spacer(ui.fill()) }
 		ui.space(ui.SPACE_2)
+		if !child && file_kind != .Other && p.patch == "" && !(file_kind == .Read && read_has_source(p)) &&
+			(file_source_local(app) || file_pick_remote(app)) {
+			tip := i18n.tr("View file")
+			size := math.round(em * 1.55)
+			ui.next({cursor = .Hand, font_size = math.round(em * ICON_REGULAR)})
+			view := ui.button("tool_view_file", icon = lucide.EYE, o = {
+				face = .Ghost, width = ui.px(size), height = size, .tip, icon_font = ui.lucide_icons(),
+			})
+			ui.a11y_set(view.box, {role = .Button, name = tip})
+			tool_file_context(app, pane, view.box, message_id, p.file_path)
+			if view.clicked { tool_file_view(app, pane, message_id, p.file_path) }
+		}
 		if child {
 			if status := part_status_name(p); status != "" {
 				style.font_size = math.round(em * FS_CAPTION)
@@ -264,6 +289,10 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, g
 				mail_tool_view(app, pane, p, action, receipt, em, grouped)
 				return
 			}
+			if len(p.patch_targets) > 0 {
+				tool_patch_targets_view(app, pane, p, message_id, em, child)
+				return
+			}
 			col   := ui.parent_box()
 			edits := kind == .Edit
 			if edits { _ = part_patch(p, pane.chat.alloc) }
@@ -274,7 +303,7 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, g
 			if !terminal && card == .None {
 				source_key := execute_source_key(p, key)
 				source_open, chosen := execute_source_choice(app, source_key)
-				tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running, grouped, child, foldable, source_key, source_open)
+				tool_header(app, pane, p, em, head_h, key, message_id, col, open, def_open, edits, running, grouped, child, foldable, source_key, source_open)
 				if p.execute_calls != nil && !source_open { execute_calls_view(app, pane, p, execute_calls_key(key), message_id, em, grouped) }
 				if inline_output {
 					lines := open ?app.prefs.tool_lines: TOOL_ERROR_LINES_FOLDED
@@ -305,9 +334,9 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, g
 							if ui.column(id = TOOL_CARD_ID[card]) {
 								transcript_card(ui.parent_box())
 								ui.clip_inside_open()
-								tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running, grouped, child, foldable)
+								tool_header(app, pane, p, em, head_h, key, message_id, col, open, def_open, edits, running, grouped, child, foldable)
 								if !child { tool_background_row(app, pane, p, em, shell, running, false) }
-								tool_card_content(app, pane, p, em, card)
+								tool_card_content(app, pane, p, em, card, message_id)
 								ui.clip_inside_close()
 							}
 						} else if file_body {
@@ -336,6 +365,10 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, g
 // tool_part's selectable boxes as a copy reads them (message_text): its body open (or the text whole); folded, a diff or an
 // error.
 tool_part_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, child := false) {
+	if len(p.patch_targets) > 0 {
+		tool_patch_targets_text(t, app, pane, p)
+		return
+	}
 	if mail_action(p.tool_name) != .None {
 		mail_body_text(t, p.mail_body)
 		if p.status == .Error { mail_body_text(t, p.output) }

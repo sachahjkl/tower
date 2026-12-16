@@ -1,0 +1,122 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+#import "std:strings"
+#import "std:text/strconv"
+
+tool_patch_metadata :: proc(p: ^Part, files: json.Array, patch: string, a: Allocator) {
+	switch p.tool_name {
+	case "edit", "write", "multiedit", "patch", "apply_patch":
+	case:
+		if patch != "" { part_patch_set(p, (strings.clone(patch, a) or_else ""), a) }
+		return
+	}
+	targets := collections.array_make(Part, allocator = a)
+	if files != nil {
+		for f in to_slice(files) {
+			path := json.text(f, "file")
+			if path == "" { path = json.text(f, "filePath") }
+			if path == "" { path = json.text(f, "path") }
+			tool_patch_add(p, &targets, path, json.text(f, "patch"), a)
+		}
+	}
+	if targets.count == 0 { tool_unified_targets(p, &targets, patch, a) }
+	// A partial progress update must not remove paths already known from the input.
+	if targets.count > 1 || (targets.count == 1 && len(p.patch_targets) == 0 && p.file_path == "") {
+		tool_patch_set_targets(p, to_slice(targets))
+	}
+	if patch != "" && patch != p.patch { part_patch_set(p, (strings.clone(patch, a) or_else ""), a) }
+}
+
+@(private = "file")
+tool_unified_targets :: proc(p: ^Part, targets: ^collections.Array(Part), patch: string, a: Allocator) {
+	rest := patch
+	start, offset := 0, 0
+	git: bool
+	old_left, new_left := 0, 0
+	for line in strings.lines_iterator(&rest) {
+		git_header := strings.has_prefix(line, "diff --git ")
+		file_header := !git && old_left <= 0 && new_left <= 0 &&
+			strings.has_prefix(line, "--- ") && strings.has_prefix(rest, "+++ ")
+		if offset > start && (git_header || file_header) {
+			tool_unified_file(p, targets, patch[start:offset], a)
+			start = offset
+		}
+		offset = len(patch) - len(rest)
+		if git_header { git = true }
+		if git do continue
+		if old_left > 0 || new_left > 0 {
+			// A hunk can contain lines that look like the next file's header.
+			if strings.has_prefix(line, "\\ ") do continue
+			if !strings.has_prefix(line, "+") { old_left -= 1 }
+			if !strings.has_prefix(line, "-") { new_left -= 1 }
+		} else if strings.has_prefix(line, "@@ -") {
+			old, _, tail := strings.partition(line[4:], " +")
+			new, _, _ := strings.partition(tail, " ")
+			old_left, new_left = tool_unified_count(old), tool_unified_count(new)
+		}
+	}
+	tool_unified_file(p, targets, patch[start:], a)
+}
+
+@(private = "file")
+tool_unified_count :: proc(range: string) -> int {
+	_, comma, count := strings.partition(range, ",")
+	if comma == "" do return 1
+	n, _ := strconv.parse_int(count)
+	return n
+}
+
+@(private = "file")
+tool_unified_file :: proc(p: ^Part, targets: ^collections.Array(Part), patch: string, a: Allocator) {
+	git := strings.has_prefix(patch, "diff --git ")
+	before, after: string
+	rest := patch
+
+	for line in strings.lines_iterator(&rest) {
+		if strings.has_prefix(line, "@@") do break
+		if strings.has_prefix(line, "--- ") { before = tool_unified_path(line[4:], git ? "a/": "") }
+		if strings.has_prefix(line, "+++ ") { after = tool_unified_path(line[4:], git ? "b/": ""); break }
+		if git && strings.has_prefix(line, "rename from ") { before = tool_unified_path(line[len("rename from "):], "") }
+		if git && strings.has_prefix(line, "rename to ") { after = tool_unified_path(line[len("rename to "):], "") }
+	}
+	tool_patch_add(p, targets, after != "" ?after: before, patch, a)
+}
+
+@(private = "file")
+tool_unified_path :: proc(value, prefix: string) -> string {
+	path, _, _ := strings.partition(value, "\t")
+	path = strings.trim_suffix(path, "\r")
+	if strings.has_prefix(path, "\"") { path = tool_git_unquote(path) }
+	if path == "/dev/null" do return ""
+	return strings.trim_prefix(path, prefix)
+}
+
+@(private = "file")
+tool_git_unquote :: proc(path: string) -> string {
+	if len(path) < 2 || !strings.has_suffix(path, "\"") do return ""
+	source := path[1:len(path) - 1]
+	out := strings.builder_make(allocator = context.temp_allocator)
+	i := 0
+	for i < len(source) {
+		c := source[i]
+		i += 1
+		if c == '\\' {
+			if i == len(source) do return ""
+			c = source[i]
+			i += 1
+			if c >= '0' && c <= '3' && i + 1 < len(source) {
+				x, y := source[i], source[i + 1]
+				if x < '0' || x > '7' || y < '0' || y > '7' do return ""
+				c = (c - '0') * 64 + (x - '0') * 8 + (y - '0')
+				i += 2
+			} else if c != '\\' && c != '"' {
+				// File targets cannot contain the control characters Git escapes.
+				return ""
+			}
+		}
+		strings.builder_write_byte(&out, c)
+	}
+	return strings.to_string(&out)
+}

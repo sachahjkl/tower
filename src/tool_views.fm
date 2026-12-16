@@ -125,9 +125,12 @@ source_well :: proc(id: string, separator: bool) -> ^ui.Box {
 	return ui.build_box({.Draw_Background, .Clip}, id)
 }
 
-diff_view :: proc(app: ^App, id: string, d: diff.Parsed, patch: string, em: f32, max_lines: int, title := "Diff", separator := false, turn := false, truncated := false) {
+diff_view :: proc(app: ^App, id: string, d: diff.Parsed, patch: string, em: f32, max_lines: int, title := "Diff", separator := false, turn := false, truncated := false, pane: ^Chat_Pane = nil, message_id := "", file_path := "") {
 	left, has_lines := diff_preview(app, id, d, em, max_lines, title, separator)
-	if has_lines && source_more(left, em) { diff_full_open(app, title, patch, turn, truncated) }
+	if has_lines && source_more(left, em) {
+		file, ok := tool_file_target(app, pane, message_id, file_path)
+		diff_full_open(app, title, patch, turn, truncated, file = ok ?file: {})
+	}
 }
 
 @(private = "file")
@@ -148,14 +151,17 @@ diff_preview :: proc(app: ^App, id: string, d: diff.Parsed, em: f32, max_lines: 
 
 Source_Full :: struct {
 	title, data: string,
+	message_id, file_path: string,
 	left:        int,
 	read:        bool,
 }
 
-source_full_action :: proc(app: ^App, full: Source_Full, em: f32, compact := false) {
+source_full_action :: proc(app: ^App, pane: ^Chat_Pane, full: Source_Full, em: f32, compact := false) {
 	if full.data == "" || !source_more(full.left, em, compact) do return
-	if full.read { read_full_open(app, full.title, full.data) }
-	else { diff_full_open(app, full.title, full.data) }
+	file, ok := tool_file_target(app, pane, full.message_id, full.file_path)
+	if !ok { file = {} }
+	if full.read { read_full_open(app, full.title, full.data, file) }
+	else { diff_full_open(app, full.title, full.data, file = file) }
 }
 
 // diff_view's lines as a copy reads them (message_text): each line as diff.lines_view shows it (cut, tabs opened; an
@@ -408,7 +414,7 @@ todo_view :: proc(app: ^App, p: ^Part, em: f32) -> bool {
 
 // A long value starts below its key. Short values share a column.
 @(private = "file")
-input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, skip := 0) {
+input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, skip := 0, message_id := "") {
 	ui.next({width = ui.fill(), height = ui.children_sum()})
 	if ui.column(id = "###fields") {
 		ui.space(ui.SPACE_1)
@@ -416,6 +422,7 @@ input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, skip := 0) {
 		for &f, i in p.fields {
 			if i + 1 == skip do continue
 			k, s := f.key, f.value
+			path := message_id != "" && tool_file_kind(p) != .Other && (k == "path" || k == "filePath") && s == p.file_path ?s: ""
 			if f.long {
 				if i > 0 { ui.space(ui.SPACE_1) }
 				ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center})
@@ -427,11 +434,14 @@ input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, skip := 0) {
 					body, extra := mono_cut_kept(&f.well.cut, s, TOOL_INPUT_LINES_MAX)
 					mono_text(body, extra, em, kept = &f.well.runs, kept_in = pane.chat.alloc)
 				}
+				tool_file_context(the_app, pane, ui.prev_box(fmt.temp("###iv{}", i)), message_id, path)
 				if i + 1 < len(p.fields) { ui.space(ui.SPACE_1) }
 			} else {
 				if ui.style({ font_size = math.round(em * FS_NOTE) }) {
 					ui.stat_row(fmt.temp("kv{}", i), k, s, {height = em * 1.55, key_width = em * 8, label_size = math.round(em * FS_SMALL), label_color = transcript_label_color(), value_color = ui.theme_color("soft text"), selectable = true, inset = [2]f32 {0, 0}})
 				}
+				field := ui.prev_box(fmt.temp("###sr_kv{}", i))
+				tool_file_context(the_app, pane, field, message_id, path)
 			}
 		}
 
@@ -439,7 +449,7 @@ input_fields :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, skip := 0) {
 	}
 }
 
-tool_card_content :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, card: Tool_Card) {
+tool_card_content :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, card: Tool_Card, message_id: string) {
 	lines := app.prefs.tool_lines
 	switch card {
 	case .Write:
@@ -453,7 +463,7 @@ tool_card_content :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, card: 
 		ui.next({width = ui.fill(), height = ui.children_sum()})
 		if ui.row(id = "###content") {
 			ui.space(ui.SPACE_3)
-			input_fields(pane, p, em)
+			input_fields(pane, p, em, message_id = message_id)
 			ui.space(ui.SPACE_3)
 		}
 		tool_card_output(pane, p, em, lines)
@@ -573,11 +583,14 @@ tool_source_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, message_id: stri
 		if left, has_lines := diff_preview(app, "###diff", p.diff, em, lines, title, true); has_lines {
 			full = {.title, data = p.patch, .left}
 		}
+		if tool_file_kind(p) == .Edit { tool_file_context(app, pane, ui.prev_box("###diff"), message_id, p.file_path) }
 	} else {
 		full = read_view(app, pane, p, em, lines)
+		if tool_file_kind(p) == .Read { tool_file_context(app, pane, ui.prev_box("###read"), message_id, p.file_path) }
 	}
+	if tool_file_kind(p) != .Other { full.message_id, full.file_path = message_id, p.file_path }
 	if child { execute_child_file_actions(app, pane, message_id, p, em, full, inset = false) }
-	else { source_full_action(app, full, em) }
+	else { source_full_action(app, pane, full, em) }
 	if p.status == .Error { ui.space(ui.SPACE_2); tool_output(pane, p, em, lines) }
 }
 

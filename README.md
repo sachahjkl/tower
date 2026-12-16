@@ -72,7 +72,10 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Code Mode** shows individual actions under `execute`. Open **Full view** for the recorded source or diff.
   **View file** opens the current file. If a write has only a path, **Turn diff** shows all changes to that file
   during the same turn. Click a linked mail sender or recipient to open its session.
-- **Markdown files** open beside the conversation. Switch between Preview and Source, or open the same file in a modal.
+- **Session files.** Right-click a file in a tool call or a reply to copy its full path or name.
+  Open a local file or its folder, or choose **Open in side panel** to read it beside the conversation.
+  Right-click inside the reader for the same file actions. Press Ctrl+F to search the file.
+  Markdown opens in the side panel with a choice of Preview or Source.
   Artifact links open through the conversation's server.
 - **[Moshi visuals](https://getmoshi.app/docs/inline-visuals)**: click the title in a reply to open the interactive page.
   Tower reads up to 512 KiB from the session's computer and opens an isolated copy in Preview or your default browser.

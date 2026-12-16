@@ -90,6 +90,7 @@ Part :: struct {
 	files:  collections.Array(File_Ref), // ... as other files (a PDF, a video): the session's media lists them
 	// what a call changed in files: the server's patch, else made from its input
 	patch:       string,
+	patch_targets: []Part, // independent file references in a patch
 	patch_tried: bool,
 	diff:        diff.Parsed, // the patch read (part_patch_set: again only when the patch changes)
 	added, removed: int,
@@ -1416,13 +1417,19 @@ tool_set_meta :: proc(p: ^Part, meta: json.Value, a: Allocator, at: Seq = 0) {
 	if id := json.text(meta, "shellID"); id != "" && p.shell_id == "" { p.shell_id = (strings.clone(id, a) or_else "") }
 	// (a full_codemode script says it at each progress: without that flag an execute call runs inline and cannot move)
 	if json.boolean(meta, "background") { p.movable = true }
-	if files := json.array(meta, "files"); files.items.count > 0 {
+	files := json.array(meta, "files")
+	if files.items.count > 0 {
 		b := strings.builder_make(allocator = context.temp_allocator)
 
 		for f in to_slice(files) { strings.builder_write_string(&b, json.text(f, "patch")) }
 
 		// (each progress event says it again: the same patch is not read again)
-		if patch := strings.to_string(&b); patch != "" && patch != p.patch { part_patch_set(p, (strings.clone(patch, a) or_else ""), a) }
+		new_targets := p.file_path == "" && len(p.patch_targets) == 0 || files.items.count > max(1, len(p.patch_targets))
+		if patch := strings.to_string(&b); patch != p.patch || new_targets {
+			tool_patch_metadata(p, files, patch, a)
+		}
+	} else if patch := json.text(meta, "patch"); patch != "" && patch != p.patch {
+		tool_patch_metadata(p, nil, patch, a)
 	}
 }
 
@@ -1531,6 +1538,10 @@ tool_set_input :: proc(p: ^Part, input: json.Value, a: Allocator, encoded: Maybe
 		if sid := json.text(input, "sessionID"); sid != "" { p.sub_session = (strings.clone(sid, a) or_else "") } // (a sub-agent resumed)
 	}
 
+	if p.tool_id != "" && (p.tool_name == "patch" || p.tool_name == "apply_patch") {
+		if patch, ok := text_of(p, input, "patchText", "patch"); ok { tool_patch_input(p, patch, a) }
+	}
+	if tool_file_kind(p) != .Other { p.subject = p.file_path; return }
 	for k in ([]string { "description", "command", "filePath", "path", "pattern", "query", "url", "prompt", "name" }) {
 		subject := json.text(input, k)
 		if subject != "" {

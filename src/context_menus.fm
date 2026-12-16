@@ -11,6 +11,7 @@ fmt :: #import "std:format"
 #import "std:math"
 #import "std:strings"
 #import "trame:draw"
+#import "trame:platform"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
@@ -24,7 +25,7 @@ Ctx_Target :: struct {
 	child: string, // a Code Mode action's tool ID (owned)
 	image: Image_Ref, // the image (owned: the message that holds it can be read again before the menu is used)
 	pane:  int, // the slot of the pane it was opened in: its message, its composer (ctx_pane)
-	media: Media_Kind, // an item of the session's media: its kind, its link or its file's path in `link` (owned)
+	media: Media_Kind,
 	link:  string,
 	file:  File_Link_Target,
 	artifact_origin: File_Link_Origin,
@@ -106,7 +107,11 @@ ctx_open_file_link :: proc(app: ^App, pane: ^Chat_Pane, t: File_Link_Target, ima
 ctx_open_media :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item) {
 	ctx_open(app, .Media, it.msg, it.part, it.kind == .Image ?it.image: {}, pane)
 	app.ctx_menu.target.media = it.kind
-	app.ctx_menu.target.link  = (strings.clone(it.kind == .Link ?it.url: it.file.path, context.allocator) or_else "")
+	if it.kind == .Link {
+		app.ctx_menu.target.link = (strings.clone(it.url, context.allocator) or_else "")
+	} else if it.file.path != "" {
+		app.ctx_menu.target.file = file_link_clone(file_link_target(app, pane, "", it.file.path))
+	}
 }
 
 // The pane the menu was opened in; the main view when that pane closed since.
@@ -194,7 +199,6 @@ fork_item :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message) {
 	if ui.menu_item(m.streaming ?i18n.tr("Fork before this answer"): i18n.tr("Fork from here"), icon = lucide.COPY).clicked { fork_from(app, pane, m) }
 }
 
-@(private = "file")
 copied :: proc(s: string, said: string) {
 	clip_set(s)
 	ui.announce(&the_app.announcer, .Good, said) // (the whole sentence: a language agrees its words with the thing)
@@ -359,7 +363,7 @@ context_menu :: proc(app: ^App, em: f32) {
 		case .Media:
 			t := &app.ctx_menu.target
 			if ui.menu_item(i18n.tr("Go to message"), icon = lucide.LOCATE).clicked { media_go_to(app, pane, t.msg) }
-			if t.media == .Link || t.media == .Image || t.link != "" { ui.menu_separator() }
+			if t.media == .Link || t.media == .Image || t.file.path != "" { ui.menu_separator() }
 			#partial switch t.media {
 			case .Link:
 				if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.COPY).clicked { copied(t.link, i18n.tr("Link copied")) }
@@ -367,7 +371,7 @@ context_menu :: proc(app: ^App, em: f32) {
 			case .Image:
 				if ui.menu_item(i18n.tr("Copy image"), icon = lucide.COPY).clicked { image_copy(app, t.image) }
 			case:
-				if t.link != "" { if ui.menu_item(i18n.tr("Copy the path"), icon = lucide.COPY).clicked { copied(t.link, i18n.tr("Path copied")) } }
+				if t.file.path != "" { file_link_menu(app, t.file, true) }
 			}
 		case .Folder:
 			if ui.menu_item(i18n.tr("Copy the path"), icon = lucide.COPY).clicked { clip_set(app.ctx_menu.target.msg); ui.announce(&app.announcer, .Good, i18n.tr("Copied")) }
@@ -394,27 +398,54 @@ artifact_link_menu :: proc(app: ^App, t: ^Ctx_Target) {
 	if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.LINK).clicked { copied(t.link, i18n.tr("Link copied")) }
 }
 
-@(private = "file")
-file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool, copy_path := false) {
+file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool, copy_path := false, reader := false) {
+	p := file_action_path(t)
 	if show_view && t.path != "" {
 		if ui.menu_item(i18n.tr("View file"), icon = lucide.EYE).clicked {
 			ctx_view_file(app, t)
+		}
+		if image_mime(t.path) == "" && ui.menu_item(i18n.tr("Open in side panel"), icon = lucide.PANEL_RIGHT_OPEN).clicked {
+			ctx_view_file(app, t, side = true)
+		}
+	}
+	if p.local {
+		if ui.menu_item(i18n.tr("Open in the system"), icon = lucide.EXTERNAL_LINK).clicked { system_open(p.full) }
+		if ui.menu_item(i18n.tr("Show in the folder"), icon = lucide.FOLDER).clicked { system_open(p.parent) }
+	}
+	if p.parent != "" && file_link_can_browse(app, t) {
+		if ui.menu_item(i18n.tr("Show in the folder"), icon = lucide.FOLDER).clicked {
+			state  := built_state(app)
+			d      := platform.File_Dialog {owner = state.window, title = i18n.tr("Show in the folder"), start_dir = p.parent, act = i18n.tr("Close"), remember_id = "file_link_folder"}
+			source := file_browse_source(app, &d)
+			ui.file_dialog(state, .Folder, d, nil, source = source)
 		}
 	}
 	if t.path != "" {
 		if ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { file_link_download(app, t) }
 	}
-	if copy_path {
-		if ui.menu_item(i18n.tr("Copy the path"), icon = lucide.COPY).clicked { copied(t.path, i18n.tr("Path copied")) }
+	original := t.original != "" && t.original != p.full && !(copy_path && t.original == t.path)
+	if !reader && p.full != "" && p.name != "" && original {
+		if ui.menu_submenu(i18n.tr("Copy"), icon = lucide.COPY, icon_font = ui.lucide_icons()) {
+			file_link_copy_menu(p, t.original, grouped = true)
+		}
 	} else {
-		if ui.menu_item(i18n.tr("Copy original link"), icon = lucide.LINK).clicked { copied(t.original, i18n.tr("Link copied")) }
+		file_link_copy_menu(p, original ?t.original: "")
 	}
 }
 
 @(private = "file")
-ctx_view_file :: proc(app: ^App, t: File_Link_Target) {
+file_link_copy_menu :: proc(p: File_Action_Path, original: string, grouped := false) {
+	if p.full != "" && ui.menu_item(grouped ?i18n.tr("Path"): i18n.tr("Copy full path"), icon = lucide.COPY).clicked { copied(p.full, i18n.tr("Path copied")) }
+	if p.name != "" && ui.menu_item(grouped ?i18n.tr("File name"): i18n.tr("Copy file name"), icon = lucide.COPY).clicked { copied(p.name, i18n.tr("Copied")) }
+	if original != "" && ui.menu_item(i18n.tr("Copy original link"), icon = lucide.LINK).clicked { copied(original, i18n.tr("Link copied")) }
+}
+
+@(private = "file")
+ctx_view_file :: proc(app: ^App, t: File_Link_Target, side := false) {
 	if app.file_preview.doc != nil && built_state(app) == view_state(app, FILE_LINK_VIEW) {
-		file_link_queue(app, t)
+		file_link_queue(app, t, side)
+	} else if side {
+		file_link_preview_open_side(app, t)
 	} else {
 		file_link_preview_open(app, t)
 	}

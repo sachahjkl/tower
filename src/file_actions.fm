@@ -1,0 +1,51 @@
+#module tower
+
+#import "std:os"
+#import "std:strings"
+fsx :: #import "trame:fsx"
+#import "trame:ui"
+
+File_Action_Path :: struct {
+	full, name, parent: string,
+	local: bool,
+}
+
+// Paths for display and system actions. The download and preview still use their own read route.
+file_action_path :: proc(t: File_Link_Target) -> (p: File_Action_Path) {
+	if t.path == "" || strings.index_byte(t.path, 0) >= 0 do return
+	sep := server_path_separator(t.path)
+	if sep == '/' && t.path[0] != '/' { sep = server_path_separator(t.dir) }
+	path := ui.file_path_clean(t.path, sep)
+	root := ui.file_path_root(path, sep)
+	dir  := ui.file_path_clean(t.dir, sep)
+	dir_root := ui.file_path_root(dir, sep)
+	if len(path) <= root do return
+	p.name = ui.file_path_name(path, sep)
+	if p.name == ".." { p.name = ""; return }
+	switch {
+	case sep == '\\' && ui.file_path_root(t.path, sep) == 2:
+		// A drive-relative path depends on the server's working directory for that drive.
+		return
+	case sep == '\\' && root == 1:
+		if dir_root <= 2 do return
+		path = fsx.path_join(dir[:dir_root], path[1:], sep)
+	case root == 0:
+		if dir_root == 0 || (sep == '\\' && dir_root <= 2) do return
+		path = fsx.path_join(dir, path, sep)
+	}
+	p.full = ui.file_path_clean(path, sep)
+	if len(p.full) <= ui.file_path_root(p.full, sep) { p.full = ""; return }
+	p.name, p.parent = ui.file_path_name(p.full, sep), ui.file_path_parent(p.full, sep)
+	p.local = t.local && sep == os.Path_Separator
+	return
+}
+
+file_link_system_path :: proc(t: File_Link_Target) -> string {
+	if !t.local do return ""
+	p := file_action_path(t)
+	return p.local ?p.full: ""
+}
+
+file_link_can_browse :: proc(app: ^App, t: File_Link_Target) -> bool {
+	return !t.local && app.visiting == nil && file_pick_remote(app) && app.conn.number == t.server
+}

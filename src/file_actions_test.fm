@@ -1,0 +1,95 @@
+#module tower
+
+#import "std:os"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+file_actions_find_in_source :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t, turns = 1)
+			_, _ = dl_fake_conn(app, "main :: proc() {\n\tprint(\"Bonjour\")\n}\n")
+			session.frame(s)
+			file_link_preview_open(app, file_link_target(app, main_pane(app), "/srv/sample.fm", "/srv/sample.fm"))
+			session.wait_box(s, "file_link_content")
+			session.wait_idle(s)
+			body := session.get(s, "file_link_text")
+			session.key(s, .F, {.Ctrl})
+			session.wait_idle(s)
+			if !testing.expect(t, ui.find_is_open(s.state, body.key), "Ctrl+F searches the reader") do return
+			session.type_text(s, "Bonjour")
+			session.wait_text(s, "1/1")
+			session.wait_idle(s)
+			if (os.lookup_env("TOWER_FILE_PREVIEW_CAPTURE", context.temp_allocator) or_else "") == "1" {
+				session.save_png(s, "file-find-modal.png")
+			}
+			session.key(s, .Escape)
+			session.wait_idle(s)
+			testing.expect(t, !ui.find_is_open(s.state, body.key), "Escape closes only the search")
+			testing.expect(t, session.find(s, "file_link_content") != nil, "the reader stays open")
+			session.key(s, .Escape)
+			session.wait_gone(s, "file_link_content")
+			file_link_preview_open(app, file_link_target(app, main_pane(app), "/srv/sample.md", "/srv/sample.md"))
+			scroll := session.wait_box(s, "file_link_markdown")
+			session.wait_idle(s)
+			session.click_at(s, session.center(scroll))
+			testing.expect(t, ui.view_has_focus(&app.program_views, FILE_LINK_VIEW), "the panel has focus")
+			testing.expect_value(t, app.file_preview.find_view, scroll.key)
+			session.key(s, .F, {.Ctrl})
+			session.wait_idle(s)
+			testing.expect(t, ui.find_is_open(s.state, scroll.key), "Ctrl+F searches the focused side panel")
+			session.type_text(s, "Bonjour")
+			session.wait_text(s, "1/1")
+			session.wait_idle(s)
+			bar := ui.box_from_key(s.state.find.bar_key)
+			if testing.expect(t, bar != nil) {
+				testing.expect(t, session.get(s, "file_link_rendered_b0").rect.min.y >= bar.rect.max.y, "the search field leaves the first match visible")
+			}
+			if (os.lookup_env("TOWER_FILE_PREVIEW_CAPTURE", context.temp_allocator) or_else "") == "1" {
+				session.save_png(s, "file-find-side.png")
+			}
+		})
+}
+
+@(test)
+file_actions_follow_the_reader :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t, turns = 1)
+			_, f := dl_fake_conn(app, "main :: proc() {\n\tprint(\"Bonjour\")\n}\n")
+			detail_load_page(t, app, s, `{"data":[{"id":"files","type":"assistant","content":[{"type":"text","text":"[Example](file:///srv/Folder%20One/main.fm)"}]}]}`)
+			link := session.get(s, "files_0_b0")
+			at := link.rect.min + {14, link.size.y * 0.5}
+			session.click_at(s, at, .Right)
+			side := session.find_text(s, "Open in side panel")
+			if !testing.expect(t, side != nil, "a file can open directly beside the session") do return
+			session.click_at(s, session.center(side))
+			session.wait_box(s, "file_link_content")
+			session.wait_idle(s)
+			reads := f.given.load(.Acquire)
+			testing.expect_value(t, ui.view_presentation(&app.program_views, FILE_LINK_VIEW), ui.View_Presentation.Panel)
+			session.click(s, "file_link_modal")
+			session.wait_box(s, "modal_view_file_link_preview")
+			session.wait_idle(s)
+			head := session.get(s, "view_header", within = session.get(s, "modal_view_file_link_preview"))
+			session.click_at(s, head.rect.min + {30, head.size.y * 0.5}, .Right)
+			if (os.lookup_env("TOWER_FILE_PREVIEW_CAPTURE", context.temp_allocator) or_else "") == "1" {
+				session.wait_idle(s)
+				session.save_png(s, "file-menu.png")
+			}
+			session.click_at(s, session.center(session.wait_text(s, "Copy file name")))
+			testing.expect_value(t, session.clipboard(s), "main.fm")
+			body := session.get(s, "file_link_text")
+			session.click_at(s, session.center(body), .Right)
+			session.click_at(s, session.center(session.wait_text(s, "Copy full path")))
+			testing.expect_value(t, session.clipboard(s), "/srv/Folder One/main.fm")
+			session.click_at(s, session.center(session.get(s, "file_link_content")), .Right)
+			session.click_at(s, session.center(session.wait_text(s, "Open in side panel")))
+			session.wait_gone(s, "modal_view_file_link_preview")
+			session.wait_box(s, "file_link_content")
+			testing.expect_value(t, f.given.load(.Acquire), reads)
+		})
+}
