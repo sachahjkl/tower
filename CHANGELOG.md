@@ -4,6 +4,22 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.110.0] - 2026-12-16 12:54
+
+### Added
+- **Composer Add menu.** Attach files with Ctrl+U, open command or context completion, or run a shell command on the session server.
+- **Session slash commands**: Use /fork, /new, /compact, /undo, /models, and /agents from the composer.
+- **Choose a model and its effort together.** Open the model picker above the composer. Search by model or provider, star favorites and recognize vendors by their icons.
+
+### Changed
+- **Lighter tool groups.** One chevron expands the group. Tool icons turn amber while running and red on failure. Output and errors appear directly under each command.
+- **Technical blocks align with your messages.** A thin line spans the full width under each code header. Code, file contents and standalone terminal output use a white background in light mode and black in dark mode.
+- **Formula diagnostics.** Builds now report all Formula diagnostics as errors in the project’s sources and tools.
+
+### Fixed
+- **Steady sidebar actions**: New session and Refresh list stay on one row while you resize the sidebar.
+- **Flat diff previews.** In conversations and the changes dialog, the background starts and ends with the code. The preview has square corners and no outline.
+
 ## [0.109.4] - 2026-12-15 18:12
 
 ### Changed
@@ -2432,6 +2448,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.110.0]: https://github.com/sachahjkl/tower/releases/tag/v0.110.0
 [0.109.4]: https://github.com/sachahjkl/tower/releases/tag/v0.109.4
 [0.109.3]: https://github.com/sachahjkl/tower/releases/tag/v0.109.3
 [0.109.2]: https://github.com/sachahjkl/tower/releases/tag/v0.109.2
