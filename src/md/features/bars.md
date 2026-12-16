@@ -122,6 +122,8 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
 
 The grip changes the list viewport in row units. A short query or an empty result keeps the same viewport.
 The window caps the viewport without changing the saved preference. Drag continuously and save whole rows on release.
+Round the effective viewport height to the nearest pixel and cap it at the last whole pixel that fits.
+This keeps the controls below the list steady when the panel's bottom edge stays at the same pixel.
 The list clips its rows; the header, settings and footer keep their own heights.
 When a local catalogue exists, prepare the first result before showing the panel. Keep the search editor active during preparation.
 If the catalogue has yet to arrive, show the loading state immediately. Keep the current settings space during a filter or catalogue refresh.

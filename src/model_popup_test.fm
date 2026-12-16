@@ -2,6 +2,7 @@
 
 #import "std:collections"
 fmt :: #import "std:format"
+#import "std:math"
 #import "std:os"
 #import "std:strings"
 #import "std:testing"
@@ -472,7 +473,86 @@ model_popup_resize_keeps_the_preferred_height :: proc(t: ^testing.T) {
 			session.click(s, "model")
 			session.wait_box(s, "model_popup_row_0")
 			testing.expect_value(t, session.get(s, "model_popup_rows").size.y, 345)
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup")
+
+			model_popup_test_fractional_resize(t, app, s)
 		})
+}
+
+@(private = "file")
+model_popup_test_fractional_resize :: proc(t: ^testing.T, app: ^App, s: ^session.Session) {
+	dpi        := f32(1.875)
+	row_height := 38 * dpi
+	padding    := 10 * dpi
+	pref_set(app, MODEL_POPUP_ROWS_PREF, "4")
+	session.set_dpi(s, dpi)
+	session.resize(s, {2250, 1530})
+	session.wait_idle(s)
+	session.click(s, "model")
+	session.wait_box(s, "model_popup_row_1")
+	model_popup_wait_above_button(s)
+	session.wait_idle(s)
+
+	panel := session.get(s, "model_popup")
+	rows  := session.get(s, "model_popup_rows")
+	grip  := session.get(s, "model_popup_resize")
+	from  := session.center(grip)
+	start := panel.rect
+	lower := [
+		"model_popup_settings_rule", "model_popup_effort_bar", "model_popup_effort",
+		"model_popup_choices", "model_popup_speed", "model_popup_approval",
+		"model_popup_footer_rule", "model_popup_footer", "model_popup_done",
+	]
+	upper := ["model_popup_resize", "model_popup_header", "model_popup_search", "model_popup_top_rule"]
+	lower_y: [len(lower)]f32
+	upper_y: [len(upper)]f32
+
+	for id, i in lower { lower_y[i] = session.get(s, id).rect.min.y }
+
+	for id, i in upper { upper_y[i] = session.get(s, id).rect.min.y }
+
+	session.press(s, from)
+
+	// Read the first layout after each event so an extra frame cannot hide a shift.
+	for dy in ([15]f32 { 0, 137, 311, 48, 90, 221, -127, 338, 57, -31, 387, 118, 25, 0, 25 }) {
+		s.pointer = from - {0, dy * dpi}
+		session.event(s, {kind = .Mouse_Move, pos = s.pointer})
+		session.frame(s)
+		height := math.round(max(row_height, 4 * row_height + dy * dpi) + padding)
+		shift  := height - math.round(4 * row_height + padding)
+		testing.expect_value(t, panel.rect.max.y, start.max.y)
+
+		for id, i in lower {
+			y := session.get(s, id).rect.min.y
+			testing.expectf(t, y == lower_y[i], "{} moved from {} to {} at drag offset {}", id, lower_y[i], y, dy)
+		}
+
+		for id, i in upper {
+			testing.expectf(t, session.get(s, id).rect.min.y == upper_y[i] - shift, "{} did not follow drag offset {}", id, dy)
+		}
+
+		testing.expect_value(t, panel.rect.min.y, start.min.y - shift)
+		testing.expect_value(t, rows.size.y, height)
+		testing.expect_value(t, app.prefs.model_rows, 4)
+	}
+
+	s.buttons -= {.Left}
+	session.event(s, {kind = .Mouse_Release, button = .Left, pos = s.pointer})
+	shift := math.round(5 * row_height + padding) - math.round(4 * row_height + padding)
+
+	for _ in 0..<2 {
+		session.frame(s)
+		testing.expect_value(t, panel.rect.max.y, start.max.y)
+
+		for id, i in lower { testing.expect_value(t, session.get(s, id).rect.min.y, lower_y[i]) }
+
+		for id, i in upper { testing.expect_value(t, session.get(s, id).rect.min.y, upper_y[i] - shift) }
+
+		testing.expect_value(t, panel.rect.min.y, start.min.y - shift)
+		testing.expect_value(t, rows.size.y, math.round(5 * row_height + padding))
+		testing.expect_value(t, app.prefs.model_rows, 5)
+	}
 }
 
 @(test)
@@ -566,6 +646,10 @@ model_popup_fits_and_scrolls_at_high_dpi :: proc(t: ^testing.T) {
 				session.click(s, "model_popup_star_1")
 				testing.expect(t, model_is_favorite(app, "omega", "steady"), "the row star adds a favorite")
 				model_toggle_favorite(app, "omega", "steady")
+				session.wait_until(s, proc(s: ^session.Session) -> bool {
+						app := (^App)(s.user)
+						return app.palette.model_popup.rows.count == app.models.count
+					}, "the full model list is ready to scroll")
 				session.wait_box(s, "model_popup_row_1")
 				rows := session.wait_box(s, "model_popup_rows")
 				session.wheel(s, rows.rect.min + rows.size * 0.5, {0, 20})
