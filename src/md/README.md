@@ -12,6 +12,8 @@ purpose, the decisions, what was refused.
 - A release must have a signed result for the exact commit. The Linux worker runs the update, tool
   and program suites in that order. Their expected totals live in `.github/test-totals`. The branch
   and its Git note travel in one push. Verify the note again on the tag so a direct tag cannot bypass it.
+- The Linux release uses Debian 12 for its glibc baseline. Pin the official image digest on Google's mirror
+  so Docker Hub throttling on shared runners cannot stop the build before checkout.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
 - Each test app starts with empty transport lists. The test runner can reuse a thread while an earlier app
