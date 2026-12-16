@@ -51,37 +51,68 @@ sidebar_fold :: proc(v: ^ui.View, em: f32) -> bool {
 	return true
 }
 
-sidebar_actions :: proc(app: ^App, width, em: f32) {
-	start   := i18n.tr("New session")
-	refresh := i18n.tr("Refresh list")
-	room    := width - 2 * math.round(em * ui.SPACE_3) - math.round(em * ui.SPACE_2)
-	// At minimum width the French label and More need the entire bar.
-	if room < ui.button_width(start, true) + math.round(em * ui.CONTROL_HEIGHT_EM) || width <= em * SIDEBAR_MIN_EM {
-		ui.next({width = ui.fill(), height = ui.px(math.round(em * ui.CONTROL_HEIGHT_EM))})
-		if ui.toolbar("session_actions", { align = .Center }) {
-			if ui.toolbar_group("actions") {
-				_ = ui.toolbar_command(&app.palette.actions, "session.new", {words = true, intent = .Primary, priority = 1})
-				_ = ui.toolbar_command(&app.palette.actions, "session.refresh_list", {words = true, face = .Raised})
-			}
-		}
-		return
+@(private = "file")
+sidebar_action_width :: proc(v: ^ui.View) -> f32 {
+	// A dock resize gives the column a new pixel width before layout. Read it through the boxes that fill it.
+	for b := ui.parent_box(); b != nil; b = b.parent {
+		if .Draw_Border in b.flags do break
+		if b.pref[.X].kind == .Pixels do return b.pref[.X].value
+		if b.pref[.X] != ui.fill() || b.parent == nil || b.parent.layout_axis != .Y do break
 	}
+
+	return ui.view_room(v).x
+}
+
+sidebar_actions :: proc(app: ^App, v: ^ui.View, em: f32) {
+	start    := i18n.tr("New session")
+	reload   := command_find("session.refresh_list")
+	width    := sidebar_action_width(v)
+	inset    := math.round(em * ui.SPACE_3)
+	gap      := math.round(em * ui.SPACE_2)
+	room     := width - 2 * inset - gap
+	side     := ui.control_height()
+	start_w  := ui.button_width(start, true)
+	offered  := command_offered(app, reload)
+	folded   := offered && (width <= math.round(em * SIDEBAR_MIN_EM) || room < start_w + side)
+	trailing := inset
+	if folded {
+		// At minimum width, a long translation can need the gap and part of the end inset.
+		spare   := max(0, width - inset - start_w - side)
+		trailing = min(inset, spare)
+		gap      = min(gap, spare - trailing)
+	}
+	menu_id :: "sidebar_more_actions"
+	open := ui.menu_is_open(menu_id)
+	if open && !folded { ui.menu_close() }
+
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 	if ui.row(.Center, id = "###session_actions") {
 		ui.space(ui.SPACE_3)
 		create := ui.button("session.new", start, lucide.PLUS, {intent = .Primary, width = ui.fill()})
 		ui.act_name(create.box, "command:session.new")
 		if create.clicked { _ = ui.command_run(&app.palette.actions, "session.new") }
-		c := command_find("session.refresh_list")
-		if command_offered(app, c) {
-			ui.space(ui.SPACE_2)
-			words  := room >= ui.button_width(start, true) + ui.button_width(refresh, true)
-			reload := ui.button(c.id, words ?refresh: "", c.icon, {face = .Raised, disabled = !command_enabled(app, c), tip = words ?"": refresh})
-			ui.act_name(reload.box, "command:session.refresh_list")
-			if reload.clicked { _ = ui.command_run(&app.palette.actions, c.id) }
+		if offered {
+			ui.spacer(ui.px(gap))
+			if folded {
+				tip := ui.toolbar_default_labels().more
+				ui.a11y({name = tip, popup = .Menu, expanded = open})
+				more := ui.button("toolbar_more", icon = lucide.ELLIPSIS, o = {width = ui.px(side), height = side, .tip, lit = open})
+				if more.clicked {
+					if open { ui.menu_close() } else { ui.menu_open(menu_id, more.box.rect, anchor = more.box.key, from_keyboard = ui.keyboard_focused(more)) }
+				}
+			} else {
+				refresh := i18n.tr("Refresh list")
+				words   := room >= start_w + ui.button_width(refresh, true)
+				options := ui.Button_Options {face = .Raised, disabled = !command_enabled(app, reload)}
+				if !words { options.width, options.height, options.tip = ui.px(side), side, refresh }
+				action := ui.button(reload.id, words ?refresh: "", reload.icon, options)
+				ui.act_name(action.box, "command:session.refresh_list")
+				if action.clicked { _ = ui.command_run(&app.palette.actions, reload.id) }
+			}
 		}
-		ui.space(ui.SPACE_3)
+		ui.spacer(ui.px(trailing))
 	}
+	if ui.menu(menu_id) { _ = ui.menu_command(&app.palette.actions, reload.id) }
 }
 
 sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
@@ -90,7 +121,7 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 		ui.space(ui.SPACE_2)
 		server_tabs(app, v, em)
 		ui.space(ui.SPACE_2)
-		sidebar_actions(app, ui.view_room(v).x, em)
+		sidebar_actions(app, v, em)
 		ui.space(ui.SPACE_3)
 		height := math.round(em * FIELD_H_EM)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})

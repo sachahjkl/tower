@@ -92,6 +92,56 @@ sidebar_commands_fold_and_keep_their_targets :: proc(t: ^testing.T) {
 		})
 }
 
+@(test)
+sidebar_actions_stay_aligned_while_resizing :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			session.wait_idle(s)
+			space, ok := collections.get(&app.program_views.spaces, "")
+			if !testing.expect(t, ok) do return
+			space.mem.extent[.Left] = 26
+			session.wait_idle(s)
+			wide := session.get(s, "session.new").rect
+			Action_Form :: enum { Label, Icon, More }
+			step_count :: 48
+			form_at_width: [step_count + 1]Action_Form
+			forms: bit_set[Action_Form]
+
+			for direction in ([]int { -1, 1 }) {
+				for step in 0..=step_count {
+					index := direction < 0 ?step_count - step: step
+					width := SIDEBAR_MIN_EM + f32(index) / 4
+					space.mem.extent[.Left] = width
+
+					for frame_index in 0..<3 {
+						session.frame(s)
+						bar     := session.get(s, "session_actions")
+						search  := session.get(s, "search_well").rect
+						start   := session.get(s, "session.new", within = bar)
+						refresh := session.find(s, "session.refresh_list", within = bar)
+						more    := session.find(s, "toolbar_more", within = bar)
+						if !testing.expectf(t, (refresh != nil) != (more != nil), "width {} frame {}: one secondary action", width, frame_index) do return
+						last  := refresh != nil ?refresh: more
+						form  := more != nil ?Action_Form.More: word_in(s, refresh, "Refresh list") != nil ?Action_Form.Label: Action_Form.Icon
+						forms += {form}
+						if !testing.expectf(t, start.rect.min.x == search.min.x && last.rect.max.x == search.max.x &&
+							start.rect.max.x <= last.rect.min.x && start.rect.min.y == wide.min.y && start.rect.max.y == wide.max.y &&
+							start.size.x + 0.5 >= ui.natural_width(start),
+							"direction {}, width {}, frame {}: New session {}, secondary {}, search {}",
+							direction, width, frame_index, start.rect, last.rect, search) do return
+						if direction < 0 && frame_index == 0 { form_at_width[index] = form }
+						if !testing.expectf(t, form == form_at_width[index], "direction {}, width {}, frame {}: stable action form", direction, width, frame_index) do return
+					}
+				}
+			}
+
+			testing.expect(t, forms == {.Label, .Icon, .More}, "the resize crosses both thresholds")
+		})
+}
+
 // The composer's bar and the header's actions (src/md/features/bars.md) at a narrow and a wide width. Narrow: nothing
 // of a bar leaves it or covers another, the model's name is one line, what folded is in the "…" menu and acts from it.
 // Wide: everything is in the bar and no "…" shows. The pictures: build/session/<this test>/bars-narrow.png, bars-wide.png.

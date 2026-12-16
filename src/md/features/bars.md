@@ -4,6 +4,10 @@
 
 The sidebar uses the palette's commands. Keep New session first and fold Refresh list first.
 Both raised buttons share the width of the search field. The accent marks New session as the primary action.
+Keep one row and one position for New session throughout a resize. Refresh list loses its label
+before it moves into More tools. Use the row's assigned width for both changes so earlier frames
+cannot change what fits at the same width.
+If a translated New session label needs more room at minimum width, reduce the gap and end inset.
 The window owns shortcuts even when the sidebar is hidden. A second key reader can bypass a dialog.
 Each command has one target, whether it came from the bar, More tools, the palette or a shortcut.
 `session.refresh_list` needs an online connection with Sessions. It leaves the visible conversations alone.
