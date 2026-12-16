@@ -4,6 +4,26 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.112.1] - 2026-12-16 20:28
+
+### Added
+- **Folder completion for /cd.** Type a path and press Tab to complete a folder. Press Enter to use the path you typed.
+- **Script source.** Use the </> button on an execute call to switch between its actions and the original JavaScript.
+- **Syntax highlighting in file previews.** Tower colors Formula files and other source files recognized by Trame.
+
+### Changed
+- **Agent picker.** Choose Build, Plan or another agent directly above the agent button in the composer.
+
+### Fixed
+- **Agent count in forks.** The composer and Activity show only agents running in the current session. A new agent appears in both as soon as it starts.
+- **Diff spacing.** An unnumbered preview no longer reserves space for the line numbers of another file.
+- **Side conversations.** /btw opens in the side panel even after you detached a previous conversation. Use the window button to detach it.
+- **Multi-file patches.** Each file appears directly under the script with its own diff and change counts.
+- **Shell commands.** A completed command takes only the height of its wrapped text in a group of tools.
+- **Conversation headers.** Collapsed mail and subagent headers have four rounded corners. Expanded headers meet the side rule. Subagent cards highlight when you point at them.
+- **File previews.** The notice for a shortened preview takes one line above the file instead of half the window.
+- **Model picker.** The bottom edge stays above the model button as results arrive and while you drag the top edge.
+
 ## [0.111.1] - 2026-12-16 17:37
 
 ### Fixed
@@ -2476,6 +2496,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.112.1]: https://github.com/sachahjkl/tower/releases/tag/v0.112.1
 [0.111.1]: https://github.com/sachahjkl/tower/releases/tag/v0.111.1
 [0.111.0]: https://github.com/sachahjkl/tower/releases/tag/v0.111.0
 [0.110.0]: https://github.com/sachahjkl/tower/releases/tag/v0.110.0
