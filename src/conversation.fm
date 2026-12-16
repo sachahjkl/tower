@@ -358,6 +358,8 @@ Copy_Text :: struct {
 	reveal: int,
 	folds:  collections.Array(string), // the folded parts being written (whole), outermost first (temp)
 	opens:  []string,
+	action_view:    string, // source view to close when revealing its actions
+	reveal_actions: string, // source view to close for the current match
 }
 
 copy_box :: proc(t: ^Copy_Text, s: string, block := false) {
@@ -368,6 +370,7 @@ copy_box :: proc(t: ^Copy_Text, s: string, block := false) {
 	if t.opens == nil && t.reveal >= at && t.reveal < at + len(s) && t.reveal >= 0 {
 		t.opens = (memory.make_slice(string, int(t.folds.count), context.temp_allocator) or_else nil)
 		copy(t.opens, to_slice(t.folds))
+		t.reveal_actions = t.action_view
 	}
 }
 
@@ -439,7 +442,7 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 					md := reasoning_runs(&p, pane.chat.alloc)
 					copy_box(t, string(to_slice(md.plain)))
 				}
-			case .Tool: if plain_tool(&p) { tool_part_text(t, app, pane, &p, pid) } else { subagent_card_text(t, app, pane, &p, pid) }
+			case .Tool: if plain_tool(&p) { tool_part_text(t, app, pane, &p, pid) } else { subagent_card_text(t, app, pane, &p, pid, m.created) }
 			}
 		}
 	case .Synthetic:
@@ -523,6 +526,7 @@ event_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 	// Keep the same header box: the scroll anchor points to it across a fold.
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
 	if rail_row("###event_rail", open ?accent: CLEAR) {
+		if open && m.event_sender != "" { ui.parent_box().square_corners = { .Top_Left, .Top_Right } }
 		ui.spacer(ui.px(math.floor(2.5 * ui.scale())))
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
 		if ui.column(id = "###event_content") {
@@ -549,7 +553,13 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 	ui.a11y({role = .Button, name = accessible})
 	head := ui.build_box({.Clickable, .Focusable, .Hot_Within, .Draw_Background}, fmt.temp("###n_{}", m.id))
 	if ui.signal(head).clicked { part_toggle(app, pane, m.id, head) }
-	head.bg = ui.srgb_step(ui.theme_color("background"), accent, (open ?0.045: 0) + head.hot_t * 0.09)
+	tint := head.hot_t * 0.09
+	if mail {
+		disclosure_header_corners(head, open)
+		if open { head.square_corners += { .Top_Left } }
+		tint = ui.face_step(ui.face_state(head), 0.09, 0.13)
+	}
+	head.bg = ui.srgb_step(ui.theme_color("background"), accent, (open ?0.045: 0) + tint)
 	ink    := ui.readable(ui.theme_color("soft text"), head.bg, READABLE_TEXT)
 	mark   := ui.readable(accent, head.bg, READABLE_TEXT)
 	if ui.parent(head) {
@@ -755,7 +765,7 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em
 				}
 			case .Reasoning: reasoning_part(app, pane, p, pid, em)
 			case .Tool:
-				if !plain_tool(p) { subagent_card(app, pane, p, pid, em); break }
+				if !plain_tool(p) { subagent_card(app, pane, p, pid, em, m.created); break }
 				below := i + 1 < m.parts.count ?plain_tool(&to_slice(m.parts)[i + 1]): next != nil && next.parts.count > 0 && plain_tool(&to_slice(next.parts)[0])
 				tool_part(app, pane, p, pid, em, grp != nil, below, message_id = m.id)
 				ctx_check(app, ui.prev_box(fmt.temp("###tp_{}", pid)), .Tool, m.id, i, pane = pane)

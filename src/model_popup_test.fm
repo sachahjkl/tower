@@ -19,10 +19,19 @@ model_popup_stages_model_and_effort :: proc(t: ^testing.T) {
 			model_popup_test_catalog(app)
 			choose_model(app, pane, app.models.data[0])
 
-			session.click(s, "model")
-			if !testing.expect(t, session.find(s, "model_popup_search") != nil, "the default picker opens at the composer") { return }
-			session.type_text(s, "omega")
+			model_popup_test_open_first_frame(s)
+			testing.expect_value(t, ui.focus_key_of(s.state), app.palette.model_popup.search_key)
+			testing.expect(t, session.find(s, "model_popup") == nil, "a local catalogue prepares the first layout before showing the popover")
+			session.event(s, {kind = .Key_Press, key = .Tab})
+
+			for letter in "omega" { session.event(s, { kind = .Text, text = letter }) }
+
+			session.frame(s)
+			testing.expect_value(t, ui.focus_key_of(s.state), app.palette.model_popup.search_key)
 			session.wait_box(s, "model_popup_row_1")
+			testing.expect(t, session.find(s, "model_popup_search") != nil, "the default picker opens at the composer")
+			testing.expect(t, session.find(s, "model_popup_row_0") == nil, "typing during preparation filters by provider")
+			testing.expect(t, session.get(s, "model_popup_row_1").cursor == .Hand, "a model has a hand cursor")
 			session.key(s, .Right)
 			session.key(s, .Escape)
 			session.wait_gone(s, "model_popup_search")
@@ -30,17 +39,52 @@ model_popup_stages_model_and_effort :: proc(t: ^testing.T) {
 			testing.expect(t, model == "swift" && provider == "zeta", "Escape keeps the current model")
 			testing.expect_value(t, shown_variant(app, pane), "")
 
+			model_popup_test_open_first_frame(s)
+			session.key(s, .Escape)
+			session.wait_gone(s, "model_popup_search")
+			testing.expect(t, app.palette.model_popup.pane == nil, "Escape cancels preparation")
+
+			model_popup_test_open_first_frame(s)
+
+			for letter in "omega" { session.event(s, { kind = .Text, text = letter }) }
+
+			session.event(s, {kind = .Key_Press, key = .Return})
+			session.frame(s)
+			testing.expect_value(t, ui.line_edit_string(&app.palette.model_popup.search), "omega")
+			testing.expect(t, app.palette.model_popup.filter.enter, "Enter queues the choice during preparation")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).palette.model_popup.pane == nil
+				}, "the first query is applied")
+			model, provider = shown_model(app, pane)
+			testing.expect_value(t, model, "steady")
+			testing.expect_value(t, provider, "omega")
+			testing.expect_value(t, shown_variant(app, pane), "")
+
 			session.click(s, "model")
-			session.wait_box(s, "model_popup_row_0")
-			session.type_text(s, "omega")
 			session.wait_box(s, "model_popup_row_1")
-			testing.expect(t, session.find(s, "model_popup_row_0") == nil, "search filters by provider")
 			session.key(s, .Right)
 			session.key(s, .Return)
 			session.wait_gone(s, "model_popup_search")
-			model, provider = shown_model(app, pane)
-			testing.expect(t, model == "steady" && provider == "omega", "Enter chooses the search result")
 			testing.expect_value(t, shown_variant(app, pane), "high")
+
+			model_popup_test_open_first_frame(s)
+			at        := [2]f32 {10, 200}
+			s.pointer  = at
+			s.buttons += {.Left}
+			session.event(s, {kind = .Mouse_Move, pos = at})
+			session.event(s, {kind = .Mouse_Press, button = .Left, pos = at})
+			session.frame(s)
+			testing.expect(t, app.palette.model_popup.pane == nil, "an outside press cancels preparation")
+			session.release(s, at)
+			testing.expect(t, session.find(s, "model_popup") == nil, "a canceled query does not reopen the popup")
+
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			model_popup_test_open_first_frame(s)
+			app.conn = bench_conn(app)
+			session.frame(s)
+			testing.expect(t, app.palette.model_popup.pane == nil, "another connection cancels preparation")
+			testing.expect(t, session.find(s, "model_popup") == nil, "a result from the old connection does not open the popup")
 		})
 }
 
@@ -288,7 +332,9 @@ model_popup_groups_composer_controls :: proc(t: ^testing.T) {
 			session.click(s, "model")
 			session.wait_box(s, "model_popup_row_1")
 			session.type_text(s, "no matching model")
-			session.wait_gone(s, "model_popup_row_1")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).palette.model_popup.filter.phase == .Ready
+				}, "the empty query result arrives")
 			model_popup_wait_above_button(s)
 			approval_slider = session.get(s, "model_popup_approval")
 			session.click_at(s, {approval_slider.rect.max.x - 1, session.center(approval_slider).y})
@@ -310,6 +356,7 @@ model_popup_groups_composer_controls :: proc(t: ^testing.T) {
 			popover := session.get(s, "model_popup")
 			testing.expect(t, popover.rect.min.x >= 0 && popover.rect.max.x <= s.state.window_size.x, "the menu stays inside the narrow window")
 			testing.expect(t, session.find_text(s, "Thinking: High") != nil, "the effort dropdown shows its full current value")
+			model_popup_wait_above_button(s)
 			session.click(s, "model_popup_effort")
 			session.click_text(s, "Medium")
 			testing.expect(t, session.find_text(s, "Thinking: Medium") != nil, "the effort dropdown shows the staged choice")
@@ -374,15 +421,28 @@ model_popup_resize_keeps_the_preferred_height :: proc(t: ^testing.T) {
 			testing.expect_value(t, session.center(session.get(s, "model_popup_grip")).x, session.center(panel).x)
 			rows := session.get(s, "model_popup_rows")
 			testing.expect_value(t, rows.size.y, 162)
-			old_bottom := session.get(s, "model_popup").rect.max.y
+			old_bottom := panel.rect.max.y
+			button_top := session.get(s, "model").rect.min.y
+			old_top    := panel.rect.min.y
+			old_span   := old_bottom - grip.rect.min.y
 			from       := session.center(grip)
 			to         := from - {0, 114}
 			session.press(s, from)
-			session.move(s, to)
-			session.wait_until(s, proc(s: ^session.Session) -> bool {
-					rows := session.find(s, "model_popup_rows")
-					return rows != nil && rows.size.y == 276
-				}, "the list grows from four rows to seven")
+
+			// session.move builds twice. The second layout can hide a one-frame shift of the bottom edge.
+			for dy in ([8]f32 { 13, 51, 84, 40, 38, 76, 38, 114 }) {
+				at       := from - {0, dy}
+				s.pointer = at
+				session.event(s, {kind = .Mouse_Move, pos = at})
+				session.frame(s)
+				testing.expect_value(t, rows.size.y, 162 + dy)
+				testing.expect_value(t, session.get(s, "model").rect.min.y, button_top)
+				testing.expect_value(t, panel.rect.min.y, old_top - dy)
+				testing.expect_value(t, panel.rect.max.y, old_bottom)
+				testing.expect_value(t, panel.rect.max.y - grip.rect.min.y, old_span + dy)
+			}
+
+			session.frame(s)
 			testing.expect_value(t, session.get(s, "model_popup").rect.max.y, old_bottom)
 			testing.expect_value(t, app.prefs.model_rows, 4)
 			session.release(s, to)
@@ -412,6 +472,56 @@ model_popup_resize_keeps_the_preferred_height :: proc(t: ^testing.T) {
 			session.click(s, "model")
 			session.wait_box(s, "model_popup_row_0")
 			testing.expect_value(t, session.get(s, "model_popup_rows").size.y, 345)
+		})
+}
+
+@(test)
+model_popup_viewport_keeps_its_height_across_results :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			session.resize(s, {1100, 770})
+			pref_set(app, MODEL_POPUP_ROWS_PREF, "7")
+			model_popup_test_open_first_frame(s)
+			rows := session.get(s, "model_popup_rows")
+			testing.expect_value(t, rows.size.y, 276)
+
+			model_popup_test_catalog(app)
+			session.wait_box(s, "model_popup_row_1")
+			testing.expect_value(t, rows.size.y, 276)
+
+			panel       := session.get(s, "model_popup")
+			with_effort := panel.size.y
+
+			for letter in "omega" { session.event(s, { kind = .Text, text = letter }) }
+
+			session.frame(s)
+			testing.expect_value(t, panel.size.y, with_effort)
+			session.wait_gone(s, "model_popup_row_0")
+			session.wait_box(s, "model_popup_row_1")
+			testing.expect_value(t, rows.size.y, 276)
+			testing.expect_value(t, panel.size.y, with_effort)
+
+			session.type_text(s, " with no matches")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).palette.model_popup.filter.phase == .Ready
+				}, "the empty query result arrives")
+			testing.expect_value(t, rows.size.y, 276)
+			testing.expect(t, session.find(s, "model_popup_row_1") == nil, "the viewport does not keep a stale row")
+
+			model_popup_wait_above_button(s)
+			grip := session.get(s, "model_popup_resize")
+			from := session.center(grip)
+			to   := from - {0, 27}
+			session.press(s, from)
+			s.pointer = to
+			session.event(s, {kind = .Mouse_Move, pos = to})
+			session.frame(s)
+			testing.expect_value(t, rows.size.y, 303)
+			testing.expect_value(t, app.prefs.model_rows, 7)
+			session.release(s, to)
+			testing.expect_value(t, rows.size.y, 314)
+			testing.expect_value(t, app.prefs.model_rows, 8)
 		})
 }
 
@@ -491,11 +601,24 @@ model_popup_fits_and_scrolls_at_high_dpi :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
+model_popup_test_open_first_frame :: proc(s: ^session.Session) {
+	at := session.center(session.get(s, "model"))
+	session.press(s, at)
+	s.buttons -= {.Left}
+	session.event(s, {kind = .Mouse_Release, button = .Left, pos = at})
+	session.frame(s)
+}
+
+@(private = "file")
 model_popup_wait_above_button :: proc(s: ^session.Session) {
 	session.wait_until(s, proc(s: ^session.Session) -> bool {
 			popover := session.find(s, "model_popup")
-			button  := session.find(s, "model")
-			return popover != nil && button != nil && popover.rect.max.y < button.rect.min.y
+			root    := s.parent != nil ?s.parent: s
+			anchor  := (^App)(root.user).palette.model_popup.anchor
+			button  := collections.get(&s.state.boxes, anchor) or_else nil
+			if popover == nil || button == nil do return false
+			gap := button.rect.min.y - popover.rect.max.y
+			return gap > 0 && gap <= s.state.scale + popover.font_size * 0.35 + 1
 		}, "the popup is above its anchor after its results change the height")
 }
 

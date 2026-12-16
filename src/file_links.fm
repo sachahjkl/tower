@@ -16,6 +16,7 @@ tasks :: #import "trame:tasks"
 i18n :: #import "trame:i18n"
 lucide :: #import "trame:lucide"
 #import "trame:platform"
+syntax :: #import "trame:syntax"
 #import "trame:ui"
 
 FILE_LINK_VIEW :: "file_link_preview"
@@ -129,12 +130,27 @@ file_link_download :: proc(app: ^App, t: File_Link_Target) {
 
 File_Link_Status :: enum u8 { Loading, Text, Image, Unsupported, Too_Large, Unread }
 
+File_Link_Text :: struct {
+	// Only the interface thread changes ownership after the read worker publishes the text.
+	refs:  int,
+	bytes: collections.Array(u8),
+	spans: collections.Array(syntax.Span),
+}
+
+File_Link_Style :: struct {
+	font:    Face_Id,
+	palette: ui.Code_Palette,
+}
+
 File_Link_Preview :: struct {
 	target: File_Link_Target,
 	follow: File_Link_Target,
 	owner:  ^ui.State,
-	data:   collections.Array(u8),
-	doc:    ^markdown.Doc,
+	text:   ^File_Link_Text,
+	runs:   collections.Array(ui.Rich_Run),
+	style, wanted_style: File_Link_Style,
+	run_version:         u64,
+	doc: ^markdown.Doc,
 	markdown_file, source: bool,
 	status:    File_Link_Status,
 	truncated: bool,
@@ -152,6 +168,10 @@ File_Link_Job :: struct {
 	local: bool,
 	read, name, mime: string,
 	data:      collections.Array(u8),
+	text:      ^File_Link_Text,
+	runs:      collections.Array(ui.Rich_Run),
+	style:     File_Link_Style,
+	restyle:   bool,
 	doc:       ^markdown.Doc,
 	status:    File_Link_Status,
 	limit:     int,
@@ -167,7 +187,9 @@ file_link_preview_clear :: proc(app: ^App) {
 	file_link_free(&p.follow)
 	file_link_doc_free(p.doc)
 	p.doc, p.owner = nil, nil
-	collections.destroy(&p.data)
+	collections.destroy(&p.runs)
+	file_link_text_release(p.text)
+	p.text      = nil
 	p.image_key = 0
 	p.serial   += 1
 }
@@ -202,10 +224,17 @@ file_link_preview_open :: proc(app: ^App, t: File_Link_Target) {
 		.app, conn = fresh.local ? nil: c, local = fresh.local,
 		read = (strings.clone(read, a) or_else ""), name = (strings.clone(name, a) or_else ""),
 		.mime, serial = p.serial,
+		style = {app.mono, ui.code_palette()},
 		limit = mime == "" ?ui.FILE_PREVIEW_BYTES: ui.FILE_PREVIEW_IMAGE_BYTES,
 		data  = collections.array_make(u8, 0, a),
 	}
 	if j.conn != nil { conn_hold(j.conn) }
+	file_link_submit(j)
+}
+
+@(private = "file")
+file_link_submit :: proc(j: ^File_Link_Job) {
+	p := &j.app.file_preview
 	if !p.started {
 		tasks.start(&p.pool, {threads = 2})
 		p.started = true
@@ -252,8 +281,11 @@ file_link_run :: proc(data: rawptr) {
 }
 
 @(private = "file")
-file_link_work :: proc(data: rawptr) {
-	j  := (^File_Link_Job)(data)
+file_link_work :: proc(j: ^File_Link_Job) {
+	if j.restyle {
+		file_link_make_runs(j)
+		return
+	}
 	ok := false
 	if j.local {
 		ok = file_link_read_local(j)
@@ -310,12 +342,44 @@ file_link_work :: proc(data: rawptr) {
 	}
 
 	j.status = .Text
-	if file_link_is_markdown(j.name) && j.data.count > 0 && !j.stop.asked.load(.Acquire) {
-		a    := os.heap_allocator()
-		j.doc = memory.new(markdown.Doc, a) or_else nil
-		j.doc.alloc = a
-		markdown.viewport_prepare(j.doc, string(to_slice(j.data)))
+	if j.data.count == 0 || j.stop.asked.load(.Acquire) do return
+	source := string(to_slice(j.data))
+	a      := os.heap_allocator()
+	j.text  = memory.new(File_Link_Text, a) or_else nil
+	j.text^ = {refs = 1, bytes = j.data}
+	j.data  = {}
+	if language, known := syntax.language_of_file(j.name); known {
+		j.text.spans = collections.array_make(syntax.Span, 0, a)
+		syntax.spans(source, language, &j.text.spans)
 	}
+	file_link_make_runs(j)
+	if file_link_is_markdown(j.name) && !j.stop.asked.load(.Acquire) {
+		j.doc       = memory.new(markdown.Doc, a) or_else nil
+		j.doc.alloc = a
+		markdown.viewport_prepare(j.doc, source)
+	}
+}
+
+file_link_text_bytes :: proc(text: ^File_Link_Text) -> string {
+	return text != nil ?string(to_slice(text.bytes)): ""
+}
+
+@(private = "file")
+file_link_make_runs :: proc(j: ^File_Link_Job) {
+	spans := to_slice(j.text.spans)
+	if len(spans) == 0 { j.style.palette = {} }
+	j.runs = collections.array_make(ui.Rich_Run, 0, os.heap_allocator())
+	ui.code_runs_of(file_link_text_bytes(j.text), spans, {font = j.style.font}, &j.runs, palette = &j.style.palette)
+}
+
+@(private = "file")
+file_link_text_release :: proc(text: ^File_Link_Text) {
+	if text == nil do return
+	text.refs -= 1
+	if text.refs != 0 do return
+	collections.destroy(&text.spans)
+	collections.destroy(&text.bytes)
+	memory.free(text, os.heap_allocator())
 }
 
 @(private = "file")
@@ -354,6 +418,8 @@ file_link_job_free :: proc(j: ^File_Link_Job) {
 	delete(j.read, a)
 	delete(j.name, a)
 	file_link_doc_free(j.doc)
+	collections.destroy(&j.runs)
+	file_link_text_release(j.text)
 	collections.destroy(&j.data)
 	memory.free(j, a)
 }
@@ -398,11 +464,16 @@ file_link_done :: proc(data: rawptr, _: u64) {
 
 	if p.active == j { p.active = nil }
 	if p.serial != j.serial || !ui.view_is_open(&app.program_views, FILE_LINK_VIEW) { return }
+	if j.restyle {
+		if j.runs.count > 0 && j.style == p.wanted_style { file_link_take_runs(p, j) }
+		return
+	}
 	p.status, p.truncated = j.status, j.truncated
 	switch j.status {
 	case .Text:
-		p.data, j.data = j.data, p.data
+		p.text, j.text = j.text, p.text
 		p.doc, j.doc   = j.doc, p.doc
+		file_link_take_runs(p, j)
 	case .Image:
 		ui.view_close(&app.program_views, FILE_LINK_VIEW)
 		t      := p.target
@@ -414,6 +485,14 @@ file_link_done :: proc(data: rawptr, _: u64) {
 		p.image_key = ref.key
 	case .Loading, .Unsupported, .Too_Large, .Unread:
 	}
+}
+
+@(private = "file")
+file_link_take_runs :: proc(p: ^File_Link_Preview, j: ^File_Link_Job) {
+	// Only the text and font change the layout. Rich paragraph reserves the low bit of its cache key.
+	if !j.restyle || p.style.font != j.style.font { p.run_version += 2 }
+	p.runs, j.runs = j.runs, p.runs
+	p.style        = j.style
 }
 
 file_link_view :: proc(v: ^ui.View, app: ^App) {
@@ -440,7 +519,7 @@ file_link_view :: proc(v: ^ui.View, app: ^App) {
 			}
 		}
 	}
-	ui.space(ui.PAGE_MARGIN)
+	ui.space(p.status == .Text && p.truncated ?ui.LINE_GAP: ui.PAGE_MARGIN)
 	ui.next({width = ui.fill(), height = ui.fill()})
 	if ui.row(id = "###file_link_body") {
 		ui.space(ui.PAGE_MARGIN)
@@ -461,7 +540,12 @@ file_link_tool :: proc(id, glyph, label: string) -> bool {
 
 @(private = "file")
 file_link_page :: proc(app: ^App, v: ^ui.View, p: ^File_Link_Preview) {
-	if p.status == .Text && p.data.count > 0 {
+	if p.status == .Text && p.text != nil {
+		if p.truncated {
+			text("file_link_truncated", i18n.tr("Preview shows the start of the file"), ui.theme_color("weak text"),
+				{height = ui.text_size()}, width = ui.fill())
+			ui.space(ui.LINE_GAP)
+		}
 		if p.doc != nil {
 			labels := [2]string {i18n.tr("Preview"), i18n.tr("Source")}
 			mode   := p.source ?1: 0
@@ -469,10 +553,6 @@ file_link_page :: proc(app: ^App, v: ^ui.View, p: ^File_Link_Preview) {
 				p.source = mode == 1
 				ui.clear_selection(built_state(app))
 			}
-			ui.space(ui.LINE_GAP)
-		}
-		if p.truncated {
-			text("file_link_truncated", i18n.tr("Preview shows the start of the file"), ui.theme_color("weak text"))
 			ui.space(ui.LINE_GAP)
 		}
 		ui.next({width = ui.fill(), height = ui.fill()})
@@ -485,9 +565,9 @@ file_link_page :: proc(app: ^App, v: ^ui.View, p: ^File_Link_Preview) {
 			return
 		}
 		if ui.scroll_y("###file_link_text") {
-			runs := [1]ui.Rich_Run {{text = string(to_slice(p.data)), style = {font = app.mono}}}
+			file_link_restyle(app, p)
 			ui.next({width = ui.fill(), text_pad = 0})
-			body := ui.rich_paragraph("###file_link_content", runs, version = p.serial)
+			body := ui.rich_paragraph("###file_link_content", to_slice(p.runs), version = p.run_version)
 			file_link_text_actions(app, body.box, v.presentation != .Panel || ui.view_has_focus(&app.program_views, FILE_LINK_VIEW))
 		}
 		return
@@ -501,6 +581,18 @@ file_link_page :: proc(app: ^App, v: ^ui.View, p: ^File_Link_Preview) {
 	case .Image, .Unsupported: icon, title = lucide.FILE_QUESTION_MARK, i18n.tr("Preview is not available for this file")
 	}
 	_ = ui.empty_state("file_link_status", {.icon, .title})
+}
+
+@(private = "file")
+file_link_restyle :: proc(app: ^App, p: ^File_Link_Preview) {
+	p.wanted_style = {font = app.mono}
+	if p.text.spans.count > 0 { p.wanted_style.palette = ui.code_palette() }
+	if p.wanted_style == p.style || p.active != nil do return
+
+	j := memory.new(File_Link_Job, os.heap_allocator()) or_else nil
+	j^ = {.app, serial = p.serial, text = p.text, style = p.wanted_style, restyle = true}
+	p.text.refs += 1
+	file_link_submit(j)
 }
 
 @(private = "file")

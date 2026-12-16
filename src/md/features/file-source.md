@@ -34,3 +34,14 @@ Only content that the image decoder can read becomes an icon.
 
 Folder selection, path mentions, downloads and save dialogs each have a single source. The two-source picker applies
 only when the action opens a file and can consume its bytes from either computer.
+
+The composer's local `/cd` completes folders from the active connection's folder listing. Relative paths start in
+that pane's session directory or the home composer's selected directory. Without a selected directory, the home
+composer uses the server's default location. The client can resolve `~/` only when the server runs on this computer.
+If the server supplies its own `cd` command, the server owns that command's arguments. While the first command
+list loads, Enter keeps the draft until Tower knows which command is available.
+
+The composer completes only the final path component on the command line. It keeps spaces and the typed parent
+path. A worker prepares the folder list once per parent; changing the prefix uses that list again. A reply is valid
+only for the pane, connection and parent that requested it. Tab and click add a separator so completion continues
+inside the chosen folder. Enter keeps its submit behavior. The remaining draft lines and attachments stay in place.

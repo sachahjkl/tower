@@ -128,7 +128,7 @@ grouped_tool_output :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, lines: int, con
 	tool_inline_text(pane, "###output", p.output, &p.output_well, em, lines, control_width, true, ink)
 }
 
-tool_inline_text :: proc(pane: ^Chat_Pane, id, source: string, kept: ^Well_Kept, em: f32, lines: int, control_width: f32, grouped: bool, ink: Color) {
+tool_inline_text :: proc(pane: ^Chat_Pane, id, source: string, kept: ^Well_Kept, em: f32, lines: int, control_width: f32, grouped: bool, ink: Color, code_runs: []ui.Rich_Run = nil) {
 	if source == "" do return
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
 	if ui.row(id = id) {
@@ -137,15 +137,31 @@ tool_inline_text :: proc(pane: ^Chat_Pane, id, source: string, kept: ^Well_Kept,
 		ui.space(ui.SPACE_1)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column() {
-			body, extra := mono_cut_kept(&kept.cut, source, lines)
-			mono_text(body, extra, em, ink, kept = &kept.runs, kept_in = pane.chat.alloc)
+			if code_runs != nil {
+				mono_text(source, 0, em, ink, runs_override = code_runs)
+			} else {
+				body, extra := mono_cut_kept(&kept.cut, source, lines)
+				mono_text(body, extra, em, ink, kept = &kept.runs, kept_in = pane.chat.alloc)
+			}
 		}
 		ui.space(ui.SPACE_2)
 	}
 }
 
 @(private = "file")
-tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key: string, anchor: ^ui.Box, open, def_open, edits, running, grouped, child, foldable: bool) {
+execute_source_key :: proc(p: ^Part, key: string) -> string {
+	if p.execute_calls == nil || p.execute_calls.items.count == 0 || execute_source_shown(p) == "" do return ""
+	return fmt.temp("execute_source_{}", key)
+}
+
+@(private = "file")
+execute_source_choice :: proc(app: ^App, key: string) -> (source_open, chosen: bool) {
+	if key == "" do return false, false
+	return collections.get(&app.expanded, hash.fnv64a(transmute([]u8) key))
+}
+
+@(private = "file")
+tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key: string, anchor: ^ui.Box, open, def_open, edits, running, grouped, child, foldable: bool, source_key := "", source_open := false) {
 	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
 	// The heading can move into a plate without changing its keyboard focus key.
 	ui.current_state().key_under = anchor.key
@@ -181,8 +197,21 @@ tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key:
 			if p.removed > 0 { text("rm", fmt.temp("−{}", p.removed), ui.hue(.Red), st); ui.space(ui.SPACE_1) }
 			ui.space(ui.SPACE_1)
 		}
-		if foldable { tool_time_control(app, pane, p, em, key, hb, def_open, running, ui.pct(1), 14) }
-		if !grouped {
+		if foldable {
+			reserve: f32 = source_key != "" ?15.5: 14
+			tool_time_control(app, pane, p, em, key, hb, def_open, running, ui.pct(1), reserve)
+		}
+		if source_key != "" {
+			size := math.round(em * 1.55)
+			tip  := source_open ?i18n.tr("Back"): i18n.tr("Source")
+			ui.next({cursor = .Hand, font_size = math.round(em * ICON_REGULAR)})
+			code := ui.button("execute_code", icon = lucide.CODE_2, o = {
+					face = source_open ? .Toggled: .Ghost, width = ui.px(size), height = size, .tip,
+					icon_font = ui.lucide_icons(), icon_color = source_open ?Maybe(Color)(ui.hue(.Accent)): nil,
+				})
+			ui.a11y_set(code.box, {role = .Button, name = tip, toggled = source_open ? .True: .False})
+			if code.clicked { part_toggle(app, pane, source_key, hb) }
+		} else if !grouped {
 			glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
 		}
 		ui.space(ui.ICON_GAP)
@@ -208,7 +237,7 @@ tool_part_foldable :: proc(p: ^Part, child: bool) -> bool {
 }
 
 // File bodies use the same inset as their nested controls.
-tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, grouped, below: bool, message_id := "", child := false, receipt := Mail_Receipt {}, numbered_peers := false) {
+tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, grouped, below: bool, message_id := "", child := false, receipt := Mail_Receipt {}) {
 	def_open := tool_part_default(app, pane, p, child)
 	key      := p.tool_id != "" ?p.tool_id: pid
 	foldable := tool_part_foldable(p, child)
@@ -243,14 +272,16 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, g
 			inline_output := grouped && !terminal && (open ?shell: show_error)
 			card := body_open && !inline_output ?tool_card_kind(p, kind): .None
 			if !terminal && card == .None {
-				tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running, grouped, child, foldable)
-				if p.execute_calls != nil { execute_calls_view(app, pane, p, execute_calls_key(key), message_id, em, grouped) }
+				source_key := execute_source_key(p, key)
+				source_open, chosen := execute_source_choice(app, source_key)
+				tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running, grouped, child, foldable, source_key, source_open)
+				if p.execute_calls != nil && !source_open { execute_calls_view(app, pane, p, execute_calls_key(key), message_id, em, grouped) }
 				if inline_output {
 					lines := open ?app.prefs.tool_lines: TOOL_ERROR_LINES_FOLDED
 					grouped_tool_output(pane, p, em, lines, ui.font_size() * TOOL_HEADER_ICON_EM)
 				}
 				if !child { tool_background_row(app, pane, p, em, shell, running, false) }
-				if execute { execute_details(pane, p, em, app.prefs.tool_lines, open, grouped) }
+				if execute { execute_details(pane, p, em, app.prefs.tool_lines, open, grouped, source_open, !chosen) }
 			}
 			// (what changed in a file shows even folded, as images do: a screenshot, a diff are what one looks for)
 			has_diff  := edits && p.patch != ""
@@ -280,7 +311,7 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, g
 								ui.clip_inside_close()
 							}
 						} else if file_body {
-							tool_source_body(app, pane, p, message_id, em, child, open, numbered_peers)
+							tool_source_body(app, pane, p, message_id, em, child, open)
 						} else if body_open {
 							tool_body(app, pane, p, em)
 						} else if show_error {
@@ -319,13 +350,23 @@ tool_part_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part, pid
 		if status := part_status_name(p); status != "" { copy_box(t, status) }
 	}
 	if !foldable do return
-	if p.execute_calls != nil { execute_calls_text(t, app, pane, p.execute_calls, execute_calls_key(key)) }
+	source_key := execute_source_key(p, key)
+	source_open, chosen := execute_source_choice(app, source_key)
+	if p.execute_calls != nil && (!source_open || t.whole) {
+		previous := t.action_view
+		if source_open { t.action_view = source_key }
+		execute_calls_text(t, app, pane, p.execute_calls, execute_calls_key(key))
+		t.action_view = previous
+	}
+	if p.tool_name == "execute" {
+		execute_part_text(t, p, app.prefs.tool_lines, key, open, source_key, source_open, !chosen)
+		return
+	}
 	edits := tool_kind(p.tool_name) == .Edit
 	if edits { _ = part_patch(p, pane.chat.alloc) }
 	if copy_fold(t, key, open) {
 		defer copy_unfold(t, open)
-		if p.tool_name == "execute" { execute_details_text(t, p, app.prefs.tool_lines) }
-		else { tool_body_text(t, app, pane, p) }
+		tool_body_text(t, app, pane, p)
 	} else if edits && p.status != .Error && p.patch != "" {
 		diff_view_text(t, p.diff, DIFF_FOLDED_LINES)
 	} else if p.status == .Error && p.output != "" {

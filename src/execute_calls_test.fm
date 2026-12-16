@@ -1,11 +1,77 @@
 #module tower
 
+#import "std:collections"
 #import "std:encoding/json"
 fmt :: #import "std:format"
+#import "std:hash"
 #import "std:strings"
 #import "std:testing"
 #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
+
+@(test)
+execute_calls_shell_row_geometry :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, turns = 1)
+			pref_set(app, "appearance.mode", "dark")
+			pref_set(app, "conversation.detail", "standard")
+			pref_set(app, "conversation.expand_tools", "true")
+			session.resize(s, {1400, 1080})
+			command :: "git worktree add -q --detach /home/sacha/Projects/formula-program-properties-r3-conversion HEAD && mkdir -p /home/sacha/Projects/formula-program-properties-r3-conversion/build && cp build/{formula,formulatool} /home/sacha/Projects/formula-program-properties-r3-conversion/build/"
+			collections.set(&app.expanded, hash.fnv64a(transmute([]u8) "script_action_2"), true)
+			detail_load_page(t, app, s, `{"data":[{"id":"shell_geometry","type":"assistant","time":{"created":1700000000000,"completed":1700000009000},"content":[
+			{"type":"tool","id":"script","name":"execute","state":{"status":"completed","input":{"code":"await tools.patch(patch);\nconst result = await tools.shell({command});\nreturn result;"},"content":[{"type":"text","text":"{\"exitCode\":0,\"output\":\"\"}"}],"metadata":{"toolCalls":[
+				{"tool":"patch","status":"completed","input":{"patchText":"*** Begin Patch\n*** Update File: src/main.fm\n@@\n-old()\n+new()\n*** End Patch"}},
+				{"tool":"shell","status":"completed","input":{"command":"./build/r3-effects test tests/error_effect_targets.fm"}},
+				{"tool":"shell","status":"completed","input":{"command":"` + command + `"}},
+				{"tool":"shell","input":{"command":"` + command + `","description":"Prepare the worktree"},"output":"No changes."},
+				{"tool":"shell","status":"completed","input":{"command":"pwd"},"output":"/home/sacha/Projects/formula"}
+			]}}},
+			{"type":"reasoning","text":"The checks can run independently."},
+			{"type":"text","text":"The worktree is ready."},
+			{"type":"tool","id":"group_a","name":"shell","state":{"status":"completed","input":{"command":"` + command + `"},"content":[{"type":"text","text":"Group output."}]}},
+			{"type":"tool","id":"group_b","name":"shell","state":{"status":"completed","input":{"command":"pwd"}}},
+			{"type":"text","text":"The grouped calls finished."},
+			{"type":"tool","id":"direct","name":"shell","state":{"status":"completed","input":{"command":"` + command + `"},"content":[{"type":"text","text":"Standalone output."}]}}
+			]}]}`)
+			session.key(s, .Home)
+			session.wait_idle(s)
+			session.save_png(s, "shell-rows.png")
+
+			check :: proc(t: ^testing.T, s: ^session.Session, id: string, wrapped, known: bool) {
+				part      := session.get(s, id)
+				row       := session.get(s, "command", within = part)
+				body      := session.get(s, "command_text", within = row)
+				fold      := session.get(s, "head", within = row)
+				status    := session.find(s, "state", within = row)
+				h         := row.rect.max.y - row.rect.min.y
+				body_h    := body.rect.max.y - body.rect.min.y
+				control_h := fold.rect.max.y - fold.rect.min.y
+				testing.expectf(t, h <= max(body_h, control_h) + 1, "{}: row height {}, text height {}, control height {}", id, h, body_h, control_h)
+				testing.expect(t, (body_h > control_h) == wrapped, id)
+				testing.expect(t, body.rect.min.y >= row.rect.min.y && body.rect.max.y <= row.rect.max.y, "the command fits vertically")
+				testing.expect(t, body.rect.min.x >= fold.rect.max.x && body.rect.max.x <= row.rect.max.x, "the command fits horizontally")
+				if testing.expect(t, (status != nil) == known, id) && status != nil {
+					testing.expect_value(t, status.text, "Done")
+					testing.expect(t, abs(status.rect.min.y - fold.rect.min.y) <= 1 && abs(status.rect.max.y - fold.rect.max.y) <= 1, "the status aligns with the fold control")
+					testing.expect(t, status.rect.min.x >= body.rect.max.x && status.rect.max.x <= row.rect.max.x, "the status fits horizontally")
+				}
+			}
+			folded := session.get(s, "tp_script_action_1")
+			testing.expect_value(t, session.get(s, "state", within = folded).text, "Done")
+			testing.expect(t, session.find(s, "command", within = folded) == nil, "the first action stays folded")
+			check(t, s, "tp_script_action_2", true, true)
+			check(t, s, "tp_script_action_3", true, false)
+			check(t, s, "tp_script_action_4", false, true)
+			testing.expect(t, session.find(s, "tgh_shell_geometry_0") != nil, "the two consecutive shells form a tool group")
+			check(t, s, "tp_shell_geometry_3", true, false)
+			check(t, s, "tp_shell_geometry_6", true, false)
+			source  := session.get(s, "execute_source")
+			output  := session.get(s, "execute_output")
+			thought := session.get(s, "rh_shell_geometry_1")
+			testing.expect(t, source.rect.max.y <= output.rect.min.y && output.rect.max.y <= thought.rect.min.y, "the source, output and thought follow the actions")
+		})
+}
 
 @(test)
 execute_calls_history_shows_three_writes :: proc(t: ^testing.T) {

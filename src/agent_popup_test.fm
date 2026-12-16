@@ -1,0 +1,158 @@
+#module tower
+
+#import "std:os"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+agent_popup_anchors_selects_and_keeps_its_size :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane   := main_pane(app)
+			agents := `{"data":[{"id":"build","name":"Build","mode":"primary"},{"id":"plan","name":"Plan","mode":"primary"},{"id":"explore","name":"Explore","mode":"subagent"},{"id":"hidden","hidden":true}]}`
+
+			session.click(s, "agent")
+			if !testing.expect(t, session.find(s, "agent_popup") != nil, "the toolbar opens an anchored popover") { return }
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					popup  := session.find(s, "agent_popup")
+					button := session.find(s, "agent")
+					return popup != nil && button != nil && popup.rect.max.y < button.rect.min.y
+				}, "the popup is above its anchor")
+			before := session.get(s, "agent_popup").rect
+			bench_answer(app, bench_take(t, .Agents), 200, agents)
+			session.wait_box(s, "agent_popup_row_plan")
+			testing.expect_value(t, session.get(s, "agent_popup").rect, before)
+			testing.expect(t, session.find(s, "agent_popup_search") == nil, "two choices have no search control")
+			testing.expect(t, session.find(s, "agent_popup_row_explore") == nil, "a sub-agent cannot be chosen")
+			testing.expect(t, session.find(s, "agent_popup_row_hidden") == nil, "a hidden agent cannot be chosen")
+			testing.expect(t, session.get(s, "agent_popup_row_build").a11y.selected.? or_else false, "the default is highlighted")
+			testing.expect(t, session.get(s, "agent_popup_row_plan").cursor == .Hand, "Plan has a hand cursor")
+
+			session.key(s, .Down)
+			testing.expect(t, session.get(s, "agent_popup_row_plan").a11y.selected.? or_else false, "Down highlights Plan")
+			session.key(s, .Escape)
+			session.wait_gone(s, "agent_popup")
+			testing.expect_value(t, s.state.focus_key, session.get(s, "agent").key)
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+
+			session.click(s, "agent")
+			session.wait_box(s, "agent_popup_row_plan")
+			session.click(s, "composer")
+			session.wait_gone(s, "agent_popup")
+			testing.expect_value(t, s.state.focus_key, session.get(s, "composer").key)
+
+			session.click(s, "agent")
+			session.wait_box(s, "agent_popup_row_plan")
+			session.key(s, .Down)
+			session.key(s, .Return)
+			session.wait_gone(s, "agent_popup")
+			testing.expect_value(t, shown_agent(app, pane), "plan")
+			testing.expect_value(t, bench_count(.Session_Choice), 1)
+			testing.expect_value(t, bench_count(.Prompt), 0)
+
+			slash_load(app, nil)
+			session.click(s, "composer")
+			session.type_text(s, "/agents")
+			session.key(s, .Return)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return chooser_shows((^App)(s.user), .Agents)
+				}, "/agents opens the centered chooser")
+			testing.expect(t, session.find(s, "agent_popup") == nil, "/agents keeps its own entry point")
+			testing.expect_value(t, bench_count(.Prompt), 0)
+		})
+}
+
+@(test)
+agent_popup_uses_the_overflow_anchor :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			agent_popup_load_test_catalog(t, app)
+			ui.view_close(&app.program_views, SIDEBAR_VIEW)
+			session.resize(s, {310, s.win.size.y})
+			bar := session.get(s, "tools_0")
+			if !testing.expect(t, session.find(s, "agent", within = bar) == nil, "the agent tool folds") { return }
+			more := session.get(s, "toolbar_more", within = bar)
+			session.click_at(s, session.center(more))
+			session.click_text(s, "Agent: build")
+			session.wait_box(s, "agent_popup_row_plan")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					popup := session.find(s, "agent_popup")
+					more  := session.find(s, "toolbar_more", within = session.get(s, "tools_0"))
+					return popup != nil && more != nil && popup.rect.max.y < more.rect.min.y &&
+					popup.rect.max.x > more.rect.min.x && popup.rect.max.x <= s.state.window_size.x
+				}, "the popup fits above More tools")
+			session.key(s, .Escape)
+			session.wait_gone(s, "agent_popup")
+			testing.expect_value(t, s.state.focus_key, more.key)
+
+			session.click_at(s, session.center(more))
+			session.click_text(s, "Agent: build")
+			session.wait_box(s, "agent_popup_row_plan")
+			session.click(s, "agent_popup_row_plan")
+			session.wait_gone(s, "agent_popup")
+			testing.expect_value(t, shown_agent(app, main_pane(app)), "plan")
+			testing.expect_value(t, bench_count(.Session_Choice), 1)
+		})
+}
+
+@(test)
+agent_popup_search_selects_for_the_detached_pane :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			agent_popup_load_test_catalog(t, app)
+			main    := main_pane(app)
+			current := composer_agent(app, main)
+			pane    := btw_open(app, "ses_3")
+			bench_answer(app, bench_take(t, .Messages), 200, `{"data":[{"id":"aside_prompt","type":"user","text":"The aside","time":{"created":1}}],"cursor":{"next":""}}`)
+			ui.view_present(&app.program_views, BTW_VIEW, .External)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					sw  := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3")
+					return sw != nil && sw.win.active && session.find(sw, "agent") != nil
+				}, "the detached composer is ready")
+			sw := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3")
+			session.click(sw, "agent")
+			session.wait_box(sw, "agent_popup_search")
+			testing.expect(t, session.find(s, "agent_popup") == nil, "the picker belongs to the detached window")
+			session.key(sw, .Escape)
+			if !testing.expect(t, session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, "ses_3") == sw, "Escape leaves the session window open") { return }
+			session.wait_gone(sw, "agent_popup")
+
+			session.click(sw, "agent")
+			session.wait_box(sw, "agent_popup_search")
+			session.type_text(sw, "no matching agent")
+			session.key(sw, .Return)
+			session.wait_until(sw, proc(s: ^session.Session) -> bool { return session.find_text(s, "No results") != nil }, "no choice matches")
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+			session.key(sw, .A, {.Ctrl})
+
+			for letter in "Review" { session.event(sw, { kind = .Text, text = letter }) }
+
+			session.event(sw, {kind = .Key_Press, key = .Return})
+			session.frame(sw)
+			session.wait_gone(sw, "agent_popup")
+			testing.expect_value(t, shown_agent(app, pane), "review")
+			testing.expect_value(t, composer_agent(app, main), current)
+			req := bench_take(t, .Session_Choice)
+			testing.expect_value(t, req.tag, "ses_3")
+			testing.expect_value(t, bench_count(.Session_Choice), 0)
+		})
+}
+
+@(private = "file")
+agent_popup_load_test_catalog :: proc(t: ^testing.T, app: ^App) {
+	request(app, .Agents, "GET", "/api/agent")
+	r := bench_take(t, .Agents)
+	bench_answer(app, r, 200, `{"data":[{"id":"build","name":"Build"},{"id":"plan","name":"Plan"},{"id":"review","name":"Review"}]}`)
+}

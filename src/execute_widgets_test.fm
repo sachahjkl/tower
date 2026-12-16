@@ -1,6 +1,8 @@
 #module tower
 
 #import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
 #import "std:strings"
 #import "std:testing"
 #import "trame:ui"
@@ -54,12 +56,18 @@ recorded_read_aligns_with_edit_and_copies_source :: proc(t: ^testing.T) {
 				if !testing.expect(t, row != nil, "the read has a code row below its flat header") do continue
 				ink := session.get(s, "t", within = row)
 				ref := session.get(s, "l1", within = edit)
-				testing.expect_value(t, ink.rect.min.x, session.get(s, "t", within = ref).rect.min.x)
-				testing.expect_value(t, session.get(s, "n", within = row).rect, ui.Rect {
-						min = {session.get(s, "n", within = ref).rect.min.x, row.rect.min.y},
-						max = {session.get(s, "n", within = ref).rect.max.x, row.rect.max.y},
-					})
-				testing.expect_value(t, session.get(s, "n", within = row).text, i == 1 ?"": "42")
+				if i == 1 {
+					testing.expect(t, session.find(s, "n", within = row) == nil, "the unnumbered read has no gutter")
+				} else {
+					testing.expect_value(t, ink.rect.min.x, session.get(s, "t", within = ref).rect.min.x)
+					testing.expect_value(t, session.get(s, "n", within = row).rect, ui.Rect {
+							min = {session.get(s, "n", within = ref).rect.min.x, row.rect.min.y},
+							max = {session.get(s, "n", within = ref).rect.max.x, row.rect.max.y},
+						})
+					testing.expect_value(t, session.get(s, "n", within = row).text, "42")
+					testing.expect_value(t, session.get(s, "o", within = session.get(s, "l0", within = edit)).text, "42")
+					testing.expect_value(t, session.get(s, "n", within = ref).text, "42")
+				}
 				testing.expect(t, session.find(s, "s", within = row) == nil, "the source has no sign")
 				testing.expect_value(t, ui.box_text(ink), expected[i])
 				testing.expect(t, .Selectable in ink.flags, "read source is selectable")
@@ -127,7 +135,8 @@ unnumbered_file_previews_share_source_columns_and_one_action_row :: proc(t: ^tes
 				]}}},
 				{"type":"tool","id":"mixed_nested","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
 					{"tool":"read","status":"completed","input":{"path":"src/main.rs"},"content":[{"type":"text","text":"42:     let port = 8080;"}]},
-					{"tool":"edit","status":"completed","input":{"path":"src/main.rs"},"metadata":{"patch":"-    let port = 8080;\n+    let port = config::port()?;\n"}}
+					{"tool":"edit","status":"completed","input":{"path":"src/main.rs"},"metadata":{"patch":"-    let port = 8080;\n+    let port = config::port()?;\n"}},
+					{"tool":"patch","status":"completed","input":{"patchText":"*** Begin Patch\n*** Update File: src/main.rs\n@@\n-    let port = 8080;\n+    let port = config::port()?;\n*** Add File: src/config.rs\n+    let port = 8080;\n*** End Patch"}}
 				]}}}
 			]}]}`)
 			main_pane(app).chat.have_self, main_pane(app).chat.self.directory = true, "/work"
@@ -159,13 +168,18 @@ unnumbered_file_previews_share_source_columns_and_one_action_row :: proc(t: ^tes
 			}
 
 			mixed_read     := session.get(s, "read", within = session.get(s, "tp_mixed_nested_action_0"))
-			mixed_edit     := session.get(s, "diff", within = session.get(s, "tp_mixed_nested_action_1"))
 			mixed_read_row := session.get(s, "l0", within = mixed_read)
-			mixed_edit_row := session.get(s, "l0", within = mixed_edit)
-			testing.expect_value(t, session.get(s, "t", within = mixed_read_row).rect.min.x, session.get(s, "t", within = mixed_edit_row).rect.min.x)
 			testing.expect_value(t, session.get(s, "n", within = mixed_read_row).text, "42")
-			testing.expect_value(t, session.get(s, "o", within = mixed_edit_row).text, "")
-			testing.expect_value(t, session.get(s, "n", within = mixed_edit_row).text, "")
+			plain_edit := session.get(s, "diff", within = session.get(s, "tp_plain_nested_action_1"))
+			plain_row  := session.get(s, "l0", within = plain_edit)
+			sign_inset := session.get(s, "s", within = plain_row).rect.min.x - plain_row.rect.min.x
+
+			for id in ["tp_mixed_nested_action_1", "tp_mixed_nested_action_2_file_0", "tp_mixed_nested_action_2_file_1"] {
+				edit := session.get(s, "diff", within = session.get(s, id))
+				row  := session.get(s, "l0", within = edit)
+				testing.expect(t, session.find(s, "o", within = row) == nil && session.find(s, "n", within = row) == nil, "the diff has no empty number gutters")
+				testing.expect_value(t, session.get(s, "s", within = row).rect.min.x - row.rect.min.x, sign_inset)
+			}
 
 			read := session.get(s, "tp_plain_nested_action_0")
 			ui.set_focus(session.get(s, "more", within = read).key)
@@ -177,24 +191,46 @@ unnumbered_file_previews_share_source_columns_and_one_action_row :: proc(t: ^tes
 			ui.set_focus(session.get(s, "execute_view_file", within = session.get(s, "tp_plain_nested_action_0")).key)
 			session.key(s, .Return)
 			session.wait_until(s, proc(s: ^session.Session) -> bool { return (^App)(s.user).file_preview.status == .Text }, "View file opens the current file")
-			testing.expect_value(t, string(to_slice(app.file_preview.data)), "The current file")
+			testing.expect_value(t, file_link_text_bytes(app.file_preview.text), "The current file")
 		})
 }
 
 @(test)
 execute_widgets_reuse_native_read_edit_and_patch_views :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
-			app, s := bench_app(t, draw_frames = false)
-			pane   := main_pane(app)
-			session.resize(s, {1280, 1000})
+			picture, _ := os.lookup_env("TOWER_PATCH_ROWS_SCREENSHOT", context.temp_allocator)
+			app, s     := bench_app(t, draw_frames = picture != "")
+			pane       := main_pane(app)
+			dpi: f32    = 1
+			switch picture {
+			case "125": dpi = 1.25
+			case "500": dpi = 5
+			}
+			session.set_dpi(s, dpi)
+			session.resize(s, {int(1280 * dpi), int(1000 * dpi)})
 			detail_load_page(t, app, s, `{"data":[{"id":"execute_widgets","type":"assistant","content":[
 			{"type":"tool","id":"execute_widgets_call","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
 				{"tool":"read","status":"completed","input":{"path":"src/reader.fm"},"content":[{"type":"text","text":"1: line from the read result\n2: second read line"}]},
 				{"tool":"write","status":"completed","input":{"path":"src/writer.fm","content":"new file line\n"}},
 				{"tool":"edit","status":"completed","input":{"path":"src/editor.fm","oldString":"old editor line","newString":"new editor line"}},
-				{"tool":"patch","status":"completed","input":{"patchText":"*** Begin Patch\n*** Update File: src/first.fm\n@@ line anchor\n-old patch line\n+new patch line\n*** Add File: src/second.fm\n+second patch file line\n*** End Patch"}}
+				{"tool":"patch","status":"completed","input":{"patchText":"*** Begin Patch\n*** Update File: src/first.fm\n@@ line anchor\n-old patch line\n+new patch line\n*** Add File: src/second.fm\n+second patch file line\n*** End Patch"}},
+				{"tool":"shell","status":"completed","input":{"command":"formula check src"}}
 			]}}}
-		]}]}`)
+			]}]}`)
+			if picture != "" {
+				testing.expect_value(t, s.win.dpi_scale, dpi)
+				session.save_png(s, fmt.temp("patch-rows-{}.png", int(dpi * 100)))
+			}
+			shell       := session.get(s, "tp_execute_widgets_call_action_4")
+			shell_label := session.get(s, "nm", within = shell)
+			testing.expect(t, session.find(s, "tp_execute_widgets_call_action_3") == nil, "the patch has no empty action header")
+			children := ["execute_widgets_call_action_3_file_0", "execute_widgets_call_action_3_file_1"]
+
+			for child in children {
+				file := session.get(s, fmt.temp("tp_{}", child))
+				testing.expect_value(t, session.get(s, "nm", within = session.get(s, "head", within = file)).rect.min.x, shell_label.rect.min.x)
+			}
+
 			read  := session.find(s, "tp_execute_widgets_call_action_0")
 			write := session.find(s, "tp_execute_widgets_call_action_1")
 			edit  := session.find(s, "tp_execute_widgets_call_action_2")
@@ -232,5 +268,65 @@ execute_widgets_reuse_native_read_edit_and_patch_views :: proc(t: ^testing.T) {
 			for expected in ["line from the read result", "new file line", "old patch line", "second patch file line"] {
 				testing.expect(t, strings.contains(shown, expected), expected)
 			}
+
+			paths := ["src/first.fm", "src/second.fm"]
+
+			for child, i in children {
+				file := session.get(s, fmt.temp("tp_{}", child))
+				session.click_at(s, session.center(session.get(s, "head", within = file)), .Right)
+				session.wait_idle(s)
+				testing.expect_value(t, app.ctx_menu.target.child, child)
+				session.key(s, .Escape)
+				session.wait_idle(s)
+				session.click_at(s, session.center(session.get(s, "more", within = file)))
+				session.wait_idle(s)
+				testing.expect_value(t, app.cx.diff_full.title, paths[i])
+				session.key(s, .Escape)
+				session.wait_idle(s)
+			}
+		})
+}
+
+@(test)
+execute_widgets_patch_output_and_target_fold :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			session.resize(s, {1280, 1000})
+			detail_load_page(t, app, s, `{"data":[{"id":"patch_output","type":"assistant","content":[
+			{"type":"tool","id":"patch_batch","name":"execute","state":{"status":"completed","metadata":{"toolCalls":[
+				{"tool":"patch","status":"completed","output":"Patch server result","input":{"patchText":"*** Begin Patch\n*** Delete File: src/zero.fm\n*** Delete File: src/one.fm\n*** Delete File: src/two.fm\n*** Delete File: src/three.fm\n*** Delete File: src/four.fm\n*** Delete File: src/five.fm\n*** Delete File: src/hidden.fm\n*** End Patch"}},
+				{"tool":"patch","status":"error","error":"Patch server failure","input":{"patchText":"*** Begin Patch\n*** Delete File: src/failed-first.fm\n*** Delete File: src/failed-second.fm\n*** End Patch"}}
+			]}}}
+			]}]}`)
+
+			for result in ["Patch server result", "Patch server failure"] {
+				testing.expect(t, session.find_text(s, result) != nil, result)
+
+				for whole in [false, true] {
+					text, _        := message_text(pane, 0, context.temp_allocator, whole)
+					_, found, tail := strings.partition(text, result)
+					testing.expect(t, found != "" && !strings.contains(tail, result), "the patch output occurs once")
+				}
+			}
+
+			failed := session.get(s, "tp_patch_batch_action_1_file_0")
+			testing.expect_value(t, session.get(s, "state", within = failed).text, "Failed")
+			hidden :: "src/hidden.fm"
+			testing.expect(t, session.find_text(s, "src/five.fm") != nil, "the sixth file is visible")
+			testing.expect(t, session.find_text(s, hidden) == nil, "the seventh file is folded")
+			shown, _ := message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, !strings.contains(shown, hidden), "copy omits the folded file")
+			whole, _ := message_text(pane, 0, context.temp_allocator, true)
+			find     := Copy_Text {b = strings.builder_make(allocator = context.temp_allocator), whole = true, reveal = strings.index_string(whole, hidden)}
+			message_write(&find, pane, 0)
+			if testing.expect_value(t, len(find.opens), 1) {
+				testing.expect_value(t, find.opens[0], execute_calls_key("patch_batch_action_0"))
+			}
+			session.click(s, "execute_actions_more")
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, hidden) != nil, "the file fold expands independently")
+			shown, _ = message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, strings.contains(shown, hidden), "copy includes the expanded file")
 		})
 }

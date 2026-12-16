@@ -1,0 +1,261 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:os"
+#import "std:slice"
+#import "std:strings"
+fsx :: #import "trame:fsx"
+#import "trame:ui"
+
+Cd_Folder :: struct { name, key: string }
+
+Cd_Pick :: struct {
+	origin:      File_Pick_Origin,
+	gen, ticket: u64,
+	default_dir, home:         string, // owned
+	default_asked, home_asked: bool,
+	catalogue_asked:  bool,
+	parent, argument: string, // owned
+	dismissed:        bool,
+	folders: []Cd_Folder,
+	arena:   ^mem.Growing_Arena,
+	active:  bool,
+	sep:     u8,
+	start:   int, // byte offset of the component to replace
+	hits:    []Cd_Folder,
+}
+
+cd_drop_folders :: proc(p: ^Cd_Pick) {
+	if p.arena != nil {
+		mem.growing_arena_destroy(p.arena)
+		mem.free(p.arena, context.allocator)
+	}
+	p.arena, p.folders, p.hits = nil, nil, nil
+}
+
+cd_pick_reset :: proc(p: ^Cd_Pick) {
+	cd_drop_folders(p)
+	delete(p.default_dir); delete(p.home); delete(p.parent); delete(p.argument)
+	p^ = {ticket = p.ticket + 1}
+}
+
+// The command owns the first line. Only its final component is replaceable.
+cd_argument :: proc(c: ^Composer) -> (argument: string, start: int, ok: bool) {
+	text := ui.text_edit_string(&c.area)
+	if len(text) < 4 || !strings.has_prefix(text, "/cd") || (text[3] != ' ' && text[3] != '\t') do return
+	line := strings.index_byte(text, '\n')
+	if line < 0 { line = len(text) }
+	if c.area.cursor != line || c.area.mark != line || composer_has_hex(c) do return
+	argument = strings.trim_left(text[4:line], " \t")
+	return argument, line - len(argument), true
+}
+
+cd_allowed :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	return caps_has(app, .Files) && !queue_editing(app, pane) && !pane_forking(pane) &&
+	slash_action_problem(app, pane, .Cd, suggest = true) == "" && !slash_server_takes(app, "cd")
+}
+
+cd_track :: proc(app: ^App, pane: ^Chat_Pane) {
+	c      := &pane.composer
+	p      := &c.slash_pick.cd
+	origin := file_pick_origin(app)
+	if p.origin != origin || p.gen != pane.chat.gen {
+		cd_pick_reset(p)
+		p.origin, p.gen = origin, pane.chat.gen
+	}
+	arg, offset, ok := cd_argument(c)
+	if !ok || !cd_allowed(app, pane) {
+		p.active, p.dismissed = false, false
+		p.catalogue_asked     = false
+		if p.parent != "" {
+			cd_drop_folders(p)
+			delete(p.parent)
+			p.parent  = ""
+			p.ticket += 1
+		}
+		return
+	}
+	c.slash_pick.open = false
+	c.mentions.open   = false
+	if !c.focused {
+		if !ui.hot_within(c.slash_pick.list) { p.active = false }
+		return
+	}
+	changed := arg != p.argument
+	if changed {
+		delete(p.argument)
+		p.argument  = strings.clone(arg, context.allocator) or_else ""
+		p.dismissed = false
+	}
+	if p.dismissed do return
+	if caps_has(app, .Commands) && !app.cx.have_slash {
+		if !p.catalogue_asked {
+			p.catalogue_asked = true
+			if !flying(app, .Slash, "") { request(app, .Slash, "GET", "/api/command") }
+		}
+		return
+	}
+	base := pane.chat.id == "" ?pane.chat.new_dir: pane_dir(app, pane)
+	parent, prefix, sep, ready := cd_path(app, pane, arg, base)
+	if !ready {
+		p.active = false
+		return
+	}
+	start      := offset + len(arg) - len(prefix)
+	new_parent := parent != p.parent
+	if new_parent {
+		cd_drop_folders(p)
+		delete(p.parent)
+		p.parent  = strings.clone(parent, context.allocator) or_else ""
+		p.ticket += 1
+		request(app, .Slash_CD_List, "GET", server_files_list_path(parent), tag = parent,
+			out = p.ticket, pane = pane)
+	}
+	if !p.active || changed || new_parent {
+		c.slash_pick.sel, c.slash_pick.reveal = 0, true
+		cd_match(p, prefix)
+	}
+	p.active, p.start, p.sep = true, start, sep
+}
+
+// Resolve the listing path on the server, leaving the typed separators and parent in the composer.
+cd_path :: proc(app: ^App, pane: ^Chat_Pane, arg, directory: string) -> (parent, prefix: string, sep: u8, ready: bool) {
+	p    := &pane.composer.slash_pick.cd
+	base := directory
+	home := strings.has_prefix(arg, "~/") || strings.has_prefix(arg, `~\`)
+	if home {
+		if !file_source_local(app) do return
+		if !p.home_asked { cd_ask_home(app, pane) }
+		base = p.home
+		if base == "" do return
+	}
+	style := server_path_separator(arg)
+	if style == '/' { style = server_path_separator(base) }
+	if home && arg[1] == '\\' && style == '/' do return
+	seps := style == '\\' ?`/\`: "/"
+	sep   = style
+	end  := strings.last_index_any(arg, seps) + 1
+	if end > 0 { sep = arg[end - 1] }
+	prefix        = arg[end:]
+	typed_parent := arg[:end]
+	if home {
+		typed_parent = typed_parent[2:]
+	} else if ui.file_path_root(typed_parent, style) > 0 {
+		// On Windows a rooted path without a drive uses the pane's drive.
+		rooted := style == '\\' && server_path_separator(typed_parent) != '\\'
+		if !rooted {
+			return server_folder_path(typed_parent), prefix, sep, true
+		}
+		if len(base) >= 2 && base[1] == ':' {
+			return server_folder_path(fmt.temp("{}{}", base[:2], typed_parent)), prefix, sep, true
+		}
+		return
+	}
+	if base == "" {
+		if pane.chat.id != "" do return
+		if !p.default_asked {
+			p.default_asked = true
+			request(app, .Slash_CD_Base, "GET", "/api/location", pane = pane)
+		}
+		if p.default_dir == "" do return
+		return cd_path(app, pane, arg, p.default_dir)
+	}
+	return server_folder_path(fsx.path_join(base, typed_parent, style)), prefix, sep, true
+}
+
+cd_shown :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	p := &pane.composer.slash_pick.cd
+	if !p.active || p.dismissed || len(p.hits) == 0 || p.origin != file_pick_origin(app) ||
+	p.gen != pane.chat.gen || !cd_allowed(app, pane) do return false
+	arg, _, ok := cd_argument(&pane.composer)
+	return ok && arg == p.argument
+}
+
+cd_choose :: proc(pane: ^Chat_Pane, name: string) {
+	c := &pane.composer
+	p := &c.slash_pick.cd
+	c.area.mark = p.start
+	sep        := [p.sep]
+	composer_insert(c, fmt.temp("{}{}", name, string(sep[:])))
+	p.active, c.focus_next = false, true
+}
+
+// The worker sorts folded names for Windows. Prefix matching then needs two binary searches.
+cd_folders_read :: proc(v: json.Value, windows: bool) -> []Cd_Folder {
+	folders := collections.array_make(Cd_Folder, allocator = context.allocator)
+
+	for item in to_slice(json.array(v, "data")) {
+		if json.text(item, "type") != "directory" do continue
+		name := server_file_entry_name(item)
+		if name == "" || name == "." || name == ".." || strings.contains_any(name, "\r\n") do continue
+		name = strings.clone(name, context.allocator) or_else ""
+		key := windows ? (strings.to_lower(name, context.allocator) or_else name): name
+		collections.append(&folders, {name, key})
+	}
+
+	slice.sort_by(to_slice(folders), proc(a, b: Cd_Folder) -> bool { return a.key < b.key })
+	return to_slice(folders)
+}
+
+cd_prefix_bound :: proc(folders: []Cd_Folder, prefix: string, after: bool) -> int {
+	lo, hi := 0, len(folders)
+
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		key := folders[mid].key
+		if key < prefix || (after && strings.has_prefix(key, prefix)) { lo = mid + 1 } else { hi = mid }
+	}
+
+	return lo
+}
+
+cd_match :: proc(p: ^Cd_Pick, prefix: string) {
+	key := prefix
+	if server_path_separator(p.parent) == '\\' { key = strings.to_lower(prefix, context.temp_allocator) or_else prefix }
+	lo    := cd_prefix_bound(p.folders, key, false)
+	hi    := cd_prefix_bound(p.folders, key, true)
+	p.hits = p.folders[lo:hi]
+}
+
+slash_cd_list_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
+	p := &req_pane(app, r).composer.slash_pick.cd
+	if p.origin != file_pick_origin(app) || p.ticket != r.out do return
+	cd_drop_folders(p)
+	p.folders, p.arena = r.cd_folders, r.read_in
+	r.read_in = nil
+	p.active  = false // rank the current prefix at the next build
+}
+
+slash_cd_base_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	p := &req_pane(app, r).composer.slash_pick.cd
+	if p.origin != file_pick_origin(app) || !p.default_asked do return
+	delete(p.default_dir)
+	p.default_dir = strings.clone(json.text(v, "directory"), context.allocator) or_else ""
+}
+
+cd_ask_home :: proc(app: ^App, pane: ^Chat_Pane) {
+	Job :: struct { app: ^App, slot: int, gen: u64, origin: File_Pick_Origin, home: string }
+	free :: proc(data: rawptr) {
+		j    := (^Job)(data)
+		heap := os.heap_allocator()
+		delete(j.home, heap)
+		mem.free(j, heap)
+	}
+	p := &pane.composer.slash_pick.cd
+	p.home_asked = true
+	j := mem.new(Job, os.heap_allocator()) or_else nil
+	if j == nil do return
+	j^ = {app, pane_index(app, pane), p.gen, p.origin, ""}
+	ui.task(&app.state, proc(data: rawptr) {
+			(^Job)(data).home = os.user_home_dir(os.heap_allocator()) or_else ""
+		}, proc(data: rawptr, _: u64) {
+			j := (^Job)(data)
+			defer free(j)
+			p := &j.app.panes[j.slot].composer.slash_pick.cd
+			if !file_pick_current(j.app, j.origin) || p.origin != j.origin || p.gen != j.gen do return
+			p.home = strings.clone(j.home, context.allocator) or_else ""
+		}, j, free)
+}

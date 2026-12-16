@@ -11,6 +11,8 @@ The sidebar and the aside panel are two sources for the same session drag. When 
 `/btw` session, give its existing pane a regular session window. A separate aside window would lose
 the normal caption controls and the return target. Preserve the draft, pending requests and scroll anchor.
 The drop preview and the final drop must use the same target in the destination display's coordinates.
+Only the Window action or a completed extraction drag opens a session window for an aside.
+An extraction requested before the fork has an ID belongs to that pending aside only.
 
 Dragging a session out of the list gives its pane a native window. A pane stays in its slot:
 requests, attachments and pending sends identify that slot. Moving its contents to a different
@@ -88,8 +90,9 @@ Everything that read `app.chat` or `app.composer` reads the pane it is given.
   run in progress: before the answer that streams), title the fork `btw: <first words>`, send as its first prompt a
   short preamble (an aside of the conversation: answer briefly; change no file unless asked) and the text.
 - The preamble is sent with the prompt and not shown: the pane shows the person's text.
-- The fork opens in a right panel (`BTW_VIEW`). The main composer keeps the keyboard until a click
-  in the panel. Extracting the fork transfers the pane to a session window.
+- Each new aside opens docked in the session space (`BTW_VIEW`), including after a close or extraction.
+  Keep the saved dock placement. Ignore a saved window presentation before opening the view.
+  The main composer keeps the keyboard until a click in the panel.
 - Closing the panel closes the pane; the fork stays in the sidebar. "Open in the main view" shows it on the left.
   Use the left-panel icon for this transfer so the control is distinct from the dock's maximise control.
 

@@ -152,8 +152,15 @@ Sub_Index :: struct {
 	at:       u64, // Chat.subs_seq it was read at
 	results:  collections.Map(string, int), // a sub-agent's session → the last message its result came back in (an index into messages)
 	calls:    collections.Map(string, int), // ... → the last message with a call that launches it (sub_call_launches)
-	claimed:  collections.Map(string, bool), // the sessions a call of the conversation names
+	claimed:  collections.Map(string, Sub_Claim), // the children named by calls of this session
 	computed: int, // times it was read (tests)
+}
+
+Sub_Claim :: struct { agent, desc: string, started: f64 }
+
+// Copied messages keep their creation time, but the boundary ID belongs to the source session.
+sub_inherited :: proc(c: ^Chat, created: f64) -> bool {
+	return created > 0 && created < c.self.forked_at
 }
 
 sub_index :: proc(c: ^Chat) -> ^Sub_Index {
@@ -162,15 +169,20 @@ sub_index :: proc(c: ^Chat) -> ^Sub_Index {
 	a        := arena_renew(&c.memory.subs)
 	x.results = collections.map_make(string, int, allocator = a)
 	x.calls   = collections.map_make(string, int, allocator = a)
-	x.claimed = collections.map_make(string, bool, allocator = a)
+	x.claimed = collections.map_make(string, Sub_Claim, allocator = a)
 
 	for &m, i in to_slice(c.messages) {
 		if m.kind == .Synthetic && m.sub_child != "" { collections.set(&x.results, (strings.clone(m.sub_child, a) or_else ""), i) } // (the last one wins)
+		if sub_inherited(c, m.created) do continue
 
 		for &p in to_slice(m.parts) {
 			if p.sub_session == "" do continue
 			key := (strings.clone(p.sub_session, a) or_else "")
-			collections.set(&x.claimed, key, true)
+			collections.set(&x.claimed, key, Sub_Claim {
+					agent   = strings.clone(p.sub_agent, a) or_else "",
+					desc    = strings.clone(p.sub_desc, a) or_else "",
+					started = p.started_ms,
+				})
 			if sub_call_launches(&p) { collections.set(&x.calls, key, i) }
 		}
 	}
@@ -207,7 +219,7 @@ sub_result :: proc(c: ^Chat, child: string) -> ^Message {
 }
 
 // What is known of the sub-agent `child` (a session id), from a call `p` when there is one.
-sub_view :: proc(app: ^App, pane: ^Chat_Pane, child: string, p: ^Part = nil) -> (v: Sub_View) {
+sub_view :: proc(app: ^App, pane: ^Chat_Pane, child: string, p: ^Part = nil, inherited := false) -> (v: Sub_View) {
 	c         := &pane.chat
 	v.id       = child
 	v.state    = .Unknown
@@ -216,14 +228,14 @@ sub_view :: proc(app: ^App, pane: ^Chat_Pane, child: string, p: ^Part = nil) -> 
 		v.agent, v.desc, v.prompt, v.model = p.sub_agent, p.sub_desc, p.sub_prompt, p.sub_model
 		v.started = p.started_ms
 		switch p.status {
-		case .Pending: v.state = .Starting
-		case .Running: v.state = .Running
+		case .Pending: if !inherited { v.state = .Starting }
+		case .Running: if !inherited { v.state = .Running }
 		case .Error: v.state = .Failed; v.result = p.output; v.ended = p.ended_ms
 		case .Done:
 			// A launch returns at once: its output is the server's word to the model, not a result, and the child runs on until
 			// its report (below). An older session's foreground call ends with its child: its output is the result.
 			if p.sub_launched {
-				v.state = .Running
+				if !inherited { v.state = .Running }
 			} else {
 				v.state = .Done; v.result = p.output; v.ended = p.ended_ms
 				call_done = true
@@ -241,18 +253,26 @@ sub_view :: proc(app: ^App, pane: ^Chat_Pane, child: string, p: ^Part = nil) -> 
 		if v.model == "" && s.model != "" { v.model = s.model }
 		if v.started == 0 { v.started = s.created }
 		if st, ok := state_of_word(s.outcome); ok && v.state != .Failed { v.state = st; if s.idle > 0 { v.ended = s.idle } }
+	} else if p == nil {
+		if claim, ok := collections.get(&sub_index(c).claimed, child); ok {
+			v.agent, v.desc, v.started = claim.agent, claim.desc, claim.started
+		}
 	}
 	if m := sub_result(c, child); m != nil {
 		if st, ok := state_of_word(m.sub_state); ok { v.state = st }
 		if m.text != "" { v.result = m.text }
 		if v.desc == "" { v.desc = m.sub_desc }
 		if v.agent == "" { v.agent = (strings.to_lower(m.sub_agent, context.temp_allocator) or_else "") }
-		if m.sub_running {
+		if m.sub_running && !inherited {
 			// (it went idle, its own background work goes on: its final report is still to come)
 			v.state, v.work_runs, v.ended = .Running, true, 0
 		} else if v.ended == 0 {
 			v.ended = m.created
 		}
+	}
+	if inherited {
+		if sub_live(v.state) { v.state = .Unknown }
+		return
 	}
 	if sub_awaited(c, child) {
 		// (a call set it to work after its last report: what its session or that report said is over)
@@ -470,17 +490,42 @@ nav_back :: proc(app: ^App) {
 // A sub-agent's call: a calm plate of the neutral steps, the same whatever its state; only its mark (state_mark) and the
 // word of its state say how it stands: a pulsing lamp while it runs; a check, a cross or a square once it ended, with
 // "done", "failed" or "stopped", and the first line of what it handed back even folded.
-subagent_card :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32) {
-	v       := sub_view(app, pane, p.sub_session != "" ?p.sub_session: sub_session_guess(&pane.chat, p), p)
+subagent_card :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, created: f64) {
+	v       := sub_call_view(app, pane, p, created)
 	part_id := p.tool_id != "" ?p.tool_id: pid
 	open    := part_open(app, part_id, block_policy(app, pane).effective.modes[.Agent] == .Expanded)
 	running := sub_live(v.state)
 	if running { animate(app) }
+	name := v.agent != "" ?v.agent: "sub-agent"
+	desc := v.desc != "" ?v.desc: i18n.tr("(no description)")
+	ui.next({flags = {.Clickable, .Focusable, .Hot_Within}, cursor = .Hand})
+	ui.a11y({role = .Button, name = fmt.temp("{}, {}: {}", sub_state_label(v.state), name, desc)})
 	if ui.card("", id = fmt.temp("###sa_{}", pid), o = calm_card()) {
-		card_head(app, pane, &v, part_id, open, running, em)
+		card       := ui.card_box()
+		card.custom = subagent_card_hover_draw
+		card.custom_user = ui.current_state()
+		card_head(app, pane, card, &v, part_id, name, desc, open, running, em)
 		if open { card_body(app, pane, &v, p, pid, running, em) }
 	}
 	ui.space(ui.SPACE_2)
+}
+
+@(private = "file")
+subagent_card_hover_draw :: proc(card: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+	radii := ui.box_drawn_radii((^ui.State)(user), card)
+	if amount := ui.face_step(ui.face_state(card), 0.025, 0.04); amount > FADE_VISIBLE {
+		tint := ui.tuned(ui.with_alpha(ui.state_tint(), amount), card.bg)
+		draw.rect_corners(dc, card.rect, {tint, tint, tint, tint}, radii)
+	}
+	// The plate draws its own edge and leaves keyboard focus to the card.
+	ui.focus_ring_draw(dc, card, card.rect, radii)
+}
+
+sub_call_view :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, created: f64) -> Sub_View {
+	inherited := sub_inherited(&pane.chat, created)
+	child     := p.sub_session
+	if child == "" && !inherited { child = sub_session_guess(&pane.chat, p) }
+	return sub_view(app, pane, child, p, inherited)
 }
 
 // The session of a sub-agent call whose own the server has not said yet: it says it when the call ends, so a running card could not
@@ -502,16 +547,13 @@ sub_session_guess :: proc(c: ^Chat, p: ^Part) -> string {
 
 SUB_GUESS_SLACK_MS :: 5000 // a child made this much before the call's start is still its (the two clocks are the server's, a step apart)
 
-// The clickable header of a card: its first line and, unless it is folded and over, the quiet line and a preview.
+// The header keeps the scroll anchor even when the pointer acts on the card's padding.
 @(private = "file")
-card_head :: proc(app: ^App, pane: ^Chat_Pane, v: ^Sub_View, part_id: string, open, running: bool, em: f32) {
-	end  := v.ended > 0 ?v.ended: (running ?now_epoch_ms(): 0)
-	name := v.agent != "" ?v.agent: "sub-agent"
-	desc := v.desc != "" ?v.desc: i18n.tr("(no description)")
+card_head :: proc(app: ^App, pane: ^Chat_Pane, card: ^ui.Box, v: ^Sub_View, part_id, name, desc: string, open, running: bool, em: f32) {
+	end := v.ended > 0 ?v.ended: (running ?now_epoch_ms(): 0)
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-	ui.a11y({role = .Button, name = fmt.temp("{}, {}: {}", sub_state_label(v.state), name, desc)})
-	head := ui.build_box({.Clickable, .Focusable}, "###head")
-	hs   := ui.signal(head)
+	head := ui.build_box({}, "###head")
+	hs   := ui.signal(card)
 	if hs.clicked { part_toggle(app, pane, part_id, head, block_policy(app, pane).effective.modes[.Agent] == .Expanded) }
 	if app.seek_subagent && !chat_anchored(pane) && head.rect.max.y != head.rect.min.y && pane.chat.loaded {
 		// --seek-subagent (tests): bring the first card near the top, as an anchor does
@@ -519,7 +561,7 @@ card_head :: proc(app: ^App, pane: ^Chat_Pane, v: ^Sub_View, part_id: string, op
 		chat_scroll_event(pane, Scroll_Anchor {head, math.round(em * SEEK_ANCHOR_EM)})
 	}
 	if hs.double_clicked && v.id != "" { drill_down(app, v.id) }
-	hot := ui.hot_within(head.key)
+	hot := ui.hot_within(card.key)
 	if ui.parent(head) { card_lines(app, v, name, desc, open, running, hot, end, em) }
 }
 
@@ -677,12 +719,12 @@ sub_fact_rows :: proc(app: ^App, v: ^Sub_View) -> []Sub_Fact {
 
 // subagent_card's selectable boxes as a copy reads them (message_text): open (or the text whole), its session's facts, its
 // prompt, its result.
-subagent_card_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string) {
+subagent_card_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, created: f64) {
 	key  := p.tool_id != "" ?p.tool_id: pid
 	open := part_open(app, key, block_policy(app, pane).effective.modes[.Agent] == .Expanded)
 	if !copy_fold(t, key, open) do return
 	defer copy_unfold(t, open)
-	v := sub_view(app, pane, p.sub_session != "" ?p.sub_session: sub_session_guess(&pane.chat, p), p)
+	v := sub_call_view(app, pane, p, created)
 	if v.session != nil {
 		for f in sub_fact_rows(app, &v) {
 			copy_box(t, ui.display_part(f.key))
@@ -701,13 +743,20 @@ subagent_result :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 	st, _ := state_of_word(m.sub_state)
 	// A report that says the child's own work still runs is a past event: a quiet mark, not a lamp. The card says the present.
 	if m.sub_running { st = .Unknown }
-	open := part_open(app, m.id)
+	open   := part_open(app, m.id)
+	joined := open && m.text != ""
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.column(id = fmt.temp("###sr_{}", m.id)) {
 		ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center})
 		hb := ui.build_box({.Clickable, .Focusable, .Hot_Within}, "###head")
+		disclosure_header_corners(hb, joined)
+		hb.custom_user = ui.current_state()
 		hb.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-			if b.hot_t > FADE_VISIBLE { draw.rect(dc, b.rect, { 1, 1, 1, 0.035 * b.hot_t }) } // (square: a row)
+			state  := ui.face_state(b)
+			amount := ui.face_step(state, 0.035, 0.06)
+			if b.square_corners != {} { amount += 0.015 }
+			color := ui.with_alpha(ui.state_tint(), amount)
+			ui.row_face_paint(dc, b.rect, ui.box_drawn_radii((^ui.State)(user), b), color, 0.5, state.pressing)
 		}
 		hs := ui.signal(hb)
 		if hs.clicked { part_toggle(app, pane, m.id, hb) }
@@ -731,7 +780,7 @@ subagent_result :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 			glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 1.1)
 			ui.space(ui.ICON_GAP)
 		}
-		if open && m.text != "" {
+		if joined {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 			if rail_row(fmt.temp("###srb_{}", m.id), ui.with_alpha(ui.theme_color("weak text"), 0.4)) {
 				ui.space(ui.SPACE_4)
@@ -805,7 +854,7 @@ Sub_Running :: struct {
 	at:       [3]u64,
 	listed:   collections.Array(int), // indices into Chat.children, in its order (newest first)
 	ids:      collections.Map(string, bool), // all of them (keys: the children's or the index's strings, kept as long as this is)
-	unlisted: int, // a call names them, the list of children does not have them yet
+	unlisted: collections.Array(string), // running children named by calls before they appear in Chat.children
 	computed: int, // times it was made (tests)
 }
 
@@ -817,7 +866,7 @@ sub_running :: proc(app: ^App, pane: ^Chat_Pane) -> ^Sub_Running {
 	a         := arena_renew(&c.memory.running)
 	r.listed   = collections.array_make(int, allocator = a)
 	r.ids      = collections.map_make(string, bool, allocator = a)
-	r.unlisted = 0
+	r.unlisted = collections.array_make(string, allocator = a)
 
 	for &s, i in to_slice(c.children) {
 		if sub_live(sub_view(app, pane, s.id).state) { collections.append(&r.listed, i); collections.set(&r.ids, s.id, true) }
@@ -825,7 +874,10 @@ sub_running :: proc(app: ^App, pane: ^Chat_Pane) -> ^Sub_Running {
 
 	for _me in sub_index(c).claimed.entries { if _me.state != .Occupied do continue; id := _me.key;
 		if collections.has(&c.child_at, id) || collections.has(&r.ids, id) do continue
-		if sub_live(sub_view(app, pane, id).state) { collections.set(&r.ids, id, true); r.unlisted += 1 }
+		if sub_live(sub_view(app, pane, id).state) {
+			collections.set(&r.ids, id, true)
+			collections.append(&r.unlisted, id)
+		}
 	}
 
 	r.made, r.at = true, now

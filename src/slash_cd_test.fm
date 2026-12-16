@@ -1,0 +1,153 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+slash_cd_completes_folders_in_the_composer :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			capture := (os.lookup_env("TOWER_CD_CAPTURE", context.temp_allocator) or_else "") == "1"
+			app, s  := bench_app(t, draw_frames = capture, turns = 2)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pref_set(app, "appearance.theme", "OpenCode")
+			pref_set(app, "appearance.mode", "dark")
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, "/srv/work/project"
+			slash_load(app, nil)
+			session.click(s, "composer")
+			composer_set(&pane.composer, "\nKeep this draft")
+			pane.composer.area.cursor, pane.composer.area.mark = 0, 0
+			collections.append(&pane.composer.attachments, Attachment {name = strings.clone("notes.txt", context.allocator) or_else ""})
+			session.type_text(s, "/cd ../pro")
+			r := cd_fixture_request(t, "/api/fs/list?path=%2Fsrv%2Fwork")
+			if r == nil do return
+			bench_answer(app, r, 200, `{"data":[{"type":"directory","path":"project two"},{"type":"file","path":"project.txt"},{"type":"directory","path":"project three"},{"type":"directory","path":"other"}]}`)
+			session.wait_box(s, "cd_project two")
+			testing.expect(t, session.find(s, "cd_project.txt") == nil, "files stay out of the list")
+			testing.expect(t, session.find(s, "cd_other") == nil, "the typed prefix filters the list")
+			session.key(s, .Down)
+			if capture { session.save_png(s, "tower-cd-parent-dark.png") }
+			session.key(s, .Tab)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/cd ../project two/\nKeep this draft")
+			r = cd_fixture_request(t, "/api/fs/list?path=%2Fsrv%2Fwork%2Fproject%20two")
+			if r == nil do return
+			bench_answer(app, r, 200, `{"data":[{"type":"directory","path":"sources"}]}`)
+			session.wait_box(s, "cd_sources")
+			if capture { session.save_png(s, "tower-cd-child-dark.png") }
+			session.click(s, "cd_sources")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/cd ../project two/sources/\nKeep this draft")
+			r = cd_fixture_request(t, "/api/fs/list?path=%2Fsrv%2Fwork%2Fproject%20two%2Fsources")
+			if r == nil do return
+			bench_answer(app, r, 200, `{"data":[{"type":"directory","path":"child"}]}`)
+			session.wait_box(s, "cd_child")
+			session.key(s, .Escape)
+			testing.expect(t, session.find(s, "cd_child") == nil, "Escape closes the list")
+			testing.expect_value(t, session.focused_name(s), "composer")
+			session.key(s, .Return)
+			if !testing.expect_value(t, bench_count(.Slash_CD_Move), 1) do return
+			r = bench_take(t, .Slash_CD_Move)
+			testing.expect_value(t, r.body, `{"directory":"../project two/sources/"}`)
+			bench_answer(app, r, 204, "")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Keep this draft")
+			testing.expect_value(t, pane.composer.attachments.count, 1)
+		})
+}
+
+@(test)
+slash_cd_uses_the_current_parent_and_respects_server_commands :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false, turns = 2)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, `C:\Work\Project`
+			session.click(s, "composer")
+			session.type_text(s, `/cd .\`)
+			catalogue := cd_fixture_request(t, "/api/command")
+			if catalogue == nil do return
+			session.key(s, .Return)
+			testing.expect_value(t, bench_count(.Slash_CD_Move), 0)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), `/cd .\`)
+			bench_answer(app, catalogue, 200, `{"data":[]}`)
+			session.wait_idle(s)
+			old := cd_fixture_request(t, "/api/fs/list?path=C%3A%2FWork%2FProject")
+			if old == nil do return
+
+			composer_set(&pane.composer, `/cd D:\Source\lib`)
+			session.wait_idle(s)
+			r := cd_fixture_request(t, "/api/fs/list?path=D%3A%2FSource")
+			if r == nil do return
+			bench_answer(app, r, 200, `{"data":[{"type":"directory","path":"Library"},{"type":"directory","path":"Other"}]}`)
+			bench_answer(app, old, 200, `{"data":[{"type":"directory","path":"lib-old"}]}`)
+			session.wait_box(s, "cd_Library")
+			testing.expect(t, session.find(s, "cd_lib-old") == nil, "a late reply cannot replace the current list")
+			session.type_text(s, "r")
+			testing.expect_value(t, bench_count(.Slash_CD_List), 0)
+			testing.expect(t, session.find(s, "cd_Library") != nil, "typing filters the cached Windows folder names")
+			session.key(s, .Return)
+			if !testing.expect_value(t, bench_count(.Slash_CD_Move), 1) do return
+			r = bench_take(t, .Slash_CD_Move)
+			testing.expect_value(t, r.body, `{"directory":"D:\\Source\\libr"}`)
+			bench_answer(app, r, 404, `{"message":"Try another directory"}`)
+
+			request(app, .Slash, "GET", "/api/command")
+			bench_answer(app, bench_take(t, .Slash), 200, `{"data":[{"name":"cd","description":"Server command"}]}`)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "cd_Library") == nil, "the server owns its command's arguments")
+			session.key(s, .Return)
+			if !testing.expect_value(t, bench_count(.Prompt), 1) do return
+			r = bench_take(t, .Prompt)
+			testing.expect_value(t, r.body, `{"name":"cd","text":"D:\\Source\\libr"}`)
+			bench_answer(app, r, 200, "")
+		})
+}
+
+@(test)
+slash_cd_uses_the_home_location_after_leaving_a_session :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s  := bench_app(t, draw_frames = false, turns = 2)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.directory = true, "/srv/session"
+			slash_load(app, nil)
+			session.click(s, "composer")
+			session.type_text(s, "/cd ")
+			old := cd_fixture_request(t, "/api/fs/list?path=%2Fsrv%2Fsession")
+			if old == nil do return
+
+			chat_home(app)
+			folder_chosen(app, .New_Session, "", "/srv/home")
+			session.click(s, "composer")
+			session.type_text(s, "/cd ./")
+			r := cd_fixture_request(t, "/api/fs/list?path=%2Fsrv%2Fhome")
+			if r == nil do return
+			bench_answer(app, r, 200, `{"data":[{"type":"directory","path":"new project"}]}`)
+			bench_answer(app, old, 200, `{"data":[{"type":"directory","path":"old project"}]}`)
+			session.wait_box(s, "cd_new project")
+			testing.expect(t, session.find(s, "cd_old project") == nil, "the previous session cannot populate the list")
+			session.key(s, .Tab)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/cd ./new project/")
+		})
+}
+
+@(private = "file")
+cd_fixture_request :: proc(t: ^testing.T, path: string, loc := #caller_location) -> ^Request {
+	bench_pump()
+
+	for r, i in to_slice(bench_sent) {
+		if r.path == path { collections.ordered_remove(&bench_sent, i); return r }
+	}
+
+	testing.expectf(t, false, "no request for {}", path, loc = loc)
+	return nil
+}

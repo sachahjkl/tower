@@ -36,9 +36,10 @@ Each choice targets the pane that opened it. The palette command always opens th
   never changes permissions. Preview and Terminal belong on the composer toolbar.
   Let Trame draw and hit-test the stops. The tooltip describes the hovered stop. The value beside the
   slider and the accessible value describe the staged choice until the user moves the thumb.
-  Drag the top edge to adjust the number of visible models. Keep the bottom anchored to the composer.
-  Remember the preferred row count across displays. A short window or a filter can reduce the visible list
-  without overwriting the preference.
+  Drag the top edge to adjust the number of visible models. Keep the bottom at a fixed gap above the button
+  on every frame. A correction one frame later makes the bottom follow the pointer during a drag.
+  Remember the preferred row count across displays. A short window can reduce the visible list
+  without overwriting the preference. A filter changes the rows inside the list, not its height.
   A star changes the saved favorites immediately. Identify a favorite
   by provider and model ID, not its display name: two providers can serve the same model.
   The button and each row use the same vendor mark. For a routed model, the model identifies the vendor
@@ -51,7 +52,7 @@ Each choice targets the pane that opened it. The palette command always opens th
   search's result. A later edit cancels the queued Enter.
 
 - **Form: Set the model's form** — the palette's own way, the same as its command, its key and its menu line.
-- **List: the models' chooser** — the chooser of the agent button on the models (`Chooser_Kind.Models`). One step and
+- **List: the models' chooser** — the model list in the centered chooser (`Chooser_Kind.Models`). One step and
   no command around it, the model in use marked and each model's context size beside it. It was the button's way until
   the form replaced it; it came back as a choice because a list of models that opens on itself, with their sizes, is
   quicker to read than the form's for a person who changes models often.
@@ -73,7 +74,16 @@ the palette; the button pressed again closes it too; it is lit while the form is
 - **The models are read again at each opening** (a server that has just started lists its plugins' later). The form
   reads its list when it opens: the answer shows at the next opening.
 
-**The agent button, and the model button on List, open `Palette.chooser`**, a second `ui.Command_Palette` with one
+**The composer agent button opens a popover.** Anchor it above the button, or above More tools when the toolbar folds it.
+The pane and window that opened the popover own its selection. A session change invalidates the opening.
+Use the model popup's spacing and row treatment. With two agents, show only the heading and the choices.
+Larger catalogs get search and a scrollable list. Keep the header and list height fixed for each opening.
+Refresh the catalog while the popover is open. Filter each catalog revision on a worker.
+Keep the highlighted agent by ID across a refresh. Enter waits for the current search result.
+A click or Enter uses the same session choice as the command palette. Escape restores focus to the anchor.
+An outside press closes the popover and leaves focus with the target of the press.
+
+**The `/agents` command, and the model button on List, open `Palette.chooser`**, a second `ui.Command_Palette` with one
 source and no prefix: the toolkit's chooser (no Recent, no hint row). Its agents' source,
 `chooser_agents`, is made by the same `agents_source` as `#`, with the prefix `.None`: one read, one mark, one choice
 (`choice_take`) for both places. Its models' source, `chooser_models`, is the chooser's alone; its rows are

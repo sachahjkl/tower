@@ -22,9 +22,10 @@ Session_Info :: struct {
 	id, title, parent, directory, agent, model, provider, outcome, project: string,
 	variant: string, // how hard its model thinks ("": the model's default)
 	created, updated, idle: f64,
-	archived: f64, // when it was put away (time.archived; 0: it is not): the sidebar's last section, nowhere else
-	viewed:   f64, // the last end of a run someone looked at (idle later than this: not seen)
-	cost:     f64,
+	forked_at: f64, // creation time of a fork; 0 for other sessions
+	archived:  f64, // when it was put away (time.archived; 0: it is not): the sidebar's last section, nowhere else
+	viewed:    f64, // the last end of a run someone looked at (idle later than this: not seen)
+	cost:      f64,
 	tokens_in, tokens_out, reasoning, cache_read, cache_write: f64,
 	approval: Approval, // its own permission rules, as a preset
 	lazy_id:  string, // its id in the sidebar's lazy column, made once with the list (sessions_index)
@@ -199,8 +200,9 @@ Chat :: struct {
 	subs:     Sub_Index, // what the conversation says of its sub-agents
 	running:  Sub_Running, // which sub-agents run now
 	media:    Media_List,
-	execute_turn_diff: Execute_Turn_Diff,
-	mail_from:         collections.Map(string, Mail_Peer), // incoming mail id to its sender
+	execute_turn_diff:  Execute_Turn_Diff,
+	execute_highlights: collections.Map(rawptr, Execute_Highlight),
+	mail_from: collections.Map(string, Mail_Peer), // incoming mail id to its sender
 }
 
 // The messages or their parts changed: what is made from them is made again when next asked (Local_Kept).
@@ -396,6 +398,7 @@ pane_enter :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 	pane.chat.busy = collections.get(&app.busy, id) or_else false
 	if s := find_session(app, id); s != nil {
 		if !hit {
+			pane.chat.self.forked_at = s.forked_at
 			pane.chat.model    = (strings.clone(s.model, pane.chat.alloc) or_else "")
 			pane.chat.provider = (strings.clone(s.provider, pane.chat.alloc) or_else "")
 			pane.chat.variant  = (strings.clone(s.variant, pane.chat.alloc) or_else "")
@@ -528,6 +531,7 @@ marks_changed :: proc(app: ^App) { app.cx.marks_ver += 1; app.cx.world_ver += 1 
 // Loading
 
 session_from_json :: proc(it: json.Value, a: Allocator) -> Session_Info {
+	created := json.number(it, "time", "created")
 	return {
 		id = (strings.clone(json.text(it, "id"), a) or_else ""), title = (strings.clone(json.text(it, "title"), a) or_else ""),
 		parent = (strings.clone(json.text(it, "parentID"), a) or_else ""), directory = (strings.clone(json.text(it, "location", "directory"), a) or_else ""),
@@ -535,7 +539,8 @@ session_from_json :: proc(it: json.Value, a: Allocator) -> Session_Info {
 		provider = (strings.clone(json.text(it, "model", "providerID"), a) or_else ""), outcome = (strings.clone(json.text(it, "outcome"), a) or_else ""),
 		variant = (strings.clone(variant_of(it), a) or_else ""),
 		project = (strings.clone(json.text(it, "projectID"), a) or_else ""),
-		created = json.number(it, "time", "created"), updated = json.number(it, "time", "updated"), idle = json.number(it, "time", "idle"), viewed = json.number(it, "time", "viewed"), archived = json.number(it, "time", "archived"),
+		.created, forked_at = json.text(it, "fork", "sessionID") != "" ?created: 0,
+		updated = json.number(it, "time", "updated"), idle = json.number(it, "time", "idle"), viewed = json.number(it, "time", "viewed"), archived = json.number(it, "time", "archived"),
 		cost = json.number(it, "cost"), tokens_in = json.number(it, "tokens", "input"), tokens_out = json.number(it, "tokens", "output"),
 		reasoning = json.number(it, "tokens", "reasoning"), cache_read = json.number(it, "tokens", "cache", "read"), cache_write = json.number(it, "tokens", "cache", "write"),
 		approval = approval_of((json.path(it, "permissions") or_else nil)),
@@ -599,8 +604,10 @@ pane_project :: proc(app: ^App, pane: ^Chat_Pane) -> string {
 
 // The session shown, as the server describes it (its parent, its outcome, its totals).
 self_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, asked_at: Seq) {
-	c     := &pane.chat
-	c.self = session_from_json((json.path(v, "data") or_else nil), arena_renew(&c.memory.self))
+	c         := &pane.chat
+	forked_at := c.self.forked_at
+	c.self     = session_from_json((json.path(v, "data") or_else nil), arena_renew(&c.memory.self))
+	if c.self.forked_at != forked_at { subs_changed(c) }
 	// Keep choices valid after another description replaces this one.
 	if c.self.agent != "" && !newer(c.agent_seq, asked_at) { c.agent = chat_keep_text(c, c.agent, c.self.agent) }
 	if c.self.model != "" && !newer(c.model_seq, asked_at) {

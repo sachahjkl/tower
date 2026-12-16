@@ -83,7 +83,6 @@ slash_client_available :: proc(app: ^App, pane: ^Chat_Pane, name: string) -> boo
 	return false
 }
 
-@(private = "file")
 slash_action_problem :: proc(app: ^App, pane: ^Chat_Pane, action: Session_Slash, suggest := false) -> string {
 	item    := SESSION_SLASH[action]
 	command := item.command != "" ?command_find(item.command): nil
@@ -173,7 +172,6 @@ slash_entries :: proc(app: ^App, pane: ^Chat_Pane = nil) -> []Slash {
 	return out[:count]
 }
 
-@(private = "file")
 slash_server_takes :: proc(app: ^App, name: string) -> bool {
 	return caps_has(app, .Commands) && slash_known(app, name)
 }
@@ -185,6 +183,10 @@ client_command_run :: proc(app: ^App, pane: ^Chat_Pane, t: string, selected := "
 	if slash_server_takes(app, name) {
 		if pane.chat.id != "" do return false
 		slash_blocked(app, name, i18n.later("Open a session and try again"))
+		return true
+	}
+	if name == "cd" && !app.cx.have_slash && flying(app, .Slash, "") {
+		slash_blocked(app, name, i18n.later("Loading…"))
 		return true
 	}
 	switch name {
@@ -362,6 +364,7 @@ Slash_Pick :: struct {
 	ranked_input: Slash_Rank_Input,
 	ranked_query: string,
 	hits:         collections.Array(Slash),
+	cd: Cd_Pick,
 }
 
 Slash_Rank_Input :: struct {
@@ -376,6 +379,7 @@ Slash_Rank_Input :: struct {
 slash_pick_destroy :: proc(p: ^Slash_Pick) {
 	delete(p.query); delete(p.ranked_query); delete(p.hits)
 	ui.fuzzy_cache_destroy(&p.search)
+	cd_pick_reset(&p.cd)
 	p^ = {}
 }
 
@@ -458,7 +462,9 @@ slash_visible_hits :: proc(app: ^App, pane: ^Chat_Pane) -> []Slash {
 	return slash_matches(app, pane, p.query)
 }
 
-slash_shown :: proc(app: ^App, pane: ^Chat_Pane) -> bool { return len(slash_visible_hits(app, pane)) > 0 }
+slash_shown :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	return cd_shown(app, pane) || len(slash_visible_hits(app, pane)) > 0
+}
 
 @(private = "file")
 slash_choose :: proc(pane: ^Chat_Pane, name: string) {
@@ -473,12 +479,20 @@ slash_choose :: proc(pane: ^Chat_Pane, name: string) {
 slash_keys :: proc(app: ^App, pane: ^Chat_Pane) -> (run: string) {
 	p    := &pane.composer.slash_pick
 	hits := slash_visible_hits(app, pane)
-	n    := len(hits)
+	cd   := cd_shown(app, pane)
+	n    := cd ?len(p.cd.hits): len(hits)
 	if n == 0 do return
 	p.sel = clamp(p.sel, 0, n - 1)
 	if ui.key_press(.Down) { p.sel, p.reveal = (p.sel + 1) % n, true }
 	if ui.key_press(.Up) { p.sel, p.reveal = (p.sel + n - 1) % n, true }
-	if ui.key_press(.Escape) { p.open, p.dismissed = false, true; return }
+	if ui.key_press(.Escape) {
+		if cd { p.cd.dismissed = true } else { p.open, p.dismissed = false, true }
+		return
+	}
+	if cd {
+		if ui.key_press(.Tab) { cd_choose(pane, p.cd.hits[p.sel].name) }
+		return
+	}
 	if ui.key_press(.Tab) { slash_choose(pane, hits[p.sel].name); return }
 	if !ui.key_pressed_peek(.Return) do return
 	name := hits[p.sel].name
@@ -498,36 +512,43 @@ SLASH_VISIBLE_ROWS :: 7
 slash_list :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	p    := &pane.composer.slash_pick
 	hits := slash_visible_hits(app, pane)
-	if len(hits) == 0 do return
+	cd   := cd_shown(app, pane)
+	n    := cd ?len(p.cd.hits): len(hits)
+	if n == 0 do return
 	row_height  := completion_row_height(em)
-	view_height := f32(min(len(hits), SLASH_VISIBLE_ROWS)) * row_height
+	view_height := f32(min(n, SLASH_VISIBLE_ROWS)) * row_height
 	ui.next({width = ui.fill(), height = ui.px(view_height)})
-	if ui.scroll_y("###slash_list") {
+	if ui.scroll_y(cd ?"###cd_list": "###slash_list") {
 		box    := ui.parent_box()
 		p.list  = box.key
-		p.sel   = clamp(p.sel, 0, len(hits) - 1)
+		p.sel   = clamp(p.sel, 0, n - 1)
 		target := box.view_target.y
 		if p.reveal {
 			top     := f32(p.sel) * row_height
 			target   = ui.view_reveal_offset(target, top, top + row_height, view_height)
 			p.reveal = false
 		}
-		offset := clamp(target, 0, f32(len(hits)) * row_height - view_height)
+		offset := clamp(target, 0, f32(n) * row_height - view_height)
 		ui.view_jump(box, offset)
 		first  := int(offset / row_height)
 		bottom := (offset + view_height) / row_height
 		after  := int(bottom)
 		if f32(after) < bottom { after += 1 }
-		after = min(after, len(hits))
+		after = min(after, n)
 		if first > 0 { ui.spacer(ui.px(f32(first) * row_height)) }
 
 		for i in first..<after {
-			hit := hits[i]
-			row := Completion_Row {lucide.SQUARE_TERMINAL, fmt.temp("/{}", hit.name), hit.description}
-			if completion_row(app, fmt.temp("###slash_{}", hit.name), row, i == p.sel, em) { slash_choose(pane, hit.name) }
+			if cd {
+				name := p.cd.hits[i].name
+				if completion_row(app, fmt.temp("###cd_{}", name), { lucide.FOLDER, name, "" }, i == p.sel, em) { cd_choose(pane, name) }
+			} else {
+				hit := hits[i]
+				row := Completion_Row {lucide.SQUARE_TERMINAL, fmt.temp("/{}", hit.name), hit.description}
+				if completion_row(app, fmt.temp("###slash_{}", hit.name), row, i == p.sel, em) { slash_choose(pane, hit.name) }
+			}
 		}
 
-		if after < len(hits) { ui.spacer(ui.px(f32(len(hits) - after) * row_height)) }
+		if after < n { ui.spacer(ui.px(f32(n - after) * row_height)) }
 	}
 }
 

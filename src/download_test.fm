@@ -20,6 +20,8 @@ tk_http :: #import "trame:http"
 #import "trame:host"
 #import "trame:platform"
 #import "trame:png"
+#import "trame:render"
+tasks :: #import "trame:tasks"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
 session :: #import "trame:testkit/session"
@@ -85,7 +87,8 @@ markdown_table_and_remote_download :: proc(t: ^testing.T) {
 markdown_file_preview_geometry :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-			app, s := bench_app(t)
+			capture := (os.lookup_env("TOWER_FILE_PREVIEW_CAPTURE", context.temp_allocator) or_else "") == "1"
+			app, s  := bench_app(t, draw_frames = capture)
 			CONTENTS :: "Résumé du build\n\nVérifications : réussies\nAvertissements : zéro\n"
 			_, f := dl_fake_conn(app, CONTENTS)
 			ui.a11y_capture(&app.state, true)
@@ -149,18 +152,162 @@ markdown_file_preview_geometry :: proc(t: ^testing.T) {
 			session.wait_gone(s, "file_link_content")
 
 			f.hold_after = 0
-			chunks      := f.given.load(.Acquire)
-			defer sync.sema_post(&f.gate)
-			session.click_at(s, at)
-			_ = session.wait_text(s, "Reading…")
-			Blocked_Read :: struct { f: ^Fake_File, chunks: int }
-			session.wait_until(s, Blocked_Read { f, chunks }, proc(_: ^session.Session, state: Blocked_Read) -> bool {
-					return state.f.given.load(.Acquire) > state.chunks
-				}, "the server starts the blocked read")
-			session.click_at(s, session.center(session.get(s, "dialog_close")))
-			session.wait_gone(s, "modal_view_file_link_preview")
-			testing.expect(t, !ui.view_is_open(&app.program_views, FILE_LINK_VIEW), "close works before the server replies")
+			{
+				chunks := f.given.load(.Acquire)
+				defer sync.sema_post(&f.gate)
+				session.click_at(s, at)
+				_ = session.wait_text(s, "Reading…")
+				Blocked_Read :: struct { f: ^Fake_File, chunks: int }
+				session.wait_until(s, Blocked_Read { f, chunks }, proc(_: ^session.Session, state: Blocked_Read) -> bool {
+						return state.f.given.load(.Acquire) > state.chunks
+					}, "the server starts the blocked read")
+				session.click_at(s, session.center(session.get(s, "dialog_close")))
+				session.wait_gone(s, "modal_view_file_link_preview")
+				testing.expect(t, !ui.view_is_open(&app.program_views, FILE_LINK_VIEW), "close works before the server replies")
+			}
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return (^App)(s.user).file_preview.jobs.count == 0
+				}, "the cancelled read completes")
+			f.hold_after = -1
+			if capture && session.find(s, "toast_close") != nil { session.click(s, "toast_close") }
+			file_link_truncated_geometry(t, app, s, f, capture)
 		})
+}
+
+@(private = "file")
+file_link_truncated_geometry :: proc(t: ^testing.T, app: ^App, s: ^session.Session, f: ^Fake_File, capture: bool) {
+	if capture { pref_set(app, "appearance.mode", "dark") }
+	memory.free(f.bytes, os.heap_allocator())
+	f.bytes = transmute([]u8)(strings.clone(#load("model.fm", string), os.heap_allocator()) or_else "")
+	file_link_preview_open(app, file_link_target(app, main_pane(app), "/srv/src/model.fm", "/srv/src/model.fm"))
+	session.wait_box(s, "file_link_truncated")
+	testing.expect(t, app.file_preview.truncated, "the preview truncates the source file")
+
+	for dpi in ([3]f32 { 1, 1.25, 5 }) {
+		session.resize(s, {1100, 720})
+		session.set_dpi(s, dpi)
+		session.resize(s, {int(1100 * dpi), int(720 * dpi)})
+		session.wait_idle(s)
+
+		panel   := session.get(s, "modal_view_file_link_preview")
+		head    := session.get(s, "view_header", within = panel)
+		note    := session.get(s, "file_link_truncated", within = panel)
+		scroll  := session.get(s, "file_link_text", within = panel)
+		content := session.get(s, "file_link_content", within = scroll)
+		line    := math.ceiling(font.metrics(&app.fonts, note.font, note.font_size).line_height)
+		gap     := math.round(note.font_size * ui.LINE_GAP)
+		height  := note.rect.max.y - note.rect.min.y
+		testing.expectf(t, height > 0 && height <= line + 1, "at {}% the notice is one line ({} px, expected at most {})", dpi * 100, height, line + 1)
+		testing.expect(t, abs(note.rect.min.y - head.rect.max.y - gap) <= 1, "the notice starts under the title bar")
+		testing.expect(t, abs(scroll.rect.min.y - note.rect.max.y - gap) <= 1, "the code starts after the normal line gap")
+		testing.expect(t, content.rect.min.y == scroll.rect.min.y, "the first code line starts at the top of the scroll area")
+		bottom := panel.rect.max.y - scroll.rect.max.y
+		side   := scroll.rect.min.x - panel.rect.min.x
+		testing.expectf(t, abs(bottom - side) <= 1, "the code fills the remaining space (bottom inset {} px, side inset {} px)", bottom, side)
+		testing.expect(t, scroll.view_bounds.y > scroll.size.y, "the long source scrolls inside the preview")
+		if capture {
+			expect_file_link_colors(t, s, scroll.rect, {"code_func", "code_string"})
+			session.save_png(s, fmt.temp("file-preview-{}.png", int(dpi * 100)))
+		}
+	}
+}
+
+@(test)
+markdown_file_link_shows_syntax_colors :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t, turns = 1)
+			SOURCE :: "greet :: proc() -> string {\n\treturn \"Bonjour, été !\"\n}\n"
+			_, f := dl_fake_conn(app, SOURCE)
+			pref_set(app, "appearance.mode", "dark")
+			session.frame(s)
+			file_link_preview_open(app, file_link_target(app, main_pane(app), "/srv/sample.FM", "/srv/sample.FM"))
+			session.wait_box(s, "file_link_content")
+			session.wait_idle(s)
+			testing.expect(t, s.state.theme.dark, "the preview uses the dark theme")
+			expect_file_link_colors(t, s, session.get(s, "file_link_text").rect, {"code_keyword", "code_string"})
+			session.key(s, .A, {.Ctrl})
+
+			p         := &app.file_preview
+			dark_runs := p.runs.data
+			{
+				file_link_hold_workers(t, p, &f.gate)
+				defer { sync.sema_post(&f.gate); sync.sema_post(&f.gate) }
+				pref_set(app, "appearance.mode", "light")
+				session.frame(s)
+				testing.expect(t, p.active != nil, "the light palette is queued on the worker")
+				testing.expect_value(t, p.runs.data, dark_runs)
+
+				pref_set(app, "appearance.mode", "dark")
+				session.frame(s)
+			}
+			file_link_wait_jobs(s)
+			testing.expect_value(t, p.runs.data, dark_runs)
+
+			pref_set(app, "appearance.mode", "light")
+			session.frame(s)
+			file_link_wait_jobs(s)
+			session.wait_idle(s)
+			testing.expect(t, !s.state.theme.dark, "the preview switches to the light theme")
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), SOURCE)
+			ui.clear_selection(s.state)
+			session.frame(s)
+			expect_file_link_colors(t, s, session.get(s, "file_link_text").rect, {"code_keyword", "code_string"})
+			testing.expect_value(t, f.paths.count, 1)
+
+			{
+				file_link_hold_workers(t, p, &f.gate)
+				defer { sync.sema_post(&f.gate); sync.sema_post(&f.gate) }
+				pref_set(app, "appearance.mode", "dark")
+				session.frame(s)
+				testing.expect(t, p.active != nil, "the old file has a pending restyle")
+
+				REPLACEMENT :: "A new file"
+				memory.free(f.bytes, os.heap_allocator())
+				f.bytes = transmute([]u8)(strings.clone(REPLACEMENT, os.heap_allocator()) or_else "")
+				file_link_preview_open(app, file_link_target(app, main_pane(app), "/srv/replacement.txt", "/srv/replacement.txt"))
+			}
+			file_link_wait_jobs(s)
+			session.wait_text(s, "A new file")
+			session.key(s, .A, {.Ctrl})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "A new file")
+			testing.expect_value(t, f.paths.count, 2)
+		})
+}
+
+@(private = "file")
+file_link_hold_workers :: proc(t: ^testing.T, p: ^File_Link_Preview, gate: ^sync.Sema) {
+	for _ in 0..<2 {
+		testing.expect(t, tasks.add(&p.pool, proc(gate: rawptr) { sync.sema_wait((^sync.Sema)(gate)) }, gate))
+	}
+}
+
+@(private = "file")
+file_link_wait_jobs :: proc(s: ^session.Session) {
+	session.wait_until(s, proc(s: ^session.Session) -> bool {
+			return (^App)(s.user).file_preview.jobs.count == 0
+		}, "file preview jobs finish")
+}
+
+@(private = "file")
+expect_file_link_colors :: proc(t: ^testing.T, s: ^session.Session, rect: ui.Rect, names: []string) {
+	image   := session.capture(s)
+	minimum := [2]int {int(rect.min.x), int(rect.min.y)}
+	maximum := [2]int {int(rect.max.x), int(rect.max.y)}
+
+	for name in names {
+		ink := ui.theme_lookup(s.state.theme, nil, name)
+		rgb := session.Color {
+			u8(math.round(render.linear_to_srgb(ink.r) * 255)),
+			u8(math.round(render.linear_to_srgb(ink.g) * 255)),
+			u8(math.round(render.linear_to_srgb(ink.b) * 255)),
+			255,
+		}
+		testing.expectf(t, session.count_color(image, minimum, maximum, rgb, tolerance = 16) > 0,
+			"{} appears in the file preview (dark = {})", name, s.state.theme.dark)
+	}
 }
 
 @(test)

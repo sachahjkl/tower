@@ -13,12 +13,14 @@ lucide :: #import "trame:lucide"
 Model_Popup :: struct {
 	pane:         ^Chat_Pane,
 	owner:        ^ui.State,
+	connection:   u64,
 	chat_gen:     u64,
 	opened_build: u64,
 	anchor:       ui.Key,
 	anchor_build: u64,
 	search:       ui.Line_Edit,
 	search_key:   ui.Key,
+	presented:    bool,
 	favorites_only: bool,
 	filter:         Model_Popup_Filter,
 	rows:     collections.Array(Model_Popup_Match),
@@ -26,12 +28,14 @@ Model_Popup :: struct {
 	selected_provider, selected_model, speed, effort: string,
 	reveal: bool,
 	resize_rows, list_height: f32,
+	effort_slot, speed_slot:  bool,
 	approval: Maybe(Approval),
 	speed_key, approval_key: ui.Key,
 	model_touched: bool,
 }
 
 @(private = "file") MODEL_POPUP_ID :: "###model_popup"
+@(private = "file") MODEL_POPUP_HEADER_ID :: "###model_popup_header"
 @(private = "file") MODEL_POPUP_SEARCH :: "###model_popup_search"
 @(private = "file") MODEL_POPUP_SCOPE_MENU :: "###model_popup_scope_menu"
 @(private = "file") MODEL_POPUP_EFFORT_MENU :: "###model_popup_effort_menu"
@@ -57,7 +61,8 @@ model_popup_destroy :: proc(p: ^Model_Popup) {
 
 model_popup_owns :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 	p := &app.palette.model_popup
-	return app.prefs.model_popup && caps_has(app, .Models) && p.owner == built_state(app) && p.pane == pane && p.chat_gen == pane.chat.gen
+	return app.prefs.model_popup && caps_has(app, .Models) && p.owner == built_state(app) && p.pane == pane &&
+	p.chat_gen == pane.chat.gen && p.connection == model_popup_revision(app).connection
 }
 
 model_popup_shown :: proc(app: ^App) -> bool {
@@ -69,9 +74,11 @@ model_popup_toggle :: proc(app: ^App, pane: ^Chat_Pane) {
 	p := &app.palette.model_popup
 	if model_popup_owns(app, pane) { model_popup_close(p); return }
 	p.pane, p.owner, p.chat_gen = pane, built_state(app), pane.chat.gen
+	p.connection   = model_popup_revision(app).connection
 	p.opened_build = p.owner.build_index
-	p.anchor, p.anchor_build, p.search_key = 0, 0, 0
-	p.resize_rows, p.list_height = 0, 0
+	p.anchor, p.anchor_build, p.search_key   = 0, 0, 0
+	p.presented, p.effort_slot, p.speed_slot = false, false, false
+	p.resize_rows, p.list_height, p.reveal   = 0, 0, true
 	p.approval, p.speed_key, p.approval_key, p.model_touched = nil, 0, 0, false
 	ui.line_edit_clear(&p.search)
 	ui.line_edit_clear_history(&p.search)
@@ -95,12 +102,7 @@ model_popup_close :: proc(p: ^Model_Popup, restore_focus := false) {
 model_popup_anchor :: proc(app: ^App, bar: ^ui.Box) {
 	p := &app.palette.model_popup
 	if !ui.box_current(p.owner, bar) do return
-	key := bar.key
-
-	for part in ([4]string { "###tg_prompt", "###in", "###ti_model", "###model" }) { key = ui.key_from_string(key, part) }
-
-	if !ui.box_current(p.owner, ui.box_from_key(key)) { key = ui.key_from_string(bar.key, "###toolbar_more") }
-	p.anchor, p.anchor_build = key, p.owner.build_index
+	p.anchor, p.anchor_build = composer_picker_anchor(p.owner, bar, "model"), p.owner.build_index
 	// A detached view handles Escape before it builds its window overlays.
 	if ui.key_press(.Escape) { model_popup_close(p, restore_focus = true) }
 }
@@ -204,9 +206,12 @@ model_popup_build :: proc(app: ^App) {
 	}
 	if ui.menu_any_open() && !model_popup_menu_open() && p.search_key != 0 { model_popup_close(p); return }
 	if ui.key_press(.Escape) { model_popup_close(p, restore_focus = true); return }
-	if r, ok := ui.popover_rect(MODEL_POPUP_ID); ok && p.search_key != 0 {
+	if p.search_key != 0 {
+		r, ok  := ui.popover_rect(MODEL_POPUP_ID)
+		inside := p.presented && ok && draw.rect_contains(r, ui.mouse_pos())
+
 		for button in ([3]platform.Mouse_Button { .Left, .Right, .Middle }) {
-			if ui.mouse_pressed(button) && !ui.menu_at(ui.mouse_pos()) && !draw.rect_contains(r, ui.mouse_pos()) &&
+			if ui.mouse_pressed(button) && !ui.menu_at(ui.mouse_pos()) && !inside &&
 			!draw.rect_contains(anchor_box.rect, ui.mouse_pos()) {
 				model_popup_close(p)
 				return
@@ -236,6 +241,17 @@ model_popup_build :: proc(app: ^App) {
 	in_slider := focus != 0 && (focus == p.speed_key || focus == p.approval_key)
 	apply     := (in_search || in_slider) && ui.key_press(.Return)
 
+	if !p.presented && app.models.count > 0 && !model_popup_filter_ready(app, p) {
+		model_popup_prepare_search(s, p)
+		model_popup_filter_update(app, p)
+		if p.filter.phase == .Ready {
+			model_popup_settings(app, p)
+			ui.keep_animating()
+		}
+		model_popup_apply_when_ready(app, p, apply)
+		return
+	}
+	p.presented = true
 	if ui.popover(MODEL_POPUP_ID, anchor, width, .Above, align_right = false) {
 		ui.spacer(ui.px(MODEL_POPUP_GRIP * scale))
 		model_popup_header(p, scale, width)
@@ -250,50 +266,81 @@ model_popup_build :: proc(app: ^App) {
 				model_popup_filter_update(app, p)
 			}
 		}
-		efforts: []string
-		speeds: []^Model_Speed
-		selected := p.selected
-		if m, ok := model_popup_model(app, p); ok {
-			efforts = model_popup_efforts(m)
-			speeds  = model_speeds(app, m.id, m.provider)
-		}
+		efforts, speeds := model_popup_settings(app, p)
+		has_sliders     := p.speed_slot || has_approval
+		has_settings    := p.effort_slot || has_sliders
 		rule     := max(1, math.round(scale))
 		reserved := (MODEL_POPUP_GRIP + MODEL_POPUP_HEADER) * scale + rule
-		if len(efforts) > 0 { reserved += MODEL_POPUP_ROW * scale }
-		if len(speeds) > 0 || has_approval { reserved += MODEL_POPUP_SLIDERS * scale }
-		if len(efforts) > 0 || len(speeds) > 0 || has_approval { reserved += rule }
+		if p.effort_slot { reserved += MODEL_POPUP_ROW * scale }
+		if has_sliders { reserved += MODEL_POPUP_SLIDERS * scale }
+		if has_settings { reserved += rule }
 		height := max(1, anchor.min.y - ui.font_size() * 0.35 - 2 * scale)
 		footer := height >= reserved + (MODEL_POPUP_FOOTER + MODEL_POPUP_LIST_ROW + 2 * MODEL_POPUP_LIST_PAD) * scale + rule
 		if footer { reserved += MODEL_POPUP_FOOTER * scale + rule }
 		room      := max(1, height - reserved)
 		row_limit := model_popup_resize(app, p, scale, width, room)
 		model_popup_rule("###model_popup_top_rule", scale)
-		apply = model_popup_rows(app, p, scale, room, row_limit, compact) || apply
-		// A pointer click in the list can change the selected model within this build.
-		if selected != p.selected {
-			efforts, speeds = nil, nil
-			if m, ok := model_popup_model(app, p); ok {
-				efforts = model_popup_efforts(m)
-				speeds  = model_speeds(app, m.id, m.provider)
-			}
+		clicked_row, double_clicked := model_popup_rows(app, p, scale, room, row_limit, compact)
+		apply = apply || double_clicked
+		if has_settings { model_popup_rule("###model_popup_settings_rule", scale) }
+		if len(efforts) > 0 {
+			model_popup_effort_bar(p, efforts, effort_step, scale, width)
+		} else if p.effort_slot {
+			ui.spacer(ui.px(MODEL_POPUP_ROW * scale))
 		}
-		if len(efforts) > 0 || len(speeds) > 0 || has_approval {
-			model_popup_rule("###model_popup_settings_rule", scale)
-		}
-		if len(efforts) > 0 { model_popup_effort_bar(p, efforts, effort_step, scale, width) }
 		p.speed_key, p.approval_key = 0, 0
-		if len(speeds) > 0 || has_approval {
+		if has_sliders {
 			model_popup_choices(app, p, speeds, has_approval, scale, width)
 		}
 		if footer {
 			model_popup_rule("###model_popup_footer_rule", scale)
-			if model_popup_footer(p, scale, compact, has_efforts = len(efforts) > 0) { apply = true }
+			if model_popup_footer(p, scale, compact, has_efforts = p.effort_slot) { apply = true }
 		}
-		if apply { p.filter.enter = true }
-		if p.filter.enter && p.filter.phase == .Ready {
-			p.filter.enter = false
-			model_popup_apply(app, p)
+		if row, clicked := clicked_row.?; clicked {
+			p.model_touched = true
+			if row != p.selected {
+				model_popup_select(app, p, row, reveal = false)
+				ui.keep_animating()
+			}
 		}
+		model_popup_apply_when_ready(app, p, apply)
+	}
+}
+
+@(private = "file")
+model_popup_apply_when_ready :: proc(app: ^App, p: ^Model_Popup, apply: bool) {
+	if apply { p.filter.enter = true }
+	if p.filter.enter && p.filter.phase == .Ready {
+		p.filter.enter = false
+		model_popup_apply(app, p)
+	}
+}
+
+@(private = "file")
+model_popup_settings :: proc(app: ^App, p: ^Model_Popup) -> (efforts: []string, speeds: []^Model_Speed) {
+	// Keep the room for the previous settings while there is no safe result to edit.
+	if p.filter.phase != .Ready do return
+	if m, ok := model_popup_model(app, p); ok {
+		efforts = model_popup_efforts(m)
+		speeds  = model_speeds(app, m.id, m.provider)
+	}
+	p.effort_slot, p.speed_slot = len(efforts) > 0, len(speeds) > 0
+	return
+}
+
+@(private = "file")
+model_popup_prepare_search :: proc(s: ^ui.State, p: ^Model_Popup) {
+	// Give the editor the same key before and after the popover appears, so focus and paste follow it.
+	header      := ui.key_from_string(ui.key_from_string(s.root.key, MODEL_POPUP_ID), MODEL_POPUP_HEADER_ID)
+	p.search_key = ui.key_from_string(header, MODEL_POPUP_SEARCH)
+	ui.set_focus(p.search_key)
+	// No other picker control can take focus before the panel appears.
+	_ = ui.key_press(.Tab)
+	_ = ui.key_press(.Tab, {.Shift})
+	if ui.parent(s.root) {
+		s.key_under = header
+		ui.next({width = ui.px(0), height = ui.px(0), fixed_x = 0, fixed_y = 0, transparency = 1})
+		_ = ui.line_edit(MODEL_POPUP_SEARCH, &p.search)
 	}
 }
 
@@ -341,7 +388,7 @@ model_popup_header :: proc(p: ^Model_Popup, scale, width: f32) {
 	}
 
 	ui.next({width = ui.pct(1), height = ui.px(MODEL_POPUP_HEADER * scale), axis = .X, cross = .Center})
-	if ui.row(.Center, id = "###model_popup_header") {
+	if ui.row(.Center, id = MODEL_POPUP_HEADER_ID) {
 		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
 		p.search_key = ui.key_from_string(ui.parent_box().key, MODEL_POPUP_SEARCH)
 		if !in_panel { ui.set_focus(p.search_key) }
@@ -388,25 +435,27 @@ model_popup_rule :: proc(id: string, scale: f32) {
 }
 
 @(private = "file")
-model_popup_rows :: proc(app: ^App, p: ^Model_Popup, scale, room, row_limit: f32, compact: bool) -> (apply: bool) {
+model_popup_rows :: proc(app: ^App, p: ^Model_Popup, scale, room, row_limit: f32, compact: bool) -> (clicked_row: Maybe(int), double_clicked: bool) {
 	row_height := MODEL_POPUP_LIST_ROW * scale
 	pad        := MODEL_POPUP_LIST_PAD * scale
-	height     := min(min(f32(max(1, p.rows.count)), row_limit) * row_height + 2 * pad, room)
+	height     := min(row_limit * row_height + 2 * pad, room)
 	if p.list_height > height { p.reveal = true }
 	p.list_height = height
 	ui.next({width = ui.pct(1), height = ui.px(height)})
 	if ui.scroll_y("###model_popup_rows") {
 		view := ui.parent_box()
-		if p.reveal {
+		if p.rows.count == 0 {
+			ui.view_jump(view, 0)
+		} else if p.reveal {
 			at := pad + f32(max(p.selected, 0)) * row_height
 			y  := ui.view_reveal_offset(view.view_off.y, at, at + row_height, height, pad)
 			ui.view_jump(view, max(0, y))
-			p.reveal = false
 		}
+		p.reveal = false
 		ui.spacer(ui.px(pad))
 		if p.rows.count == 0 {
 			message := p.favorites_only && ui.line_edit_string(&p.search) == "" ?i18n.tr("No favorite models"): i18n.tr("No matching models")
-			if p.filter.phase != .Ready { message = i18n.tr("Loading…") }
+			if p.filter.phase != .Ready || (app.models.count == 0 && flying(app, .Models, "")) { message = i18n.tr("Loading…") }
 			text("model_popup_empty", message, ui.theme_color("soft text"), {height = ui.px(row_height), text_align = .Center}, ui.fill())
 		} else {
 			model, provider := shown_model(app, p.pane)
@@ -417,7 +466,9 @@ model_popup_rows :: proc(app: ^App, p: ^Model_Popup, scale, room, row_limit: f32
 
 			for row in start..<end {
 				m := app.models.data[p.rows.data[row].index]
-				if model_popup_row(app, p, row, scale, row_height, compact, current = m.id == base && m.provider == provider) { apply = true }
+				if clicked, twice := model_popup_row(app, p, row, scale, row_height, compact, current = m.id == base && m.provider == provider); clicked {
+					clicked_row, double_clicked = row, twice
+				}
 			}
 
 			ui.spacer(ui.px(f32(p.rows.count - end) * row_height))
@@ -428,7 +479,7 @@ model_popup_rows :: proc(app: ^App, p: ^Model_Popup, scale, room, row_limit: f32
 }
 
 @(private = "file")
-model_popup_row :: proc(app: ^App, p: ^Model_Popup, row: int, scale, height: f32, compact, current: bool) -> (apply: bool) {
+model_popup_row :: proc(app: ^App, p: ^Model_Popup, row: int, scale, height: f32, compact, current: bool) -> (clicked, double_clicked: bool) {
 	match  := p.rows.data[row]
 	index  := match.index
 	m      := app.models.data[index]
@@ -437,17 +488,11 @@ model_popup_row :: proc(app: ^App, p: ^Model_Popup, row: int, scale, height: f32
 	ui.next({width = ui.pct(1), height = ui.px(height), axis = .X, cross = .Center})
 	if ui.row(.Center, id = fmt.temp("###model_popup_lane_{}", index)) {
 		ui.spacer(ui.px(5 * scale))
-		bg := draw.mix(ui.theme_color("card background"), ui.theme_color("text"), 0.035)
-		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center, radius = 6 * scale, .bg})
-		flags: ui.Box_Flags = {.Clickable, .Draw_Hot_Effects}
-		if picked { flags += { .Draw_Background } }
-		b := ui.build_box(flags, fmt.temp("###model_popup_row_{}", index))
+		b := composer_picker_row(fmt.temp("###model_popup_row_{}", index), scale, picked)
 		ui.a11y_default(b, {role = .List_Item, name = model_label(m), selected = picked})
 		if sig := ui.signal(b); sig.clicked {
-			p.model_touched = true
-			if !picked { model_popup_select(app, p, row, reveal = false); ui.keep_animating() }
 			ui.set_focus(p.search_key)
-			apply = sig.double_clicked
+			clicked, double_clicked = true, sig.double_clicked
 		}
 		if ui.parent(b) {
 			ui.spacer(ui.px(5 * scale))
@@ -556,12 +601,16 @@ model_popup_choice :: proc(id, menu, label: string, scale, width: f32, row_heigh
 model_popup_choices :: proc(app: ^App, p: ^Model_Popup, speeds: []^Model_Speed, approvals: bool, scale, width: f32) {
 	room := model_popup_controls_width(scale, width)
 	gap  := 16 * scale
-	if len(speeds) > 0 && approvals { room = math.floor((room - gap) / 2) }
+	if p.speed_slot && approvals { room = math.floor((room - gap) / 2) }
 	ui.next({width = ui.pct(1), height = ui.px(MODEL_POPUP_SLIDERS * scale)})
 	if ui.row(.Center, id = "###model_popup_choices") {
 		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
-		if len(speeds) > 0 { model_popup_speed(p, speeds, scale, room) }
-		if len(speeds) > 0 && approvals { ui.spacer(ui.px(gap)) }
+		if len(speeds) > 0 {
+			model_popup_speed(p, speeds, scale, room)
+		} else if p.speed_slot {
+			ui.spacer(ui.px(room))
+		}
+		if p.speed_slot && approvals { ui.spacer(ui.px(gap)) }
 		if approvals { model_popup_approvals(app, p, scale, room) }
 		ui.spacer(ui.px(MODEL_POPUP_GUTTER * scale))
 	}

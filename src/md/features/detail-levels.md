@@ -14,7 +14,9 @@ Build each child index when its parent receives the list. The header does not re
 If no title is available, show the ID. Keep the project icon from the sidebar image cache.
 Elide sender titles at the end. Keep the full name on hover and in the accessible name.
 Keep a visible gap between the preview and the timestamp.
-When open, one rail spans the header and body. Keep the hover fill square against the rail.
+When open, one rail spans the header and body. Round all four corners of the folded mail header.
+When expanded, only the upper right corner stays round. The rail and the header meet at a square top edge.
+Use the same shape for the green fill and keyboard focus.
 Choose the text colours against the actual fill, including on hover.
 Keep the original payload in the message. Find can reveal the body while folded. Selection copies the visible body only.
 
@@ -77,8 +79,8 @@ the first text arrives. An empty end event must not discard a streamed summary o
 ## Tool group behaviour
 
 Recorded reads and edits share a flat header and source preview. A nested file tool indents its header, preview and actions once.
-When a group of nested previews contains line numbers, its previews share the numbered columns.
-Unnumbered previews leave the number columns blank in that group. Previews outside a numbered group omit empty gutters.
+Each read or diff shows number gutters only if its own source contains line numbers.
+Keep the recorded numbers. Start the signs of an unnumbered diff at the normal left inset, even beside a numbered preview.
 Highlight the recorded result by path. Keep the styled runs with the result, so a frame does not lex the same source again.
 Full view and View file share one row. Full view opens the recorded result independently of the current file on disk.
 
@@ -95,20 +97,35 @@ Full view and View file share one row. Full view opens the recorded result indep
 - **Grouped calls**: a single leading chevron controls the group. Child icons carry status without extra marks.
   Code Mode reports the calls inside `execute` as ordered snapshots in `state.metadata.toolCalls`.
   Show each action, including repeated writes. A later snapshot replaces the earlier one.
+  When a call has actions and recorded source, a code button switches between them within the same call.
+  Keep this switch independent of the detail fold and the nested action folds. The header still opens inline details.
+  Until the reader picks a view, the details can show a source preview alongside the actions.
+  Find reads both views. A match selects the view that contains it. Copy reads only the visible view.
+  Show the script as plain text until a worker supplies its syntax colors. Use the existing tool text budget
+  for the worker's snapshot. Show the rest of the script as plain text so the reader can still copy it all.
+  Discard a result after a newer request for that source or a conversation reset.
+  While the input is still streaming, show it without syntax colors.
   Keep the script and its output on the parent. Align them with the parent label. Separate cards obscure
   their relationship to the action list. Never infer actions from source text or invent file contents.
   Each nested call uses the same tool view as a direct call. Keep repeated paths separate by ordinal.
-  Indent nested file views once to show ownership. Reads and edits share the header, gutter and
-  source column. A read is neutral source code. Only a diff marks additions and removals.
+  Indent nested file views once to show ownership. Reads and edits share the header and preview edges.
+  A read is neutral source code. Only a diff marks additions and removals.
   Use the file language for both. Keep selections independent of the gutter and syntax colors.
   A recorded patch belongs to that call. If only a path is available, distinguish the current file
   from the owning turn's combined diff. Never attribute a turn's changes to one write.
+  Show each file of a multi-file patch at the same depth as the other script actions.
+  Keep the action's status on its file rows and show its server output once above them.
+  Keep each file's own diff and context actions. Keep the six-file preview separate from the six-action preview.
+  Find and copy follow the file rows and their fold. The patch envelope supplies the file rows without a separate header.
   Dispatch each call by tool name, regardless of nesting. Mail shows the message and the other
   session. Resolve a reply through the original message ID. Only a known session is a navigation
   target. A mail message ID is not a session ID.
   Grouped shell output belongs to the command line. Align its selectable text with the label above it.
   A second panel interrupts the list, especially for a one-line error. Keep errors red and other output
   secondary on the conversation background. Standalone commands keep their code surface and controls.
+  Let wrapped command text determine its own height. Keep the status and controls on the first line.
+  A status must have a one-line height of its own. If it fills the row by percentage, it can inherit the
+  viewport height through containers that size to their children.
 - **Live and error state**: the group reflects its tools in priority order: `Running` / `Pending`
   (amber with live elapsed time), `Error` (red with an error count on the header), `Done` (neutral),
   then `Unknown`. A group that contains an errored tool opens by default so the error stays visible even in Compact;

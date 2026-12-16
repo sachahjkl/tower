@@ -197,6 +197,53 @@ a_launch_that_returns_at_once_keeps_its_child_running :: proc(t: ^testing.T) {
 	testing.expect_value(t, pane.chat.running.computed, made)
 }
 
+@(test)
+a_fork_only_counts_and_lists_its_own_subagents :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "s")
+	bench_answer(app, bench_take(t, .Messages), 200, `{"data":[
+		{"id":"msg_28064dc45001YKV3DosmLCis0p","type":"assistant","time":{"created":1797450427461},"content":[
+			{"type":"tool","id":"call_new","name":"subagent","time":{"created":1797450427661},"state":{"status":"completed","input":{"agent":"general","description":"Check the fork","prompt":"go"},"metadata":{"sessionID":"ses_new","status":"running"},"content":[{"type":"text","text":"The subagent is working in the background."}]}}
+		]},
+		{"id":"msg_280647e20001Y0iq569SIFhyVX_10342","type":"assistant","time":{"created":1797450329245},"content":[
+			{"type":"tool","id":"call_old_a","name":"subagent","time":{"created":1797450346810},"state":{"status":"completed","input":{"agent":"general","description":"Inspect input"},"metadata":{"sessionID":"ses_old_a","status":"running"}}},
+			{"type":"tool","id":"call_old_b","name":"subagent","time":{"created":1797450346813},"state":{"status":"completed","metadata":{"sessionID":"ses_old_b","status":"running"}}},
+			{"type":"tool","id":"call_old_c","name":"subagent","time":{"created":1797450346825},"state":{"status":"completed","metadata":{"sessionID":"ses_old_c","status":"running"}}},
+			{"type":"tool","id":"call_old_d","name":"subagent","time":{"created":1797450346840},"state":{"status":"completed","metadata":{"sessionID":"ses_old_d","status":"running"}}}
+		]}
+	]}`)
+	_ = activity_counts(app) // Prime the caches before the session description arrives.
+	bench_answer(app, bench_take(t, .Self), 200, `{"data":{"id":"s","fork":{"sessionID":"ses_source","boundary":{"type":"through","messageID":"msg_2806462e5001BjybU81BGQS6Im"}},"time":{"created":1797450399264}}}`)
+	testing.expect(t, !is_child(&pane.chat, "ses_old_a"))
+	testing.expect(t, is_child(&pane.chat, "ses_new"))
+	old := bg_card(app, "call_old_a")
+	if testing.expect(t, old != nil, "the inherited call remains in the transcript") {
+		copied := sub_call_view(app, pane, old, 1797450329245)
+		testing.expect_value(t, copied.id, "ses_old_a")
+		testing.expect_value(t, copied.state, Sub_State.Unknown)
+	}
+	agents, _ := activity_counts(app)
+	testing.expect_value(t, agents, 1)
+	rows := activity_rows(app)
+	if testing.expect_value(t, len(rows), 1) {
+		testing.expect_value(t, rows[0].id, "ses_new")
+		testing.expect_value(t, rows[0].title, "Check the fork")
+		testing.expect(t, sub_live(rows[0].state))
+	}
+
+	bench_answer(app, bench_take(t, .Children), 200, `{"data":[{"id":"ses_new","parentID":"s","title":"Check the fork","time":{"created":1797450427690}}]}`)
+	agents, _ = activity_counts(app)
+	testing.expect_value(t, agents, 1)
+	testing.expect_value(t, len(activity_rows(app)), 1)
+	bg_report(app, "msg_report", "ses_new", "completed", "Checked.")
+	agents, _ = activity_counts(app)
+	testing.expect_value(t, agents, 0)
+	rows = activity_rows(app)
+	if testing.expect_value(t, len(rows), 1) { testing.expect_value(t, rows[0].state, Sub_State.Done) }
+}
+
 // The child's report comes into the conversation as it is admitted, and it is the child's end: its card shows what it said and
 // is done, the tray counts it no more. Its delivery adds nothing again.
 @(test)

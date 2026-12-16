@@ -1,0 +1,139 @@
+#module tower
+
+#import "std:collections"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "trame:ui"
+
+Agent_Popup_Filter :: struct {
+	slot:    ui.Task_Slot,
+	copying: ^Agent_Popup_Filter_Job,
+	revision, serial: u64,
+	query: string,
+	waiting, ready: bool,
+}
+
+@(private = "file") AGENT_POPUP_BATCH :: 64
+
+@(private = "file")
+Agent_Popup_Filter_Job :: struct {
+	arena:       mem.Growing_Arena,
+	first, last: ^Agent_Popup_Batch,
+	copied:      int,
+	query, highlight: string,
+	revision, serial: u64,
+	rows:     collections.Array(int),
+	selected: int,
+}
+
+@(private = "file")
+Agent_Popup_Batch :: struct {
+	next:  ^Agent_Popup_Batch,
+	count: int,
+	items: [AGENT_POPUP_BATCH]struct { index: int, id, name: string },
+}
+
+agent_popup_filter_clear :: proc(p: ^Agent_Popup) {
+	f := &p.filter
+	ui.task_cancel(&f.slot)
+	if f.copying != nil { agent_popup_filter_release(f.copying) }
+	collections.destroy(&p.rows)
+	delete(f.query)
+	p.rows, p.selected, p.enter = {}, 0, false
+	f.copying, f.query, f.waiting, f.ready = nil, "", false, false
+}
+
+agent_popup_filter_update :: proc(app: ^App, p: ^Agent_Popup) {
+	f        := &p.filter
+	query    := strings.trim_space(ui.line_edit_string(&p.search))
+	revision := app.cx.catalog_version
+	if (!f.ready && !f.waiting) || revision != f.revision || query != f.query {
+		same_query := query == f.query
+		agent_popup_filter_clear(p)
+		f.serial += 1
+		f.query   = (strings.clone(query) or_else "")
+		f.revision, f.waiting = revision, true
+		a        := os.heap_allocator()
+		job      := (mem.new(Agent_Popup_Filter_Job, a) or_else nil)
+		job^      = {arena = mem.growing_arena_make(a), .revision, serial = f.serial, rows = collections.array_make(int, allocator = a)}
+		arena    := mem.allocator(&job.arena)
+		job.query = (strings.clone(query, arena) or_else "")
+		if same_query { job.highlight = (strings.clone(p.highlight, arena) or_else "") }
+		f.copying = job
+	}
+	if job := f.copying; job != nil {
+		agent_popup_filter_copy(app, job)
+		if job.copied < app.agents.count {
+			ui.keep_animating()
+			return
+		}
+		f.copying = nil
+		ui.task_shared(p.owner, &f.slot, fmt.temp("tower.agent_popup:{}", f.serial), agent_popup_filter_work, job,
+			agent_popup_filter_release, agent_popup_filter_done, app, urgent = true)
+	}
+}
+
+// Bound the copy per build. The worker must not retain strings that a server refresh can free.
+@(private = "file")
+agent_popup_filter_copy :: proc(app: ^App, job: ^Agent_Popup_Filter_Job) {
+	end := min(app.agents.count, job.copied + AGENT_POPUP_BATCH)
+	if end == job.copied do return
+	a     := mem.allocator(&job.arena)
+	batch := (mem.new(Agent_Popup_Batch, a) or_else nil)
+	if job.last != nil { job.last.next = batch } else { job.first = batch }
+	job.last = batch
+
+	for index in job.copied..<end {
+		agent := app.agents.data[index]
+		if !agent_eligible(agent) do continue
+		batch.items[batch.count] = {
+			.index,
+			id   = (strings.clone(agent.id, a) or_else ""),
+			name = (strings.clone(agent_name(agent), a) or_else ""),
+		}
+		batch.count += 1
+	}
+
+	job.copied = end
+}
+
+@(private = "file")
+agent_popup_filter_work :: proc(data: rawptr, read: ^ui.Shared_Read) {
+	job    := (^Agent_Popup_Filter_Job)(data)
+	needle := (strings.to_lower(job.query, context.temp_allocator) or_else "")
+
+	for batch := job.first; batch != nil; batch = batch.next {
+		for item in batch.items[:batch.count] {
+			if ui.read_cancelled(read) do return
+			if needle != "" {
+				label := (strings.to_lower(fmt.temp("{} {}", item.name, item.id), context.temp_allocator) or_else "")
+				if !strings.contains(label, needle) do continue
+			}
+			if item.id == job.highlight { job.selected = job.rows.count }
+			collections.append(&job.rows, item.index)
+		}
+	}
+}
+
+@(private = "file")
+agent_popup_filter_done :: proc(user, data: rawptr) {
+	app, job := (^App)(user), (^Agent_Popup_Filter_Job)(data)
+	p        := &app.palette.agent_popup
+	f        := &p.filter
+	if p.pane == nil || job.serial != f.serial || job.revision != app.cx.catalog_version ||
+	p.chat_gen != p.pane.chat.gen || job.query != strings.trim_space(ui.line_edit_string(&p.search)) do return
+	f.waiting, f.ready = false, true
+	p.rows, job.rows   = job.rows, {}
+	p.reveal = true
+	if p.rows.count > 0 { agent_popup_highlight(app, p, job.selected) }
+}
+
+@(private = "file")
+agent_popup_filter_release :: proc(data: rawptr) {
+	job := (^Agent_Popup_Filter_Job)(data)
+	mem.growing_arena_destroy(&job.arena)
+	collections.destroy(&job.rows)
+	mem.free(job, os.heap_allocator())
+}

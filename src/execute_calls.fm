@@ -22,7 +22,6 @@ Execute_Calls :: struct {
 	items:        collections.Array(Execute_Call),
 	preview:      [EXECUTE_CALL_PREVIEW]int,
 	hidden_issue: bool,
-	numbered:     bool,
 	only_mail:    int, // one-based row of the only mail action, or zero when the output cannot identify one
 	failed, stopped: string, // first action of each state, for a folded tool group
 	touched:         Seq,
@@ -61,7 +60,6 @@ execute_calls_set :: proc(parent: ^Part, meta: json.Value, a: Allocator, at: Seq
 	calls.touched = at
 	collections.reserve(&calls.items, snapshot.items.count)
 	calls.failed, calls.stopped = "", ""
-	calls.numbered     = false
 	count, mail_count := 0, 0
 	calls.only_mail    = 0
 
@@ -105,7 +103,6 @@ execute_calls_set :: proc(parent: ^Part, meta: json.Value, a: Allocator, at: Seq
 			part_patch_set(p, (strings.clone(patch, a) or_else ""), a)
 		}
 		if output, has_output := execute_call_output(call); has_output && output != p.output { tool_set_output(p, output, a) }
-		calls.numbered = calls.numbered || p.diff.numbered || p.read_numbered && read_has_source(p)
 
 		for &target in row.targets {
 			target.status, target.done, target.interrupted = p.status, p.done, p.interrupted
@@ -240,15 +237,20 @@ execute_more :: proc(app: ^App, pane: ^Chat_Pane, key: string, extra: int, em: f
 }
 
 @(private = "file")
-execute_call_view :: proc(app: ^App, pane: ^Chat_Pane, call: ^Execute_Call, message_id: string, em: f32, numbered: bool, receipt: Mail_Receipt) {
+execute_call_view :: proc(app: ^App, pane: ^Chat_Pane, call: ^Execute_Call, message_id: string, em: f32, receipt: Mail_Receipt) {
 	p := &call.part
-	tool_part(app, pane, p, p.tool_id, em, grouped = true, below = true, message_id = message_id, child = true, receipt = receipt, numbered_peers = numbered)
-	if len(call.targets) == 0 do return
+	if len(call.targets) == 0 {
+		tool_part(app, pane, p, p.tool_id, em, grouped = true, below = true, message_id = message_id, child = true, receipt = receipt)
+		return
+	}
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 	if ui.row(id = fmt.temp("###targets_{}", p.tool_id)) {
-		ui.spacer(ui.px(math.round(em * TOOL_GROUP_INDENT_EM)))
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 		if ui.column() {
+			if p.output != "" {
+				grouped_tool_output(pane, p, em, execute_patch_output_lines(app, p), ui.font_size() * TOOL_HEADER_ICON_EM)
+				ctx_check(app, ui.prev_box("###output"), .Tool, message_id, pane = pane, child = p.tool_id)
+			}
 			key  := execute_calls_key(p.tool_id)
 			open := part_open(app, key)
 			if extra := len(call.targets) - EXECUTE_CALL_PREVIEW; extra > 0 { execute_more(app, pane, key, extra, em, true, open, false) }
@@ -276,19 +278,27 @@ execute_calls_view :: proc(app: ^App, pane: ^Chat_Pane, parent: ^Part, key, mess
 			}
 			receipt := parent.status == .Done ?parent.mail_receipt: Mail_Receipt {}
 			if open || len(items) <= EXECUTE_CALL_PREVIEW {
-				for &call, i in items { execute_call_view(app, pane, &call, message_id, em, calls.numbered, i + 1 == calls.only_mail ?receipt: {}) }
+				for &call, i in items { execute_call_view(app, pane, &call, message_id, em, i + 1 == calls.only_mail ?receipt: {}) }
 			} else {
-				for i in calls.preview { execute_call_view(app, pane, &items[i], message_id, em, calls.numbered, i + 1 == calls.only_mail ?receipt: {}) }
+				for i in calls.preview { execute_call_view(app, pane, &items[i], message_id, em, i + 1 == calls.only_mail ?receipt: {}) }
 			}
 		}
 	}
 }
 
 @(private = "file")
+execute_patch_output_lines :: proc(app: ^App, p: ^Part) -> int {
+	return p.status == .Error ?TOOL_ERROR_LINES_FOLDED: app.prefs.tool_lines
+}
+
+@(private = "file")
 execute_call_text :: proc(t: ^Copy_Text, app: ^App, pane: ^Chat_Pane, call: ^Execute_Call) {
 	p := &call.part
-	tool_part_text(t, app, pane, p, p.tool_id, child = true)
-	if len(call.targets) == 0 do return
+	if len(call.targets) == 0 {
+		tool_part_text(t, app, pane, p, p.tool_id, child = true)
+		return
+	}
+	if p.output != "" { mono_well_text(t, p.output, execute_patch_output_lines(app, p)) }
 	key  := execute_calls_key(p.tool_id)
 	open := part_open(app, key)
 

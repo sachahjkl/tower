@@ -1,0 +1,146 @@
+#module tower
+
+#import "std:collections"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+execute_highlight_rejects_stale_results_and_preserves_the_utf8_boundary :: proc(t: ^testing.T) {
+	chat: Chat
+	chat_reset(&chat)
+	defer chat_destroy(&chat)
+	start  := "const value = '"
+	pad    := strings.repeat("a", MONO_WELL_MAX_BYTES - len(start) - 1, context.temp_allocator) or_else ""
+	source := strings.concatenate({start, pad, "é';\nreturn value;"}, chat.alloc) or_else ""
+	palette: ui.Code_Palette
+	style := ui.Rich_Style {color = {1, 1, 1, 1}}
+	old   := execute_highlight_prepare(&chat, source, style, palette, 0)
+	defer execute_highlight_free(old)
+	testing.expect_value(t, len(old.snapshot), MONO_WELL_MAX_BYTES - 1)
+	testing.expect(t, strings.has_suffix(old.snapshot, "a"))
+	execute_highlight_work(old)
+
+	palette[.Keyword] = {0, 1, 0, 1}
+	current := execute_highlight_prepare(&chat, source, style, palette, 0)
+	defer execute_highlight_free(current)
+	execute_highlight_work(current)
+	testing.expect(t, !execute_highlight_publish(&chat, old), "a newer palette supersedes a pending result")
+	testing.expect(t, execute_highlight_publish(&chat, current), "the latest result is accepted")
+	cache := collections.get_ptr(&chat.execute_highlights, rawptr(raw_data(source)))
+	if testing.expect(t, cache != nil && cache.runs.count > 0) {
+		runs := to_slice(cache.runs)
+		testing.expect_value(t, runs[0].style.color, palette[.Keyword])
+		testing.expect_value(t, runs[len(runs) - 1].text, "é';\nreturn value;")
+		text := strings.builder_make(allocator = context.temp_allocator)
+
+		for run in runs { strings.builder_write_string(&text, run.text) }
+
+		testing.expect_value(t, strings.to_string(&text), source)
+	}
+
+	late := execute_highlight_prepare(&chat, source, style, palette, 0)
+	defer execute_highlight_free(late)
+	chat_reset(&chat)
+	execute_highlight_work(late)
+	testing.expect(t, !execute_highlight_publish(&chat, late), "the worker owns its input across a reset")
+	testing.expect_value(t, chat.execute_highlights.count, 0)
+}
+
+@(test)
+execute_source_switches_views_and_preserves_details :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, s := bench_app(t)
+			pane   := main_pane(app)
+			session.resize(s, {1120, 780})
+			pref_set(app, "appearance.mode", "dark")
+			pref_set(app, "conversation.detail", "full")
+			detail_load_page(t, app, s, `{"data":[{"id":"execute_views","type":"assistant","content":[
+			{"type":"tool","id":"script_one","name":"execute","time":{"created":1797444000000,"completed":1797444000280},"state":{"status":"completed","input":{"code":"const note = \"Review the recorded files\";\nconst first = await tools.read({ path: \"src/parser.fm\" });\nconst second = await tools.read({ path: \"src/render.fm\" });\nreturn { note, first, second };"}, "content":[{"type":"text","text":"Read two files."}],"metadata":{"toolCalls":[
+				{"tool":"read","status":"completed","input":{"path":"src/parser.fm"}},
+				{"tool":"read","status":"completed","input":{"path":"src/render.fm"}}
+			]}}},
+			{"type":"tool","id":"script_two","name":"execute","state":{"status":"error","input":{"code":"return 451;"},"error":{"message":"The call failed."},"metadata":{"toolCalls":[
+				{"tool":"write","status":"error","input":{"path":"src/report.fm"}}
+			]}}},
+			{"type":"tool","id":"script_plain","name":"execute","state":{"status":"completed","input":{"code":"return 3;"}}}
+		]}]}`)
+			first  := session.get(s, "tp_execute_views_0")
+			plain  := session.get(s, "tp_execute_views_2")
+			toggle := session.find(s, "execute_code", within = first)
+			if !testing.expect(t, toggle != nil, "the execute header offers the recorded script") do return
+			timing := session.get(s, "tk", within = first)
+			testing.expect(t, toggle.rect.min.x >= timing.rect.max.x, "the source button follows the timing")
+			toggle_at   := session.center(toggle)
+			actions     := "tp_script_one_action_0"
+			two_actions := "tp_script_two_action_0"
+			source      := "const note ="
+			testing.expect(t, session.find(s, "execute_code", within = plain) == nil, "no switch without actions")
+			testing.expect(t, session.find(s, actions) != nil)
+			testing.expect(t, session.find_text(s, source) == nil)
+			session.leave(s)
+			session.wait_idle(s)
+			session.save_png(s, "execute-actions-dark.png")
+
+			session.click_at(s, toggle_at)
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, actions) == nil, "source replaces the nested actions")
+			if code := session.find_text(s, source); testing.expect(t, code != nil, "the original script is visible") {
+				testing.expect(t, .Selectable in code.flags)
+				ui.select_box(&app.state, code.key)
+				session.key(s, .C, {.Ctrl})
+				testing.expect(t, strings.contains(session.clipboard(s), "return { note, first, second };"))
+				ui.clear_selection(&app.state)
+			}
+			testing.expect(t, session.find_text(s, "Read two files.") != nil, "the output remains available")
+			testing.expect(t, session.find(s, two_actions) != nil, "another execute call keeps its view")
+			shown, _ := message_text(pane, 0, context.temp_allocator, false)
+			testing.expect(t, strings.contains(shown, source))
+			testing.expect(t, !strings.contains(shown, "\nread\nsrc/parser.fm\n"))
+			session.leave(s)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					code := session.find_text(s, "const note =")
+					return code != nil && len(ui.box_rich_runs(code)) > 1
+				}, "the worker supplies syntax colors")
+			session.save_png(s, "execute-source-dark.png")
+
+			session.click_at(s, session.center(session.get(s, "execute_code", within = session.get(s, "tp_execute_views_0"))))
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, actions) != nil, "click again to restore the actions")
+			testing.expect(t, session.find_text(s, source) == nil)
+			testing.expect(t, session.find_text(s, "Read two files.") == nil, "the output fold is restored")
+			first = session.get(s, "tp_execute_views_0")
+			session.click_at(s, session.center(session.get(s, "head", within = first)))
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, "Read two files.") != nil, "the header still opens output")
+			testing.expect(t, session.find(s, actions) != nil)
+			testing.expect(t, session.find_text(s, source) == nil, "the selected action view stays active")
+
+			session.key(s, .F, {.Ctrl})
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return ui.find_is_open(s.state, session.get(s, "chat").key)
+				}, "the conversation find opens")
+			session.type_text(s, "Review the recorded files")
+			session.wait_until(s, find_current_in_view, "find reveals and highlights the original script")
+			testing.expect_value(t, ui.find_count(), 1)
+			testing.expect(t, session.find(s, actions) == nil)
+			session.key(s, .F, {.Ctrl})
+			session.type_text(s, "Done")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return ui.find_needle() == "Done" && find_current_in_view(s)
+				}, "find returns to the nested actions")
+			testing.expect(t, session.find(s, actions) != nil)
+			session.key(s, .Escape)
+			second := session.get(s, "tp_execute_views_1")
+			session.click_at(s, session.center(session.get(s, "execute_code", within = second)))
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, two_actions) == nil)
+			testing.expect(t, session.find_text(s, "The call failed.") != nil, "an execute error stays visible")
+			plain = session.get(s, "tp_execute_views_2")
+			session.click_at(s, session.center(session.get(s, "head", within = plain)))
+			session.wait_idle(s)
+			testing.expect(t, session.find_text(s, "return 3;") != nil, "the header opens a script without metadata")
+		})
+}

@@ -1,0 +1,240 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:collections"
+#import "std:math"
+#import "std:strings"
+#import "trame:draw"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:platform"
+#import "trame:ui"
+
+Agent_Popup :: struct {
+	pane:  ^Chat_Pane,
+	owner: ^ui.State,
+	chat_gen, connection: u64,
+	anchor:       ui.Key,
+	anchor_build: u64,
+	search:       ui.Line_Edit,
+	focused, searchable: bool,
+	visible_rows:        int,
+	filter:    Agent_Popup_Filter,
+	rows:      collections.Array(int),
+	selected:  int,
+	highlight: string,
+	reveal, enter: bool,
+}
+
+@(private = "file") AGENT_POPUP_ID :: "###agent_popup"
+@(private = "file") AGENT_POPUP_WIDTH :: 264
+@(private = "file") AGENT_POPUP_HEADER :: 48
+@(private = "file") AGENT_POPUP_ROW :: 38
+@(private = "file") AGENT_POPUP_PAD :: 5
+@(private = "file") AGENT_POPUP_MAX_ROWS :: 6
+
+agent_eligible :: proc(a: Agent_Info) -> bool { return a.mode != "subagent" }
+
+agent_name :: proc(a: Agent_Info) -> string { return a.name != "" ?a.name: a.id }
+
+composer_agent :: proc(app: ^App, pane: ^Chat_Pane) -> string {
+	agent := shown_agent(app, pane)
+	return agent != "" ?agent: COMPOSER_DEFAULT_AGENT
+}
+
+@(private = "file")
+agent_popup_connection :: proc(app: ^App) -> u64 { return app.conn != nil ?app.conn.number: 0 }
+
+agent_popup_owns :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	p := &app.palette.agent_popup
+	return p.pane == pane && p.owner == built_state(app) && p.chat_gen == pane.chat.gen &&
+	p.connection == agent_popup_connection(app) && caps_has(app, .Agents)
+}
+
+agent_popup_shown :: proc(app: ^App) -> bool {
+	pane := app.palette.agent_popup.pane
+	return pane != nil && agent_popup_owns(app, pane)
+}
+
+agent_popup_close :: proc(p: ^Agent_Popup, restore_focus := false) {
+	if p.pane == nil do return
+	if restore_focus && p.anchor != 0 { ui.set_focus(p.anchor) }
+	agent_popup_filter_clear(p)
+	delete(p.highlight)
+	p.highlight = ""
+	p.pane, p.owner, p.anchor = nil, nil, 0
+}
+
+agent_popup_destroy :: proc(p: ^Agent_Popup) {
+	agent_popup_close(p)
+	ui.line_edit_destroy(&p.search)
+}
+
+agent_popup_toggle :: proc(app: ^App, pane: ^Chat_Pane) {
+	p := &app.palette.agent_popup
+	if agent_popup_owns(app, pane) { agent_popup_close(p, restore_focus = true); return }
+	agent_popup_close(p)
+	p.pane, p.owner, p.chat_gen = pane, built_state(app), pane.chat.gen
+	p.connection = agent_popup_connection(app)
+	p.anchor_build, p.visible_rows = 0, 0
+	p.focused, p.searchable, p.reveal, p.enter = false, false, false, false
+	p.highlight = (strings.clone(composer_agent(app, pane)) or_else "")
+	ui.line_edit_clear(&p.search)
+	ui.line_edit_clear_history(&p.search)
+	if !flying(app, .Agents, "") { request(app, .Agents, "GET", "/api/agent") }
+}
+
+agent_popup_anchor :: proc(app: ^App, bar: ^ui.Box) {
+	p := &app.palette.agent_popup
+	if !ui.box_current(p.owner, bar) do return
+	p.anchor, p.anchor_build = composer_picker_anchor(p.owner, bar, "agent"), p.owner.build_index
+	// A detached view handles Escape before it builds the window overlays.
+	if ui.key_press(.Escape) { agent_popup_close(p, restore_focus = true) }
+}
+
+agent_popup_build :: proc(app: ^App) {
+	p := &app.palette.agent_popup
+	s := built_state(app)
+	if p.owner != s do return
+	anchor := ui.box_from_key(p.anchor)
+	if !agent_popup_shown(app) || p.anchor_build != s.build_index || !ui.box_current(s, anchor) ||
+	ui.views_hold_keys(&app.program_views) || app.about_open || ui.file_dialog_shown(&app.state) ||
+	model_popup_shown(app) || ui.menu_any_open() {
+		agent_popup_close(p)
+		return
+	}
+	if r, ok := ui.popover_rect(AGENT_POPUP_ID); ok && p.focused {
+		for button in ([3]platform.Mouse_Button { .Left, .Right, .Middle }) {
+			if ui.mouse_pressed(button) && !draw.rect_contains(r, ui.mouse_pos()) && !draw.rect_contains(anchor.rect, ui.mouse_pos()) {
+				agent_popup_close(p)
+				return
+			}
+		}
+	}
+
+	if p.visible_rows == 0 {
+		agent_popup_filter_update(app, p)
+		if !p.filter.ready && app.agents.count > 0 do return
+		p.visible_rows = clamp(p.rows.count, 2, AGENT_POPUP_MAX_ROWS)
+	}
+	search_starts := !p.searchable && p.rows.count > 2
+	if search_starts { p.searchable = true }
+	scale    := ui.scale()
+	width    := min(AGENT_POPUP_WIDTH * scale, max(1, s.window_size.x - 8 * scale))
+	at       := anchor.rect
+	at.min.x  = clamp(at.min.x - scale, 0, max(0, s.window_size.x - width - 4 * scale))
+	at.min.y -= scale
+	gap      := ui.font_size() * 0.35
+	room     := max(at.min.y, s.window_size.y - at.max.y) - gap - AGENT_POPUP_HEADER * scale
+	step     := int(ui.key_press(.Down)) - int(ui.key_press(.Up))
+	enter    := ui.key_press(.Return)
+	chosen   := ""
+	if ui.popover(AGENT_POPUP_ID, at, width, .Above, align_right = false) {
+		if !p.focused && !p.searchable { ui.set_focus(ui.parent_box().key) }
+		agent_popup_header(app, p, scale, search_starts)
+		p.focused = true
+		agent_popup_filter_update(app, p)
+		if enter { p.enter = true }
+		if step != 0 && p.rows.count > 0 {
+			next := clamp(p.selected + step, 0, p.rows.count - 1)
+			if next != p.selected {
+				agent_popup_highlight(app, p, next)
+				p.reveal = true
+			}
+		}
+		chosen = agent_popup_list(app, p, scale, room)
+		if p.enter && p.filter.ready {
+			p.enter = false
+			if chosen == "" && p.rows.count > 0 { chosen = app.agents.data[p.rows.data[p.selected]].id }
+		}
+	}
+	if chosen != "" {
+		choose_agent(app, p.pane, chosen)
+		agent_popup_close(p, restore_focus = true)
+	}
+}
+
+@(private = "file")
+agent_popup_header :: proc(app: ^App, p: ^Agent_Popup, scale: f32, search_starts: bool) {
+	ui.next({width = ui.pct(1), height = ui.px(AGENT_POPUP_HEADER * scale)})
+	if ui.row(.Center, id = "###agent_popup_header") {
+		ui.spacer(ui.px(12 * scale))
+		if p.searchable {
+			key := ui.key_from_string(ui.parent_box().key, "###agent_popup_search")
+			if search_starts { ui.set_focus(key) }
+			if ui.tags("bare") {
+				ui.next({width = ui.fill(), height = ui.px(32 * scale), text_pad = 0})
+				_ = ui.line_edit("###agent_popup_search", &p.search, {placeholder = i18n.tr("Search…"), placeholder_focused = true})
+			}
+		} else {
+			text("agents", i18n.tr("Agents"), ui.theme_color("text"), {font = ui.styled_face(app.font, true, false)}, ui.fill())
+		}
+		ui.spacer(ui.px(12 * scale))
+	}
+}
+
+@(private = "file")
+agent_popup_list :: proc(app: ^App, p: ^Agent_Popup, scale, room: f32) -> (chosen: string) {
+	rule := max(1, math.round(scale))
+	ui.next({width = ui.pct(1), height = ui.px(rule), bg = ui.theme_color("border"), radius = 0})
+	ui.build_box({.Draw_Background}, "###agent_popup_rule")
+	row_height := AGENT_POPUP_ROW * scale
+	pad        := AGENT_POPUP_PAD * scale
+	height     := min(f32(p.visible_rows) * row_height + 2 * pad, max(row_height, room - rule))
+	ui.next({width = ui.pct(1), height = ui.px(height)})
+	if ui.scroll_y("###agent_popup_rows") {
+		view := ui.parent_box()
+		if p.reveal {
+			y := pad + f32(p.selected) * row_height
+			ui.view_jump(view, max(0, ui.view_reveal_offset(view.view_off.y, y, y + row_height, height, pad)))
+			p.reveal = false
+		}
+		ui.spacer(ui.px(pad))
+		if p.rows.count == 0 {
+			loading := !p.filter.ready || (app.agents.count == 0 && flying(app, .Agents, ""))
+			message := loading ?i18n.tr("Loading…"): i18n.tr("No results")
+			text("agent_popup_empty", message, ui.theme_color("soft text"), {height = ui.px(row_height), text_align = .Center}, ui.fill())
+		} else {
+			current := composer_agent(app, p.pane)
+			start   := clamp(int((view.view_off.y - pad) / row_height) - 1, 0, p.rows.count)
+			end     := min(p.rows.count, start + int(math.ceiling(height / row_height)) + 3)
+			ui.spacer(ui.px(f32(start) * row_height))
+
+			for row in start..<end {
+				a := app.agents.data[p.rows.data[row]]
+				if agent_popup_row(app, a, scale, row_height, row == p.selected, a.id == current) { chosen = a.id }
+			}
+
+			ui.spacer(ui.px(f32(p.rows.count - end) * row_height))
+		}
+		ui.spacer(ui.px(pad))
+	}
+	return
+}
+
+@(private = "file")
+agent_popup_row :: proc(app: ^App, a: Agent_Info, scale, height: f32, highlighted, current: bool) -> (clicked: bool) {
+	ui.next({width = ui.pct(1), height = ui.px(height)})
+	if ui.row(.Center, id = fmt.temp("###agent_popup_lane_{}", a.id)) {
+		ui.spacer(ui.px(AGENT_POPUP_PAD * scale))
+		b    := composer_picker_row(fmt.temp("###agent_popup_row_{}", a.id), scale, highlighted)
+		name := agent_name(a)
+		ui.a11y_default(b, {role = .List_Item, .name, selected = highlighted, description = a.description})
+		clicked = ui.signal(b).clicked
+		if ui.parent(b) {
+			ui.spacer(ui.px(AGENT_POPUP_PAD * scale))
+			text("icon", lucide.BOT, ui.theme_color("text"), {font = app.icons, font_size = 16 * scale, text_align = .Center}, ui.px(22 * scale))
+			ui.spacer(ui.px(6 * scale))
+			text("name", name, ui.theme_color("text"), {font = ui.styled_face(app.font, true, false)}, ui.fill())
+			text("check", current ?lucide.CHECK: "", ui.theme_color("soft text"), {font = app.icons, font_size = 15 * scale, text_align = .Center}, ui.px(22 * scale))
+		}
+		ui.spacer(ui.px(AGENT_POPUP_PAD * scale))
+	}
+	return
+}
+
+agent_popup_highlight :: proc(app: ^App, p: ^Agent_Popup, row: int) {
+	p.selected = row
+	delete(p.highlight)
+	p.highlight = (strings.clone(app.agents.data[p.rows.data[row]].id) or_else "")
+}

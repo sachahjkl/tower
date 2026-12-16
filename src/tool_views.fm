@@ -126,12 +126,12 @@ source_well :: proc(id: string, separator: bool) -> ^ui.Box {
 }
 
 diff_view :: proc(app: ^App, id: string, d: diff.Parsed, patch: string, em: f32, max_lines: int, title := "Diff", separator := false, turn := false, truncated := false) {
-	left, has_lines := diff_preview(app, id, d, em, max_lines, title, separator, d.numbered)
+	left, has_lines := diff_preview(app, id, d, em, max_lines, title, separator)
 	if has_lines && source_more(left, em) { diff_full_open(app, title, patch, turn, truncated) }
 }
 
 @(private = "file")
-diff_preview :: proc(app: ^App, id: string, d: diff.Parsed, em: f32, max_lines: int, title: string, separator, numbered: bool) -> (int, bool) {
+diff_preview :: proc(app: ^App, id: string, d: diff.Parsed, em: f32, max_lines: int, title: string, separator: bool) -> (int, bool) {
 	lines := d.lines
 	if len(lines) == 0 do return 0, false
 	shown := min(len(lines), max_lines)
@@ -140,7 +140,7 @@ diff_preview :: proc(app: ^App, id: string, d: diff.Parsed, em: f32, max_lines: 
 		o.max_bytes = TOOL_LINE_CHARS
 		// The edge rows inherit their corners from the column that holds them.
 		if ui.style({ radius = 0 }) {
-			diff.lines_view("###lines", lines[:shown], numbered, o)
+			diff.lines_view("###lines", lines[:shown], d.numbered, o)
 		}
 	}
 	return len(lines) - shown, true
@@ -345,7 +345,7 @@ terminal_message :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, key: st
 				tool_time_control(app, pane, p, em, key, anchor, def_open, running, ui.px(height), 30)
 				if child {
 					if status := part_status_name(p); status != "" {
-						text("state", status, tool_icon_color(p.status), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
+						text("state", status, tool_icon_color(p.status), ui.Style_Mod {height = ui.px(height), font = app.mono, font_size = math.round(em * FS_CAPTION)})
 						ui.space(ui.SPACE_2)
 					}
 				}
@@ -501,7 +501,6 @@ tool_output :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, lines: int, surface := 
 	mono_well("###output", p.output, em, lines, p.status == .Error ?ui.theme_color("bad text"): ui.theme_color("soft text"), &p.output_well, pane.chat.alloc, surface)
 }
 
-@(private = "file")
 execute_source_shown :: proc(p: ^Part) -> string {
 	if p.execute_code > 0 do return p.fields[p.execute_code - 1].value
 	if p.input != "" do return p.input_object ?"": p.input
@@ -511,10 +510,17 @@ execute_source_shown :: proc(p: ^Part) -> string {
 	return ""
 }
 
-execute_details :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, output_lines: int, open, grouped: bool) {
+execute_details :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, output_lines: int, open, grouped, source_open, source_in_details: bool) {
 	width := ui.font_size() * TOOL_HEADER_ICON_EM
+	if source_open || open && source_in_details {
+		if source := execute_source_shown(p); source != "" {
+			ink   := ui.theme_color("text")
+			style := ui.Rich_Style {font = the_app.mono, color = ink}
+			runs  := source_open ?execute_highlight_runs(pane, source, style, p.input != "" || p.execute_code > 0): nil
+			tool_inline_text(pane, "###execute_source", source, &p.stream_well, em, TOOL_INPUT_LINES_MAX, width, grouped, ink, runs)
+		}
+	}
 	if open {
-		tool_inline_text(pane, "###execute_source", execute_source_shown(p), &p.stream_well, em, TOOL_INPUT_LINES_MAX, width, grouped, ui.theme_color("text"))
 		if len(p.fields) > int(p.execute_code > 0) {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
 			if ui.row(id = "###execute_fields") {
@@ -526,29 +532,49 @@ execute_details :: proc(pane: ^Chat_Pane, p: ^Part, em: f32, output_lines: int, 
 			}
 		}
 	}
-	if open || p.status == .Error {
-		lines := open ?output_lines: TOOL_ERROR_LINES_FOLDED
+	if open || source_open || p.status == .Error {
+		lines := open || source_open ?output_lines: TOOL_ERROR_LINES_FOLDED
 		ink   := p.status == .Error ?ui.theme_color("bad text"): ui.theme_color("soft text")
 		tool_inline_text(pane, "###execute_output", p.output, &p.output_well, em, lines, width, grouped, ink)
 	}
 }
 
-execute_details_text :: proc(t: ^Copy_Text, p: ^Part, output_lines: int) {
-	if source := execute_source_shown(p); source != "" { mono_well_text(t, source, TOOL_INPUT_LINES_MAX) }
-	if p.input_object { input_view_text(t, p, skip = p.execute_code) }
-	if p.output != "" { mono_well_text(t, p.output, output_lines) }
+execute_part_text :: proc(t: ^Copy_Text, p: ^Part, output_lines: int, key: string, open: bool, source_key: string, source_open, source_in_details: bool) {
+	if source := execute_source_shown(p); source != "" {
+		if source_open || t.whole && source_key != "" {
+			if copy_fold(t, source_key, source_open) {
+				copy_box(t, source)
+				copy_unfold(t, source_open)
+			}
+		} else if source_in_details && copy_fold(t, key, open) {
+			mono_well_text(t, source, TOOL_INPUT_LINES_MAX)
+			copy_unfold(t, open)
+		}
+	}
+	if p.input_object && copy_fold(t, key, open) {
+		input_view_text(t, p, skip = p.execute_code)
+		copy_unfold(t, open)
+	}
+	if p.output == "" do return
+	full_output := open || source_open
+	if copy_fold(t, key, full_output) {
+		mono_well_text(t, p.output, output_lines)
+		copy_unfold(t, full_output)
+	} else if p.status == .Error {
+		mono_well_text(t, p.output, TOOL_ERROR_LINES_FOLDED)
+	}
 }
 
-tool_source_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, message_id: string, em: f32, child, open, numbered_peers: bool) {
+tool_source_body :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, message_id: string, em: f32, child, open: bool) {
 	lines := open ?app.prefs.tool_lines: DIFF_FOLDED_LINES
 	full: Source_Full
 	if tool_kind(p.tool_name) == .Edit {
 		title := tool_diff_title(p)
-		if left, has_lines := diff_preview(app, "###diff", p.diff, em, lines, title, true, p.diff.numbered || numbered_peers); has_lines {
+		if left, has_lines := diff_preview(app, "###diff", p.diff, em, lines, title, true); has_lines {
 			full = {.title, data = p.patch, .left}
 		}
 	} else {
-		full = read_view(app, pane, p, em, lines, numbered_peers)
+		full = read_view(app, pane, p, em, lines)
 	}
 	if child { execute_child_file_actions(app, pane, message_id, p, em, full, inset = false) }
 	else { source_full_action(app, full, em) }

@@ -89,18 +89,20 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Sub-agents**: a card for each launch (its agent, state, live activity, duration, model, tokens, cost, prompt and
   result), the result line where it came back, a strip of the running ones above the composer, a header menu of all of
   them; drill down into one and back (breadcrumb, Alt+Left).
-- **The composer**: select the agent and model for this session. In the model picker, use Ctrl+F to star a model.
+- **The composer**: click the agent name to choose Build, Plan or another available agent above the button.
+  In the model picker, use Ctrl+F to star a model.
   Use Ctrl+Enter to switch between favorites and all models. Use Left and Right to select the reasoning effort.
   Use the sliders for speed and session approvals when available. Press Enter to apply the changes or Escape to cancel.
   Open Preview and Terminal beside the model button. Hover over Send to see its shortcut.
-  Drag the top edge of the model menu to change how many models it shows.
+  Drag the top edge of the model menu to change how many models it shows. The bottom stays above the button.
   To attach images, PDFs and text files, use **+**, paste or drop them.
 - **Slash commands**: type `/` to see Tower and server commands. Press Tab to complete a name.
   Press Enter to run a selected command that takes no arguments.
   Use `/fork` to branch from a running session without stopping it. Use `/timeline` to jump to a prompt.
   Use `/copy` to copy the last answer or `/terminal` to start a new terminal.
   Use `/clear` to start fresh with the same folder, agent, model and effort. The original conversation stays available.
-  Use `/cd <folder>` to change the working folder. Put the draft on the next line.
+  Use `/cd <folder>` to change the working folder. Press Tab to complete a folder name.
+  Press Enter to use the typed path. Put the draft on the next line.
   Use `/editor` to edit the draft with `VISUAL` or `EDITOR`. Configure the editor to wait until the file closes.
   If the server has the session mail plugin, use `/mail` to search and read messages.
   Use `/highlights` to read the bundled OpenCode release notes.

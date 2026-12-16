@@ -36,6 +36,10 @@ read the end of the call as the end of the child: a launch showed as "done" a se
 - **"Newer" is the order of the messages**, not the clocks. A report is delivered after the step that made the call,
   and a follow-up call is in a step after the report it answers. `Sub_Index` keeps, for each child, the index of its
   last report and of its last launching call (`calls`).
+- **A fork inherits the transcript, not the children.** The server gives copied messages new IDs and preserves
+  their creation times. The source boundary ID in `fork.boundary` does not identify a message in the fork.
+  When the session has `fork.sessionID`, calls in messages created before the fork's `time.created` are historical.
+  They can still show their reports and link to their children. They cannot claim ownership or show live state.
 - **A report that says its work still runs keeps the child running** (`Message.sub_running`, read from the tag).
   Its card says so; the final report ends it.
 - **The report shows as it comes.** At `session.inbox.enqueued` with a synthetic item, Tower adds the message at the end
@@ -43,12 +47,14 @@ read the end of the call as the end of the child: a launch showed as "done" a se
   its place; `session.inbox.cancelled` drops it (`queue_shown_as_sent`, `chat_drop`).
 - **Each report is its own row**, as on the desktop: the call's card shows the last one, the conversation shows them
   all. A row of a "still running" report has a quiet mark, not a lamp: it is a past event, the card says the present.
-- **The launch card uses one surface.** When the pointer enters its header, only Open and the chevron brighten.
-  The header and Open keep separate keyboard focus and actions.
+- **The report header joins its body.** Round all four corners when folded. Keep both lower corners square when
+  expanded so the face meets the rail. Use the same shape for pointer states and keyboard focus.
+- **The launch card uses one disclosure surface.** Its padding and folded summary share the header's hover and
+  action. Open keeps its own focus and action. Dragging to select text in the expanded card does not fold it.
 - **What runs is kept, not computed per frame.** `sub_running` makes the list of running children again only when
   the index (`subs_seq`), what runs (`marks_ver`) or the list of children (`children_ver`) changed. The header's button,
-  the chips over the composer and the activity tray read it. A child that a call names but that the children list
-  does not have yet counts in the tray's line (`unlisted`).
+  the chips over the composer and the activity tray read it. A live child that a call names appears in the
+  composer's count and the tray's list, even before the children list includes it.
 
 ## Refused
 

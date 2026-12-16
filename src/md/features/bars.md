@@ -118,6 +118,16 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
 - **A tool names its palette command only in the main view** (`ui.Command{id}`): a name stated twice goes to the last
   box built, and the palette's commands act on the main view.
 
+## Model picker height
+
+The grip changes the list viewport in row units. A short query or an empty result keeps the same viewport.
+The window caps the viewport without changing the saved preference. Drag continuously and save whole rows on release.
+The list clips its rows; the header, settings and footer keep their own heights.
+When a local catalogue exists, prepare the first result before showing the panel. Keep the search editor active during preparation.
+If the catalogue has yet to arrive, show the loading state immediately. Keep the current settings space during a filter or catalogue refresh.
+Use one selection to measure and build the settings. A click in the list updates the settings in the next build.
+The toolkit places the popover above its anchor using the current layout.
+
 ## Composer Add menu
 
 The plus button opens above the composer. Its rows act on the pane that built it, including in a detached window.

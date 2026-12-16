@@ -1,0 +1,104 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+disclosure_capture_scale :: proc(s: ^session.Session) -> string {
+	scale   := os.lookup_env("TOWER_DISCLOSURE_CAPTURE", context.temp_allocator) or_else ""
+	dpi: f32 = 1
+	if scale == "125" { dpi = 1.25 }
+	if scale == "500" { dpi = 5 }
+	if scale != "" {
+		session.resize(s, {1240, 580})
+		session.set_dpi(s, dpi)
+	}
+	return scale
+}
+
+// Sample the rendered fill and ring where neither the text nor the rail can cover the header.
+expect_disclosure_corners :: proc(t: ^testing.T, s: ^session.Session, head: ^ui.Box, open: bool, label: string) {
+	img    := session.capture(s)
+	x0, x1 := int(head.rect.min.x) + 1, int(head.rect.max.x) - 2
+	y0, y1 := int(head.rect.min.y) + 1, int(head.rect.max.y) - 2
+	px     := int(s.win.dpi_scale)
+
+	for y in ([2]int { y0, y1 }) {
+		for x in ([2]int { x0, x1 }) {
+			edge := x == x0 ?x + 12 * px: x - 12 * px
+			corner, straight := session.pixel(img, x, y), session.pixel(img, edge, y)
+			square    := open && (y == y1 || x == x0 && head == session.find(s, "n_mail"))
+			tolerance := square ?3: 1
+			testing.expectf(t, session.near(corner, straight, tolerance) == square,
+				"{} corner ({}, {}), square {}: {} vs {}", label, x, y, square, corner, straight)
+		}
+	}
+}
+
+@(test)
+conversation_disclosure_header_corners :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t)
+			pref_set(app, "appearance.theme", "OpenCode")
+			pref_set(app, "appearance.mode", "dark")
+			pref_set(app, "appearance.finish", "machined")
+			pref_set(app, "appearance.animations", "off")
+			scale := disclosure_capture_scale(s)
+			detail_load_page(t, app, s, `{"data":[
+			{"id":"mail","type":"synthetic","time":{"created":1797163210000},"text":"<session-mail from=\"trame\" session=\"ses_2\" id=\"abc\" kind=\"message\">\nThe release is ready.\nAll three applications passed their checks.\n</session-mail>"},
+			{"id":"report","type":"synthetic","time":{"created":1797163205000},"description":"Corriger les références implicites","metadata":{"source":"subagent","childID":"ses_3","agent":"general","state":"completed"},"text":"<subagent sessionID=\"ses_3\" state=\"completed\" description=\"Corriger les références implicites\">\nThe references are explicit and the focused checks passed.\n</subagent>"},
+			{"id":"ask","type":"user","time":{"created":1797163200000},"text":"Review the release."}
+		]}`)
+			pane := main_pane(app)
+			pane.chat.have_self, pane.chat.self.title = true, "Tower"
+
+			for name in ([2]string { "report", "mail" }) {
+				box  := name == "report" ?session.get(s, "head", within = session.get(s, "sr_report")): session.get(s, "n_mail")
+				size := box.rect.max - box.rect.min
+				at   := session.center(box)
+				session.move(s, at)
+				session.wait_idle(s)
+				expect_disclosure_corners(t, s, box, false, fmt.temp("{} folded hover", name))
+				if scale != "" { session.save_png(s, fmt.temp("{}-folded-{}.png", name, scale)) }
+
+				session.press(s, at)
+				session.wait_idle(s)
+				testing.expect(t, box.active_t > 0.9, "the pointer presses the header")
+				if scale == "" { expect_disclosure_corners(t, s, box, false, fmt.temp("{} folded press", name)) }
+				session.release(s, at)
+				session.wait_idle(s)
+				testing.expect(t, part_open(app, name), "the header click opens the body")
+				testing.expect_value(t, box.rect.max - box.rect.min, size)
+				session.move(s, session.center(box))
+				session.wait_idle(s)
+				expect_disclosure_corners(t, s, box, true, fmt.temp("{} expanded hover", name))
+				if name == "mail" {
+					img  := session.capture(s)
+					rail := session.get(s, "event_rail")
+					x, y := int(rail.rect.min.x), int(rail.rect.min.y)
+					testing.expect(t, session.near(session.pixel(img, x, y), session.pixel(img, x, y + 10), 3),
+						"the rail starts flat against the top of the header")
+				}
+				if scale != "" { session.save_png(s, fmt.temp("{}-expanded-{}.png", name, scale)) }
+
+				if scale == "" {
+					session.leave(s)
+					session.wait_idle(s)
+					expect_disclosure_corners(t, s, box, true, fmt.temp("{} expanded rest", name))
+					session.key(s, .Tab)
+					session.key(s, .Tab, {.Shift})
+					session.wait_idle(s)
+					testing.expect(t, s.state.focus_visible && s.state.focus_key == box.key, "the header has keyboard focus")
+					expect_disclosure_corners(t, s, box, true, fmt.temp("{} expanded focus", name))
+					session.key(s, .Space)
+					session.wait_idle(s)
+					testing.expect(t, !part_open(app, name), "Space collapses the focused header")
+					expect_disclosure_corners(t, s, box, false, fmt.temp("{} folded focus", name))
+				}
+			}
+		})
+}

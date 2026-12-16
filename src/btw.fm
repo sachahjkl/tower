@@ -8,6 +8,7 @@ fmt :: #import "std:format"
 #import "std:math"
 #import "std:strings"
 #import "trame:host"
+#import "trame:store"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
@@ -50,7 +51,7 @@ btw_open :: proc(app: ^App, id: string) -> ^Chat_Pane {
 	if pane == nil do return nil
 	if pane.chat.id != id { btw_cancel_extract(app) }
 	pane_show(app, pane, id)
-	ui.view_open(&app.program_views, BTW_VIEW, app, owner = &app.state)
+	btw_open_panel(app)
 	return pane
 }
 
@@ -61,7 +62,23 @@ btw_wait_fork :: proc(app: ^App, from: ^Chat_Pane, out: u64) {
 	if pane == nil do return
 	btw_cancel_extract(app)
 	pane_wait_fork(app, pane, from, out)
-	ui.view_open(&app.program_views, BTW_VIEW, app, owner = &app.state)
+	btw_open_panel(app)
+}
+
+@(private = "file")
+btw_open_panel :: proc(app: ^App) {
+	vs := &app.program_views
+	if ui.view_is_open(vs, BTW_VIEW) {
+		btw_restore_panel(app)
+	} else if ui.view_presentation(vs, BTW_VIEW) != .Panel {
+		// Trame reserves keyboard input as soon as an external view opens.
+		line := store.get(&vs.memory, BTW_VIEW) or_else ""
+		if saved, ok := ui.views_parse(line); ok {
+			saved.as = .Panel
+			_        = store.set(&vs.memory, BTW_VIEW, ui.views_format(saved))
+		}
+	}
+	ui.view_open(vs, BTW_VIEW, app, owner = &app.state)
 }
 
 // The pane the panel shows, made when none is.
@@ -161,15 +178,19 @@ btw_extract :: proc(app: ^App, at: Maybe([2]int)) {
 	host.host_settle(&app.window)
 }
 
-// Convert a presentation request before Trame opens a window for the panel.
+// The Window action transfers the pane before Trame opens a window for the panel.
 btw_detach_follow :: proc(app: ^App) {
 	pane := btw_pane(app)
 	if pane == nil || app.visiting != nil do return
 	item, open := ui.view_info(&app.program_views, BTW_VIEW)
 	if !open do return
 	ws := &app.session_windows
-	if item.presentation != .Panel {
+	if item.presentation == .External {
 		btw_extract(app, nil)
+		return
+	}
+	if item.presentation != .Panel {
+		btw_restore_panel(app)
 		return
 	}
 	ws.aside_place = ui.View_Place {space = SESSION_SPACE, edge = item.edge, stack = item.stack}

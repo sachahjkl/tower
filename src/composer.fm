@@ -108,11 +108,12 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 	// One way queues and the other steers. The queue owns Ctrl+Shift+Enter while messages wait.
 	submit, other, first := false, false, false
 	selected := ""
-	keys     := pane.composer.focused && !model_popup_shown(app)
+	keys     := pane.composer.focused && !model_popup_shown(app) && !agent_popup_shown(app)
 	is_main  := pane == main_pane(app) // (the activity, and the keys typed with nothing focused, are the main view's)
 	composer_attach_key(app, pane)
 	// (the tray's keys with the focus nowhere too: a click on one of its rows leaves it there)
 	if is_main && app.activity.open && (pane.composer.focused || ui.focus_key() == 0) { activity_keys(app) }
+	cd_track(app, pane)
 	if keys { mention_keys(app, pane) }
 	if keys { selected = slash_keys(app, pane) }
 	if keys { history_track(app, pane) }
@@ -180,12 +181,14 @@ composer :: proc(app: ^App, pane: ^Chat_Pane, em: f32) {
 				pane.composer.focused  = res.focused
 				pane.composer.edit_key = res.box.key
 				if a, ok := ui.paste_answer(res.box.key, { .Files, .Image }); ok { composer_paste_take(app, pane, a) }
-				if _, shell := composer_shell_input(&pane.composer); shell {
+				_, _, cd := cd_argument(&pane.composer)
+				if _, shell := composer_shell_input(&pane.composer); shell || (cd && cd_allowed(app, pane)) {
 					pane.composer.mentions.open = false
 				} else {
 					mention_track(app, pane)
 				}
 				slash_track(app, pane)
+				cd_track(app, pane)
 				if pane.composer.focus_next { ui.set_focus(res.box.key); pane.composer.focus_next = false }
 				ctx_check(app, res.box, .Composer, pane = pane)
 				if res.committed { submit, other = true, !app.prefs.ctrl_enter }
@@ -212,8 +215,7 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 	label, name := composer_model_label(app, pane)
 	if label == "" { label, name = i18n.tr("default model"), i18n.tr("default model") }
 	model, provider := shown_model(app, pane)
-	agent := shown_agent(app, pane)
-	if agent == "" { agent = COMPOSER_DEFAULT_AGENT }
+	agent        := composer_agent(app, pane)
 	agent_set    := agent != COMPOSER_DEFAULT_AGENT
 	has_models   := caps_has(app, .Models)
 	popup        := has_models && app.prefs.model_popup
@@ -247,8 +249,8 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 			}
 			// (the bar says the state in a word, the "…" menu's row says what it is too: a menu filters on its label)
 			agent_label := fmt.temp(i18n.tr("Agent: {}"), agent)
-			if caps_has(app, .Agents) && ui.toolbar_tool("agent", { label = agent_label, bar_label = agent, icon = lucide.BOT, words = true, priority = agent_set ?2: 0, lit = chooser_shows(app, .Agents) }) {
-				chooser_toggle(app, pane, .Agents)
+			if caps_has(app, .Agents) && ui.toolbar_tool("agent", { label = agent_label, bar_label = agent, icon = lucide.BOT, words = true, priority = agent_set ?2: 0, lit = agent_popup_owns(app, pane) }) {
+				agent_popup_toggle(app, pane)
 			}
 			// (the bar: the name, as a person reads it, cut in its middle past a cap; the menu row and the tip: provider/name)
 			shown      := ui.elide(ui.top_style().font, ui.font_size(), name, math.round(em * COMPOSER_MODEL_MAX_EM), .Middle)
@@ -308,7 +310,9 @@ composer_bar :: proc(app: ^App, pane: ^Chat_Pane, em: f32) -> (submit, other: bo
 	}
 	// (the tools' menus, built where they always are: a tool opens its own under itself, or as its row's submenu in "…")
 	composer_add_menu(app, pane)
-	if model_popup_owns(app, pane) { model_popup_anchor(app, ui.prev_box(fmt.temp("###{}", id))) }
+	bar := ui.prev_box(fmt.temp("###{}", id))
+	if model_popup_owns(app, pane) { model_popup_anchor(app, bar) }
+	if agent_popup_owns(app, pane) { agent_popup_anchor(app, bar) }
 	// /variants can open the menu even when the model picker owns the toolbar control.
 	if popup && ui.menu_is_open(variant_menu_id(app, pane)) {
 		variants, variant = composer_variants(app, pane), shown_variant(app, pane)

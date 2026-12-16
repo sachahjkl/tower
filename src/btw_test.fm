@@ -10,6 +10,7 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
 #import "trame:lucide"
+#import "trame:store"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
@@ -480,6 +481,69 @@ btw_opens_its_panel_before_the_fork :: proc(t: ^testing.T) {
 			testing.expect(t, btw_pane(app) == nil, "a fork refused: the panel closed")
 			testing.expect(t, !ui.view_is_open(&app.program_views, BTW_VIEW), "its view closed")
 			testing.expect_value(t, ui.text_edit_string(&main.composer.area), "/btw hello")
+		})
+}
+
+@(test)
+btw_ignores_saved_window_presentation :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s  := bench_app(t, draw_frames = false)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			vs   := &app.program_views
+			main := main_pane(app)
+			bench_clear(app)
+			_ = store.set(&vs.memory, BTW_VIEW, "v1 as=external open=0 window=800x600 dock=session:right:32:0")
+			main.composer.focus_next = true
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).composer.focused }, "the main composer focused")
+
+			for sid, i in ([3]string { "ses_3", "ses_4", "ses_5" }) {
+				session.type_text(s, "/btw Check the image tests.")
+				session.key(s, .Return)
+				pane := btw_pane(app)
+				if !testing.expectf(t, pane != nil && pane_forking(pane), "{}: the panel waits for the server", sid) do return
+				fork       := bench_take(t, .Btw_Fork)
+				info, open := ui.view_info(vs, BTW_VIEW)
+				if !testing.expect(t, open && info.presentation == .Panel && info.space == SESSION_SPACE && info.edge == .Right, "the aside opens in the session dock") do return
+				session.wait_box(s, "btw_pending")
+				// Trame must not reserve the owner's next keys for an external opening.
+				session.type_text(s, "main draft")
+				testing.expect_value(t, ui.text_edit_string(&main.composer.area), "main draft")
+				ui.text_edit_set(&main.composer.area, "")
+				testing.expect(t, session.view_window(s, vs, BTW_VIEW) == nil && session_window_for(app, sid) == nil, "no window while the fork is pending")
+
+				bench_answer(app, fork, 200, fmt.temp(`{{"data":{{"id":"{}"}}}}`, sid))
+				bench_answer(app, bench_take(t, .Messages), 200, btw_page(sid, "Check the image tests."))
+				bench_answer(app, bench_take(t, .Btw_Aside), 200, "{}")
+				bench_answer(app, bench_take(t, .Prompt), 200, "{}")
+				delta(app, sid, "The image tests pass.")
+				session.wait_box(s, fmt.temp("msg_{}_a", sid))
+				if !testing.expect(t, btw_pane(app) == pane && session_window_for(app, sid) == nil, "the reply stays in the same docked pane") do return
+
+				if i == 0 {
+					session.click(s, "view_tab_view_btw", .Right)
+					session.click(s, "mi_0_vm_window")
+					session.wait_until(s, sid, proc(s: ^session.Session, sid: string) -> bool {
+							app := (^App)(s.user)
+							win := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, sid)
+							return win != nil && win.win.active && session.find(win, "session_handle") != nil
+						}, "explicit extraction opens a session window")
+					testing.expect(t, btw_pane(app) == nil && session_window_for(app, sid) != nil)
+					win := session.view_window(s, vs, SESSION_WINDOW_VIEW, sid)
+					session.activate(win, false)
+					session.activate(s, true)
+				} else {
+					session.click(s, "view_tab_view_btw", .Right)
+					session.click(s, "mi_1_vm_float")
+					info, open = ui.view_info(vs, BTW_VIEW)
+					if !testing.expect(t, open && info.presentation == .Panel && session_window_for(app, sid) == nil, "only the Window action detaches the aside") do return
+					session.click(s, "view_stack_close")
+					session.wait_until(s, proc(s: ^session.Session) -> bool { return btw_pane((^App)(s.user)) == nil }, "the close button removes the aside")
+				}
+				main.composer.focus_next = true
+				session.wait_until(s, proc(s: ^session.Session) -> bool { return main_pane((^App)(s.user)).composer.focused }, "the main composer focused again")
+			}
 		})
 }
 

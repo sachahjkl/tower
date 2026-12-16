@@ -1,0 +1,112 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "trame:syntax"
+#import "trame:ui"
+
+Execute_Highlight :: struct {
+	source:     string,
+	style:      ui.Rich_Style,
+	palette:    ui.Code_Palette,
+	pending:    ^Execute_Highlight_Job,
+	slot:       int,
+	gen, shown: u64,
+	runs:       collections.Array(ui.Rich_Run),
+}
+
+Execute_Highlight_Job :: struct {
+	slot:       int,
+	gen, shown: u64,
+	key:        rawptr,
+	snapshot:   string,
+	style:      ui.Rich_Style,
+	palette:    ui.Code_Palette,
+	runs:       collections.Array(ui.Rich_Run),
+}
+
+execute_highlight_runs :: proc(pane: ^Chat_Pane, source: string, style: ui.Rich_Style, recorded: bool) -> []ui.Rich_Run {
+	if recorded {
+		app     := the_app
+		chat    := &pane.chat
+		slot    := pane_index(app, pane)
+		palette := ui.code_palette()
+		if cached := collections.get_ptr(&chat.execute_highlights, rawptr(raw_data(source))); cached != nil &&
+		len(cached.source) == len(source) && cached.style == style && cached.palette == palette {
+			if cached.pending == nil do return to_slice(cached.runs)
+			if cached.slot == slot && cached.gen == chat.gen && cached.shown == app.shown_seq do return execute_plain_runs(source, style)
+		}
+		job := execute_highlight_prepare(chat, source, style, palette, slot, app.shown_seq)
+		ui.task(&app.state, execute_highlight_work, execute_highlight_done, job, execute_highlight_free)
+	}
+	return execute_plain_runs(source, style)
+}
+
+@(private = "file")
+execute_plain_runs :: proc(source: string, style: ui.Rich_Style) -> []ui.Rich_Run {
+	runs   := ui.frame_new([1]ui.Rich_Run)
+	runs[0] = {text = source, .style}
+	return runs[:]
+}
+
+execute_highlight_prepare :: proc(chat: ^Chat, source: string, style: ui.Rich_Style, palette: ui.Code_Palette, slot: int, shown := u64(0)) -> ^Execute_Highlight_Job {
+	end := min(len(source), MONO_WELL_MAX_BYTES)
+
+	for end < len(source) && end > 0 && source[end] & 0xC0 == 0x80 { end -= 1 }
+
+	heap := os.heap_allocator()
+	job  := memory.new(Execute_Highlight_Job, heap) or_else nil
+	key  := rawptr(raw_data(source))
+	job^  = {.slot, gen = chat.gen, .shown, .key, snapshot = (strings.clone(source[:end], heap) or_else ""), .style, .palette, runs = {allocator = heap}}
+	if chat.execute_highlights.entries == nil { chat.execute_highlights.allocator = chat.alloc }
+	runs := (collections.get(&chat.execute_highlights, key) or_else {}).runs
+	collections.set(&chat.execute_highlights, key, Execute_Highlight {.source, .style, .palette, pending = job, .slot, gen = chat.gen, .shown, .runs})
+	return job
+}
+
+execute_highlight_work :: proc(data: rawptr) {
+	job := (^Execute_Highlight_Job)(data)
+	if js, ok := syntax.language_of_file("script.js"); ok {
+		ui.code_runs(job.snapshot, js, job.style, &job.runs, palette = &job.palette)
+	}
+}
+
+execute_highlight_publish :: proc(chat: ^Chat, job: ^Execute_Highlight_Job) -> bool {
+	if chat.gen != job.gen do return false
+	cache := collections.get_ptr(&chat.execute_highlights, job.key)
+	if cache == nil || cache.pending != job do return false
+	if cache.runs.allocator.procedure == nil { cache.runs.allocator = chat.alloc }
+	collections.resize(&cache.runs, 0)
+	end := 0
+
+	// Rebase the bounded runs onto the chat's source before freeing the worker's snapshot.
+	for run in to_slice(job.runs) {
+		colored     := run
+		colored.text = cache.source[end:end + len(run.text)]
+		end         += len(run.text)
+		collections.append(&cache.runs, colored)
+	}
+
+	if end < len(cache.source) { collections.append(&cache.runs, ui.Rich_Run { text = cache.source[end:], style = job.style }) }
+	cache.pending = nil
+	return true
+}
+
+@(private = "file")
+execute_highlight_done :: proc(data: rawptr, _: u64) {
+	job := (^Execute_Highlight_Job)(data)
+	app := the_app
+	defer execute_highlight_free(job)
+	if app.shown_seq != job.shown || app.visiting != nil do return
+	if execute_highlight_publish(&app.panes[job.slot].chat, job) { app.cx.shared_moved = true }
+}
+
+execute_highlight_free :: proc(data: rawptr) {
+	job  := (^Execute_Highlight_Job)(data)
+	heap := os.heap_allocator()
+	delete(job.runs)
+	delete(job.snapshot, heap)
+	memory.free(job, heap)
+}
