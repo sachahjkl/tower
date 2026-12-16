@@ -20,9 +20,10 @@ Every step is a command of `tools/towertool` (`help` lists them), on Windows and
 - `build [dev|release|debug] [--force]` builds the program into `build/tower` (`build.bat` and `./build.sh` are its
   shortcuts): dev with no word. `TRAME=<folder>` builds against another toolkit checkout.
 - `test` runs the tests of the program, of `src/update` and of the tool. Use `test <filter>` for program tests whose names contain the filter.
+- `test --release-regressions` runs only the two optimized headless UI tests from `check`.
 - `ci` compiles the program tests, runs the update and tool tests, builds the release and checks the Windows launcher.
-- `check` runs the changelog, the scopes, the catalogues, the notices, the flake pin, `formula check` of each system and
-  of the tool, the tests, then a release build that takes the program's place.
+- `check` runs the changelog, the scopes, the catalogues, the notices, the flake pin and `formula check` for both targets and the tool.
+  It runs the regular tests and the release regressions before it builds and replaces the program.
 - When a test count changes, update `.github/test-totals` (Linux: update, tool, application).
 - Set the signing key prefix with `git config --local trame.testSigningKey /absolute/path/to/key-prefix`.
 - `ship <version>` runs the full check in isolation on Linux. It signs the result and pushes its Git note

@@ -6,6 +6,10 @@ purpose, the decisions, what was refused.
 - Before the first push, ship runs the full local check, including rendered tests and captures.
   A green remote build cannot replace it. Push and tag only the commit that passed the local check.
 - Test selection belongs to the command line. A shell filter must never silently narrow a full release check.
+- About navigation and sidebar commands can fail only with Formula optimization. The release check reruns their
+  existing headless tests in an optimized executable. Keep the regular test build unoptimized for fast iteration.
+- Require one passing test per release regression filter. Formula reports success even when a filter matches no tests.
+  Prefix the optimized test summaries so the signed proof counts only the three full suites.
 - CI builds the application tests on each target but only runs the update and tool tests. Software rendering
   dominates the Windows job. The full local check owns the application tests and their pixel assertions.
   Windows CI still starts the release executable to catch a broken manifest.

@@ -31,6 +31,13 @@ running program renamed to `.old` and the new one to its name. If the second ren
 removed at the next start (`update.remove_leftovers`). On Linux the new file is made executable and renamed over the program: the running process keeps
 its open file.
 
+## Release check
+
+`towertool check` reruns two headless UI tests with Formula's release optimization before it builds the release.
+The tests cover navigation from About to What's new and sidebar commands at wide and narrow widths.
+Use `towertool test --release-regressions` to run these two tests on their own.
+The signed proof totals count the update, tool and regular application suites.
+
 ## The key
 
 Ed25519, its own pair. Public half: `PRODUCT.public_key` in `src/update/product.fm`. Private half: `secrets/production.yaml` (SOPS, age: `.sops.yaml`)
