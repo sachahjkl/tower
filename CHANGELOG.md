@@ -4,6 +4,13 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.112.2] - 2026-12-16 23:10
+
+### Fixed
+- **Window resizing on Linux.** Tower displays the new window size when you switch between tiled and floating layouts.
+- **Model picker resizing.** The controls below the list stay in place when you drag the top edge at fractional display scales.
+- **Button widths on Linux.** Labels and icons no longer overlap in About or the sidebar. Answer choices fill the question card, and Send stays inside it.
+
 ## [0.112.1] - 2026-12-16 20:28
 
 ### Added
@@ -2496,6 +2503,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.112.2]: https://github.com/sachahjkl/tower/releases/tag/v0.112.2
 [0.112.1]: https://github.com/sachahjkl/tower/releases/tag/v0.112.1
 [0.111.1]: https://github.com/sachahjkl/tower/releases/tag/v0.111.1
 [0.111.0]: https://github.com/sachahjkl/tower/releases/tag/v0.111.0
