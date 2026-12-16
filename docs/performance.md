@@ -112,6 +112,25 @@ Each run alternated insertion and backspace for 300 frames. The test excludes de
 With drawing disabled, the single paragraph took 43.79 ms to build before the change and 6.97 ms after it.
 The old wrapper measured the remaining paragraph for every visual line. The candidate stops at the first break that exceeds the line width.
 
+### Windows: waiting for a frame after text input
+
+Tower 0.110.0 ran on an isolated Windows VM with WARP 1.0.22 and a 64 Hz display.
+The benchmark posted key messages during idle periods and after window resizes.
+Each run inserted 72 characters, growing the draft from 264 to 336 bytes.
+An insertion and a deletion in one frame can leave the pixels unchanged, so this test used only insertions.
+
+The table gives milliseconds from the Windows text event timestamp to the DXGI `Present_Start` event for the changed frame.
+It excludes keyboard hardware and display scanout. Each cell gives the median, 95th percentile and maximum.
+
+| Frame rate | Trame 0.426.1 | Trame `8f8eadca` |
+|---|---:|---:|
+| Default | 7.62 / 43.94 / 66.98 | 3.31 / 6.21 / 11.95 |
+| Default, second run | 7.52 / 51.55 / 85.54 | 3.27 / 5.21 / 6.55 |
+| 30 Hz | 7.42 / 36.40 / 50.73 | 3.24 / 3.63 / 9.70 |
+
+All 221 batches changed the draft and reached DXGI in the same loop iteration.
+The external Windows trace recorded all 406 presentations that Tower counted.
+
 ## Home search: 100,000 local results
 
 Run `nix develop -c ./build/towertool test home_search_range_100000`.
