@@ -53,6 +53,16 @@ status_color :: proc(s: Tool_Status) -> Color {
 	return {}
 }
 
+tool_status_name :: proc(status: Tool_Status) -> string {
+	switch status {
+	case .Pending, .Running: return i18n.tr("Running")
+	case .Done: return i18n.tr("Done")
+	case .Error: return i18n.tr("Failed")
+	case .Unknown: return ""
+	}
+	return ""
+}
+
 Rail_Draw :: struct { status: Tool_Status, above, below: bool, head: f32 }
 
 // The timeline's gutter: a carved rail through the calls of a run, and at the height of the header the call's mark:
@@ -124,56 +134,69 @@ tool_background_row :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, shel
 	}
 }
 
-// A tool call on the timeline: a flat row (its header lights under the pointer), its input and output in wells when
-// open. `above`, `below`: calls right before and after it, joined by the rail.
+@(private = "file")
+tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key: string, anchor: ^ui.Box, open, def_open, edits, running: bool) {
+	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
+	// The heading can move into a plate without changing its keyboard focus key.
+	ui.current_state().key_under = anchor.key
+	hb       := ui.build_box({.Clickable, .Focusable}, "###head")
+	hb.custom = part_head_draw
+	if open { ui.a11y_set(hb, { role = .Button, name = p.tool_name, description = tool_status_name(p.status), expanded = true }) }
+	if ui.signal(hb).clicked { part_toggle(app, pane, key, hb, def_open) }
+	if ui.parent(hb) {
+		ui.space(ui.SPACE_2)
+		failed := p.status == .Error
+		ink    := ui.srgb_step(ui.theme_color("weak text"), ui.hue(.Accent), 0.45)
+		if open && p.status != .Unknown { ink = status_color(running ? .Running: p.status) }
+		if failed { ink = ui.hue(.Red) }
+		glyph(tool_icon(p.tool_name), ink, math.round(em * ICON_REGULAR))
+		ui.space(ui.SPACE_1)
+		text("nm", p.tool_name != "" ?p.tool_name: "tool", failed ?ui.theme_color("bad text"): running ?ui.theme_color("text"): ui.theme_color("soft text"), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_NOTE)})
+		ui.space(ui.SPACE_2)
+		text("sj", p.subject, ui.theme_color("weak text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_NOTE)}, ui.fill())
+		ui.space(ui.SPACE_2)
+		if edits && p.added + p.removed > 0 {
+			st := ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}
+			if p.added > 0 { text("ad", fmt.temp("+{}", p.added), ui.hue(.Green), st); ui.space(ui.SPACE_1) }
+			if p.removed > 0 { text("rm", fmt.temp("−{}", p.removed), ui.hue(.Red), st); ui.space(ui.SPACE_1) }
+			ui.space(ui.SPACE_1)
+		}
+		tool_time_control(app, pane, p, em, key, hb, def_open, running, ui.pct(1), 14)
+		glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
+		ui.space(ui.ICON_GAP)
+	}
+}
+
+// The rail joins folded calls. Open calls use the transcript width and carry their status in the header.
 tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, above := false, below := false) {
 	def_open := tool_default_open(app, pane, p)
 	key      := p.tool_id != "" ?p.tool_id: pid
 	open     := part_open(app, key, def_open)
 	kind     := tool_kind(p.tool_name)
 	shell    := kind == .Shell
-	terminal := open && shell && p.command_line != ""
-	head_h   := math.round(em * (terminal ?1.9: 2.0))
+	terminal := open && shell && p.command != ""
+	head_h   := math.round(em * 2.0)
 	running  := p.status == .Running || p.status == .Pending
 	if running { animate(app) }
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	// Layout boxes must not supply corners to the surfaces they hold.
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
 	if ui.row(id = fmt.temp("###tp_{}", pid)) {
-		ui.next({width = ui.px(math.round(em * 1.5)), height = ui.px(head_h)}) // (the rail draws down to the row's bottom: fill() in a row sized by its children resolves far above)
-		gb       := ui.build_box({}, "###rail")
-		rd       := ui.frame_new(Rail_Draw)
-		rd^       = {p.status, above, below, head_h}
-		gb.custom = rail_draw
-		gb.custom_user = rd
-		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+		if !open {
+			// The draw extends to the row's bottom when the folded call has a preview.
+			ui.next({width = ui.px(math.round(em * 1.5)), height = ui.px(head_h)})
+			gb := ui.build_box({}, "###rail")
+			rd := ui.frame_new(Rail_Draw)
+			rd^ = {p.status, above, below, head_h}
+			gb.custom, gb.custom_user = rail_draw, rd
+		}
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
 		if ui.column(id = "###col") {
 			col   := ui.parent_box()
 			edits := kind == .Edit
 			if edits { _ = part_patch(p, pane.chat.alloc) }
-			if !terminal {
-				ui.next({width = ui.fill(), height = ui.px(head_h), axis = .X, cross = .Center})
-				hb       := ui.build_box({.Clickable, .Focusable}, "###head")
-				hb.custom = part_head_draw
-				hs       := ui.signal(hb)
-				if hs.clicked { part_toggle(app, pane, key, hb, def_open) }
-				if ui.parent(hb) {
-					ui.space(ui.SPACE_2)
-					failed := p.status == .Error
-					glyph(tool_icon(p.tool_name), failed ?ui.hue(.Red): ui.srgb_step(ui.theme_color("weak text"), ui.hue(.Accent), 0.45), math.round(em * ICON_REGULAR))
-					ui.space(ui.SPACE_1)
-					text("nm", p.tool_name != "" ?p.tool_name: "tool", failed ?ui.theme_color("bad text"): running ?ui.theme_color("text"): ui.theme_color("soft text"), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_NOTE)})
-					ui.space(ui.SPACE_2)
-					text("sj", p.subject, ui.theme_color("weak text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_NOTE)}, ui.fill())
-					ui.space(ui.SPACE_2)
-					if edits && p.added + p.removed > 0 {
-						st := ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)}
-						if p.added > 0 { text("ad", fmt.temp("+{}", p.added), ui.hue(.Green), st); ui.space(ui.SPACE_1) }
-						if p.removed > 0 { text("rm", fmt.temp("−{}", p.removed), ui.hue(.Red), st); ui.space(ui.SPACE_1) }
-						ui.space(ui.SPACE_1)
-					}
-					tool_time_control(app, pane, p, em, key, hb, def_open, running, ui.pct(1), 14)
-					glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
-					ui.space(ui.ICON_GAP)
-				}
+			card := open ?tool_card_kind(p, kind): .None
+			if !terminal && card == .None {
+				tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running)
 				tool_background_row(app, pane, p, em, shell, running, false)
 			}
 			show_error := p.status == .Error && p.output != ""
@@ -181,16 +204,23 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 			has_diff  := edits && p.patch != ""
 			show_diff := has_diff && !open && p.status != .Error
 			if open || show_error || show_diff || p.images.count > 0 {
-				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
 				if ui.row(id = "###bodyrow") {
-					ui.space(ui.SPACE_2)
-					radius: Maybe(f32)
-					// The first technical block inherits its top corners from this layout box.
-					if open || show_diff || show_error { radius = 0 }
-					ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, .radius})
+					if !open { ui.space(ui.SPACE_2) }
+					ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
 					if ui.column() {
 						if terminal {
 							terminal_message(app, pane, p, em, key, col, def_open, running, terminal_subject(p))
+						} else if card != .None {
+							ui.next({width = ui.fill(), height = ui.children_sum()})
+							if ui.column(id = TOOL_CARD_ID[card]) {
+								transcript_card(ui.parent_box())
+								ui.clip_inside_open()
+								tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running)
+								tool_background_row(app, pane, p, em, shell, running, false)
+								tool_card_content(app, pane, p, em, card)
+								ui.clip_inside_close()
+							}
 						} else if open {
 							tool_body(app, pane, p, em)
 						} else if show_diff {
@@ -205,7 +235,7 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 						}
 						ui.space(ui.SPACE_2)
 					}
-					ui.space(ui.SPACE_2)
+					if !open { ui.space(ui.SPACE_2) }
 				}
 			}
 		}

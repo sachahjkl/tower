@@ -2,7 +2,7 @@
 
 #import "std:collections"
 #import "std:os"
-// What the newer parts decide by themselves, without a window: a diff, the end of a command's output, an address, the links
+// What the newer parts decide by themselves: a diff, the end of a command's output, an address, the links
 // of a text, the history's steps.
 
 #import "std:encoding/json"
@@ -11,6 +11,8 @@ mem :: #import "std:memory"
 #import "std:testing"
 #import "trame:png"
 #import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
 
 @(test)
 a_server_patch_counts_its_lines_not_its_headers :: proc(t: ^testing.T) {
@@ -46,7 +48,6 @@ a_call_without_patch_gets_one_from_its_input :: proc(t: ^testing.T) {
 a_call_s_input_is_read_once :: proc(t: ^testing.T) {
 	sh := test_tool("shell", `{"command":"make\nall","background":true,"timeout":30,"description":"build"}`)
 	testing.expect_value(t, sh.command, "make\nall")
-	testing.expect_value(t, sh.command_line, "$ make\nall")
 	testing.expect(t, sh.background)
 	testing.expect_value(t, sh.subject, "build")
 	testing.expect(t, sh.input_object)
@@ -68,6 +69,24 @@ a_call_s_input_is_read_once :: proc(t: ^testing.T) {
 	testing.expect(t, !none.has_todos)
 	moved := test_tool("shell", `{"command":"sleep 9"}`, "Command moved to the background (shell ID: sh_42).\n")
 	testing.expect_value(t, moved.moved_shell, "sh_42")
+}
+
+@(test)
+copy_multiline_shell_command_preserves_literal_dollars :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			pref_set(app, "conversation.detail", "full")
+			app.prefs.expand_tools = true
+			detail_load_page(t, app, s, `{"data":[{"id":"reply","type":"assistant","content":[
+				{"type":"tool","id":"shell","name":"bash","state":{"status":"completed","input":{"command":"echo \"$HOME\"\n  echo done"},"content":[{"type":"text","text":"done"}]}}
+			]}]}`)
+			cmd  := session.get(s, "cmd")
+			text := session.get(s, "t", within = cmd)
+			session.drag(s, {text.rect.min.x + 1, text.rect.min.y + 1}, {text.rect.max.x - 1, text.rect.max.y - 1})
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "echo \"$HOME\"\n  echo done")
+		})
 }
 
 // The patch a call's progress says again is read again only when it changed: a part shows the new diff.

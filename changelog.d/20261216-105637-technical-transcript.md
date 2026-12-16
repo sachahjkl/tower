@@ -1,3 +1,3 @@
 type: Changed
 
-**Clearer technical messages.** Code has an alignment rail. Diagrams appear on a dotted canvas. Tables use the available width. You can inspect output from the command line in the conversation.
+**Technical blocks align with your messages.** Code appears on a solid black background. Diagrams and tables fill their cards. Each expanded tool groups its controls and content in one card.

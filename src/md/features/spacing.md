@@ -18,13 +18,14 @@ program keeps no spacing constant of its own for these.
 - **The inline diff background ends at the rows.** The square well fills the space from the first row to the last.
   The tool body shares the well's top edge, so its layout box must also have square corners.
   Context rows show the well colour. The Full view link follows the last row on the parent background.
-- **Give each technical block its own reading order.** The code gutter helps readers locate a line without adding
-  characters to copied text. The diagram canvas separates the drawing from the source view.
-  A table reads like a page, with a quiet alternating tint and an accent rule under its column names.
-  Keep the command, fold control and output action together. The output follows directly below the command.
-  File rows and inputs align by gutter. Machined lights the toolbars from above. Flat keeps them solid.
-  The theme shapes each outer corner of a technical frame. A toolbar or joined shell seam stays square inside the frame.
-  The diff stays square. Diagram nodes, prompt bubbles and controls keep their own shapes.
+- **Technical blocks share the prompt's edges.** One plate uses the prompt's face, hairline and corners.
+  The plate clips the toolbar, code surface, diagram grid and table rows to its inner edge. Only text and controls
+  have padding. A second inset around the body makes the toolbar and its content look like separate panels.
+  The code body uses solid black from the toolbar to the inner edge. Syntax colours need contrast against black
+  even in a light theme. The toolbar keeps the prompt face. File reads keep their line numbers.
+  The terminal groups status, folding, command and inspection on one line. File reads, searches and structured
+  inputs keep their title and fold control inside the same plate as their content. An outside rail shifts the
+  output away from the rest of the answer. The inline diff keeps its square, unframed rows.
 - **Dialogs and panels** (servers, schedules, artifacts, session tools, statistics) use `PAGE_MARGIN` at their sides;
   the tray under the composer uses `CARD_PAD`; a sub-agent's card uses `ICON_GAP` on its first line.
 

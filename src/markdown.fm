@@ -33,7 +33,10 @@ md_answer_view :: proc(app: ^App, pane: ^Chat_Pane, id, message, source: string)
 		u := (^Md_User)(user)
 		moshi_visual_block(u.app, u.pane, id, block)
 	}
-	markdown.view(doc, id, source, o)
+	o.colors.code_text = ui.theme_color("transcript_code code_plain")
+	if ui.tags("transcript_code") {
+		markdown.view(doc, id, source, o)
+	}
 }
 
 // What a Markdown view's procedures are given: the app, and the pane it is built in (a diagram is as wide as its column).
@@ -52,7 +55,7 @@ md_config :: proc(app: ^App, color: Color, pane: ^Chat_Pane = nil, message := ""
 			text = color, heading = ui.theme_color("bright text"), quote = ui.theme_color("weak text"), marker = ui.hue(.Accent), rail = ui.with_alpha(ui.hue(.Accent), 0.6),
 			inline_code = ui.hue(.Yellow), code_text = ui.theme_color("soft text"),
 			table_header = transcript ?ui.srgb_step(ui.theme_color("bright text"), ui.hue(.Accent), 0.55): ui.theme_color("bright text"),
-			table_stripe = transcript ?transcript_color(): ui.with_alpha(ui.theme_color("text"), theme_light() ?0.05: 0.022),
+			table_stripe = ui.with_alpha(ui.theme_color("text"), transcript ?0.045: theme_light() ?0.05: 0.022),
 			table_rule   = ui.with_alpha(ui.hue(.Accent), transcript ?0.16: theme_light() ?0.24: 0.13),
 		},
 		table_fill = transcript,
@@ -93,14 +96,10 @@ md_config :: proc(app: ^App, color: Color, pane: ^Chat_Pane = nil, message := ""
 		diagrams = &app.equations,
 		code     = md_code,
 		image    = message != "" ?md_image: nil,
-		frame = proc(user: rawptr, b: ^ui.Box, kind: markdown.Frame_Kind) {
+		frame = proc(user: rawptr, b: ^ui.Box, _: markdown.Frame_Kind) {
 			b.radius = 0
 			if (^Md_User)(user).transcript {
-				transcript_frame(b)
-				if kind == .Table {
-					b.bg        = ui.srgb_step(ui.theme_color("background"), ui.theme_color("text"), 0.025)
-					b.target_bg = b.bg
-				}
+				transcript_card(b)
 			} else {
 				b.flags        += {.Draw_Border}
 				b.border        = ui.with_alpha(ui.theme_color("text"), theme_light() ?0.27: 0.12)
@@ -136,7 +135,7 @@ md_image :: proc(user: rawptr, id: string, image: markdown.Image) {
 md_code :: proc(user: rawptr, id: string, c: markdown.Code) {
 	u := (^Md_User)(user)
 	if c.lang == "mermaid" { mermaid_block(u.app, u.pane, id, c.text, c.closed, c.version, u.transcript); return }
-	code_block(id, c.lang, c.text, u.app.mono, version = c.version, runs = c.runs, transcript = u.transcript)
+	code_block(id, c.lang, c.text, u.app.mono, version = c.version, runs = c.runs, transcript = u.transcript, black_body = u.message != "")
 }
 
 // A table's copy button: the table as HTML (a plain grid, any program's own style) and as its Markdown text.
@@ -262,15 +261,9 @@ block_toolbar :: proc(label, icon: string, mono: Face_Id, transcript: bool) -> b
 
 @(private = "file")
 block_toolbar_open :: proc(label, icon: string, mono: Face_Id, transcript: bool) {
-	em    := ui.font_size()
-	frame := ui.parent_box()
+	em := ui.font_size()
 	ui.next({width = ui.fill(), height = ui.px(math.round(em * (transcript ?2.85: 1.9))), axis = .X, cross = .Center})
-	b := ui.build_box({}, "###hdr")
-	if transcript {
-		transcript_frame(b, .Joined_Band)
-		frame.custom_user = b
-	}
-	ui.push_parent(b)
+	ui.push_parent(ui.build_box({}, "###hdr"))
 	ui.space(transcript ?ui.SPACE_4: ui.SPACE_3)
 	glyph(icon, transcript ?ui.hue(.Accent): ui.theme_color("faint text"), math.round(em * (transcript ?ICON_REGULAR: ICON_SMALL)), em)
 	ui.space(transcript ?ui.SPACE_2: ui.SPACE_1)
@@ -293,50 +286,6 @@ block_toolbar_action :: proc(id, icon: string, transcript: bool, label := "") ->
 	return ui.button(id, icon = icon, o = {quiet = transcript})
 }
 
-@(private = "file")
-Source_Rail :: struct {
-	slot, source:         ^ui.Box,
-	fill, divider, guide: Color,
-	column_step, stroke:  f32,
-}
-
-// Keep editor guides out of the paragraph so its retained layout and text selection stay authoritative.
-@(private = "file")
-source_rail :: proc(mono: Face_Id, size: f32) -> ^Source_Rail {
-	base := transcript_color()
-	d    := ui.frame_new(Source_Rail)
-	d^ = {
-		fill        = theme_light() ?ui.darken(base, 0.045): ui.srgb_step(base, ui.theme_color("background"), 0.55),
-		divider     = ui.srgb_step(base, ui.theme_color("text"), 0.14),
-		guide       = ui.srgb_step(base, ui.theme_color("text"), 0.055),
-		column_step = ui.text_width(mono, size, "0000"),
-		stroke      = max(1, math.round(ui.scale())),
-	}
-	row := ui.parent_box()
-	ui.next({width = ui.px(math.round(ui.font_size() * 0.9)), height = ui.px(0)})
-	d.slot = ui.build_box({}, "###source_rail")
-	row.custom, row.custom_user = source_rail_draw, d
-	return d
-}
-
-@(private = "file")
-source_rail_draw :: proc(_: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-	d := (^Source_Rail)(user)
-	if d.source == nil do return
-	rail := Rect {{d.slot.rect.min.x, d.source.rect.min.y}, {d.slot.rect.max.x, d.source.rect.max.y}}
-	draw.rect(dc, rail, d.fill)
-	draw.rect(dc, {{rail.max.x - d.stroke, rail.min.y}, rail.max}, d.divider)
-	origin := d.source.rect.min + d.source.text_pad
-	end_x  := min(d.source.rect.max.x - d.source.text_pad, origin.x + d.source.rich_width)
-	bottom := d.source.rect.max.y - d.source.text_pad
-
-	for column in 1..=3 {
-		x := math.round(origin.x + d.column_step * f32(column))
-		if x >= end_x do break
-		draw.rect(dc, {{x, origin.y}, {x + d.stroke, bottom}}, d.guide)
-	}
-}
-
 block_toolbar_gap :: proc(transcript: bool) {
 	if transcript {
 		ui.space(ui.SPACE_2)
@@ -347,13 +296,17 @@ block_toolbar_gap :: proc(transcript: bool) {
 }
 
 // `runs` holds the highlighting when the Markdown parser has it.
-code_block :: proc(id: string, lang: string, code: string, mono: Face_Id, table := false, version: u64 = 0, runs: []ui.Rich_Run = nil, transcript := false) {
+code_block :: proc(id: string, lang: string, code: string, mono: Face_Id, table := false, version: u64 = 0, runs: []ui.Rich_Run = nil, transcript := false, black_body := false) {
 	em := ui.font_size()
 	ui.next({width = ui.fill(), height = ui.children_sum()})
 	if ui.well(id) {
-		if transcript { transcript_frame(ui.parent_box(), inset = false) }
+		frame := ui.parent_box()
+		if transcript { transcript_card(frame) }
 		if !table {
 			if block_toolbar(lang != "" ?lang: "text", lucide.CODE, mono, transcript) {
+				if black_body {
+					frame.custom, frame.custom_user = code_body_draw, ui.parent_box()
+				}
 				ui.spacer(ui.fill())
 				if transcript { ui.a11y({ role = .Button, name = i18n.tr("Copy") }) }
 				if block_toolbar_action("copy", lucide.COPY, transcript, i18n.tr("Copy")).clicked {
@@ -366,21 +319,23 @@ code_block :: proc(id: string, lang: string, code: string, mono: Face_Id, table 
 		}
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 		if ui.row(id = "###body") {
-			rail: ^Source_Rail
-			size := math.round(em * FS_NOTE)
-			if transcript && !table {
-				ui.space(ui.SPACE_2)
-				rail = source_rail(mono, size)
-				ui.space(ui.SPACE_3)
-			} else {
-				ui.space(ui.SPACE_4)
-			}
-			plain := [1]ui.Rich_Run {{text = code, style = {font = mono, color = ui.theme_color(table ?"text": "soft text")}}}
-			ui.next({width = ui.fill(), font_size = size, flags = {.Selectable}})
-			result := ui.rich_paragraph("###code", len(runs) > 0 ?runs: plain[:], version = version, line_height = rail != nil ?math.round(em * 1.4): 0)
-			if rail != nil { rail.source = result.box }
+			ui.space(ui.SPACE_4)
+			ink   := black_body ?ui.theme_color("transcript_code code_plain"): ui.theme_color(table ?"text": "soft text")
+			plain := [1]ui.Rich_Run {{text = code, style = {font = mono, color = ink}}}
+			ui.next({width = ui.fill(), font_size = math.round(em * FS_NOTE), flags = {.Selectable}, fg = black_body ?Maybe(Color)(ink): nil})
+			ui.rich_paragraph("###code", len(runs) > 0 ?runs: plain[:], version = version, line_height = transcript && !table ?math.round(em * 1.4): 0)
 			ui.space(ui.SPACE_4)
 		}
 		ui.space(transcript ?ui.SPACE_4: ui.SPACE_3)
 	}
+}
+
+@(private = "file")
+code_body_draw :: proc(frame: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+	toolbar   := (^ui.Box)(user)
+	body      := frame.rect
+	body.min.y = toolbar.rect.max.y
+	ui.clip_inside_push(dc, frame)
+	draw.rect(dc, body, BLACK)
+	draw.pop_clip(dc)
 }

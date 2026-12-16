@@ -21,8 +21,17 @@ TECHNICAL_PAGE :: `{"data":[
 	{"id":"prompt","type":"user","time":{"created":1797163200000},"text":"Check the server configuration."}
 ]}`
 
+expect_transcript_plate :: proc(t: ^testing.T, s: ^session.Session, b: ^ui.Box) {
+	testing.expectf(t, b.flags & {.Plate, .Draw_Border, .Draw_Background} == {.Plate, .Draw_Border, .Draw_Background}, "{} uses one native plate", b.name)
+	testing.expectf(t, b.flags & {.Sunken, .Custom_Ground} == {}, "{} has no second surface", b.name)
+	testing.expect_value(t, b.radius, CARD_RADIUS * s.win.dpi_scale)
+	if testing.expectf(t, b.plate != nil, "{} has the prompt card's look", b.name) {
+		testing.expect_value(t, b.plate^, user_card_look())
+	}
+}
+
 @(test)
-technical_transcript_uses_theme_corners_and_native_bands :: proc(t: ^testing.T) {
+technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t)
@@ -45,127 +54,103 @@ technical_transcript_uses_theme_corners_and_native_bands :: proc(t: ^testing.T) 
 			session.save_png(s, fmt.temp("transcript-soft-{}{}{}.png", picture_theme, square ?"-square": flat ?"-flat": "", picture_scale == "5" ?"-500": ""))
 			image := session.capture(s)
 
-			frames := []string {"reply_0_b0", "reply_0_b1", "reply_0_b2", "cmd", "output", "read", "search", "diff", "input"}
+			frames := []string {"reply_0_b0", "reply_0_b1", "reply_0_b2", "terminal", "read", "search", "input"}
 			chat   := session.get(s, "chat")
+			prompt := session.get(s, "u_prompt")
 
 			for id in frames {
 				b := session.find(s, id, within = chat)
 				if !testing.expectf(t, b != nil, "{} is built", id) do continue
+				expect_transcript_plate(t, s, b)
+				testing.expect_value(t, b.rect.min.x, prompt.rect.min.x)
+				testing.expect_value(t, b.rect.max.x, prompt.rect.max.x)
+				testing.expectf(t, ui.box_drawn_radii(&app.state, b) == ui.box_drawn_radii(&app.state, prompt), "{} has the prompt's visible corners: {}", id, ui.box_drawn_radii(&app.state, b))
 				testing.expectf(t, b.rect.min.y >= chat.rect.min.y && b.rect.max.y <= chat.rect.max.y, "{} is fully visible", id)
-				radii  := ui.box_drawn_radii(&app.state, b)
-				radius := ui.rad(b.font_size * ui.shape_of(.Control))
-				want   := ui.box_radii(radius, id == "cmd" ? {.Bottom_Left, .Bottom_Right}: id == "output" ? {.Top_Left, .Top_Right}: {})
-				if id == "diff" { want = {} }
-				testing.expectf(t, radii == want, "{} uses the theme's outside corners: {}, want {}", id, radii, want)
-				testing.expectf(t, b.flags & {.Draw_Shadow, .Sunken, .Plate} == {}, "{} has no relief or shadow", id)
-				testing.expectf(t, .Draw_Border not_in b.flags || b.border.a == 0, "{} has no visible border", id)
-				left, top     := int(b.rect.min.x), int(b.rect.min.y)
-				right, bottom := int(b.rect.max.x) - 1, int(b.rect.max.y) - 1
-				inset         := 3 * int(s.win.dpi_scale)
-
-				for corner, i in ([][3]int { { left, top, 1 }, { left, bottom, 1 }, { right, top, -1 }, { right, bottom, -1 } }) {
-					x, y, dx     := corner[0], corner[1], corner[2]
-					edge         := session.pixel(image, x, y)
-					fill         := session.pixel(image, x + dx * (int(want[i]) + inset), y)
-					outside      := session.pixel(image, x - dx, y)
-					surround     := session.pixel(image, x - dx * (inset + 1), y)
-					corner_color := want[i] > 0 ?surround: fill
-					testing.expectf(t, session.near(edge, corner_color, 2), "{} corner at {},{}: {} versus {}", id, x, y, edge, corner_color)
-					testing.expectf(t, session.near(outside, surround, 1), "{} paints no relief outside {},{}: {} versus {}", id, x, y, outside, surround)
-					if want[i] > 0 {
-						antialiased := false
-
-						for step in 1..<int(want[i]) + inset {
-							pixel := session.pixel(image, x + dx * step, y)
-							if !session.near(pixel, surround, 1) && !session.near(pixel, fill, 1) {
-								antialiased = true
-								break
-							}
-						}
-
-						testing.expectf(t, antialiased, "{} has an antialiased curve at {},{}", id, x, y)
-					}
-					if id != "reply_0_b2" {
-						testing.expectf(t, !session.near(fill, outside, 1), "{} has a distinct fill at {},{}", id, x, y)
-					}
-				}
 			}
 
-			testing.expect(t, session.get(s, "u_prompt").radius > 0, "the prompt still has rounded corners")
+			diff := session.get(s, "diff", within = chat)
+			testing.expect(t, diff.flags & {.Plate, .Draw_Border, .Sunken} == {}, "the diff remains flat")
+			testing.expect_value(t, ui.box_drawn_radii(&app.state, diff), [4]f32 {})
+			expect_transcript_plate(t, s, prompt)
 
-			expect_band :: proc(t: ^testing.T, image: session.Image, b: ^ui.Box, flat: bool) {
-				x      := int(b.rect.min.x + b.font_size)
-				top    := session.pixel(image, x, int(b.rect.min.y) + 1)
-				bottom := session.pixel(image, x, int(b.rect.max.y) - 2)
-				testing.expectf(t, session.near(top, bottom, 1) == flat, "{} follows the finish: {} versus {}", b.name, top, bottom)
-			}
-
-			expect_seam :: proc(t: ^testing.T, image: session.Image, b: ^ui.Box, y: int) {
-				left, right := int(b.rect.min.x), int(b.rect.max.x) - 1
-				inset       := int(b.font_size)
-
-				for py in y - 1..=y {
-					left_fill  := session.pixel(image, left + inset, py)
-					right_fill := session.pixel(image, right - inset, py)
-					testing.expectf(t, session.near(session.pixel(image, left, py), left_fill, 1), "{} joins at its left edge", b.name)
-					testing.expectf(t, session.near(session.pixel(image, right, py), right_fill, 1), "{} joins at its right edge", b.name)
-					testing.expectf(t, !session.near(left_fill, session.pixel(image, left - 1, py), 1), "{} has no gap at the seam", b.name)
-				}
-			}
+			hairline := max(1, int(s.win.dpi_scale))
+			expect_black_code_body(t, s, session.get(s, "reply_0_b0"), image)
 
 			for id in ([]string { "reply_0_b0", "reply_0_b1" }) {
 				block   := session.get(s, id)
 				toolbar := session.get(s, "hdr", within = block)
-				if !square { expect_band(t, image, toolbar, flat) }
-				expect_seam(t, image, block, int(toolbar.rect.max.y))
+				testing.expectf(t, toolbar.flags & {.Plate, .Draw_Border, .Custom_Ground} == {}, "{} has no second header frame", id)
 				label := session.get(s, "lang", within = toolbar)
-				ratio := ui.contrast(label.text_color, toolbar.bg)
-				testing.expectf(t, ratio >= 4.5, "{} toolbar label contrast: {:.2f}", id, ratio)
+				testing.expectf(t, ui.contrast(label.text_color, user_card_look().bottom) >= 4.5, "{} toolbar text is readable", id)
+				y       := int(toolbar.rect.max.y)
+				x       := int(block.rect.min.x) + 2 * hairline
+				above   := session.pixel(image, x, y - 1)
+				below   := session.pixel(image, x, y)
+				outside := session.pixel(image, int(block.rect.min.x) - hairline, y)
+				testing.expectf(t, !session.near(above, outside, 2) && !session.near(below, outside, 2), "{} joins across the full interior", id)
 			}
 
 			command      := session.get(s, "cmd", within = chat)
 			output_frame := session.get(s, "output", within = chat)
-			if !square { expect_band(t, image, command, flat) }
-			testing.expect_value(t, command.rect.max.y, output_frame.rect.min.y)
-			expect_seam(t, image, command, int(command.rect.max.y))
+			if terminal := session.find(s, "terminal", within = chat); terminal != nil {
+				testing.expect(t, session.find(s, "cmd", within = terminal) == command, "the terminal contains its command")
+				testing.expect(t, session.find(s, "output", within = terminal) == output_frame, "the terminal contains its output")
+			}
+
+			for child in ([]^ui.Box { command, output_frame }) {
+				testing.expectf(t, child.flags & {.Plate, .Draw_Border, .Sunken} == {}, "{} has no separate frame", child.name)
+			}
 
 			for id in ([]string { "read", "search", "input" }) {
 				frame := session.get(s, id, within = chat)
 				label := session.get(s, id == "input" ?"l": "n", within = frame)
-				ratio := ui.contrast(label.text_color, frame.bg)
+				ratio := ui.contrast(label.text_color, user_card_look().bottom)
 				testing.expectf(t, ratio >= 4.5, "{} label contrast: {:.2f}", id, ratio)
+				head := session.find(s, "head", within = frame)
+				if !testing.expectf(t, head != nil, "{} contains its fold control", id) do continue
+				content := session.get(s, "content", within = frame)
+				testing.expect(t, .Clickable in head.flags && .Focusable in head.flags, "the heading accepts mouse and keyboard input")
+				testing.expect_value(t, head.rect.max.y, content.rect.min.y)
+
+				for child in ([2]^ui.Box { head, content }) {
+					testing.expectf(t, child.flags & {.Plate, .Draw_Border, .Sunken, .Custom_Ground} == {}, "{} has no second frame", child.name)
+					testing.expect_value(t, child.rect.min.x, frame.rect.min.x + f32(hairline))
+					testing.expect_value(t, child.rect.max.x, frame.rect.max.x - f32(hairline))
+				}
+
+				x       := int(frame.rect.min.x) + 2 * hairline
+				y       := int(content.rect.min.y)
+				outside := session.pixel(image, int(frame.rect.min.x) - hairline, y)
+				testing.expectf(t, !session.near(session.pixel(image, x, y - 1), outside, 2) && !session.near(session.pixel(image, x, y), outside, 2), "{} joins across the full interior", id)
 			}
 
 			table  := session.get(s, "reply_0_b2")
 			rule   := session.get(s, "hl", within = table)
+			header := session.get(s, "tr0", within = table)
 			plain  := session.get(s, "tr1", within = table)
-			stripe := session.get(s, "tr2", within = table)
 			x      := int(table.rect.max.x) - 24
-			plain_color := session.pixel(image, x, int(session.center(plain).y))
-			header      := session.get(s, "tr0", within = table)
-			heading     := md_config(app, ui.theme_color("text")).colors.table_header
-			testing.expectf(t, ui.contrast(heading, table.bg) >= 4.5, "column headings stay readable on the table surface")
-			testing.expect(t, session.near(session.pixel(image, x, int(session.center(header).y)), plain_color, 1), "the heading shares the paper of the table")
-			testing.expect(t, session.near(session.pixel(image, x, int(header.rect.min.y) + 2), plain_color, 1), "the table has no toolbar bevel")
+			testing.expect(t, header.flags & {.Plate, .Draw_Border, .Custom_Ground} == {}, "the table has no second header frame")
+			testing.expect(t, !session.near(session.pixel(image, x, int(session.center(rule).y)), session.pixel(image, x, int(session.center(plain).y)), 2), "the table keeps its internal rule")
 			second_column := session.get(s, "tc1", within = header)
-			testing.expectf(t, abs(second_column.rect.max.x - table.rect.max.x) < 1, "the table columns fill the frame")
-			testing.expect(t, !session.near(session.pixel(image, x, int(session.center(rule).y)), plain_color, 1), "the table keeps its rule")
-			testing.expect(t, !session.near(session.pixel(image, x, int(session.center(stripe).y)), plain_color, 1), "the table keeps its stripe")
+			testing.expect_value(t, second_column.rect.max.x, table.rect.max.x - f32(hairline))
 			if picture_scale == "5" do return
+
+			for id in ([]string { "read", "search", "input" }) {
+				frame := session.get(s, id, within = chat)
+				if head := session.find(s, "head", within = frame); head != nil {
+					ui.set_focus(head.key)
+					session.key(s, .Return)
+					testing.expectf(t, session.find(s, id, within = chat) == nil, "{} closes from the keyboard", id)
+					session.key(s, .Return)
+					testing.expectf(t, session.find(s, id, within = chat) != nil, "{} reopens from the keyboard", id)
+				}
+			}
+
 			session.hover(s, "reply_0_b2")
 			session.click_at(s, session.center(session.get(s, "copy", within = table)))
 			testing.expect(t, strings.contains(session.clipboard(s), "| Check | Result |"), "the table copy button copies Markdown")
 
 			code := session.get(s, "reply_0_b0")
-
-			for id in ([]string { "reply_0_b0", "reply_0_b1" }) {
-				block        := session.get(s, id)
-				toolbar      := session.get(s, "hdr", within = block)
-				frame_x      := int(block.rect.min.x) + 3
-				header_color := session.pixel(image, frame_x, int(session.center(toolbar).y))
-				body_color   := session.pixel(image, frame_x, int(block.rect.max.y) - 3)
-				testing.expectf(t, !session.near(header_color, body_color, 2), "{} has a distinct toolbar band", id)
-			}
 
 			copy_code := session.get(s, "copy", within = code)
 			testing.expect(t, copy_code.radius > 0, "the copy button still has rounded corners")
@@ -191,9 +176,8 @@ technical_transcript_uses_theme_corners_and_native_bands :: proc(t: ^testing.T) 
 			detail_load_page(t, app, s, `{"data":[{"id":"only_command","type":"assistant","content":[
 				{"type":"tool","id":"standalone_shell","name":"bash","state":{"status":"completed","input":{"command":"cargo test"}}}
 			]}]}`)
-			standalone := session.get(s, "cmd")
-			radius     := ui.rad(standalone.font_size * ui.shape_of(.Control))
-			testing.expect_value(t, ui.box_drawn_radii(&app.state, standalone), ui.box_radii(radius, {}))
+			standalone := session.find(s, "terminal")
+			if testing.expect(t, standalone != nil, "the standalone command has a terminal plate") { expect_transcript_plate(t, s, standalone) }
 			testing.expect(t, session.find(s, "output") == nil, "the command without output has no output frame")
 		})
 }

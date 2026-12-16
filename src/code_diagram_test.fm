@@ -3,6 +3,7 @@
 #import "std:os"
 #import "std:math"
 #import "std:testing"
+#import "trame:draw"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
@@ -10,8 +11,54 @@ session :: #import "trame:testkit/session"
 @(private = "file")
 CODE_DIAGRAM_SOURCE :: "fn port() -> Result<u16, ParseIntError> {\n    env::var(\"PORT\")\n        .unwrap_or_else(|_| \"8080\".into())\n        .parse()\n}"
 
+expect_black_code_body :: proc(t: ^testing.T, s: ^session.Session, frame: ^ui.Box, image: session.Image) {
+	toolbar := session.get(s, "hdr", within = frame)
+	black   := session.Color {0, 0, 0, 255}
+	// The machined plate paints its rim over the fill, inside the border.
+	edge        := max(1, int(math.round(s.win.dpi_scale))) * (ui.machined() && !ui.edged() ?2: 1)
+	left, right := int(frame.rect.min.x) + edge, int(frame.rect.max.x) - edge - 1
+	top, bottom := int(toolbar.rect.max.y), int(frame.rect.max.y) - edge - 1
+	middle      := (left + right) / 2
+	side_y      := (top + bottom) / 2
+
+	for x in ([3]int { left, middle, right }) {
+		testing.expect_value(t, session.pixel(image, x, top), black)
+	}
+
+	testing.expect(t, session.pixel(image, middle, top - 1) != black, "the toolbar retains its own surface")
+
+	for x in ([3]int { left, middle, right }) {
+		testing.expect_value(t, session.pixel(image, x, side_y), black)
+	}
+
+	testing.expect(t, session.pixel(image, left - 1, side_y) != black, "the body leaves its side hairline visible")
+	testing.expect_value(t, session.pixel(image, middle, bottom), black)
+	testing.expect(t, session.pixel(image, middle, bottom + 1) != black, "the body leaves its bottom hairline visible")
+	if ui.box_drawn_radii(s.state, frame)[2] > 4 * f32(edge) {
+		testing.expect(t, session.pixel(image, left, bottom) != black, "the bottom corner clips the black fill")
+	}
+
+	code   := session.get(s, "code", within = frame)
+	ground := Color {0, 0, 0, 1}
+	testing.expect(t, ui.contrast(code.text_color, ground) >= READABLE_TEXT, "the plain and selected code text contrasts with black")
+	highlight := false
+
+	for y in int(code.rect.min.y)..<int(code.rect.max.y) {
+		for x in int(code.rect.min.x)..<int(code.rect.min.x + code.rich_width) {
+			rgba := session.pixel(image, x, y)
+			if rgba[0] == rgba[1] && rgba[1] == rgba[2] do continue
+			ink := draw.srgb(f32(rgba[0]) / 255, f32(rgba[1]) / 255, f32(rgba[2]) / 255, 1)
+			if ui.contrast(ink, ground) >= READABLE_TEXT { highlight = true; break }
+		}
+
+		if highlight do break
+	}
+
+	testing.expect(t, highlight, "the rendered syntax colours contrast with black")
+}
+
 @(test)
-transcript_has_source_rail_and_drafting_grid :: proc(t: ^testing.T) {
+transcript_uses_flush_editor_and_drafting_canvas :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t)
@@ -23,15 +70,23 @@ transcript_has_source_rail_and_drafting_grid :: proc(t: ^testing.T) {
 		]}`)
 			session.wait_idle(s)
 
-			rail := session.find(s, "source_rail")
+			code_frame    := session.get(s, "draft_0_b1")
+			diagram_frame := session.get(s, "draft_0_b2")
+			expect_transcript_plate(t, s, code_frame)
+			expect_transcript_plate(t, s, diagram_frame)
 			grid := session.find(s, "diagram_grid")
-			testing.expect(t, rail != nil, "multiline code has an alignment rail")
+			testing.expect(t, session.find(s, "source_rail") == nil, "the source has no empty gutter")
 			testing.expect(t, grid != nil, "the rendered diagram has a drafting grid")
-			if rail == nil || grid == nil do return
+			if grid == nil do return
 
 			code := session.get(s, "code")
-			testing.expect(t, .Selectable in code.flags && .Selectable not_in rail.flags, "only source participates in selection")
-			testing.expect(t, rail.rect.max.x < code.rect.min.x, "the rail has an inset before the source")
+			testing.expect(t, .Selectable in code.flags, "the source stays selectable")
+			toolbar := session.get(s, "hdr", within = diagram_frame)
+			edge    := max(1, s.win.dpi_scale)
+			testing.expect_value(t, grid.rect.min.x, diagram_frame.rect.min.x + edge)
+			testing.expect_value(t, grid.rect.max.x, diagram_frame.rect.max.x - edge)
+			testing.expect_value(t, grid.rect.min.y, toolbar.rect.max.y)
+			testing.expect_value(t, grid.rect.max.y, diagram_frame.rect.max.y - edge)
 			diagram := session.get(s, "diagram", within = grid)
 			testing.expect(t, diagram.rect.min.y > grid.rect.min.y && diagram.rect.max.y < grid.rect.max.y, "the canvas surrounds the diagram")
 
@@ -39,16 +94,23 @@ transcript_has_source_rail_and_drafting_grid :: proc(t: ^testing.T) {
 			step  := math.round(grid.font_size * 1.1)
 			x, y  := int(grid.rect.min.x + step * 0.5), int(grid.rect.min.y + step * 0.5)
 			testing.expect(t, !session.near(session.pixel(image, x, y), session.pixel(image, x + 3, y), 2), "the drafting dots are visible at 100%")
-			rx, ry := int(session.center(rail).x), int(code.rect.min.y) + 2
-			testing.expect(t, !session.near(session.pixel(image, rx, ry), session.pixel(image, int(code.rect.min.x) - 2, ry), 2), "the alignment rail contrasts with the code surface")
+			seam_x, seam_y := int(grid.rect.min.x) + 2, int(grid.rect.min.y)
+			above := session.pixel(image, seam_x, seam_y - 1)
+			below := session.pixel(image, seam_x, seam_y)
+			testing.expect(t, session.near(above, below, 3), "the drafting canvas meets the header without a gap or second frame")
 
+			expect_black_code_body(t, s, code_frame, image)
 			session.save_png(s, "code-diagram-dark.png")
 			pref_set(app, "appearance.mode", "light")
+			comment := ui.theme_lookup(&app.theme, nil, "code_comment")
+			ink     := ui.theme_lookup(&app.theme, nil, "transcript_code code_comment")
+			testing.expect_value(t, ink, ui.readable(comment, BLACK, READABLE_TEXT))
 			session.wait_idle(s)
+			expect_black_code_body(t, s, session.get(s, "draft_0_b1"), session.capture(s))
 			session.save_png(s, "code-diagram-light.png")
 
-			code_frame := session.get(s, "draft_0_b1")
-			copy       := session.get(s, "copy", within = code_frame)
+			code_frame = session.get(s, "draft_0_b1")
+			copy      := session.get(s, "copy", within = code_frame)
 			testing.expect(t, copy.first != nil, "the wide toolbar labels its copy action")
 			session.click_at(s, session.center(copy))
 			testing.expect_value(t, session.clipboard(s), CODE_DIAGRAM_SOURCE)
