@@ -21,8 +21,12 @@ program keeps no spacing constant of its own for these.
 - **Technical blocks share the prompt's edges.** One plate uses the prompt's face, hairline and corners.
   The plate clips the toolbar, code surface, diagram grid and table rows to its inner edge. Only text and controls
   have padding. A second inset around the body makes the toolbar and its content look like separate panels.
-  The code body uses solid black from the toolbar to the inner edge. Syntax colours need contrast against black
-  even in a light theme. The toolbar keeps the prompt face. File reads keep their line numbers.
+  One hairline separates the header from a solid code surface, white in light mode and black in dark mode.
+  The surface and its separator stop inside the translucent Machined rim. Painting under the rim
+  makes the junction brighter than either line and changes the edge colour below the header.
+  This applies to fenced code, Mermaid source, file reads and writes, search results and terminal output.
+  Derive text, line numbers, links and syntax colours from the active palette against that surface.
+  The toolbar keeps the prompt face. A rendered diagram keeps its grid. Ordinary fields keep the card surface.
   The terminal groups status, folding, command and inspection on one line. File reads, searches and structured
   inputs keep their title and fold control inside the same plate as their content. An outside rail shifts the
   output away from the rest of the answer. The inline diff keeps its square, unframed rows.

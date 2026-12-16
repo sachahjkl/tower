@@ -15,8 +15,9 @@ TECHNICAL_PAGE :: `{"data":[
 		{"type":"tool","id":"shell","name":"bash","state":{"status":"completed","input":{"command":"cargo test"},"content":[{"type":"text","text":"test result: ok. 2 passed"}]}},
 		{"type":"tool","id":"read","name":"read","state":{"status":"completed","input":{"filePath":"src/config.rs"},"content":[{"type":"text","text":"1: pub const PORT: u16 = 8080;\n2: pub const HOST: &str = \"localhost\";"}]}},
 		{"type":"tool","id":"search","name":"grep","state":{"status":"completed","input":{"pattern":"PORT"},"content":[{"type":"text","text":"src/config.rs:\n  Line 1: pub const PORT: u16 = 8080;"}]}},
-		{"type":"tool","id":"edit","name":"edit","state":{"status":"completed","input":{"filePath":"src/config.rs","oldString":"pub const PORT: u16 = 8080;","newString":"pub const PORT: u16 = 8081;"}}},
-		{"type":"tool","id":"input","name":"configure","state":{"status":"completed","input":{"host":"localhost","port":"8081"}}}
+		{"type":"tool","id":"patched_write","name":"write","state":{"status":"completed","input":{"filePath":"src/config.rs","content":"pub const PORT: u16 = 8081;\n","text":"This fallback must not replace the patch."},"metadata":{"files":[{"patch":"-pub const PORT: u16 = 8080;\n+pub const PORT: u16 = 8081;\n"}]}}},
+		{"type":"tool","id":"input","name":"configure","state":{"status":"completed","input":{"host":"localhost","port":"8081"}}},
+		{"type":"tool","id":"write","name":"write","state":{"status":"completed","input":{"filePath":"src/new.rs","text":"pub const PORT: u16 = 8080;\n"}}}
 	]},
 	{"id":"prompt","type":"user","time":{"created":1797163200000},"text":"Check the server configuration."}
 ]}`
@@ -71,10 +72,23 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 			diff := session.get(s, "diff", within = chat)
 			testing.expect(t, diff.flags & {.Plate, .Draw_Border, .Sunken} == {}, "the diff remains flat")
 			testing.expect_value(t, ui.box_drawn_radii(&app.state, diff), [4]f32 {})
+			diff_rule := session.get(s, "diff_rule", within = chat)
+			testing.expect_value(t, diff_rule.rect.max.y, diff.rect.min.y)
+			testing.expect_value(t, diff_rule.rect.min.x, diff.rect.min.x)
+			testing.expect_value(t, diff_rule.rect.max.x, diff.rect.max.x)
+			testing.expect_value(t, diff_rule.rect.max.y - diff_rule.rect.min.y, code_rule_height())
+			dx     := int(diff.rect.max.x) - 25
+			dy     := int(diff.rect.min.y)
+			border := session.pixel(image, dx, dy - 1)
+			remove := session.pixel(image, dx, dy + int(diff.font_size * 0.6))
+			add    := session.pixel(image, dx, int(diff.rect.max.y - diff.font_size * 0.6))
+			testing.expect(t, !session.near(border, remove, 12) && !session.near(border, add, 12), "the diff separator stands apart from its rows")
+			testing.expect(t, remove[0] > remove[1] && add[1] > add[0], "the diff keeps red removals and green additions")
+			testing.expect(t, session.find(s, "write", within = session.get(s, "tp_reply_4", within = chat)) == nil, "the server patch takes precedence over raw write")
 			expect_transcript_plate(t, s, prompt)
 
 			hairline := max(1, int(s.win.dpi_scale))
-			expect_black_code_body(t, s, session.get(s, "reply_0_b0"), image)
+			expect_fenced_code_body(t, s, session.get(s, "reply_0_b0"), image)
 
 			for id in ([]string { "reply_0_b0", "reply_0_b1" }) {
 				block   := session.get(s, id)
@@ -101,14 +115,30 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 				testing.expectf(t, child.flags & {.Plate, .Draw_Border, .Sunken} == {}, "{} has no separate frame", child.name)
 			}
 
+			expect_code_surface(t, s, session.get(s, "terminal", within = chat), output_frame.rect.min.y, image)
+			expect_code_ink(t, s, session.get(s, "t", within = output_frame))
+
+			write := session.get(s, "tp_reply_6", within = chat)
+			testing.expect(t, session.find(s, "diff", within = write) == nil, "raw write is displayed as source")
+			if card := session.find(s, "write", within = write); testing.expect(t, card != nil, "raw write has one card") {
+				body := session.get(s, "content", within = card)
+				expect_code_surface(t, s, card, body.rect.min.y, image)
+				expect_code_ink(t, s, session.get(s, "t", within = body))
+			}
+
 			for id in ([]string { "read", "search", "input" }) {
-				frame := session.get(s, id, within = chat)
-				label := session.get(s, id == "input" ?"l": "n", within = frame)
-				ratio := ui.contrast(label.text_color, user_card_look().bottom)
+				frame  := session.get(s, id, within = chat)
+				label  := session.get(s, id == "input" ?"l": "n", within = frame)
+				ground := id == "input" ?user_card_look().bottom: expected_code_ground(s.state.theme)
+				ratio  := ui.contrast(label.text_color, ground)
 				testing.expectf(t, ratio >= 4.5, "{} label contrast: {:.2f}", id, ratio)
 				head := session.find(s, "head", within = frame)
 				if !testing.expectf(t, head != nil, "{} contains its fold control", id) do continue
 				content := session.get(s, "content", within = frame)
+				if id != "input" {
+					expect_code_surface(t, s, frame, content.rect.min.y, image)
+					expect_code_ink(t, s, session.get(s, "t", within = content))
+				}
 				testing.expect(t, .Clickable in head.flags && .Focusable in head.flags, "the heading accepts mouse and keyboard input")
 				testing.expect_value(t, head.rect.max.y, content.rect.min.y)
 
@@ -134,6 +164,10 @@ technical_transcript_uses_native_message_plates :: proc(t: ^testing.T) {
 			second_column := session.get(s, "tc1", within = header)
 			testing.expect_value(t, second_column.rect.max.x, table.rect.max.x - f32(hairline))
 			if picture_scale == "5" do return
+
+			ui.select_box(&app.state, session.get(s, "t", within = write).key)
+			session.key(s, .C, {.Ctrl})
+			testing.expect_value(t, session.clipboard(s), "pub const PORT: u16 = 8080;\n")
 
 			for id in ([]string { "read", "search", "input" }) {
 				frame := session.get(s, id, within = chat)

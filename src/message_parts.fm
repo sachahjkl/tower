@@ -43,11 +43,10 @@ tool_icon :: proc(name: string) -> string {
 	return lucide.WRENCH
 }
 
-status_color :: proc(s: Tool_Status) -> Color {
+tool_icon_color :: proc(s: Tool_Status) -> Color {
 	switch s {
-	case .Pending, .Unknown: return ui.theme_color("faint text")
-	case .Running: return ui.hue(.Yellow)
-	case .Done: return ui.hue(.Green)
+	case .Pending, .Running: return ui.hue(.Yellow)
+	case .Done, .Unknown: return ui.theme_color("weak text")
 	case .Error: return ui.hue(.Red)
 	}
 	return {}
@@ -61,29 +60,6 @@ tool_status_name :: proc(status: Tool_Status) -> string {
 	case .Unknown: return ""
 	}
 	return ""
-}
-
-Rail_Draw :: struct { status: Tool_Status, above, below: bool, head: f32 }
-
-// The timeline's gutter: a carved rail through the calls of a run, and at the height of the header the call's mark:
-// a lamp while it runs, a pip once it is done, a red pip when it failed.
-rail_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-	d := (^Rail_Draw)(user)
-	r := b.rect
-	if b.parent != nil { r.max.y = b.parent.rect.max.y } // (the box is as tall as the header; the row may be taller)
-	x  := math.round((r.min.x + r.max.x) * 0.5)
-	cy := math.round(r.min.y + d.head * 0.5)
-	if d.above { draw_groove(dc, { x, r.min.y }, { x, cy }, true) }
-	if d.below { draw_groove(dc, { x, cy }, { x, r.max.y }, true) }
-	sz := math.round(d.head * 0.38)
-	switch d.status {
-	case .Running, .Pending:
-		lit := PULSE_LIT_MIN + PULSE_LIT_SPAN * (0.5 + 0.5 * math.sin(f32(ui.now_ms()) * PULSE_RATE))
-		draw_lamp(dc, {x, cy}, math.round(sz * 0.85), status_color(d.status), lit)
-	case .Done: draw_pip(dc, {x, cy}, sz, between("background", "hue_green", 0.6))
-	case .Error: draw_pip(dc, {x, cy}, sz, ui.hue(.Red))
-	case .Unknown: draw_pip(dc, {x, cy}, sz, status_color(d.status))
-	}
 }
 
 TOOL_INPUT_LINES_MAX :: 40
@@ -122,7 +98,6 @@ tool_background_row :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, shel
 	if ui.row(.Center, id = "###bgrow") {
 		ui.space(ui.SPACE_2)
 		if bg {
-			if bg_running { session_lamp("###bgl", LAMP_BACKGROUND, em); ui.space(ui.SPACE_1) }
 			text("bgt", bg_running ?i18n.tr("in background"): i18n.tr("finished in background"), ui.theme_color(bg_running ?"soft text": "faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
 		} else if hint_action("###bgpush", i18n.tr("push to background"), em, app.mono, lucide.SEND_TO_BACK) {
 			background_session(app, pane.chat.id)
@@ -135,7 +110,7 @@ tool_background_row :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em: f32, shel
 }
 
 @(private = "file")
-tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key: string, anchor: ^ui.Box, open, def_open, edits, running: bool) {
+tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key: string, anchor: ^ui.Box, open, def_open, edits, running, grouped: bool) {
 	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
 	// The heading can move into a plate without changing its keyboard focus key.
 	ui.current_state().key_under = anchor.key
@@ -145,11 +120,9 @@ tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key:
 	if ui.signal(hb).clicked { part_toggle(app, pane, key, hb, def_open) }
 	if ui.parent(hb) {
 		ui.space(ui.SPACE_2)
+		if grouped { ui.spacer(ui.px(math.round(em * TOOL_GROUP_INDENT_EM))) }
 		failed := p.status == .Error
-		ink    := ui.srgb_step(ui.theme_color("weak text"), ui.hue(.Accent), 0.45)
-		if open && p.status != .Unknown { ink = status_color(running ? .Running: p.status) }
-		if failed { ink = ui.hue(.Red) }
-		glyph(tool_icon(p.tool_name), ink, math.round(em * ICON_REGULAR))
+		glyph(tool_icon(p.tool_name), tool_icon_color(p.status), math.round(em * ICON_REGULAR))
 		ui.space(ui.SPACE_1)
 		text("nm", p.tool_name != "" ?p.tool_name: "tool", failed ?ui.theme_color("bad text"): running ?ui.theme_color("text"): ui.theme_color("soft text"), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_NOTE)})
 		ui.space(ui.SPACE_2)
@@ -162,13 +135,15 @@ tool_header :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, em, height: f32, key:
 			ui.space(ui.SPACE_1)
 		}
 		tool_time_control(app, pane, p, em, key, hb, def_open, running, ui.pct(1), 14)
-		glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
+		if !grouped {
+			glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY))
+		}
 		ui.space(ui.ICON_GAP)
 	}
 }
 
-// The rail joins folded calls. Open calls use the transcript width and carry their status in the header.
-tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, above := false, below := false) {
+// Indent grouped controls without reducing the width of their cards.
+tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, grouped, below: bool) {
 	def_open := tool_default_open(app, pane, p)
 	key      := p.tool_id != "" ?p.tool_id: pid
 	open     := part_open(app, key, def_open)
@@ -181,14 +156,6 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 	// Layout boxes must not supply corners to the surfaces they hold.
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
 	if ui.row(id = fmt.temp("###tp_{}", pid)) {
-		if !open {
-			// The draw extends to the row's bottom when the folded call has a preview.
-			ui.next({width = ui.px(math.round(em * 1.5)), height = ui.px(head_h)})
-			gb := ui.build_box({}, "###rail")
-			rd := ui.frame_new(Rail_Draw)
-			rd^ = {p.status, above, below, head_h}
-			gb.custom, gb.custom_user = rail_draw, rd
-		}
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
 		if ui.column(id = "###col") {
 			col   := ui.parent_box()
@@ -196,7 +163,7 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 			if edits { _ = part_patch(p, pane.chat.alloc) }
 			card := open ?tool_card_kind(p, kind): .None
 			if !terminal && card == .None {
-				tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running)
+				tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running, grouped)
 				tool_background_row(app, pane, p, em, shell, running, false)
 			}
 			show_error := p.status == .Error && p.output != ""
@@ -206,17 +173,20 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 			if open || show_error || show_diff || p.images.count > 0 {
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, radius = 0})
 				if ui.row(id = "###bodyrow") {
-					if !open { ui.space(ui.SPACE_2) }
+					if !open {
+						ui.spacer(ui.px(math.round(em * 1.5)))
+						ui.space(ui.SPACE_2)
+					}
 					ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
 					if ui.column() {
 						if terminal {
-							terminal_message(app, pane, p, em, key, col, def_open, running, terminal_subject(p))
+							terminal_message(app, pane, p, em, key, col, def_open, running, grouped, terminal_subject(p))
 						} else if card != .None {
 							ui.next({width = ui.fill(), height = ui.children_sum()})
 							if ui.column(id = TOOL_CARD_ID[card]) {
 								transcript_card(ui.parent_box())
 								ui.clip_inside_open()
-								tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running)
+								tool_header(app, pane, p, em, head_h, key, col, open, def_open, edits, running, grouped)
 								tool_background_row(app, pane, p, em, shell, running, false)
 								tool_card_content(app, pane, p, em, card)
 								ui.clip_inside_close()
@@ -224,9 +194,10 @@ tool_part :: proc(app: ^App, pane: ^Chat_Pane, p: ^Part, pid: string, em: f32, a
 						} else if open {
 							tool_body(app, pane, p, em)
 						} else if show_diff {
-							diff_view(app, "###diff", p.diff, p.patch, em, DIFF_FOLDED_LINES, tool_diff_title(p))
+							diff_view(app, "###diff", p.diff, p.patch, em, DIFF_FOLDED_LINES, tool_diff_title(p), separator = true)
 						} else if show_error {
-							mono_well("###output", p.output, em, TOOL_ERROR_LINES_FOLDED, ui.theme_color("bad text"), &p.output_well, pane.chat.alloc)
+							ink := shell ?ui.theme_color("transcript_code code_error"): ui.theme_color("bad text")
+							mono_well("###output", p.output, em, TOOL_ERROR_LINES_FOLDED, ink, &p.output_well, pane.chat.alloc, on_code = shell)
 						}
 						if p.images.count > 0 {
 							ui.space(ui.SPACE_2)

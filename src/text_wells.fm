@@ -5,6 +5,7 @@
 fmt :: #import "std:format"
 #import "std:math"
 #import "std:strings"
+#import "trame:draw"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
 
@@ -118,21 +119,52 @@ transcript_card :: proc(b: ^ui.Box) {
 	b.plate^ = user_card_look()
 }
 
+CODE_RULE :: Color {0.15, 0.15, 0.15, 1}
+
+code_rule_height :: proc() -> f32 { return max(1, math.round(ui.scale())) }
+
+// A card can paint from the toolbar down without changing the source's layout or selection.
+// The translucent Machined rim sits one stroke inside the border. Keep both strokes over the same plate.
+transcript_code_surface :: proc(b: ^ui.Box, header: ^ui.Box = nil) {
+	Surface :: struct { state: ^ui.State, header: ^ui.Box }
+	surface      := ui.frame_new(Surface)
+	surface^      = {ui.current_state(), header}
+	b.custom_user = surface
+	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+		s    := (^Surface)(user)
+		body := b.rect
+		if s.header != nil { body.min.y = s.header.rect.max.y }
+		frame := .Plate in b.flags ?b: b.parent
+		inset := code_rule_height() * (ui.machined() && !ui.edged() ?2: 1)
+		radii := ui.box_drawn_radii(s.state, frame)
+
+		for &radius in radii { radius = max(0, radius - inset) }
+
+		draw.push_clip_rounded(dc, draw.rect_pad(frame.rect, -inset), radii)
+		defer draw.pop_clip(dc)
+		draw.rect(dc, body, ui.theme_color("transcript_code code_background"))
+		rule      := body
+		rule.max.y = min(body.min.y + code_rule_height(), body.max.y)
+		draw.rect(dc, rule, ui.theme_color("transcript_code code_rule"))
+	}
+}
+
 // Monospace text up to `max_lines`. The well keeps its inset in each surface. `kept` stores the cut and styled runs
 // in the text owner's memory for the next build.
-mono_well :: proc(id: string, s: string, em: f32, max_lines: int, color := Color {}, kept: ^Well_Kept = nil, kept_in := Allocator {}, surface := Transcript_Surface.Body) {
+mono_well :: proc(id: string, s: string, em: f32, max_lines: int, color := Color {}, kept: ^Well_Kept = nil, kept_in := Allocator {}, surface := Transcript_Surface.Body, on_code := false) {
 	body, extra := mono_cut_kept(kept != nil ? & kept.cut: nil, s, max_lines)
 	container   := ui.parent_box()
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.well(id, pad = ui.INNER_PAD) {
 		if surface != .None { transcript_card(container.last) }
-		mono_text(body, extra, em, color, kept = kept != nil ? & kept.runs: nil, kept_in = kept_in)
+		if on_code { transcript_code_surface(container.last) }
+		mono_text(body, extra, em, color, kept = kept != nil ? & kept.runs: nil, kept_in = kept_in, on_code = on_code)
 	}
 }
 
 // What mono_well holds, for a well that holds more: `body` (already cut), the lines left out. Its text starts at its box's
 // edge: the well's inset (or the key above it) is the only room before it. `kept`: its runs, kept with the text (in `kept_in`).
-mono_text :: proc(body: string, extra: int, em: f32, color := Color {}, kept: ^Link_Runs = nil, kept_in := Allocator {}, prompt := Color {}) {
+mono_text :: proc(body: string, extra: int, em: f32, color := Color {}, kept: ^Link_Runs = nil, kept_in := Allocator {}, prompt := Color {}, on_code := false) {
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
 	if ui.row(id = "###r") {
 		style := ui.Rich_Style {font = the_app.mono, color = color.a > 0 ?color: ui.theme_color("soft text")}
@@ -144,13 +176,16 @@ mono_text :: proc(body: string, extra: int, em: f32, color := Color {}, kept: ^L
 			ui.rich_links(body, style, &list)
 			runs = to_slice(list)
 		}
-		ui.next({width = ui.fill(), font_size = math.round(em * FS_NOTE), flags = {.Selectable}, text_pad = 0})
+		if on_code { ui.push_tags("code_body") }
+		ui.next({width = ui.fill(), font_size = math.round(em * FS_NOTE), flags = {.Selectable}, text_pad = 0, fg = on_code ?Maybe(Color)(style.color): nil})
 		link_clicked(ui.rich_paragraph("###t", runs))
+		if on_code { ui.pop_tags() }
 	}
 	if extra > 0 {
 		ui.next({width = ui.fill(), height = ui.px(em * 1.5), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###more") {
-			text("m", fmt.temp(i18n.tr(extra, "… {} more lines", "… {} more lines"), extra), ui.theme_color("faint text"), ui.Style_Mod {font = the_app.mono, font_size = math.round(em * FS_SMALL)})
+			ink := on_code ?ui.theme_color("transcript_code code_comment"): ui.theme_color("faint text")
+			text("m", fmt.temp(i18n.tr(extra, "… {} more lines", "… {} more lines"), extra), ink, ui.Style_Mod {font = the_app.mono, font_size = math.round(em * FS_SMALL)})
 		}
 	}
 }

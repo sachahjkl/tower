@@ -1,3 +1,3 @@
 type: Changed
 
-**Technical blocks align with your messages.** Code appears on a solid black background. Diagrams and tables fill their cards. Each expanded tool groups its controls and content in one card.
+**Technical blocks align with your messages.** A thin line separates each header from its content. Code, file contents and terminal output use a white background in light mode and black in dark mode.

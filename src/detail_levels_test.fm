@@ -8,6 +8,7 @@ fmt :: #import "std:format"
 #import "std:testing"
 #import "trame:config"
 i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
 #import "trame:platform"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
@@ -462,8 +463,55 @@ clicking_a_tool_group_header_expands_and_collapses :: proc(t: ^testing.T) {
 		})
 }
 
-// A running or errored tool inside a group shows its state on the group header; an errored group auto-expands so the
-// error stays visible, and clicking its header collapses it on the first click.
+@(test)
+tool_group_icons_and_keyboard_fold :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			pref_set(app, "conversation.detail", "standard")
+			detail_load_page(t, app, s, `{"data":[{"id":"check","type":"assistant","content":[
+			{"type":"tool","id":"fmt","name":"shell","state":{"status":"completed","input":{"command":"cargo fmt --check"},"content":[{"type":"text","text":"ok"}]}},
+			{"type":"tool","id":"test","name":"shell","state":{"status":"running","input":{"command":"cargo test"}}}
+		]},{"id":"prompt","type":"user","text":"Check the server."}]}`)
+
+			head    := session.get(s, "tgh_check_0")
+			group   := session.get(s, "tg_check_0")
+			chevron := session.find(s, fmt.temp("glyph_{}", lucide.CHEVRON_RIGHT), within = head)
+			icon_id := fmt.temp("glyph_{}", lucide.SQUARE_TERMINAL)
+			icon    := session.get(s, icon_id, within = head)
+			testing.expect(t, session.find(s, "rail", within = group) == nil, "the group has no status rail")
+			testing.expect(t, chevron != nil && chevron.rect.max.x <= icon.rect.min.x, "the group chevron leads the tool icon")
+
+			ui.set_focus(head.key)
+			session.key(s, .Return)
+			first  := session.get(s, "tp_check_0")
+			second := session.get(s, "tp_check_1")
+
+			for row in ([2]^ui.Box { first, second }) {
+				testing.expect(t, session.find(s, "rail", within = row) == nil, "the child has no status rail")
+				testing.expect(t, session.find(s, fmt.temp("glyph_{}", lucide.CHEVRON_RIGHT), within = row) == nil, "the child has no duplicate chevron")
+			}
+
+			head         = session.get(s, "tgh_check_0")
+			icon         = session.get(s, icon_id, within = head)
+			done_icon   := session.get(s, icon_id, within = first)
+			active_icon := session.get(s, icon_id, within = second)
+			testing.expect(t, done_icon.rect.min.x > icon.rect.min.x, "child icons are indented")
+			testing.expect_value(t, active_icon.text_color, icon.text_color)
+			testing.expect(t, done_icon.text_color != icon.text_color, "completed tools have a neutral icon")
+
+			child := session.get(s, "head", within = first)
+			ui.set_focus(child.key)
+			session.key(s, .Return)
+			card   := session.get(s, "terminal", within = first)
+			prompt := session.get(s, "u_prompt")
+			testing.expect(t, card.rect.min.x == prompt.rect.min.x && card.rect.max.x == prompt.rect.max.x, "the grouped terminal keeps the transcript width")
+			session.key(s, .Return)
+			testing.expect(t, session.find(s, "terminal", within = first) == nil, "the child keeps keyboard focus when folded")
+		})
+}
+
+// An errored group opens by default so the error stays visible. Its header still closes it on the first click.
 @(test)
 running_and_errored_tools_show_state_on_group_header :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {

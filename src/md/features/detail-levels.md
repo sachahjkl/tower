@@ -82,8 +82,9 @@ the first text arrives. An empty end event must not discard a streamed summary o
 - **Expanded state**: stored in `App.expanded` under `tg_<message_id>_<group_index>`, the same map used by
   individual tool calls and reasoning. Clicking a group header toggles it in place and anchors the scroll position
   (`part_toggle`) so the header stays under the pointer.
-- **Live and error state**: a group's timeline mark reflects its tools in priority order: `Running` / `Pending`
-  (pulsing yellow lamp and live elapsed time), `Error` (red pip and red error count on the header), `Done` (green pip),
+- **Grouped calls**: a single leading chevron controls the group. Child icons carry status without extra marks.
+- **Live and error state**: the group reflects its tools in priority order: `Running` / `Pending`
+  (amber with live elapsed time), `Error` (red with an error count on the header), `Done` (neutral),
   then `Unknown`. A group that contains an errored tool opens by default so the error stays visible even in Compact;
   clicking its header still collapses it.
 - **Caching**: build the adjacent steps together when the lazy column first needs one. Cache the local ranges

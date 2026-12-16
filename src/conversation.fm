@@ -319,7 +319,7 @@ message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, i: int, em: f32) {
 	case .Assistant:
 		prev := i > 0 ? & to_slice(c.messages)[i - 1]: nil
 		next := i + 1 < c.messages.count ? & to_slice(c.messages)[i + 1]: nil
-		assistant_message(app, pane, m, i, em, continues(prev, m), next != nil && continues(m, next) ?next: nil, prev)
+		assistant_message(app, pane, m, i, em, continues(prev, m), next != nil && continues(m, next) ?next: nil)
 	case .Synthetic:
 		if m.sub_child != "" { subagent_result(app, pane, m, em) } else if m.mcp_event != "" { mcp_wake_note(app, pane, m, em) } else if len(m.jobs) > 0 { job_reports(app, pane, m, em) } else { event_message(app, pane, m, em) }
 	case .Shell: note_line(app, m, em, lucide.SQUARE_TERMINAL, fmt.temp("$ {}", m.text))
@@ -725,7 +725,7 @@ plain_tool :: proc(p: ^Part) -> bool { return p.kind == .Tool && p.tool_name != 
 Who_Draw :: struct { col: Color, live, glow: bool } // (glow: the preference, read at the build)
 
 // `cont`: it goes on from the step before (no header); `next`: the step after when it goes on from this one.
-assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em: f32, cont := false, next: ^Message = nil, prev: ^Message = nil) {
+assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em: f32, cont := false, next: ^Message = nil) {
 	if m.parts.count == 0 && !m.streaming do return
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.column(id = fmt.temp("###a_{}", m.id)) {
@@ -770,11 +770,11 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em
 		for i in 0..<m.parts.count {
 			p := &to_slice(m.parts)[i]
 			if block_hidden(rules, p) do continue
-			if grp := group_for_part(groups, &gi, i, p); grp != nil {
+			grp := group_for_part(groups, &gi, i, p)
+			if grp != nil {
 				if row == grp.first_row && i == grp.start {
-					above := i > 0 && plain_tool(&to_slice(m.parts)[i - 1])
 					below := grp.last_row == row && grp.end < m.parts.count && plain_tool(&to_slice(m.parts)[grp.end])
-					tool_group_part(app, pane, grp, em, above, below)
+					tool_group_part(app, pane, grp, em, below)
 				}
 				if !part_open(app, tool_group_key(grp.owner, grp.index), tool_group_default_open(app, pane, grp)) { continue }
 			}
@@ -788,10 +788,8 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em
 			case .Reasoning: reasoning_part(app, pane, p, pid, em)
 			case .Tool:
 				if !plain_tool(p) { subagent_card(app, pane, p, pid, em); break }
-				// consecutive calls share the timeline's rail, across the steps that go on from each other
-				above := i > 0 ?plain_tool(&to_slice(m.parts)[i - 1]): cont && prev != nil && prev.parts.count > 0 && plain_tool(&to_slice(prev.parts)[prev.parts.count - 1])
 				below := i + 1 < m.parts.count ?plain_tool(&to_slice(m.parts)[i + 1]): next != nil && next.parts.count > 0 && plain_tool(&to_slice(next.parts)[0])
-				tool_part(app, pane, p, pid, em, above, below)
+				tool_part(app, pane, p, pid, em, grp != nil, below)
 				ctx_check(app, ui.prev_box(fmt.temp("###tp_{}", pid)), .Tool, m.id, i, pane = pane)
 			}
 		}
@@ -811,6 +809,6 @@ assistant_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, row: int, em
 			}
 		}
 	}
-	// a step that goes on in the next one stays close to it (the rail runs on when both meet on a tool call)
+	// Keep consecutive steps close so they read as one answer.
 	if next == nil { ui.space(ui.SPACE_4) }
 }
