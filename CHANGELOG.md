@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.111.1] - 2026-12-16 17:37
+
+### Fixed
+- **Windows input latency.** Tower can now process a key or button press while waiting for the next frame.
+
 ## [0.111.0] - 2026-12-16 17:06
 
 ### Added
@@ -2471,6 +2476,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.111.1]: https://github.com/sachahjkl/tower/releases/tag/v0.111.1
 [0.111.0]: https://github.com/sachahjkl/tower/releases/tag/v0.111.0
 [0.110.0]: https://github.com/sachahjkl/tower/releases/tag/v0.110.0
 [0.109.4]: https://github.com/sachahjkl/tower/releases/tag/v0.109.4
