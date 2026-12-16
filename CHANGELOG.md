@@ -4,6 +4,29 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.111.0] - 2026-12-16 17:06
+
+### Added
+- **Session mail.** Read sent messages and replies inside tool calls. Click a sender or recipient to open the linked session.
+- **Code Mode actions.** Inspect individual calls inside `execute`. Open the recorded diff or the current file. For writes with only a path, see the combined diff for that turn.
+- **Send waiting messages now.** Press Ctrl+Shift+Enter or click Send all now above the composer to interrupt the current step and send waiting messages in order. Your draft stays in place.
+
+### Changed
+- **File reads.** Read source code with the same syntax colors and alignment as edits.
+- **Slash commands.** Use `/fork` during a run. Type `/` to find session, model and server actions.
+Use `/cd` to change folders, `/editor` to edit a draft and `/mail` to read session mail.
+Press Enter to run a selected action or Tab to complete its name.
+- **Markdown preview.** Open Markdown beside the conversation. Switch between Preview and Source in the side panel or a modal.
+- **Detached side conversations.** Extract a /btw conversation into the same session window as a sidebar session. Keep its draft and scroll position.
+- **Action shortcuts.** Hover over Send to see its shortcut. Buttons show the current shortcut for their action instead of a fixed key name.
+- **Thoughts.** A compact bubble marks each thought. Expanded text aligns with the heading, without a vertical line or visible Markdown markers for bold text.
+- **Composer toolbar.** Add comes first, followed by the agent name and model. The microphone sits beside the send controls. Choose effort, speed and approvals in the model menu. Hover over a slider mark to see its option. Drag the top edge to resize the menu.
+
+### Fixed
+- **Long drafts.** Typing in a long paragraph no longer measures the rest of the paragraph for every line.
+- **Session drop previews.** See the return target while dragging a session on Windows, even before a new fork appears in the sidebar.
+- **Artifact links.** Open server-relative artifact links from a conversation on the server that hosts it.
+
 ## [0.110.0] - 2026-12-16 12:54
 
 ### Added
@@ -2448,6 +2471,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.111.0]: https://github.com/sachahjkl/tower/releases/tag/v0.111.0
 [0.110.0]: https://github.com/sachahjkl/tower/releases/tag/v0.110.0
 [0.109.4]: https://github.com/sachahjkl/tower/releases/tag/v0.109.4
 [0.109.3]: https://github.com/sachahjkl/tower/releases/tag/v0.109.3
