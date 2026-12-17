@@ -15,6 +15,7 @@
 // file or the new one.
 #module tower
 
+#import "std:collections"
 #import "std:os"
 fmt :: #import "std:format"
 filepath :: #import "std:path"
@@ -26,26 +27,91 @@ prefs_page :: #import "trame:prefs_page"
 i18n :: #import "trame:i18n"
 
 Stores :: struct {
-	settings:      store.Store,
+	settings:      App_Store,
 	zooms:         store.Store,
 	session_zooms: store.Store,
 	servers:       store.Store,
-	pins: store.Store,
-	swarm_templates: store.Store,
+	pins: App_Store,
+	swarm_templates: App_Store,
 	drafts:      store.Writer,
 	drafts_read: string, // drafts.json as it was at the start, until drafts_load takes it (owned)
+}
+
+// The interface owns these entries. The file worker receives copies.
+App_Store :: struct {
+	file: store.Store,
+	entries: collections.Array(store.Entry),
+	positions: collections.Map(string, int),
+	persist: bool,
+}
+
+app_store_open :: proc(s: ^App_Store, path: string, separator: u8 = store.SEPARATOR, on_failed: store.Failed_Proc = nil, user: rawptr = nil, wait_ms := store.WAIT_MS, most_ms := store.MOST_MS) {
+	_ = store.open_queued(&s.file, path, separator = separator, on_failed = on_failed, user = user, wait_ms = wait_ms, most_ms = most_ms)
+	for entry in store.list(&s.file) { _ = app_store_set(s, entry.key, entry.value) }
+	s.persist = path != ""
+}
+
+app_store_get :: proc(s: ^App_Store, key: string) -> (string, bool) {
+	position := collections.get(&s.positions, key) or { return "", false }
+	return strings.clone(s.entries.data[position].value, context.temp_allocator) or_else "", true
+}
+
+app_store_list :: proc(s: ^App_Store) -> []store.Entry { return collections.to_slice(&s.entries) }
+
+app_store_set :: proc(s: ^App_Store, key, value: string) -> bool {
+	separator := s.file.separator != 0 ?s.file.separator: store.SEPARATOR
+	if key == "" || strings.index_byte(key, separator) >= 0 do return false
+	if strings.index_any(key, "\r\n") >= 0 || strings.index_any(value, "\r\n") >= 0 do return false
+	copy := strings.clone(value, context.allocator) or { return false }
+	if position, ok := collections.get(&s.positions, key); ok {
+		if s.persist && !store.set_later(&s.file, key, value) { delete(copy); return false }
+		delete(s.entries.data[position].value)
+		s.entries.data[position].value = copy
+		return true
+	}
+	owned_key := strings.clone(key, context.allocator) or { delete(copy); return false }
+	position := s.entries.count
+	if error := collections.append(&s.entries, store.Entry {owned_key, copy}); error != nil {
+		delete(owned_key); delete(copy); return false
+	}
+	if collections.set(&s.positions, owned_key, position) != nil || (s.persist && !store.set_later(&s.file, key, value)) {
+		collections.remove(&s.positions, owned_key)
+		collections.ordered_remove(&s.entries, position)
+		delete(owned_key); delete(copy)
+		return false
+	}
+	return true
+}
+
+app_store_remove :: proc(s: ^App_Store, key: string) -> bool {
+	position := collections.get(&s.positions, key) or { return true }
+	if s.persist && !store.remove_later(&s.file, key) do return false
+	entry := s.entries.data[position]
+	collections.remove(&s.positions, entry.key)
+	collections.ordered_remove(&s.entries, position)
+	delete(entry.key); delete(entry.value)
+	for i in position..<s.entries.count { _ = collections.set(&s.positions, s.entries.data[i].key, i) }
+	return true
+}
+
+app_store_close :: proc(s: ^App_Store) {
+	store.close(&s.file)
+	for entry in collections.to_slice(&s.entries) { delete(entry.key); delete(entry.value) }
+	collections.destroy(&s.entries)
+	collections.destroy(&s.positions)
+	s^ = {}
 }
 
 // At the start, before the window. A test opens none: its stores are in memory (zero Stores), its drafts nowhere.
 stores_open :: proc(app: ^App) {
 	dir := config_dir()
 	st  := &app.stores
-	store.open(&st.settings, settings_path(), '=', on_failed = store_failed, user = app)
+	app_store_open(&st.settings, settings_path(), '=', on_failed = store_failed, user = app)
 	store.open(&st.zooms, pjoin({dir, "terminal_zoom.txt"}), on_failed = store_failed, user = app)
 	store.open(&st.session_zooms, pjoin({dir, "session_zoom.txt"}), on_failed = store_failed, user = app)
 	store.open(&st.servers, servers_path(), private = true, on_failed = store_failed, user = app)
-	store.open(&st.pins, pjoin({dir, PINS_FILE}), on_failed = store_failed, user = app)
-	store.open(&st.swarm_templates, pjoin({dir, SWARM_TEMPLATES_FILE}), on_failed = store_failed, user = app)
+	app_store_open(&st.pins, pjoin({dir, PINS_FILE}), on_failed = store_failed, user = app)
+	app_store_open(&st.swarm_templates, pjoin({dir, SWARM_TEMPLATES_FILE}), on_failed = store_failed, user = app)
 	path := pjoin({dir, "drafts.json"})
 	if data, ok := fsx.read_all(path, context.temp_allocator); ok { st.drafts_read = (strings.clone(string(data), context.allocator) or_else "") }
 	// (drafts_save hands it the whole file a second after the typing stops: it writes at once, on its worker)
@@ -54,16 +120,16 @@ stores_open :: proc(app: ^App) {
 }
 
 // At the end: what was set last is on the disk when it returns (the process ends right after).
-stores_close :: proc(app: ^App) {
+stores_close :: proc(app: ^App, close_servers := true) {
 	st := &app.stores
-	store.close(&st.settings)
+	app_store_close(&st.settings)
 	palette_destroy(app) // (the last palette writes the usage memory, the disk waited for; a test's: in memory)
 	prefs_page.changelog_destroy(&app.changelog)
 	store.close(&st.zooms)
 	store.close(&st.session_zooms)
-	store.close(&st.servers)
-	store.close(&st.pins)
-	store.close(&st.swarm_templates)
+	if close_servers { store.close(&st.servers) }
+	app_store_close(&st.pins)
+	app_store_close(&st.swarm_templates)
 	store.writer_close(&st.drafts)
 	missed_close(app)
 	delete(st.drafts_read)
@@ -92,8 +158,8 @@ store_failed_say :: proc(data: rawptr, word: u64) {
 settings_path :: proc() -> string { return pjoin({ config_dir(), "settings.txt" }) }
 
 settings_get :: proc(app: ^App, key: string) -> string {
-	v, _ := store.get(&app.stores.settings, key)
+	v, _ := app_store_get(&app.stores.settings, key)
 	return v
 }
 
-settings_set :: proc(app: ^App, key, value: string) { store.set(&app.stores.settings, key, value) }
+settings_set :: proc(app: ^App, key, value: string) { _ = app_store_set(&app.stores.settings, key, value) }

@@ -10,6 +10,7 @@
 fmt :: #import "std:format"
 #import "std:hash"
 #import "std:math"
+#import "std:os"
 #import "std:strings"
 #import "trame:draw"
 #import "trame:markdown"
@@ -56,7 +57,7 @@ diagram_of :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme) -> ^Diagra
 	if m.count >= DIAGRAMS_KEPT { diagrams_trim(app) }
 	t, backed := diagram_look(app, chosen)
 	doc, why  := mermaid.diagram(code, markdown.DIAGRAM_THEME_MERMAID[t])
-	collections.set(m, key, Diagram {.doc, theme = t, .backed, why = (strings.clone(why, context.allocator) or_else ""), used = app.state.build_index})
+	_ = collections.set(m, key, Diagram {.doc, theme = t, .backed, why = (strings.clone(why, context.allocator) or_else ""), used = app.state.build_index})
 	return collections.get_ptr(m, key)
 }
 
@@ -79,7 +80,7 @@ diagram_laid_out :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme, dire
 	}
 	if m.count >= DIAGRAMS_KEPT { diagrams_trim(app) }
 	t, backed := diagram_look(app, chosen)
-	collections.set(m, key, Diagram {pending = true, theme = t, .backed, used = app.state.build_index})
+	_ = collections.set(m, key, Diagram {pending = true, theme = t, .backed, used = app.state.build_index})
 	job := new_clone(Diagram_Layout {.key, code = (strings.clone(code, context.allocator) or_else ""), theme = t, .backed, .direction})
 	ui.task(&app.state, diagram_layout_work, diagram_layout_done, job, diagram_layout_lost)
 	return nil
@@ -114,7 +115,7 @@ diagram_layout_done :: proc(data: rawptr, _: u64) {
 		delete(job.why)
 		return
 	}
-	collections.set(m, job.key, Diagram {doc = job.doc, theme = job.theme, backed = job.backed, why = job.why, used = the_app.state.build_index})
+	_ = collections.set(m, job.key, Diagram {doc = job.doc, theme = job.theme, backed = job.backed, why = job.why, used = the_app.state.build_index})
 }
 
 @(private = "file")
@@ -177,7 +178,7 @@ mermaid_block :: proc(app: ^App, pane: ^Chat_Pane, id, code: string, closed: boo
 			if closed && (d == nil || d.why == "") { // (what is no diagram shows its text already)
 				ui.a11y({role = .Button, name = as_text ?i18n.tr("Show the diagram"): i18n.tr("Show its text")})
 				sig := block_toolbar_action("as_text", as_text ?lucide.GIT_FORK: lucide.CODE, transcript)
-				if sig.clicked { collections.set(&app.expanded, k, !as_text) }
+				if sig.clicked { _ = collections.set(&app.expanded, k, !as_text) }
 				if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(as_text ?i18n.tr("Show the diagram"): i18n.tr("Show its text")) } }
 				if transcript { ui.space(ui.SPACE_1) }
 			}
@@ -342,7 +343,7 @@ diagram_view_open :: proc(app: ^App, code: string) {
 diagram_view_choose :: proc(v: ^Diagram_Viewer, d: mermaid.Direction) {
 	v.direction = d == v.own ? .Text: d
 	k := diagram_text_key(v.code)
-	if v.direction == .Text { collections.remove(&v.chosen, k) } else { collections.set(&v.chosen, k, v.direction) }
+	if v.direction == .Text { collections.remove(&v.chosen, k) } else { _ = collections.set(&v.chosen, k, v.direction) }
 }
 
 // The layout of the viewer's diagram that is shown: the one chosen once it is laid out, the one shown before meanwhile
@@ -427,11 +428,75 @@ DIAGRAM_COPY_MOST :: 4096
 
 // The diagram of `code` as a picture on the clipboard, laid out in `direction` when that layout is ready (else as its text says).
 diagram_copy_png :: proc(app: ^App, code: string, direction := mermaid.Direction.Text, chosen: Maybe(ui.Diagram_Theme) = nil) {
-	c, ok := diagram_picture(app, code, direction, chosen)
-	if !ok { ui.announce(&app.announcer, .Bad, i18n.tr("The diagram could not be copied: it is not a diagram")); return }
-	defer paint.canvas_destroy(&c)
-	pixels := platform.Clipboard_Image {rgba = paint.to_rgba8(c, context.temp_allocator), size = {c.width, c.height}}
-	if platform.clipboard_set_image(app.win, pixels) { ui.announce(&app.announcer, .Good, i18n.tr("Diagram copied as a picture")) } else { ui.announce(&app.announcer, .Bad, i18n.tr("The diagram could not be copied")) }
+	selected := chosen.? or_else diagram_theme_now(app)
+	theme, backed := diagram_look(app, selected)
+	layout := mermaid.Direction.Text
+	if direction != .Text {
+		if d := collections.get_ptr(&app.cx.diagrams, diagram_key(app, code, selected, direction)); d != nil && !d.pending && d.why == "" { layout = direction }
+	}
+	allocator := os.heap_allocator()
+	job := memory.new(Diagram_Copy_Job, allocator) or { return }
+	job^ = {
+		.app, link = ui.task_link(&app.state), code = strings.clone(code, allocator) or_else "",
+		.theme, direction = layout, background = diagram_copy_background(theme, backed),
+		scale = DIAGRAM_COPY_SCALE * diagram_scale(ui.font_size()), fonts = {regular = app.font, bold = ui.styled_face(app.font, true, false)},
+	}
+	app_chore(app, diagram_copy_work, job)
+}
+
+@(private = "file")
+Diagram_Copy_Job :: struct {
+	app: ^App,
+	link: ^ui.Task_Box,
+	code: string,
+	theme: ui.Diagram_Theme,
+	direction: mermaid.Direction,
+	background: svg.Color,
+	scale: f32,
+	fonts: svg.Draw_Options,
+	pixels: platform.Clipboard_Image,
+}
+
+@(private = "file")
+diagram_copy_work :: proc(data: rawptr) {
+	job := (^Diagram_Copy_Job)(data)
+	allocator := os.heap_allocator()
+	doc, why := mermaid.diagram(job.code, markdown.DIAGRAM_THEME_MERMAID[job.theme], direction = job.direction)
+	if why == "" {
+		scale := min(job.scale, DIAGRAM_COPY_MOST / max(doc.view[2], doc.view[3], 1))
+		canvas := svg.raster(&doc, scale, &job.app.fonts, job.fonts, job.background, allocator)
+		job.pixels = {rgba = paint.to_rgba8(canvas, allocator), size = {canvas.width, canvas.height}}
+		paint.canvas_destroy(&canvas)
+	}
+	svg.destroy(&doc)
+	link := job.link
+	ui.task_link_post(link, diagram_copy_done, job, diagram_copy_free)
+	ui.task_link_release(link)
+}
+
+@(private = "file")
+diagram_copy_done :: proc(data: rawptr, _: u64) {
+	job := (^Diagram_Copy_Job)(data)
+	defer diagram_copy_free(job)
+	app := job.app
+	if len(job.pixels.rgba) == 0 { ui.announce(&app.announcer, .Bad, i18n.tr("The diagram could not be copied: it is not a diagram")); return }
+	if !platform.clipboard_set_later(app.win, {image = job.pixels}) { ui.announce(&app.announcer, .Bad, i18n.tr("The diagram could not be copied")) }
+}
+
+@(private = "file")
+diagram_copy_free :: proc(data: rawptr) {
+	job := (^Diagram_Copy_Job)(data)
+	allocator := os.heap_allocator()
+	delete(job.pixels.rgba, allocator)
+	delete(job.code, allocator)
+	memory.free(job, allocator)
+}
+
+@(private = "file")
+diagram_copy_background :: proc(theme: ui.Diagram_Theme, backed: bool) -> svg.Color {
+	if backed { k := markdown.DIAGRAM_BACKGROUND[theme]; return {k[0], k[1], k[2], 1} }
+	well := theme_colors().steps[0]
+	return {f32(well >> 24) / 255, f32((well >> 16) & 0xFF) / 255, f32((well >> 8) & 0xFF) / 255, 1}
 }
 
 // The pixels of the diagram of `code`, as diagram_copy_png copies them (the caller's: paint.canvas_destroy).
@@ -444,9 +509,7 @@ diagram_picture :: proc(app: ^App, code: string, direction := mermaid.Direction.
 	}
 	scale := DIAGRAM_COPY_SCALE * diagram_scale(ui.font_size())
 	scale  = min(scale, DIAGRAM_COPY_MOST / max(d.doc.view[2], d.doc.view[3], 1))
-	well  := theme_colors().steps[0]
-	bg    := svg.Color {f32(well >> 24) / 255, f32((well >> 16) & 0xFF) / 255, f32((well >> 8) & 0xFF) / 255, 1}
-	if d.backed { k := markdown.DIAGRAM_BACKGROUND[d.theme]; bg = svg.Color { k[0], k[1], k[2], 1 } }
+	bg := diagram_copy_background(d.theme, d.backed)
 	bold := ui.styled_face(app.font, true, false)
 	return svg.raster(&d.doc, scale, &app.fonts, {regular = app.font, .bold}, bg), true
 }

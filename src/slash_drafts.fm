@@ -176,12 +176,22 @@ slash_editor :: proc(app: ^App, pane: ^Chat_Pane) {
 		j.directory = strings.clone(dir, heap) or_else ""
 	}
 	pane.composer.slash_editor_pending = key
-	if thread.create_and_start_with_poly_data(j, slash_editor_work, self_cleanup = true) == nil {
+	if !ui.chore_submit(slash_editor_start, j) {
 		pane.composer.slash_editor_pending = nil
 		ui.task_link_release(j.link)
 		slash_editor_free(j)
 		slash_blocked(app, "editor", i18n.later("The editor could not start"))
 	}
+}
+
+@(private = "file")
+slash_editor_start :: proc(data: rawptr) {
+	j := (^Slash_Editor_Job)(data)
+	if thread.create_and_start_with_poly_data(j, slash_editor_work, self_cleanup = true) != nil do return
+	j.problem = strings.clone(i18n.later("The editor could not start"), os.heap_allocator()) or_else ""
+	link := j.link
+	ui.task_link_post(link, slash_editor_done, j, slash_editor_free)
+	ui.task_link_release(link)
 }
 
 @(private = "file")
@@ -248,12 +258,12 @@ slash_editor_external :: proc(draft, directory: string) -> (string, string) {
 	path, written := fsx.write_unique(temp, "tower-draft.md", transmute([]u8) draft, private = true, allocator = context.temp_allocator)
 	if !written do return "", i18n.later("The editor could not create a temporary draft")
 	defer fsx.delete_file(path)
-	collections.append(&argv, path)
+	_ = collections.append(&argv, path)
 	dir := directory
 	if dir != "" && !os.is_dir(dir) { dir = "" }
 	child, err := process.start({command = to_slice(argv), working_dir = dir})
 	if err != .None do return "", i18n.later("The configured editor could not start")
-	defer os.process_close(&child)
+	defer _ = os.process_close(&child)
 	result, wait_error := os.process_wait(&child)
 	if wait_error != .None || !result.success do return "", i18n.later("The editor did not finish successfully")
 	edited, read := fsx.read_all(path, context.temp_allocator, EDITOR_DRAFT_MAX_BYTES)
@@ -273,18 +283,18 @@ slash_editor_args :: proc(command: string) -> collections.Array(string) {
 	for c in transmute([]u8) command {
 		switch {
 		case quote != 0:
-			if c == quote { quote = 0 } else { strings.builder_write_byte(&word, c) }
+			if c == quote { quote = 0 } else { _ = strings.builder_write_byte(&word, c) }
 		case c == '"' || c == '\'': quote = c; started = true
 		case c == ' ' || c == '\t':
 			if !started do continue
-			collections.append(&args, strings.to_string(&word))
+			_ = collections.append(&args, strings.to_string(&word))
 			word    = strings.builder_make(allocator = context.temp_allocator)
 			started = false
-		case: strings.builder_write_byte(&word, c); started = true
+		case: _ = strings.builder_write_byte(&word, c); started = true
 		}
 	}
 
 	if quote != 0 do return {}
-	if started { collections.append(&args, strings.to_string(&word)) }
+	if started { _ = collections.append(&args, strings.to_string(&word)) }
 	return args
 }

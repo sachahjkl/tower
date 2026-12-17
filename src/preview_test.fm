@@ -44,7 +44,7 @@ bench_web_host :: proc(present := false) -> Web_Host {
 		open = proc(app: ^App, v: ^Web_View, parent: ^platform.Window) -> rawptr {
 			b       := (memory.new(Bench_View, os.heap_allocator()) or_else nil)
 			b.window = parent
-			collections.append(&bench_views, b)
+			_ = collections.append(&bench_views, b)
 			return b
 		},
 		close = proc(native: rawptr) { (^Bench_View)(native).closed = true },
@@ -53,7 +53,7 @@ bench_web_host :: proc(present := false) -> Web_Host {
 			b.window = w
 			b.moves += 1
 		},
-		navigate = proc(native: rawptr, url: string) { collections.append(&(^Bench_View)(native).urls, (strings.clone(url, context.allocator) or_else "")) },
+		navigate = proc(native: rawptr, url: string) { _ = collections.append(&(^Bench_View)(native).urls, (strings.clone(url, context.allocator) or_else "")) },
 		act      = proc(native: rawptr, what: Web_Act) { if what == .Focus { (^Bench_View)(native).focused += 1 } },
 		can      = proc(native: rawptr, what: Web_Act) -> bool { return false },
 		script   = proc(native: rawptr, code: string, id: u64) {},
@@ -137,13 +137,11 @@ link :: proc(app: ^App) -> ^Browser_Link {
 @(private = "file")
 answers :: proc(l: ^Browser_Link) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-
-	for o in to_slice(l.outbox) {
-		strings.builder_write_string(&b, o.text)
-		delete(o.text)
+	list := mcp_take_outbox(l)
+	defer mcp_free_outbox(list)
+	for o := list; o != nil; o = o.next {
+		_, _ = strings.builder_write_string(&b, o.text)
 	}
-
-	clear(&l.outbox)
 	return strings.to_string(&b)
 }
 
@@ -299,7 +297,7 @@ a_session_id_in_a_message_opens_it :: proc(t: ^testing.T) {
 	ui.rich_links("the child was ses_01HZabc, see https://a.b.", {}, &runs)
 	links := collections.array_make(string, allocator = context.temp_allocator)
 
-	for r in to_slice(runs) { if r.link != "" { collections.append(&links, r.link) } }
+	for r in to_slice(runs) { if r.link != "" { _ = collections.append(&links, r.link) } }
 
 	testing.expectf(t, links.count == 2 && to_slice(links)[0] == "ses_01HZabc" && to_slice(links)[1] == "https://a.b", "{}", links.count)
 	md := collections.array_make(ui.Rich_Run, allocator = context.temp_allocator)
@@ -309,7 +307,7 @@ a_session_id_in_a_message_opens_it :: proc(t: ^testing.T) {
 	for r in to_slice(md) { if r.link == "ses_xyz" { found = true } }
 
 	testing.expect(t, found, "in Markdown's inline code too")
-	collections.append(&app.sessions, Session_Info {id = "ses_01HZabc"}) // (one the server lists; another is searched: session-jump.md)
+	_ = collections.append(&app.sessions, Session_Info {id = "ses_01HZabc"}) // (one the server lists; another is searched: session-jump.md)
 	sessions_changed(app)
 	link_open("ses_01HZabc")
 	testing.expect(t, app.nav.steps.count == 1 && to_slice(app.nav.steps)[0].kind == .Drill && to_slice(app.nav.steps)[0].id == "ses_01HZabc", "that session asked for")
@@ -403,7 +401,7 @@ the_way_down_says_the_root_at_once :: proc(t: ^testing.T) {
 	app  := bench_new()
 	pane := main_pane(app)
 	with_page(app, "root", "http://r.local/", "R")
-	collections.append(&app.nav.drilled, (strings.clone("root", context.allocator) or_else ""))
+	_ = collections.append(&app.nav.drilled, (strings.clone("root", context.allocator) or_else ""))
 	chat_reset(&pane.chat)
 	pane.chat.id = (strings.clone("child", pane.chat.alloc) or_else "")
 	preview_follow(app)
@@ -608,7 +606,7 @@ a_sub_agents_call_goes_to_its_sessions_page :: proc(t: ^testing.T) {
 	with_page(app, "root", "http://r.local/", "R")
 	root := fake(fr(app))
 	with_page(app, "b", "http://b.local/", "B")
-	collections.append(&app.sessions, Session_Info {id = "child", parent = "root"})
+	_ = collections.append(&app.sessions, Session_Info {id = "child", parent = "root"})
 	sessions_changed(app)
 	agent_call(app, l, 1, "navigate", "child", url = "http://r.local/2")
 	testing.expect_value(t, to_slice(root.urls)[root.urls.count - 1], "http://r.local/2")
@@ -1235,13 +1233,13 @@ a_folder_at_work_keeps_its_link :: proc(t: ^testing.T) {
 	app.prefs.browser_tools = true
 	app.link     = .Online
 	app.sessions = collections.array_make(Session_Info, allocator = context.allocator)
-	collections.append(&app.sessions, Session_Info {id = "a", directory = "C:/a"})
+	_ = collections.append(&app.sessions, Session_Info {id = "a", directory = "C:/a"})
 	sessions_changed(app)
 	with_page(app, "a", "http://a.local/", "A")
 	pane.chat.self.directory = (strings.clone("C:/a", pane.chat.alloc) or_else "")
 	browser_tick(app)
 	_, moved := browser_link_target(l)
-	collections.set(&app.busy, "a", true)
+	_ = collections.set(&app.busy, "a", true)
 
 	chat_reset(&pane.chat)
 	pane.chat.id        = (strings.clone("b", pane.chat.alloc) or_else "")
@@ -1347,6 +1345,11 @@ drag_card_follows_the_grab_without_neighbouring_tabs :: proc(t: ^testing.T) {
 				s.app_frame = proc(user: rawptr) {
 					app    := (^App)(user)
 					source := app.preview.drag.from.window
+					// Collect the card while the source surface is bound, without starting the system drag.
+					defer {
+						ui.tab_out_capture_step(&app.preview.drag)
+						ui.tab_out_capture_step(&app.session_windows.drag)
+					}
 
 					for h := app.gfx.hosts; h != nil; h = h.next {
 						if h.win != source do continue
@@ -1431,6 +1434,7 @@ preview_drag_feedback_tracks_the_unshifted_gap :: proc(t: ^testing.T) {
 				}, "the detached page is visible")
 			w := session.view_window(s, &app.program_views, PREVIEW_PAGE_VIEW, page.id)
 			if !testing.expect(t, w != nil, "detached page window") do return
+			session.wait_idle(s)
 			source := session.get(w, "pv_tab_0")
 			a, b   := session.get(s, "pv_tab_0"), session.get(s, "pv_tab_1")
 			plus   := session.get(s, "pv_new")

@@ -109,7 +109,7 @@ the_media_of_a_session_are_its_files_and_links_in_order :: proc(t: ^testing.T) {
 	// the walk: the images and the video, in the conversation's order
 	walked := collections.array_make(string, allocator = context.temp_allocator)
 
-	for w in to_slice(l.walk) { collections.append(&walked, media_name(&to_slice(l.items)[w])) }
+	for w in to_slice(l.walk) { _ = collections.append(&walked, media_name(&to_slice(l.items)[w])) }
 
 	testing.expectf(t, slice_equal(to_slice(walked), {"shot.png", "clip.mp4", "screen.png"}), "the walk: {}", walked.count)
 }
@@ -159,23 +159,21 @@ the_media_list_is_made_again_only_for_what_changed :: proc(t: ^testing.T) {
 	testing.expect_value(t, pane.chat.media.items.count, 0)
 }
 
-// What the hooks saw: what would have been opened, and the threads that wrote.
-@(private = "file") Media_Seen :: struct { lock: sync.Mutex, opened: collections.Array(string), kinds: collections.Array(System_Open_Kind), writers: collections.Array(int) }
+// The interface records opens. The file workers record their thread IDs.
+@(private = "file") Media_Seen :: struct { writers_lock: sync.Mutex, opened: collections.Array(string), kinds: collections.Array(System_Open_Kind), writers: collections.Array(int) }
 @(private = "file") media_seen: Media_Seen
 
 @(private = "file")
 media_hooks :: proc() {
 	media_seen = {}
 	system_open_hook = proc(target: string, kind: System_Open_Kind) {
-		sync.lock(&media_seen.lock)
-		defer sync.unlock(&media_seen.lock)
-		collections.append(&media_seen.opened, (strings.clone(target, os.heap_allocator()) or_else ""))
-		collections.append(&media_seen.kinds, kind)
+		_ = collections.append(&media_seen.opened, (strings.clone(target, os.heap_allocator()) or_else ""))
+		_ = collections.append(&media_seen.kinds, kind)
 	}
 	media_io_hook = proc(path: string) {
-		sync.lock(&media_seen.lock)
-		defer sync.unlock(&media_seen.lock)
-		collections.append(&media_seen.writers, os.current_thread_id())
+		sync.lock(&media_seen.writers_lock)
+		defer sync.unlock(&media_seen.writers_lock)
+		_ = collections.append(&media_seen.writers, os.current_thread_id())
 	}
 }
 
@@ -186,8 +184,6 @@ media_hooks_end :: proc(_: rawptr) {
 
 @(private = "file")
 media_opened :: proc(_: ^session.Session) -> bool {
-	sync.lock(&media_seen.lock)
-	defer sync.unlock(&media_seen.lock)
 	return media_seen.opened.count > 0
 }
 
@@ -524,7 +520,7 @@ the_viewer_attaches_the_original_to_the_draft :: proc(t: ^testing.T) {
 			pane   := main_pane(app)
 			if app.conn == nil { app.conn = bench_conn(app) }
 			composer_set(&pane.composer, "keep this draft  ")
-			collections.append(&pane.composer.attachments, attachment_of("data:text/plain;base64,SGVsbG8=", "note.txt"))
+			_ = collections.append(&pane.composer.attachments, attachment_of("data:text/plain;base64,SGVsbG8=", "note.txt"))
 			png_text := media_png(200, 125, {30, 120, 230})
 			raw, ok  := base64_decode_alloc(png_text, context.allocator)
 			if !testing.expect(t, ok) do return

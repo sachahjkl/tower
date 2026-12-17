@@ -20,8 +20,21 @@ purpose, the decisions, what was refused.
   so Docker Hub throttling on shared runners cannot stop the build before checkout.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
+  Even a layout test needs a device for texture uploads. Report the renderer's startup error before the test uses it.
 - Each test app starts with empty transport lists. The test runner can reuse a thread while an earlier app
   still has unanswered requests.
+  For a simulated connection delay, use a remote server fixture. Local discovery can replace the test transport.
+- Open the notification log before the first frame. Tests open an in-memory log during setup.
+- Submit dictation commands without waiting for the worker. If its queue fills, retry the commands in order.
+- Submit requests without taking the connection pool's lock. A worker admits requests for a later deadline into the timed queue.
+- Keep application chores in submission order. In particular, a password removal must follow the save that replaced it.
+- Keep settings, pins and swarm templates available in memory. Persist each accepted edit in order on the store worker.
+- The window pump applies notifications. A worker prepares the pixels for a diagram copy.
+  Linux publishes copies in the window pump. Windows orders copies and pastes on one clipboard worker.
+  Use the test session for clipboard assertions so queued copies finish before the test reads the result.
+- The interface publishes MCP replies with their socket serial. The link drains those replies in order and drops stale serials.
+- Sample wall time before building a window. Its time labels and outgoing IDs share that sample. Generate the random part of each ID from a key seeded at startup.
+- The terminal publishes typed bytes to a bounded outbox. The socket thread takes them in order. A lost connection drops pending input.
 - Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while
   Git flake inputs use LF. Including that file gives the same revision two different cache paths.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can
@@ -37,6 +50,8 @@ purpose, the decisions, what was refused.
   program decides on top of it.
 
 ## File Index
+
+- [infrastructure/startup-io.md](infrastructure/startup-io.md): transfer loaded stores to the first window without reading files on its thread.
 
 - [features/full-diff.md](features/full-diff.md): who owns a patch during loading and review.
 
@@ -119,6 +134,7 @@ purpose, the decisions, what was refused.
   panel, the list made again by message when the messages change; the image viewer walks the images and videos.
 - [features/swarm.md](features/swarm.md): the tree of a session's sub-agents, jobs and waits as a live graph; its own
   small model (the seam a backend-neutral agent model will feed), made on a change; a stable layout; hover, drill-down, acts.
+- [features/swarm-fixtures.md](features/swarm-fixtures.md): disk fixtures and blocking checks for pins and swarm persistence.
 - [features/swarm-launch.md](features/swarm-launch.md): `/swarm` launches a hierarchy of agents: the form, what
   opencode's `subagent` tool allows, the generated instruction, the launch as a new session, the templates per server.
 - [features/draw-on-images.md](features/draw-on-images.md): draw on a picture before asking (the toolkit's mark

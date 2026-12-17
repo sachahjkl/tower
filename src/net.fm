@@ -262,6 +262,7 @@ Request :: struct {
 	ok:      bool,
 	dropped: bool, // its worker found it no longer wanted: not sent, or its answer not read (req_unwanted)
 	delay:   int, // ms it waited in its connection's timed queue before it went
+	due_ms:  i64,
 	// ... read on its thread: nothing here waits for it on the interface's (nil: read there, by answer)
 	read_in:      ^mem.Growing_Arena,
 	prepared:     ^Prepared_Sessions,
@@ -337,9 +338,74 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	}
 	if reading != nil { r.ticket = reading.ticket }
 	intrinsics.atomic_add(&app.pending, 1)
-	collections.append(&app.cx.flights, Flight {kind, (strings.clone(tag, context.allocator) or_else ""), to})
+	_ = collections.append(&app.cx.flights, Flight {kind, (strings.clone(tag, context.allocator) or_else ""), to})
 	conn_hold(to)
-	tasks.add(&to.pool, request_run, r, {after_ms = delay})
+	if delay > 0 { r.due_ms = request_clock(to) + i64(delay) }
+	#if #config(TEST, false) {
+		if to.workers == 0 && delay == 0 { request_run_inline(r); return }
+	}
+	if to.workers > 0 && app.cx.request_waiting.count == 0 && request_submit(r) do return
+	_ = collections.append(&app.cx.request_waiting, r)
+	if to.workers > 0 { ui.wake_within(&app.state, 4) }
+}
+
+@(private = "file")
+request_clock :: proc(conn: ^Conn) -> i64 {
+	if clock := conn.clock; clock != nil { return intrinsics.atomic_load(clock) }
+	return i64(time.duration_milliseconds(time.monotonic_since(conn.created)))
+}
+
+@(private = "file")
+request_submit :: proc(r: ^Request) -> bool {
+	if !r.conn.pool_ready.load(.Acquire) do return false
+	return tasks.submit(&r.conn.pool, r.delay > 0 ?request_admit: request_run, r)
+}
+
+request_submit_pending :: proc(app: ^App, test_connection: ^Conn = nil) {
+	list := &app.cx.request_waiting
+	count := 0
+	saturated := false
+	for r in collections.to_slice(list) {
+		if r.conn.workers == 0 {
+			if r.conn == test_connection { request_run_inline(r); continue }
+		} else if !saturated {
+			if request_submit(r) do continue
+			saturated = true
+			ui.wake_within(&app.state, 4)
+		}
+		list.data[count] = r
+		count += 1
+	}
+	_ = collections.resize(list, count)
+}
+
+request_discard_pending :: proc(app: ^App) {
+	list := &app.cx.request_waiting
+	for r in collections.to_slice(list) {
+		flight_ends(app, r)
+		_ = intrinsics.atomic_sub(&app.pending, 1)
+		conn_release(app, r.conn)
+		request_free(r)
+	}
+	collections.destroy(list)
+	for r in collections.to_slice(&app.cx.test_answers) {
+		flight_ends(app, r)
+		_ = intrinsics.atomic_sub(&app.pending, 1)
+		conn_release(app, r.conn)
+		request_free(r)
+	}
+	collections.destroy(&app.cx.test_answers)
+}
+
+// Only a worker calls the pool's delayed submission path.
+@(private = "file")
+request_admit :: proc(data: rawptr) {
+	r := (^Request)(data)
+	remaining := r.due_ms - request_clock(r.conn)
+	if remaining <= 0 { request_run(r); return }
+	if tasks.add(&r.conn.pool, request_run, r, {after_ms = int(remaining)}) do return
+	r.dropped = true
+	if !ui.post(&r.app.state, on_answer, r, ANSWER_WORD) { request_free(r) }
 }
 
 // On a worker: what is no longer wanted is not sent; the rest goes by the connection's transport.
@@ -353,6 +419,18 @@ request_run :: proc(data: rawptr) {
 	}
 	request_body(r)
 	if r.conn.transport.call(r.conn, r) { request_finish(r) }
+}
+
+// The fake connection runs on the test thread. Keep its replies until the test drains them.
+@(private = "file")
+request_run_inline :: proc(r: ^Request) {
+	if req_unwanted(r) {
+		r.dropped = true
+	} else {
+		request_body(r)
+		if !r.conn.transport.call(r.conn, r) do return
+	}
+	_ = collections.append(&r.app.cx.test_answers, r)
 }
 
 // Its answer came (on a worker, or where the transport ended it): read unless no longer wanted, then handed to the interface.
@@ -388,7 +466,7 @@ req_is_read :: proc(r: ^Request) -> bool { return REQ_FACTS[r.kind].json || r.ki
 
 // On the request's thread: the answer does not stand before a click in the interface's. What it holds lives as what a handler reads from the
 // frame's allocator does: answers_spent_free.
-@(private = "file")
+@(private)
 req_read :: proc(r: ^Request) {
 	if !r.ok || r.status >= 400 || !req_is_read(r) do return
 	if r.kind == .Execute_Turn_Diff && len(r.resp) > EXECUTE_TURN_DIFF_BYTES {
@@ -624,7 +702,7 @@ answer_left :: proc(app: ^App, r: ^Request) {
 // Everything an answer can be, in one place. A Remote is settled here, before the kind's procedure.
 answer :: proc(app: ^App, r: ^Request) {
 	defer {
-		if r.read_in != nil { collections.append(&app.cx.answers_spent, r.read_in) }
+		if r.read_in != nil { _ = collections.append(&app.cx.answers_spent, r.read_in) }
 		r.read_in = nil
 		c        := r.conn
 		request_free(r)

@@ -197,18 +197,21 @@ Server_Known :: struct {
 App_Context :: struct {
 	home_lists:      Home_Lists, // what the home page lists of the sessions
 	catalog_version: u64, // counts the changes of the agents and the models (the pickers keep their lists until it moves)
-	theme:         Theme_State, // the themes, the one shown, its colours
-	conns:         collections.Array(^Conn), // every connection not freed yet: their threads stop at close (servers module threads_stop)
-	chores:        tasks.Pool, // what the interface must not wait for and keeps its order: the keyring, where the server runs
-	outgoing:      collections.Array(^Outgoing), // prompts between the composer and the server
-	outgoing_last: u64, // ... the last one's id
-	waits_unread:  bool, // the stream just came up: what sessions wait on, asked before it, is read from the next list
-	answers_spent: collections.Array(^mem.Growing_Arena), // what this frame's answers were read into
-	effects:       collections.Array(Effect), // what the model asked of the interface, done by the build
-	flights:       collections.Array(Flight), // what is on its way
-	stream_seq:    Seq, // events applied so far: the clock of what is newer than an answer (Request.asked_at)
-	busy_seq:      collections.Map(string, Seq), // when the stream last said a session started or ended (keys owned)
-	waits_gone:    Gone_List, // permissions and forms answered, the last WAITS_GONE_MAX
+	theme:  Theme_State, // the themes, the one shown, its colours
+	conns:  collections.Array(^Conn), // every connection not freed yet: their threads stop at close (servers module threads_stop)
+	chores: tasks.Pool, // what the interface must not wait for and keeps its order: the keyring, where the server runs
+	chores_pending:  collections.Array(App_Chore),
+	outgoing:        collections.Array(^Outgoing), // prompts between the composer and the server
+	outgoing_last:   u64, // ... the last one's id
+	waits_unread:    bool, // the stream just came up: what sessions wait on, asked before it, is read from the next list
+	answers_spent:   collections.Array(^mem.Growing_Arena), // what this frame's answers were read into
+	effects:         collections.Array(Effect), // what the model asked of the interface, done by the build
+	flights:         collections.Array(Flight), // what is on its way
+	request_waiting: collections.Array(^Request),
+	test_answers:    collections.Array(^Request),
+	stream_seq:      Seq, // events applied so far: the clock of what is newer than an answer (Request.asked_at)
+	busy_seq:        collections.Map(string, Seq), // when the stream last said a session started or ended (keys owned)
+	waits_gone:      Gone_List, // permissions and forms answered, the last WAITS_GONE_MAX
 	due:         [Due]ui.Deferred, // what was put off
 	reopen:      Nav_Place, // what was shown when this computer's server moved (servers_rediscover), owned, id "": none
 	gliding:     bool, // a panel's height moves in this build
@@ -262,7 +265,9 @@ clip_set :: proc(text: string) { ui.window_clipboard_set(text) }
 // frame is the toolkit's, in the order its parts must come (host.host_frame); what is this program's goes in its hooks. The windows
 // of the views come after it, in it; then the page of the Preview goes where its panel was laid out, in whichever window.
 frame :: proc(app: ^App, inner := false) {
+	if !inner { logo_follow_accent(app) }
 	host.host_frame(&app.window, inner)
+	if app.logo.tex != 0 && app.logo.tint != app.prefs.accent_hex { ui.wake_within(&app.state, 1) }
 	if !inner {
 		preview_after_frames(app)
 		session_windows_finish(app)
@@ -277,6 +282,9 @@ main_window_adopt :: proc(app: ^App) {
 	h.before_input = proc(h: ^host.Host) {
 		app := (^App)(h.user)
 		film_slow_tick(app)
+		hex_submit_pending(app)
+		request_submit_pending(app)
+		app_chores_submit_pending(app)
 		updates_follow(app) // (its news wakes the window; update.auto follows the preferences and the install)
 		pictures.frame(&app.pictures) // (before the builds ask for pictures)
 		devtools.service(app.devtools, &app.state, &app.r)
@@ -323,6 +331,7 @@ build_params :: proc(app: ^App, win: ^platform.Window, size: draw.Vec2, events: 
 // taken out. The windows of the views have this hook too (host.view_windows: their owner's): there, only that.
 @(private = "file")
 main_input :: proc(h: ^host.Host, read: []platform.Event) -> []platform.Event {
+	wall_time_sample()
 	app := (^App)(h.user)
 	if h.owner != nil do return term_events(app, &h.state, read) // (a view's window: its grids' keys, nothing of the main window's)
 	theme_follow_system(app) // (the system went light or dark: an integer compared)
@@ -628,11 +637,11 @@ fonts_follow :: proc(app: ^App) {
 	if app.font == 0 { app.font = app.own.ui[0] } // (a test's State with no faces of the client's)
 	if app.mono == 0 { app.mono = app.own.mono[0] }
 	if app.prose == 0 { app.prose = app.own.prose[0] }
-	app.mono_bold = app.mono == app.own.mono[0] ?app.own.mono_bold: font.styled_face(&app.fonts, app.mono, true, false)
+	app.mono_bold = app.mono == app.own.mono[0] ?app.own.mono_bold: ui.styled_face(app.mono, true, false)
 	// (Newsreader's small letters are low: only the client's own face of the answers is drawn larger)
 	app.prose_scale = app.prose == app.own.prose[0] ?PROSE_OWN_SCALE: 1
 	app.term_font, app.term_font_bold = app.own.term[0], app.own.term[1]
-	if f := app.term_family.face; f != 0 { app.term_font, app.term_font_bold = f, font.styled_face(&app.fonts, f, true, false) }
+	if f := app.term_family.face; f != 0 { app.term_font, app.term_font_bold = f, ui.styled_face(f, true, false) }
 	// (the client's own families: their bold and italic are files of its own; a family of the system finds its own)
 	ui.set_family(s, app.own.ui[0], app.own.ui[1], app.own.ui[2], app.own.ui[3])
 	ui.set_family(s, app.own.prose[0], app.own.prose[1], app.own.prose[2], app.own.prose[3])
@@ -647,21 +656,32 @@ POSTS_PER_BUILD :: 4000
 CHECK_FRAME_SLEEP_MS :: 50 // --frames=N
 ANIMATION_WAIT_MS :: 16 // the longest sleep while something pulses (33 made a stutter of what glides)
 
-// What the window's interface needs once it has a renderer (and the fonts, fonts_init): the state, the theme, the
-// preferences (read from `prefs_file`; "": the defaults), the queue of what the threads post. A test makes the same on an
-// offscreen window.
-app_init :: proc(app: ^App, prefs_file: string) {
+// Store writers keep pointers into App. Load in place before any window can observe partial state.
+startup_load :: proc(data: rawptr) {
+	app := (^App)(data)
+	_    = platform.dark_mode_preferred()
+	stores_open(app)
+	servers_init(app)
+	prefs_load(app, prefs_path())
+	ui.views_init(&app.program_views, {path = views_path(app.prefs_file)})
+}
+
+app_init :: proc(app: ^App) {
+	message_id_seed()
+	_ = ui.chores()
+	_ = platform.os_animations_enabled()
+	app.cx.theme.scheme = platform.color_scheme_serial()
 	app.exe = process.executable_path(os.heap_allocator()) // (before any update can move it aside)
 	draw.init(&app.dc, &app.r, &app.fonts)
-	logo_load(app)
 	app.equations.math_layout = mermaid.math_layout
 	theme_setup(&app.theme)
 	app.changelog.english = CHANGELOG // (the settings' What's new page, a test's app too)
 	ui.init(&app.state, &app.fonts, &app.theme)
 	app.state.icon_font = app.icons // (Lucide: the menus' icons are its characters)
 	ui.keymap_use(&app.state, &app.keymap) // (the views' own windows read their owner's)
-	prefs_init(app, prefs_file) // (after ui.init: it sets the zoom, the density, the rounding and the palette)
-	views_start(app, views_path(prefs_file)) // (ui.init selected the state: the sidebar's owner)
+	prefs_init(app) // (after ui.init: it sets the zoom, the density, the rounding and the palette)
+	logo_load(app)
+	views_start(app) // (ui.init selected the state: the sidebar's owner)
 	palette_start(app) // (after the preferences: the settings source reads them)
 	// (the announcer: a refusal of the desktop when it follows general.menu or general.autostart is said, not only logged)
 	prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options(), &app.announcer)
@@ -669,7 +689,12 @@ app_init :: proc(app: ^App, prefs_file: string) {
 	licence_init(app)
 	zooms_load(app)
 	ui.post_configure(&app.state, capacity = POSTS_CAPACITY, overflow = .Block, per_build = POSTS_PER_BUILD, on_drop = on_drop)
-	tasks.start(&app.cx.chores, {threads = CHORES_WORKERS})
+	tasks.start(&app.cx.chores, {threads = CHORES_WORKERS, submission_capacity = CHORE_SUBMISSIONS})
+	file_link_preview_start(app)
+	downloads_prepare(app)
+	md_images_prepare(app)
+	server_thumbs_prepare(app)
+	moshi_visual_prepare(app)
 	pictures.cache_init(&app.pictures, &app.r, &app.state) // (after the renderer: it reads its largest texture)
 }
 
@@ -712,8 +737,16 @@ main :: proc() {
 	started := time.monotonic_now()
 	// what Opencode Native left becomes Tower's, before anything reads the folders: --status and the single instance key
 	// on the configuration's, the log and the settings live there
-	adoption, adopted := tower_adopt_earlier(args = os.args[1:])
-	switch adopted {
+	Adoption_Result :: struct { adoption: setup.Adoption, next: Adopt_Next }
+	result: Adoption_Result
+	if !tasks.run_startup(proc(data: rawptr) {
+			out := (^Adoption_Result)(data)
+			out.adoption, out.next = tower_adopt_earlier(args = os.args[1:])
+		}, &result) {
+		say("tower: Cannot start the folder adoption worker\n")
+		os.exit(1)
+	}
+	switch result.next {
 	case .Relaunched: os.exit(0)
 	case .Stop: os.exit(1)
 	case .Go:
@@ -736,8 +769,11 @@ main :: proc() {
 	app.seek_subagent = opts.seek_subagent // (the view follows the bottom: Chat_Scroll's zero state)
 	chat_home(app)
 
-	stores_open(app) // (before the window and its loop: the servers and the last session decide the first frame)
-	servers_init(app)
+	if !tasks.run_startup(startup_load, app) {
+		render.release_preloaded_device()
+		startup_fail(APP_TITLE, "Cannot start the settings worker")
+		os.exit(1)
+	}
 
 	// On Windows with both Direct3D 12 and Vulkan compiled in, choose the backend before opening the window so
 	// platform.gdi_presents() is set before CreateWindowExW decides WS_EX_NOREDIRECTIONBITMAP.
@@ -768,7 +804,7 @@ main :: proc() {
 	}
 	if !opts.no_fixed_surface { render.set_fixed_surface(&app.r, platform.monitor_size(app.win)) }
 	_ = platform.drop_target_enable(app.win, true) // (files dropped on the window are attached: attach_drop)
-	app_init(app, prefs_path())
+	app_init(app)
 	hex_init(app)
 	// (after app_init: the usage memory is read by a task of the state; a test gives none, it keeps it in memory)
 	ui.palette_memory_open(&app.palette.pal, &app.state, pjoin({config_dir(), "palette_choices.txt"}))
@@ -811,7 +847,7 @@ main :: proc() {
 	prefs_page.changelog_after_update(&app.changelog, &app.cfg_prefs, APP_VERSION, &app.announcer, proc(user: rawptr) {
 			settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
 		}, app)
-	tower_adopt_announce(app, &adoption) // (once: what came along from Opencode Native)
+	tower_adopt_announce(app, &result.adoption) // (once: what came along from Opencode Native)
 	// (the install read on a task: the installed copy cleans what an update left; TOWER_NO_SETUP: never offered)
 	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == "")
 	cli_show(app, opts) // what the line asks to see at start
@@ -848,10 +884,11 @@ main :: proc() {
 	server_files_end(app) // (the thumbnails' workers stop before the state's posts close)
 	if app.cx.due[.Drafts].due_ms != 0 { drafts_save(app) } // (what was typed in the last second)
 	config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
-	stores_close(app) // (waits for the disk: the window is gone, nothing waits on a frame)
+	ui.post_close(&app.state)
+	chores_done := app_chores_finish(app)
+	stores_close(app, close_servers = chores_done) // (the server store still belongs to the chores on a timeout)
 	ui.keymap_destroy(&app.keymap) // (after the preferences' writer: the palette changes it no more)
 	zooms_destroy(app)
-	ui.post_close(&app.state)
 	sessions_end_all(app)
 	prefs_page.install_end(&app.install)
 	crash_bar.destroy(&app.crash_bar)

@@ -79,7 +79,7 @@ image_bytes :: proc(ref: Image_Ref, allocator := context.allocator) -> (data: []
 	if strings.contains_any(text, " \n\r\t") {
 		clean := strings.builder_make(len(text), context.temp_allocator)
 
-		for c in transmute([]u8) text { if c != ' ' && c != '\n' && c != '\r' && c != '\t' { strings.builder_write_byte(&clean, c) } }
+		for c in transmute([]u8) text { if c != ' ' && c != '\n' && c != '\r' && c != '\t' { _ = strings.builder_write_byte(&clean, c) } }
 
 		text = strings.to_string(&clean)
 	}
@@ -145,8 +145,7 @@ image_copy :: proc(app: ^App, ref: Image_Ref) {
 			w, h := j.img.width, j.img.height
 			switch {
 			case !j.ok || w == 0 || h == 0: ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be copied: it is unreadable"))
-			case !platform.clipboard_set_image(app.win, {rgba = j.img.pixels, size = {w, h}}): ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be copied"))
-			case: ui.announce(&app.announcer, .Good, i18n.tr("Image copied"))
+			case !platform.clipboard_set_later(app.win, {image = {rgba = j.img.pixels, size = {w, h}}}): ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be copied"))
 			}
 		}, job, copy_job_free)
 }
@@ -262,12 +261,11 @@ image_tile :: proc(app: ^App, id: string, ref: Image_Ref, side: f32) -> ui.Signa
 // A small square logo (a project's), drawn from its texture; nothing while it decodes.
 logo_of :: proc(app: ^App, id: string, ref: ^Image_Ref, size: f32) -> bool {
 	if ref == nil do return false
-	p: ^pictures.Picture
-	if ref.encoding == .Data_Url && strings.has_prefix(ref.data, "data:image/svg+xml;") {
+	p := if ref.encoding == .Data_Url && strings.has_prefix(ref.data, "data:image/svg+xml;") {
 		// The same URL can have a failed entry from a surface that only accepts raster images.
-		p = pictures.get(&app.pictures, ref.key ~ (1 << 63), transmute([]u8) ref.data, size, project_svg_file)
+		pictures.get(&app.pictures, ref.key ~ (1 << 63), transmute([]u8) ref.data, size, project_svg_file)
 	} else {
-		p = picture(app, ref^, size)
+		picture(app, ref^, size)
 	}
 	if p == nil || p.state != .Ready do return false
 	ui.next({width = ui.px(size), height = ui.px(size)})
@@ -684,6 +682,7 @@ Image_Viewer :: struct {
 	opened: bool, // a picture was just given to it: the size the person gave the last one goes (image_view)
 	bar_width_em:  f32, // the full bar's width, retained while compact
 	bar_compact:   bool,
+	bar_epoch:     u32, // The previous layout measured the buttons with this font epoch.
 	source_pane:   int,
 	source_chat:   string, // owned; the pane can show a different session after the viewer opens
 	source_server: u64,
@@ -877,7 +876,12 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 					// width the bar needs, which would resize the dialog under the person's zoom, nor where the buttons are)
 					dims_font := math.round(em * FS_SMALL)
 					max_dims  := compact ?i18n.percent(f64(VIEW_NATIVE_MAX)): dims_of(source, VIEW_NATIVE_MAX * 100)
-					dims_w    := math.ceiling(max(ui.text_width(app.mono, dims_font, max_dims), ui.text_width(app.mono, dims_font, dims)))
+					max_width, max_pending := ui.text_width_ready(app.mono, dims_font, max_dims)
+					width, pending := ui.text_width_ready(app.mono, dims_font, dims)
+					epoch := built_state(app).font_epoch
+					if app.viewer.bar_epoch != epoch || max_pending || pending { ui.view_not_ready(v) }
+					app.viewer.bar_epoch = epoch
+					dims_w := math.ceiling(max(max_width, width))
 					text("view_dims", dims, ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = dims_font}, ui.px(dims_w, 0))
 					ui.spacer(ui.fill())
 					ui.space(gap)

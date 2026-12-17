@@ -29,13 +29,11 @@ tm_link :: proc(app: ^App) -> ^Mcp_Link {
 @(private = "file")
 tm_drain :: proc(l: ^Mcp_Link) -> []string {
 	out := collections.array_make(string, allocator = context.temp_allocator)
-
-	for o in to_slice(l.outbox) {
-		collections.append(&out, (strings.clone(o.text, context.temp_allocator) or_else ""))
-		delete(o.text)
+	list := mcp_take_outbox(l)
+	defer mcp_free_outbox(list)
+	for o := list; o != nil; o = o.next {
+		_ = collections.append(&out, (strings.clone(o.text, context.temp_allocator) or_else ""))
 	}
-
-	clear(&l.outbox)
 	return to_slice(out)
 }
 
@@ -199,13 +197,13 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 	app.prefs.browser_tools = true
 	app.prefs.font_size     = 14
 	app.previews.host       = bench_web_host(present = true)
-	collections.append(&app.servers, Server {name = (strings.clone("This computer", context.allocator) or_else ""), local = true})
+	_ = collections.append(&app.servers, Server {name = (strings.clone("This computer", context.allocator) or_else ""), local = true})
 	app.server = 0
 
 	app.prepared = sessions_new()
 	sa := arena_alloc(&app.prepared.arena)
 	app.sessions = collections.array_make(Session_Info, allocator = context.allocator)
-	collections.append(&app.sessions, Session_Info {
+	_ = collections.append(&app.sessions, Session_Info {
 			id        = (strings.clone("ses_root", sa) or_else ""),
 			title     = (strings.clone("Root coordinator", sa) or_else ""),
 			directory = (strings.clone("/work/proj", sa) or_else ""),
@@ -214,7 +212,7 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 			created = 1000, updated = 2000, idle = 1500, viewed = 2000,
 			tokens_in = 1200, tokens_out = 400, cost = 0.05,
 		})
-	collections.append(&app.sessions, Session_Info {
+	_ = collections.append(&app.sessions, Session_Info {
 			id        = (strings.clone("ses_sub_done", sa) or_else ""),
 			parent    = (strings.clone("ses_root", sa) or_else ""),
 			title     = (strings.clone("Reviewer 1", sa) or_else ""),
@@ -224,7 +222,7 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 			outcome   = (strings.clone("succeeded", sa) or_else ""),
 			created = 1100, updated = 1800, idle = 1800, viewed = 0,
 		})
-	collections.append(&app.sessions, Session_Info {
+	_ = collections.append(&app.sessions, Session_Info {
 			id        = (strings.clone("ses_sub_run", sa) or_else ""),
 			parent    = (strings.clone("ses_root", sa) or_else ""),
 			title     = (strings.clone("Builder 1", sa) or_else ""),
@@ -233,13 +231,13 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 			model     = (strings.clone("opus", sa) or_else ""),
 			created = 1200, updated = 1900,
 		})
-	collections.append(&app.sessions, Session_Info {
+	_ = collections.append(&app.sessions, Session_Info {
 			id        = (strings.clone("ses_wait", sa) or_else ""),
 			title     = (strings.clone("Needs approval", sa) or_else ""),
 			directory = (strings.clone("/work/proj", sa) or_else ""),
 			created = 1300, updated = 2100,
 		})
-	collections.append(&app.sessions, Session_Info {
+	_ = collections.append(&app.sessions, Session_Info {
 			id        = (strings.clone("ses_arch", sa) or_else ""),
 			title     = (strings.clone("Old archived", sa) or_else ""),
 			directory = (strings.clone("/work/other", sa) or_else ""),
@@ -248,12 +246,12 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 	sessions_changed(app)
 
 	app.busy = collections.map_make(string, bool, allocator = context.allocator)
-	collections.set(&app.busy, (strings.clone("ses_sub_run", context.allocator) or_else ""), true)
+	_ = collections.set(&app.busy, (strings.clone("ses_sub_run", context.allocator) or_else ""), true)
 
 	// Pending permission on ses_wait and on ses_sub_run (for swarm wait inspection).
 	res_secret   := (mem.make_slice(string, 1, context.allocator) or_else nil)
 	res_secret[0] = (strings.clone("SECRET_TOKEN_XYZ", context.allocator) or_else "")
-	collections.append(&app.permissions, Permission {
+	_ = collections.append(&app.permissions, Permission {
 			id        = (strings.clone("perm_secret_1", context.allocator) or_else ""),
 			session   = (strings.clone("ses_wait", context.allocator) or_else ""),
 			action    = (strings.clone("shell", context.allocator) or_else ""),
@@ -262,7 +260,7 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 		})
 	res_sub   := (mem.make_slice(string, 1, context.allocator) or_else nil)
 	res_sub[0] = (strings.clone("DO_NOT_LEAK_RESOURCE", context.allocator) or_else "")
-	collections.append(&app.permissions, Permission {
+	_ = collections.append(&app.permissions, Permission {
 			id        = (strings.clone("perm_sub_1", context.allocator) or_else ""),
 			session   = (strings.clone("ses_sub_run", context.allocator) or_else ""),
 			action    = (strings.clone("edit", context.allocator) or_else ""),
@@ -278,21 +276,21 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 	pane.chat.have_self = true
 	pane.chat.self      = to_slice(app.sessions)[0]
 	pane.chat.live      = collections.map_make(string, Sub_Live, allocator = ca)
-	collections.set(&pane.chat.live, (strings.clone("ses_sub_run", ca) or_else ""), Sub_Live {activity = (strings.clone("shell: odin test", ca) or_else ""), tools = 3})
+	_ = collections.set(&pane.chat.live, (strings.clone("ses_sub_run", ca) or_else ""), Sub_Live {activity = (strings.clone("shell: odin test", ca) or_else ""), tools = 3})
 
 	// Populate children and a tool call + synthetic report so sub_view gives task & long report for ses_sub_done.
 	ch_a := arena_alloc(&pane.chat.memory.children)
-	collections.append(&pane.chat.children, Session_Info {
+	_ = collections.append(&pane.chat.children, Session_Info {
 			id      = (strings.clone("ses_sub_done", ch_a) or_else ""),
 			parent  = (strings.clone("ses_root", ch_a) or_else ""),
 			title   = (strings.clone("Reviewer 1", ch_a) or_else ""),
 			outcome = (strings.clone("succeeded", ch_a) or_else ""),
 			created = 1100, idle = 1800,
 		})
-	collections.append(&pane.chat.children, session_copy(find_session(app, "ses_sub_run")^, ch_a))
+	_ = collections.append(&pane.chat.children, session_copy(find_session(app, "ses_sub_run")^, ch_a))
 	pane.chat.child_at = collections.map_make(string, int, 2, ch_a)
 
-	for child, i in to_slice(pane.chat.children) { collections.set(&pane.chat.child_at, child.id, i) }
+	for child, i in to_slice(pane.chat.children) { _ = collections.set(&pane.chat.child_at, child.id, i) }
 
 	pane.chat.children_ver += 1
 
@@ -309,7 +307,7 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 	}
 	m_call      := Message {id = (strings.clone("m1", ca) or_else ""), kind = .Assistant, created = 1100}
 	m_call.parts = collections.array_make(Part, 1, ca)
-	collections.append(&m_call.parts, part)
+	_ = collections.append(&m_call.parts, part)
 	m_res := Message {
 		id        = (strings.clone("m2", ca) or_else ""),
 		kind      = .Synthetic,
@@ -318,12 +316,12 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 		text      = long_report,
 		created   = 1800,
 	}
-	collections.append(&pane.chat.messages, m_call); collections.append(&pane.chat.messages, m_res)
+	_ = collections.append(&pane.chat.messages, m_call); _ = collections.append(&pane.chat.messages, m_res)
 	subs_changed(&pane.chat)
 
 	// Add a running shell job under ses_root.
 	app.activity.dir = (strings.clone("/work/proj", context.allocator) or_else "")
-	collections.append(&app.activity.jobs, Shell_Job {
+	_ = collections.append(&app.activity.jobs, Shell_Job {
 			id      = (strings.clone("sh_run_1", context.allocator) or_else ""),
 			command = (strings.clone("odin test src", context.allocator) or_else ""),
 			cwd     = (strings.clone("/work/proj", context.allocator) or_else ""),
@@ -334,17 +332,17 @@ tm_bench_app :: proc() -> (^App, ^Mcp_Link) {
 	app.activity.jobs_ver += 1
 
 	// Agents and models for swarm_launch.
-	collections.append(&app.agents, Agent_Info {id = (strings.clone("build", context.allocator) or_else ""), mode = (strings.clone("primary", context.allocator) or_else "")})
-	collections.append(&app.agents, Agent_Info {id = (strings.clone("general", context.allocator) or_else ""), mode = (strings.clone("subagent", context.allocator) or_else "")})
-	collections.append(&app.agents, Agent_Info {id = (strings.clone("explore", context.allocator) or_else ""), mode = (strings.clone("subagent", context.allocator) or_else "")})
-	collections.append(&app.models, Model_Info {id = (strings.clone("opus", context.allocator) or_else ""), provider = (strings.clone("anthropic", context.allocator) or_else ""), name = (strings.clone("Opus", context.allocator) or_else "")})
+	_ = collections.append(&app.agents, Agent_Info {id = (strings.clone("build", context.allocator) or_else ""), mode = (strings.clone("primary", context.allocator) or_else "")})
+	_ = collections.append(&app.agents, Agent_Info {id = (strings.clone("general", context.allocator) or_else ""), mode = (strings.clone("subagent", context.allocator) or_else "")})
+	_ = collections.append(&app.agents, Agent_Info {id = (strings.clone("explore", context.allocator) or_else ""), mode = (strings.clone("subagent", context.allocator) or_else "")})
+	_ = collections.append(&app.models, Model_Info {id = (strings.clone("opus", context.allocator) or_else ""), provider = (strings.clone("anthropic", context.allocator) or_else ""), name = (strings.clone("Opus", context.allocator) or_else "")})
 
 	// One existing terminal tab and one output view.
 	t       := term_new("pty_1", "Shell 1", "/work/proj")
 	t.server = app.conn
 	t.app    = app
 	t.link   = .Attached
-	collections.append(&app.cx.terms.list, t)
+	_ = collections.append(&app.cx.terms.list, t)
 	_ = output_view_open_shell(app, "sh_run_1", "odin test src", "/work/proj")
 	bench_clear(app)
 
@@ -381,7 +379,7 @@ tower_mcp_catalogue_schemas_and_invariants :: proc(t: ^testing.T) {
 		name := json.text(tool, "name")
 		testing.expectf(t, tm_is_snake_case(name), "invalid tool name: {:q}", name)
 		testing.expectf(t, !(collections.has(&seen, name)), "duplicate tool name: {:q}", name)
-		collections.set(&seen, name, true)
+		_ = collections.set(&seen, name, true)
 		testing.expectf(t, len(json.text(tool, "description")) > 0, "{}: empty description", name)
 
 		in_s := (json.path(tool, "inputSchema") or_else nil)
@@ -428,7 +426,7 @@ tower_mcp_all_tools_end_to_end_non_blocking :: proc(t: ^testing.T) {
 	schemas   := collections.map_make(string, json.Value, 32, context.temp_allocator)
 
 	for tool in to_slice(json.array(list_resp, "result", "tools")) {
-		collections.set(&schemas, json.text(tool, "name"), (json.path(tool, "outputSchema") or_else nil))
+		_ = collections.set(&schemas, json.text(tool, "name"), (json.path(tool, "outputSchema") or_else nil))
 	}
 
 	blocked := base.blocking_count_here()
@@ -671,14 +669,14 @@ tower_mcp_errors_bounds_caps_and_lifecycle :: proc(t: ^testing.T) {
 	tm_expect_err(t, "empty moves", tm_call(app, l, next(&id), "swarm_nodes_move", `{"moves":[]}`), "INVALID_ARGUMENT")
 	// Over 100 moves
 	mb := strings.builder_make(allocator = context.temp_allocator)
-	strings.builder_write_string(&mb, `{"moves":[`)
+	_, _ = strings.builder_write_string(&mb, `{"moves":[`)
 
 	for i in 0..<101 {
-		if i > 0 { strings.builder_write_byte(&mb, ',') }
-		strings.builder_write_string(&mb, `{"nodeID":"ses_root","x":1,"y":2}`)
+		if i > 0 { _ = strings.builder_write_byte(&mb, ',') }
+		_, _ = strings.builder_write_string(&mb, `{"nodeID":"ses_root","x":1,"y":2}`)
 	}
 
-	strings.builder_write_string(&mb, "]}")
+	_, _ = strings.builder_write_string(&mb, "]}")
 	tm_expect_err(t, "over 100 moves", tm_call(app, l, next(&id), "swarm_nodes_move", strings.to_string(&mb)), "INVALID_ARGUMENT")
 	tm_expect_err(t, "stop wait node", tm_call(app, l, next(&id), "swarm_node_stop", `{"nodeID":"perm_sub_1"}`), "INVALID_ARGUMENT")
 	tm_expect_err(t, "relaunch busy subagent", tm_call(app, l, next(&id), "swarm_node_relaunch", `{"nodeID":"ses_sub_run","prompt":"again"}`), "BUSY")

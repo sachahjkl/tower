@@ -93,16 +93,18 @@ moshi_visual_current :: proc(j: ^Moshi_Visual_Job) -> bool {
 moshi_visual_start :: proc(app: ^App) {
 	load := &app.moshi_visual
 	if load.active != nil || load.pending == nil do return
-	if !load.started {
-		tasks.start(&load.pool, {threads = 1})
-		load.started = true
-	}
 	load.active, load.pending = load.pending, nil
-	if !tasks.add(&load.pool, moshi_visual_run, load.active) {
+	if !tasks.submit(&load.pool, moshi_visual_run, load.active) {
 		moshi_visual_job_free(load.active)
 		load.active = nil
 		moshi_visual_error(app, .Unread)
 	}
+}
+
+moshi_visual_prepare :: proc(app: ^App) {
+	load := &app.moshi_visual
+	tasks.start(&load.pool, {threads = 1, submission_capacity = 16})
+	load.started = true
 }
 
 @(private = "file")
@@ -128,7 +130,7 @@ moshi_visual_done :: proc(app: ^App, j: ^Moshi_Visual_Job) {
 		moshi_visual_job_free(j)
 	} else if j.copy != 0 {
 		moshi_visual_release(j)
-		if !tasks.add(&load.pool, moshi_visual_discard, j) { memory.free(j, os.heap_allocator()) }
+		if !tasks.submit(&load.pool, moshi_visual_discard, j) { app_chore(app, moshi_visual_discard, j) }
 	} else {
 		moshi_visual_job_free(j)
 	}
@@ -178,7 +180,7 @@ moshi_visual_work :: proc(j: ^Moshi_Visual_Job) -> Moshi_Visual_Status {
 		home  := os.user_home_dir(context.temp_allocator) or_else ""
 		f, ok := moshi_visual_open_local(home, j.path)
 		if !ok do return .Unread
-		defer os.close(f)
+		defer _ = os.close(f)
 		if !file_link_read_open(&buffer, f, &j.stop) do return .Unread
 		if buffer.truncated do return .Too_Large
 	} else {

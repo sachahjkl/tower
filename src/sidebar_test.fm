@@ -8,9 +8,10 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:os"
 #import "std:testing"
+#import "trame:base"
 #import "trame:config"
 #import "trame:fsx"
-store :: #import "trame:store"
+#import "trame:testkit"
 #import "trame:ui"
 
 // The session `id` asks for a permission.
@@ -51,10 +52,10 @@ dealt :: proc(app: ^App, sections: []Side_Section) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 
 	for sec, k in sections {
-		if k > 0 { strings.builder_write_string(&b, " | ") }
-		fmt.write(&b, "{}:", sec.title != "" ?sec.title: base_name(sec.dir))
+		if k > 0 { _, _ = strings.builder_write_string(&b, " | ") }
+		_, _ = fmt.write(&b, "{}:", sec.title != "" ?sec.title: base_name(sec.dir))
 
-		for i in to_slice(sec.items) { fmt.write(&b, " {}", to_slice(app.sessions)[i].id) }
+		for i in to_slice(sec.items) { _, _ = fmt.write(&b, " {}", to_slice(app.sessions)[i].id) }
 	}
 
 	return strings.to_string(&b)
@@ -309,7 +310,7 @@ a_session_is_found_by_its_id_in_the_list_as_it_stands :: proc(t: ^testing.T) {
 conversation :: proc(app: ^App) {
 	pane := main_pane(app)
 	c    := &pane.chat
-	collections.append(&c.messages, Message {id = "m1", kind = .User, text = "first"}); collections.append(&c.messages, Message {id = "m2", kind = .Assistant}); collections.append(&c.messages, Message {id = "m3", kind = .Assistant}); collections.append(&c.messages, Message {id = "m4", kind = .Idle}); collections.append(&c.messages, Message {id = "m5", kind = .User, text = "second"}); collections.append(&c.messages, Message {id = "m6", kind = .Assistant, streaming = true})
+	_ = collections.append(&c.messages, Message {id = "m1", kind = .User, text = "first"}); _ = collections.append(&c.messages, Message {id = "m2", kind = .Assistant}); _ = collections.append(&c.messages, Message {id = "m3", kind = .Assistant}); _ = collections.append(&c.messages, Message {id = "m4", kind = .Idle}); _ = collections.append(&c.messages, Message {id = "m5", kind = .User, text = "second"}); _ = collections.append(&c.messages, Message {id = "m6", kind = .Assistant, streaming = true})
 }
 
 @(test)
@@ -380,8 +381,8 @@ a_toast_names_its_session_and_opens_it :: proc(t: ^testing.T) {
 
 	for &x in app.state.toasts {
 		if !x.alive do continue
-		collections.append(&texts, fmt.temp("{} | {}", string(x.title[:x.title_len]), string(x.text[:x.len])))
-		collections.append(&actions, x)
+		_ = collections.append(&texts, fmt.temp("{} | {}", string(x.title[:x.title_len]), string(x.text[:x.len])))
+		_ = collections.append(&actions, x)
 	}
 
 	testing.expectf(t, slice_has(to_slice(texts), "Ended | Permission: bash git push"), "the session, then what it asks: {}", int(texts))
@@ -412,7 +413,7 @@ slice_has :: proc(list: []string, s: string) -> bool {
 @(private = "file")
 pins_app :: proc() -> ^App {
 	app := inbox_app()
-	collections.append(&app.servers, Server {name = "This computer", local = true}); collections.append(&app.servers, Server {name = "Work", url = "http://work:4096"})
+	_ = collections.append(&app.servers, Server {name = "This computer", local = true}); _ = collections.append(&app.servers, Server {name = "Work", url = "http://work:4096"})
 	app.server = 0
 	return app
 }
@@ -451,27 +452,44 @@ a_pinned_session_leads_the_list_and_an_unpin_puts_it_back :: proc(t: ^testing.T)
 @(test)
 a_pin_is_written_off_the_interface_and_read_again_at_the_next_start :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	dir := fmt.temp("{}/tower_pins_{}", fsx.temp_dir(context.temp_allocator), os.pid())
-	testing.expect(t, os.make_directory_all(dir) == nil, dir)
-	defer os.remove_all(dir)
-	path := fmt.temp("{}/{}", dir, PINS_FILE)
-	app  := pins_app()
-	store.open(&app.stores.pins, path, wait_ms = 60_000, most_ms = 60_000)
+	base.interface_thread_mark()
+	blocked := base.blocking_count_here()
+	defer testing.expect_value(t, base.blocking_count_here() - blocked, 0)
+	path := persistence_test_path(t, PINS_FILE)
+	if path == "" do return
+	defer persistence_test_remove(t, path)
+	app := pins_app()
+	if !persistence_test_store_open(t, &app.stores.pins, path, wait_ms = 60_000, most_ms = 60_000) do return
 	session_pin(app, "new", true)
-	_, written := fsx.read_all(path, context.temp_allocator)
+	before, written := pin_file_read(t, path)
+	defer delete(before, os.heap_allocator())
 	testing.expect(t, !written, "the pin is in memory: the worker writes it once the changes rest")
-	store.close(&app.stores.pins)
-	data, ok := fsx.read_all(path, context.temp_allocator)
+	if !persistence_test_store_close(t, &app.stores.pins) do return
+	data, ok := pin_file_read(t, path)
+	defer delete(data, os.heap_allocator())
 	testing.expect(t, ok)
 	testing.expect_value(t, string(data), "local new\t\n")
 
 	again := pins_app()
-	store.open(&again.stores.pins, path)
+	if !persistence_test_store_open(t, &again.stores.pins, path) do return
 	testing.expect_value(t, dealt(again, sidebar_sections(again, sidebar_rows(again, ""), .Inbox)), "Pinned: new | Waits for you: waits | Finished: ended never | Running: runs | Recent: seen")
 	session_pin(again, "new", false)
-	store.close(&again.stores.pins)
-	data, _ = fsx.read_all(path, context.temp_allocator)
-	testing.expect_value(t, string(data), "")
+	if !persistence_test_store_close(t, &again.stores.pins) do return
+	empty, exists := pin_file_read(t, path)
+	defer delete(empty, os.heap_allocator())
+	testing.expect(t, exists, "unpinning leaves a pins file")
+	testing.expect_value(t, string(empty), "")
+}
+
+@(private = "file")
+pin_file_read :: proc(t: ^testing.T, path: string) -> ([]byte, bool) {
+	Read :: struct { path: string, data: []byte, ok: bool }
+	read := Read {.path}
+	if !testkit.run_worker(t, proc(raw: rawptr) {
+			r := (^Read)(raw)
+			r.data, r.ok = fsx.read_all(r.path, os.heap_allocator())
+		}, &read) do return nil, false
+	return read.data, read.ok
 }
 
 // Each server has its own pins: this computer's under "local" (its port changes at its restarts), another under its address.
@@ -486,8 +504,8 @@ each_server_has_its_own_pins :: proc(t: ^testing.T) {
 	session_pin(app, "ended", true)
 	app.server = 0
 	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "Pinned: new | alpha: waits runs seen | beta: ended never")
-	_, here  := store.get(&app.stores.pins, "local new")
-	_, there := store.get(&app.stores.pins, "http://work:4096 ended")
+	_, here  := app_store_get(&app.stores.pins, "local new")
+	_, there := app_store_get(&app.stores.pins, "http://work:4096 ended")
 	testing.expect(t, here && there)
 	to_slice(app.servers)[0].url = "http://127.0.0.1:51234" // (found again on another port)
 	testing.expect(t, session_pinned(app, "new"))
@@ -503,6 +521,6 @@ a_deleted_session_loses_its_pin :: proc(t: ^testing.T) {
 	bench_event(app, `{"type":"session.deleted","data":{"sessionID":"new"}}`)
 	testing.expect(t, !session_pinned(app, "new"))
 	testing.expect(t, session_pinned(app, "seen"))
-	_, kept := store.get(&app.stores.pins, "local new")
+	_, kept := app_store_get(&app.stores.pins, "local new")
 	testing.expect(t, !kept)
 }

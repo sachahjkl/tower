@@ -13,18 +13,20 @@ fmt :: #import "std:format"
 #import "std:testing"
 #import "trame:platform"
 #import "trame:term"
+base :: #import "trame:base"
+#import "trame:testkit"
 store :: #import "trame:store"
 #import "trame:ui"
 remote :: #import "trame:remote"
 
 @(private = "file")
 shells :: proc(ids: ..string) -> string {
-	b := strings.builder_make(allocator = context.temp_allocator)
-	strings.builder_write_string(&b, `{"data":[`)
+	b   := strings.builder_make(allocator = context.temp_allocator)
+	_, _ = strings.builder_write_string(&b, `{"data":[`)
 
-	for id, i in ids { fmt.write(&b, `{}{{"id":{},"title":"C:\\sh\\pwsh.exe","status":"running"}}`, i > 0 ?",": "", (json.quote(id, context.temp_allocator) or_else `""`)) }
+	for id, i in ids { _, _ = fmt.write(&b, `{}{{"id":{},"title":"C:\\sh\\pwsh.exe","status":"running"}}`, i > 0 ?",": "", (json.quote(id, context.temp_allocator) or_else `""`)) }
 
-	strings.builder_write_string(&b, `]}`)
+	_, _ = strings.builder_write_string(&b, `]}`)
 	return strings.to_string(&b)
 }
 
@@ -56,7 +58,7 @@ built :: proc(app: ^App, s: ^Term, key: ui.Key, focused := true) {
 term_view_open :: proc(app: ^App, id: string) -> bool { return ui.view_is_open(&app.program_views, TERMINAL_VIEW, id) }
 
 @(private = "file")
-outbox :: proc(s: ^Term) -> string { return string(to_slice(s.conn.out)) }
+outbox :: proc(s: ^Term) -> string { return string(term_output_text(s.conn.out)) }
 
 @(private = "file")
 toasts :: proc(app: ^App) -> (n: int) {
@@ -432,10 +434,14 @@ what_waits_for_a_first_socket_is_bounded :: proc(t: ^testing.T) {
 	bench_answer(app, bench_take(t, .Pty_List), 200, shells("a"))
 	s := to_slice(app.cx.terms.list)[0]
 	testing.expect_value(t, s.link, Term_Link.Connecting)
+	term_send(s, "first")
+	term_send(s, "second")
+	testing.expect_value(t, outbox(s), "firstsecond")
+	term_output_clear(s.conn)
 	big := (strings.repeat("x", TERM_OUT_MAX / 2 + 1, context.temp_allocator) or_else "")
 	term_send(s, big)
 	term_send(s, big)
-	testing.expect_value(t, s.conn.out.count, len(big))
+	testing.expect_value(t, s.conn.out_bytes.load(.Acquire), len(big))
 }
 
 @(test)
@@ -649,7 +655,7 @@ a_program_hears_the_release_outside_the_grid :: proc(t: ^testing.T) {
 	press := []platform.Event {{kind = .Mouse_Press, pos = {10, 10}, button = .Left}}
 	_      = term_events(app, &app.state, press)
 	testing.expect(t, outbox(s) != "", "the press")
-	clear(&s.conn.out)
+	term_output_clear(s.conn)
 	release := []platform.Event {{kind = .Mouse_Release, pos = {5000, 10}, button = .Left}}
 	_        = term_events(app, &app.state, release)
 	testing.expect(t, outbox(s) != "", "the release, wherever the pointer went")
@@ -666,7 +672,7 @@ a_program_hears_the_release_when_the_shell_goes :: proc(t: ^testing.T) {
 	term_feed(s, "\x1b[?1000h")
 	press := []platform.Event {{kind = .Mouse_Press, pos = {10, 10}, button = .Left}}
 	_      = term_events(app, &app.state, press)
-	clear(&s.conn.out)
+	term_output_clear(s.conn)
 	terminals_begin(app)
 	terminals_end(app)
 	testing.expect(t, outbox(s) != "", "or it stays held for ever")
@@ -789,7 +795,7 @@ a_server_left_takes_the_page_with_it :: proc(t: ^testing.T) {
 	preview_set_url(app, tab, "http://a.local/secret")
 	preview_set_title(tab, "Of server A")
 	web_said(app, .Title, 0, transmute([]u8) string("late"))
-	collections.append(&tab.navs, 3)
+	_ = collections.append(&tab.navs, 3)
 	server_forget(app)
 	p := &app.preview
 	testing.expect(t, !p.open, "closed")
@@ -819,14 +825,14 @@ bench_link :: proc(app: ^App) -> ^Browser_Link {
 
 @(private = "file")
 sent :: proc(l: ^Browser_Link) -> string {
-	b := strings.builder_make(allocator = context.temp_allocator)
+	b    := strings.builder_make(allocator = context.temp_allocator)
+	list := mcp_take_outbox(l)
+	defer mcp_free_outbox(list)
 
-	for o in to_slice(l.outbox) {
-		strings.builder_write_string(&b, o.text)
-		delete(o.text)
+	for o := list; o != nil; o = o.next {
+		_, _ = strings.builder_write_string(&b, o.text)
 	}
 
-	clear(&l.outbox)
 	return strings.to_string(&b)
 }
 
@@ -929,7 +935,7 @@ a_message_of_another_socket_is_not_served :: proc(t: ^testing.T) {
 	other       := (memory.new(Browser_Link, context.allocator) or_else nil)
 	other.socket = 1
 	call(app, other, 1, "tabs_list")
-	testing.expect_value(t, other.outbox.count, 0)
+	testing.expect(t, other.outbox == nil)
 }
 
 @(test)
@@ -1084,7 +1090,7 @@ an_empty_file_ends_the_wait :: proc(t: ^testing.T) {
 	app  := bench_new()
 	path := pjoin({os.get_env("TEMP", context.temp_allocator), "tower_empty_image_test.png"})
 	testing.expect(t, os.write_entire_file(path, []u8 {}) == .None, "the file")
-	defer os.remove(path)
+	defer _ = os.remove(path)
 	image_view_start(app, path)
 	image_view_wait(app)
 	testing.expect_value(t, ui.wake_in_ms(&app.state), 0) // (no frame after frame)
@@ -1101,7 +1107,7 @@ what_was_chosen_does_not_cross_to_the_next_server :: proc(t: ^testing.T) {
 	app  := bench_new()
 	pane := main_pane(app)
 	ui.text_edit_set(&pane.composer.area, "look at @a.txt")
-	collections.append(&pane.composer.mentions.chosen, Mention {.File, (strings.clone("@a.txt", context.allocator) or_else ""), (strings.clone("file:///old/a.txt", context.allocator) or_else ""), (strings.clone("a.txt", context.allocator) or_else "")})
+	_ = collections.append(&pane.composer.mentions.chosen, Mention {.File, (strings.clone("@a.txt", context.allocator) or_else ""), (strings.clone("file:///old/a.txt", context.allocator) or_else ""), (strings.clone("a.txt", context.allocator) or_else "")})
 	server_forget(app)
 	testing.expect_value(t, pane.composer.mentions.chosen.count, 0)
 	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "look at @a.txt")
@@ -1142,13 +1148,19 @@ closing_stops_every_connection_and_shell :: proc(t: ^testing.T) {
 // and it is kept by the shell's id: the program started again finds it on the same shell. Reset or closed: forgotten.
 @(test)
 each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
+	base.interface_thread_mark()
+	blocked := base.blocking_count_here()
+	defer testing.expect_value(t, base.blocking_count_here() - blocked, 0)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	tmp, _ := compat_temp_dir(context.temp_allocator)
-	file   := pjoin({tmp, fmt.temp("tower_term_zoom_{}.txt", os.pid())})
-	os.remove(file)
-	defer os.remove(file)
 	app := bench_new()
-	store.open(&app.stores.zooms, file, wait_ms = 0, most_ms = 0)
+	Fixture :: struct { file: string, first, second: ^store.Store, empty: bool }
+	f := Fixture {first = &app.stores.zooms, file = persistence_test_path(t, "terminal_zoom.txt")}
+	if f.file == "" do return
+	defer persistence_test_remove(t, f.file)
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			f := (^Fixture)(data)
+			store.open_queued(f.first, f.file, wait_ms = 0, most_ms = 0, allocator = os.heap_allocator())
+		}, &f) do return
 	open_shells(t, app, "a", "b")
 	a, b := to_slice(app.cx.terms.list)[0], to_slice(app.cx.terms.list)[1]
 	built(app, a, 11)
@@ -1162,11 +1174,14 @@ each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
 	ui.zoom_zone_by(&b.view.zone, 0.8)
 	testing.expect(t, ui.zoom_zone_value(&a.view.zone) > 1.05 && ui.zoom_zone_value(&b.view.zone) < 0.95, "each its own")
 	// the program again: the same shells, their zooms
-	store.flush(&app.stores.zooms)
-	app2 := bench_new()
-	store.open(&app2.stores.zooms, file)
+	app2    := bench_new()
+	f.second = &app2.stores.zooms
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			f := (^Fixture)(data)
+			store.flush(f.first)
+			store.open(f.second, f.file, allocator = os.heap_allocator())
+		}, &f) do return
 	zooms_load(app2)
-	store.close(&app2.stores.zooms)
 	open_shells(t, app2, "a", "b")
 	a2, b2 := to_slice(app2.cx.terms.list)[0], to_slice(app2.cx.terms.list)[1]
 	testing.expect_value(t, ui.zoom_zone(&a2.view.zone, a2.id), ui.zoom_zone_value(&a.view.zone))
@@ -1175,9 +1190,14 @@ each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
 	ui.zoom_zone_reset(&a.view.zone)
 	term_close(app, b)
 	testing.expect_value(t, app.term_zooms.kept.values.count, 0)
-	store.close(&app.stores.zooms) // (what was set last, on the disk)
-	data, _ := read_file_bytes(context.temp_allocator, file)
-	testing.expect_value(t, string(data), "")
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			f := (^Fixture)(data)
+			store.close(f.second)
+			store.close(f.first)
+			bytes, err := read_file_bytes(context.temp_allocator, f.file)
+			f.empty     = err == nil && len(bytes) == 0
+		}, &f) do return
+	testing.expect(t, f.empty, "the saved file contains no zoom after reset and close")
 }
 
 // The start reads nothing on the interface's thread: where this computer's server runs (its files) and a saved server's password (the

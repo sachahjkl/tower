@@ -62,16 +62,18 @@ server_thumbnail :: proc(src: ^ui.File_Source, path: string, px: int, reply: ui.
 		return
 	}
 	ts := &f.thumbs
-	if !ts.started {
-		tasks.start(&ts.pool, {threads = SERVER_THUMB_WORKERS, newest_first = true})
-		ts.started = true
-	}
 	h := os.heap_allocator()
 	j := (memory.new(Server_Thumb, h) or_else nil)
 	j^ = {.app, conn = c, .reply, read = (strings.clone(download_read_path(f.location, rel), h) or_else ""), side = max(px, 1)}
 	conn_hold(c)
-	collections.append(&ts.jobs, j)
-	if !tasks.add(&ts.pool, server_thumb_work, j) { server_thumb_done(j, 0) }
+	_ = collections.append(&ts.jobs, j)
+	if !tasks.submit(&ts.pool, server_thumb_work, j) { server_thumb_done(j, 0) }
+}
+
+server_thumbs_prepare :: proc(app: ^App) {
+	ts := &app.server_files.thumbs
+	tasks.start(&ts.pool, {threads = SERVER_THUMB_WORKERS, newest_first = true, submission_capacity = 64})
+	ts.started = true
 }
 
 // The jobs of the server left end at their next chunk; each is still answered, by its post.
@@ -117,8 +119,8 @@ server_thumb_part :: proc(user: rawptr, part: tk_http.Body_Part) -> tk_http.Keep
 		j.too_big = true
 		return .Stop
 	}
-	if j.bytes == nil && part.length > 0 { collections.reserve(&j.bytes, int(part.length)) }
-	collections.append_slice(&j.bytes, part.bytes)
+	if j.bytes == nil && part.length > 0 { _ = collections.reserve(&j.bytes, int(part.length)) }
+	_ = collections.append_slice(&j.bytes, part.bytes)
 	return .Continue
 }
 
