@@ -23,6 +23,7 @@ purpose, the decisions, what was refused.
   Even a layout test needs a device for texture uploads. Report the renderer's startup error before the test uses it.
 - Each test app starts with empty transport lists. The test runner can reuse a thread while an earlier app
   still has unanswered requests.
+  For a simulated connection delay, use a remote server fixture. Local discovery can replace the test transport.
 - Open the notification log before the first frame. Tests open an in-memory log during setup.
 - Submit dictation commands without waiting for the worker. If its queue fills, retry the commands in order.
 - Submit requests without taking the connection pool's lock. A worker admits requests for a later deadline into the timed queue.

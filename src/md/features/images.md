@@ -24,6 +24,8 @@ bytes an image is and how it is shown.
   frame, so one call a frame covers them.
 - **The viewer asks for the whole picture** (`need_px` 0, mipmapped) at each build. It holds `Image_Ref`, never a
   `^Picture`: the cache's pointer is valid for one frame.
+- **The zoom label sets the minimum width.** While its measurements are provisional, keep the opening
+  dialog in its bounded measurement phase. The next layout uses the measured width of the whole bar.
 - **Copy is not the cache's.** Ctrl+C and Copy image decode the file again whole on the chores: the textures are
   scaled down and the GPU's pixels are not read back.
 
