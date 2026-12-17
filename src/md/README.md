@@ -30,6 +30,7 @@ purpose, the decisions, what was refused.
 - Keep settings, pins and swarm templates available in memory. Persist each accepted edit in order on the store worker.
 - The window pump applies notifications. A worker prepares the pixels for a diagram copy.
   Linux publishes copies in the window pump. Windows orders copies and pastes on one clipboard worker.
+  Use the test session for clipboard assertions so queued copies finish before the test reads the result.
 - The interface publishes MCP replies with their socket serial. The link drains those replies in order and drops stale serials.
 - Sample wall time before building a window. Its time labels and outgoing IDs share that sample. Generate the random part of each ID from a key seeded at startup.
 - The terminal publishes typed bytes to a bounded outbox. The socket thread takes them in order. A lost connection drops pending input.
