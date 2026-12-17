@@ -50,11 +50,11 @@ Term_Link :: enum u8 {
 
 // What a shell's thread shares with the interface. (Never freed: a thread may still look at it after the shell is gone, and it is small.)
 Term_Conn :: struct {
-	stop:   Atomic(bool),
-	renew:  Atomic(bool), // (atomic) the socket may be dead without knowing it: opened again, from the cursor
-	out:    ^Term_Input,
+	stop:      Atomic(bool),
+	renew:     Atomic(bool), // (atomic) the socket may be dead without knowing it: opened again, from the cursor
+	out:       ^Term_Input,
 	out_bytes: Atomic(int),
-	cursor: i64, // how far its output was read, as the server counts: where the next socket starts (the thread's while it runs)
+	cursor:    i64, // how far its output was read, as the server counts: where the next socket starts (the thread's while it runs)
 }
 
 Term_Input :: struct {
@@ -183,7 +183,7 @@ term_send :: proc(t: ^Term, s: string) {
 	c := t.conn
 	if len(s) > TERM_OUT_MAX - c.out_bytes.load(.Acquire) do return
 	allocator := os.heap_allocator()
-	input := (memory.new(Term_Input, allocator) or_else nil)
+	input     := (memory.new(Term_Input, allocator) or_else nil)
 	if input == nil do return
 	text, err := strings.clone(s, allocator)
 	if err != .None {
@@ -191,7 +191,7 @@ term_send :: proc(t: ^Term, s: string) {
 		return
 	}
 	input.text = text
-	_ = c.out_bytes.add(len(text), .Acq_Rel)
+	_     = c.out_bytes.add(len(text), .Acq_Rel)
 	head := intrinsics.atomic_load(&c.out)
 
 	for {
@@ -205,28 +205,34 @@ term_send :: proc(t: ^Term, s: string) {
 // Each batch is published last input first. Fill the output from the end to restore typing order.
 term_output_text :: proc(input: ^Term_Input, allocator := context.temp_allocator) -> []u8 {
 	count := 0
+
 	for item := input; item != nil; item = item.next { count += len(item.text) }
+
 	if count == 0 do return nil
 	data := (memory.make_slice(u8, count, allocator) or_else nil)
 	if data == nil do return nil
+
 	for item := input; item != nil; item = item.next {
 		count -= len(item.text)
 		copy(data[count:], transmute([]u8)(item.text))
 	}
+
 	return data
 }
 
 @(private = "file")
 term_output_release :: proc(c: ^Term_Conn, input: ^Term_Input) {
 	allocator := os.heap_allocator()
-	count := 0
+	count     := 0
+
 	for item := input; item != nil; {
-		next := item.next
+		next  := item.next
 		count += len(item.text)
 		delete(item.text, allocator)
 		memory.free(item, allocator)
 		item = next
 	}
+
 	_ = c.out_bytes.sub(count, .Acq_Rel)
 }
 
@@ -238,7 +244,7 @@ term_output_clear :: proc(c: ^Term_Conn) {
 @(private = "file")
 term_flush :: proc(ws: ^tk_http.Socket, c: ^Term_Conn) {
 	input := intrinsics.atomic_exchange(&c.out, nil)
-	data := term_output_text(input)
+	data  := term_output_text(input)
 	term_output_release(c, input)
 	if len(data) > 0 { _ = WS_OPS.send(ws, data) }
 	memory.free_all(context.temp_allocator)

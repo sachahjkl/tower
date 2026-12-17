@@ -362,9 +362,10 @@ request_submit :: proc(r: ^Request) -> bool {
 }
 
 request_submit_pending :: proc(app: ^App, test_connection: ^Conn = nil) {
-	list := &app.cx.request_waiting
-	count := 0
+	list      := &app.cx.request_waiting
+	count     := 0
 	saturated := false
+
 	for r in collections.to_slice(list) {
 		if r.conn.workers == 0 {
 			if r.conn == test_connection { request_run_inline(r); continue }
@@ -376,34 +377,39 @@ request_submit_pending :: proc(app: ^App, test_connection: ^Conn = nil) {
 		list.data[count] = r
 		count += 1
 	}
+
 	_ = collections.resize(list, count)
 }
 
 request_discard_pending :: proc(app: ^App) {
 	list := &app.cx.request_waiting
+
 	for r in collections.to_slice(list) {
 		flight_ends(app, r)
 		_ = intrinsics.atomic_sub(&app.pending, 1)
 		conn_release(app, r.conn)
 		request_free(r)
 	}
+
 	collections.destroy(list)
+
 	for r in collections.to_slice(&app.cx.test_answers) {
 		flight_ends(app, r)
 		_ = intrinsics.atomic_sub(&app.pending, 1)
 		conn_release(app, r.conn)
 		request_free(r)
 	}
+
 	collections.destroy(&app.cx.test_answers)
 }
 
 // Only a worker calls the pool's delayed submission path.
 @(private = "file")
 request_admit :: proc(data: rawptr) {
-	r := (^Request)(data)
+	r         := (^Request)(data)
 	remaining := r.due_ms - request_clock(r.conn)
 	if remaining <= 0 { request_run(r); return }
-	if tasks.add(&r.conn.pool, request_run, r, {after_ms = int(remaining)}) do return
+	if tasks.add(&r.conn.pool, request_run, r, { after_ms = int(remaining) }) do return
 	r.dropped = true
 	if !ui.post(&r.app.state, on_answer, r, ANSWER_WORD) { request_free(r) }
 }

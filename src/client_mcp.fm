@@ -60,21 +60,21 @@ Mcp_Server_Def :: struct {
 
 // What the interface and a connection's thread share. (Never freed: a late post may still name it, and it is small.)
 Mcp_Link :: struct {
-	app:       ^App,
-	ws:        Ws_Ops,
-	conn:      ^Conn,
-	server:    ^Mcp_Server_Def, // nil defaults to PREVIEW_MCP_DEF for legacy Browser_Link structs in tests
-	stop:      Atomic(bool), // (atomic) the preference was turned off or the link was retired
-	state:     Atomic(Mcp_Link_State), // (atomic)
-	socket:    Atomic(u64), // (atomic) serial of the open socket, 0: none
-	serial:    u64, // last serial given (owned by the link thread)
-	dir:       string, // folder the tools are offered to (interface-owned)
-	next_dir:  ^Mcp_Folder,
+	app:        ^App,
+	ws:         Ws_Ops,
+	conn:       ^Conn,
+	server:     ^Mcp_Server_Def, // nil defaults to PREVIEW_MCP_DEF for legacy Browser_Link structs in tests
+	stop:       Atomic(bool), // (atomic) the preference was turned off or the link was retired
+	state:      Atomic(Mcp_Link_State), // (atomic)
+	socket:     Atomic(u64), // (atomic) serial of the open socket, 0: none
+	serial:     u64, // last serial given (owned by the link thread)
+	dir:        string, // folder the tools are offered to (interface-owned)
+	next_dir:   ^Mcp_Folder,
 	target_dir: string, // last folder received by the link worker (owned)
-	moved:     Atomic(u32), // incremented when dir changes or link is renewed
-	outbox:    ^Mcp_Out,
-	caps_sent: Backend_Caps, // UI thread: Backend_Caps last advertised in tools/list on caps_sock
-	caps_sock: u64, // UI thread: socket serial for caps_sent (0: not listed on current socket)
+	moved:      Atomic(u32), // incremented when dir changes or link is renewed
+	outbox:     ^Mcp_Out,
+	caps_sent:  Backend_Caps, // UI thread: Backend_Caps last advertised in tools/list on caps_sock
+	caps_sock:  u64, // UI thread: socket serial for caps_sent (0: not listed on current socket)
 }
 
 @(private = "file")
@@ -134,8 +134,8 @@ mcp_link_def :: proc(l: ^Mcp_Link) -> ^Mcp_Server_Def {
 
 mcp_link_follow :: proc(l: ^Mcp_Link, dir: string) {
 	if dir == "" || dir == l.dir do return
-	allocator := os.heap_allocator()
-	folder := memory.new(Mcp_Folder, allocator) or { return }
+	allocator  := os.heap_allocator()
+	folder     := memory.new(Mcp_Folder, allocator) or { return }
 	folder.path = strings.clone(dir, allocator) or { memory.free(folder, allocator); return }
 	current := strings.clone(dir, context.allocator) or {
 		delete(folder.path, allocator); memory.free(folder, allocator); return
@@ -160,7 +160,7 @@ mcp_link_read_folder :: proc(l: ^Mcp_Link) {
 }
 
 mcp_link_target :: proc(l: ^Mcp_Link) -> (path: string, moved: u32) {
-	def := mcp_link_def(l)
+	def     := mcp_link_def(l)
 	version := l.moved.load(.Acquire)
 	mcp_link_read_folder(l)
 	return fmt.to_string("/api/experimental/client-mcp?name={}{}", def.name, l.target_dir != "" ?fmt.temp("&location%5Bdirectory%5D={}", tk_http.component_encode(l.target_dir, context.temp_allocator)): "", allocator = context.allocator), version
@@ -182,9 +182,11 @@ mcp_link_over :: proc(l: ^Mcp_Link) -> bool {
 @(private = "file")
 mcp_link_flush :: proc(l: ^Mcp_Link, ws: ^tk_http.Socket, socket: u64) {
 	list := mcp_take_outbox(l)
+
 	for o := list; o != nil; o = o.next {
 		if o.socket == socket { _ = l.ws.send(ws, transmute([]u8) o.text) }
 	}
+
 	mcp_free_outbox(list)
 }
 
@@ -192,15 +194,18 @@ mcp_link_flush :: proc(l: ^Mcp_Link, ws: ^tk_http.Socket, socket: u64) {
 mcp_take_outbox :: proc(l: ^Mcp_Link) -> ^Mcp_Out {
 	head := intrinsics.atomic_exchange(&l.outbox, nil)
 	ordered: ^Mcp_Out
+
 	for head != nil {
 		next := head.next
 		head.next, ordered, head = ordered, head, next
 	}
+
 	return ordered
 }
 
 mcp_free_outbox :: proc(list: ^Mcp_Out) {
 	allocator := os.heap_allocator()
+
 	for item := list; item != nil; {
 		next := item.next
 		delete(item.text, allocator)
@@ -339,7 +344,7 @@ mcp_pool_follow :: proc(app: ^App, def: ^Mcp_Server_Def) {
 		has_any := def.has_calls != nil && def.has_calls(app, l)
 		switch {
 		case l.dir != "" && mcp_dir_busy(app, l.dir):
-			_ = collections.append(left, l)
+			_       = collections.append(left, l)
 			active^ = nil
 			if parked >= 0 {
 				active^ = to_slice(left^)[parked]
@@ -407,17 +412,19 @@ mcp_send :: proc(to: Mcp_To, text: string) -> bool {
 		log.warn("client_mcp: an answer for a socket gone was dropped")
 		return false
 	}
-	allocator := os.heap_allocator()
-	item := memory.new(Mcp_Out, allocator) or { return false }
-	item.text = strings.clone(text, allocator) or { memory.free(item, allocator); return false }
+	allocator  := os.heap_allocator()
+	item       := memory.new(Mcp_Out, allocator) or { return false }
+	item.text   = strings.clone(text, allocator) or { memory.free(item, allocator); return false }
 	item.socket = to.socket
-	head := intrinsics.atomic_load(&l.outbox)
+	head       := intrinsics.atomic_load(&l.outbox)
+
 	for uintptr(rawptr(head)) != MCP_OUTBOX_CLOSED {
 		item.next = head
 		previous, published := intrinsics.atomic_compare_exchange_strong(&l.outbox, head, item)
 		if published do return true
 		head = previous
 	}
+
 	item.next = nil
 	mcp_free_outbox(item)
 	return false
