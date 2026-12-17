@@ -20,6 +20,7 @@ purpose, the decisions, what was refused.
   so Docker Hub throttling on shared runners cannot stop the build before checkout.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
+  Even a layout test needs a device for texture uploads. Report the renderer's startup error before the test uses it.
 - Each test app starts with empty transport lists. The test runner can reuse a thread while an earlier app
   still has unanswered requests.
 - Open the notification log before the first frame. Tests open an in-memory log during setup.
