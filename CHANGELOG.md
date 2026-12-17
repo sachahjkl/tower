@@ -4,6 +4,12 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.113.1] - 2026-12-17 11:16
+
+### Fixed
+- **Image viewer**: The dialog waits for text measurements before it shows the zoom controls. This prevents a width change just after opening.
+- **Keep the interface responsive.** Server connections, diagram copies and settings writes no longer wait on the interface thread.
+
 ## [0.113.0] - 2026-12-16 23:48
 
 ### Added
@@ -2508,6 +2514,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.113.1]: https://github.com/sachahjkl/tower/releases/tag/v0.113.1
 [0.113.0]: https://github.com/sachahjkl/tower/releases/tag/v0.113.0
 [0.112.2]: https://github.com/sachahjkl/tower/releases/tag/v0.112.2
 [0.112.1]: https://github.com/sachahjkl/tower/releases/tag/v0.112.1
