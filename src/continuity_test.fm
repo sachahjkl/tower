@@ -1,0 +1,229 @@
+#module tower
+
+#import "std:collections"
+
+#import "std:encoding/json"
+#import "std:memory"
+#import "std:os"
+#import "std:testing"
+#import "trame:notices"
+
+@(test)
+continuity_requires_session_identity_and_transcript :: proc(t: ^testing.T) {
+	app := memory.new(App, context.allocator) or_else nil
+	defer memory.free(app, context.allocator)
+	conn := Conn {http = {base = "http://localhost:4096"}}
+	conn.continuity.stream_up, conn.continuity.active_read = true, true
+	conn.continuity.panes[0] = {id = "original", left = {.Messages, .Identity}}
+	app.continuity = {manifest = {server_url = conn.http.base}, preparing = true}
+	app.conn       = &conn
+	_ = collections.append(&app.live, &conn)
+	defer delete(app.live)
+
+	read    := Request {conn = &conn, tag = "original", kind = .Messages, continuity_read = true}
+	page, _ := json.parse(transmute([]u8)(`{"data":[]}`), allocator = context.temp_allocator)
+	continuity_answer(app, &read, page, true)
+	ready, failed := live_services_ready(app)
+	testing.expect(t, !ready && !failed)
+
+	conn.stream_connected.store(true, .Release)
+	read.kind = .Self
+	other, _ := json.parse(transmute([]u8)(`{"data":{"id":"other"}}`), allocator = context.temp_allocator)
+	continuity_answer(app, &read, other, true)
+	ready, failed = live_services_ready(app)
+	testing.expect(t, !ready && failed)
+
+	app.continuity.failed = false
+	actual, _ := json.parse(transmute([]u8)(`{"data":{"id":"original"}}`), allocator = context.temp_allocator)
+	continuity_answer(app, &read, actual, true)
+	conn.event_posts.store(3, .Release)
+	conn.events_applied = 2
+	ready, failed       = live_services_ready(app)
+	testing.expect(t, !ready && !failed, "A posted event before the cut still has to run")
+
+	conn.event_posts.store(7, .Release)
+	conn.events_applied = 3
+	ready, failed       = live_services_ready(app)
+	testing.expect(t, ready && !failed, "New events do not move the readiness cut")
+
+	conn.stream_connected.store(false, .Release)
+	ready, failed = live_services_ready(app)
+	testing.expect(t, !ready && !failed)
+}
+
+@(test)
+continuity_resumed_deltas_do_not_append_twice :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "session")
+	bench_clear(app)
+	defer bench_clear(app)
+	conn    := app.conn
+	slot    := &conn.continuity.panes[app.main_slot]
+	app.link = .Retrying
+	continuity_stream_started(app, conn)
+	testing.expect(t, slot.reconcile)
+
+	load_messages(app, pane, "session")
+	first := bench_take(t, .Messages)
+	delta :: `{"id":"overlap","type":"session.text.delta","data":{"sessionID":"session","assistantMessageID":"assistant","ordinal":0,"delta":" world"}}`
+	bench_event(app, delta)
+	bench_event(app, delta)
+	bench_answer(app, first, 200, `{"data":[{"id":"assistant","type":"assistant","content":[{"type":"text","text":"Hello world"}]}]}`)
+	text :: proc(pane: ^Chat_Pane, id: string) -> string {
+		message := find_message(&pane.chat, id)
+		if message == nil || message.parts.count == 0 do return ""
+		return string(to_slice(to_slice(message.parts)[0].text))
+	}
+	testing.expect_value(t, text(pane, "assistant"), "Hello world")
+	testing.expect(t, slot.read_due > 0)
+	bench_clock = slot.read_due + 1
+	_ = continuity_refresh(app, conn)
+	reconcile := bench_take(t, .Messages)
+	start :: `{"type":"session.execution.started","data":{"sessionID":"session"}}`
+	bench_event(app, start)
+	testing.expect(t, slot.reconcile, "A new execution cannot cut over while a page is still loading")
+	bench_answer(app, reconcile, 200, `{"data":[{"id":"assistant","type":"assistant","content":[{"type":"text","text":"Hello world!"}]}]}`)
+	testing.expect_value(t, text(pane, "assistant"), "Hello world!")
+
+	bench_event(app, start)
+	testing.expect(t, !slot.reconcile)
+	bench_event(app, delta)
+	testing.expect_value(t, text(pane, "assistant"), "Hello world!")
+	step :: `{"type":"session.text.delta","data":{"sessionID":"session","assistantMessageID":"new","ordinal":0,"delta":"x"}}`
+	bench_event(app, step)
+	bench_event(app, step)
+	testing.expect_value(t, text(pane, "new"), "xx")
+}
+
+@(test)
+continuity_pty_replay_requires_the_full_prefix :: proc(t: ^testing.T) {
+	socket   := Term_Conn {}
+	terminal := Term {conn = &socket, replay_muted = true, replay_minimum = 4}
+	testing.expect(t, term_frame(&socket, "ab\U0001F600"))
+	testing.expect_value(t, socket.cursor, i64(4))
+	testing.expect(t, !terminal.replay_ready)
+	term_send(&terminal, "a command\r")
+	testing.expect_value(t, socket.out_bytes.load(.Acquire), 0)
+
+	marker: bool
+	text_socket := Term_Conn {}
+	testing.expect(t, term_frame(&text_socket, "\x00{\"cursor\":0}", &marker, binary = false))
+	testing.expect(t, !marker)
+	before := socket.cursor
+	testing.expect(t, !term_frame(&socket, "\x00{\"cursor\":4}", &marker))
+	if !testing.expect(t, marker) do return
+	term_apply_output(&terminal, "ab\U0001F600", 0, before)
+	term_replay_marker(&terminal, socket.cursor, before)
+	testing.expect(t, terminal.replay_ready && !terminal.replay_failed)
+
+	short := Term {replay_muted = true, replay_minimum = 4}
+	term_replay_marker(&short, 11, 3)
+	testing.expect(t, short.replay_failed && !short.replay_ready)
+	dropped := Term {replay_muted = true, replay_minimum = 4, applied_cursor = 2}
+	term_replay_marker(&dropped, 4, 4)
+	testing.expect(t, dropped.replay_failed && !dropped.replay_ready, "A read cursor does not prove that the interface applied the output")
+}
+
+@(test)
+continuity_permission_and_form_lists_cannot_resurrect_a_wait :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	defer bench_clear(app)
+	session_waits_load(app, "session")
+	stale_permissions, stale_forms := bench_take(t, .Permissions), bench_take(t, .Forms)
+	session_waits_load(app, "session")
+	permissions, forms := bench_take(t, .Permissions), bench_take(t, .Forms)
+	permission :: `{"id":"p","sessionID":"session","action":"read"}`
+	form :: `{"id":"f","sessionID":"session","fields":[]}`
+	bench_answer(app, permissions, 200, `{"data":[` + permission + `]}`)
+	bench_answer(app, forms, 200, `{"data":[` + form + `]}`)
+	bench_event(app, `{"id":"permission","type":"permission.asked","data":{"request":` + permission + `}}`)
+	bench_event(app, `{"id":"permission","type":"permission.asked","data":{"request":` + permission + `}}`)
+	bench_event(app, `{"type":"form.created","data":{"form":` + form + `}}`)
+	bench_event(app, `{"type":"form.created","data":{"form":` + form + `}}`)
+	testing.expect_value(t, app.cx.effects.count, 2)
+	bench_answer(app, stale_permissions, 200, `{"data":[]}`)
+	bench_answer(app, stale_forms, 200, `{"data":[]}`)
+	testing.expect_value(t, app.permissions.count, 1)
+	testing.expect_value(t, app.cx.forms.count, 1)
+	missed_sync(app)
+	testing.expect(t, notices.find(missed_log(app), missed_key(app, .Permission, "p", "session")) != nil)
+	testing.expect(t, notices.find(missed_log(app), missed_key(app, .Question, "f", "session")) != nil)
+	app.continuity.preparing = true
+	effects_apply(app)
+	testing.expect_value(t, app.cx.effects.count, 0)
+	testing.expect(t, notices.find(missed_log(app), missed_key(app, .Permission, "p", "session")) != nil, "The candidate keeps history without re-emitting effects")
+	permission_card := &to_slice(app.permissions)[0]
+	question_card   := form_find(app, "f")
+	reply_permission(app, permission_card, "once")
+	form_dismiss(app, question_card)
+	testing.expect(t, !permission_card.replying && !question_card.sending)
+	testing.expect_value(t, bench_count(.Permission_Reply), 0)
+	testing.expect_value(t, bench_count(.Form_Dismiss), 0)
+
+	session_waits_load(app, "session")
+	permissions, forms = bench_take(t, .Permissions), bench_take(t, .Forms)
+	bench_event(app, `{"type":"permission.replied","data":{"id":"p"}}`)
+	bench_event(app, `{"type":"form.replied","data":{"id":"f"}}`)
+	bench_answer(app, permissions, 200, `{"data":[` + permission + `]}`)
+	bench_answer(app, forms, 200, `{"data":[` + form + `]}`)
+	bench_event(app, `{"type":"permission.asked","data":{"request":` + permission + `}}`)
+	bench_event(app, `{"type":"form.created","data":{"form":` + form + `}}`)
+	testing.expect_value(t, app.permissions.count, 0)
+	testing.expect_value(t, app.cx.forms.count, 0)
+	testing.expect_value(t, app.cx.effects.count, 0)
+}
+
+@(test)
+continuity_refuses_pending_actions_but_accepts_idle_tool_links :: proc(t: ^testing.T) {
+	app := memory.new(App, context.allocator) or_else nil
+	defer memory.free(app, context.allocator)
+	conn := Conn {}
+	_     = collections.append(&app.cx.flights, Flight {kind = .Prompt, conn = &conn, writes = true})
+	defer delete(app.cx.flights)
+	testing.expect(t, live_services_check(app) != "")
+	to_slice(app.cx.flights)[0].writes = false
+	testing.expect(t, live_services_check(app) == "")
+
+	app.conn = &conn
+	tool    := Mcp_Server_Def { call_tool = proc(app: ^App, _: Mcp_To, _, _: string, _: json.Value, _: string) { app.mcp.next_id += 1 } }
+	mcp     := Mcp_Link {conn = &conn, server = &tool}
+	mcp.socket.store(1, .Release)
+	conn.tower_mcp.active = &mcp
+	_ = collections.append(&app.cx.conns, &conn)
+	defer delete(app.cx.conns)
+	defer mcp_free_outbox(mcp_take_outbox(&mcp), &mcp)
+	caller := Mcp_To {link = &mcp, socket = 1}
+	mcp_message(app, caller, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	testing.expect(t, live_services_check(app) == "", "Idle tools and control replies do not prevent takeover")
+	caller.tool_call = true
+	testing.expect(t, mcp_reply_text(caller, "2", "action complete"))
+	pending := mcp_take_outbox(&mcp)
+	testing.expect(t, live_services_check(app) != "", "A tool reply held by the sender prevents takeover")
+	mcp_free_outbox(pending, &mcp)
+
+	_ = collections.append(&app.mcp.calls, Mcp_Call {to = caller})
+	testing.expect(t, live_services_check(app) != "", "An ongoing client call prevents takeover")
+	delete(app.mcp.calls)
+	app.mcp.calls = {}
+	testing.expect(t, live_services_check(app) == "")
+
+	live_services_quiesce(app)
+	mcp_message(app, caller, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sessions_create"}}`)
+	testing.expect_value(t, app.mcp.next_id, u64(0))
+	refused := mcp_take_outbox(&mcp)
+	if testing.expect(t, refused != nil, "A new tool call receives a retryable error") {
+		response, _ := json.parse(transmute([]u8)(refused.text), allocator = context.temp_allocator)
+		testing.expect(t, json.boolean(response, "result", "isError"))
+	}
+	mcp_free_outbox(refused, &mcp)
+	live_services_resume(app)
+	mcp_message(app, caller, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sessions_create"}}`)
+	testing.expect_value(t, app.mcp.next_id, u64(1))
+
+	agent   := Acp {}
+	conn.acp = &agent
+	testing.expect(t, live_services_check(app) != "")
+}

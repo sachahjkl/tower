@@ -35,12 +35,9 @@ toolkit's (`trame:instance`, `setup.Setup_Options.running` and `quit`; trame's `
 
 - The name is taken before the log starts and before the window opens: a start that hands over writes nothing and shows
   nothing. It is served only once `app_init` made the posts' queue; a second start that comes before waits (`wait_ms`).
-- The name is let go right after the loop, before the long end (threads, stores). Restart (after an update too) and
-  the install's launch start the new copy only at the very end, once the name is free: started earlier, the new copy
-  hands its start to this window, which then ends, and nothing runs. A copy that cannot be started is then said only in
-  the log: the window is gone.
-- Restart starts `App.exe`, the program's place read once at the start and kept: an update on Windows moves the running
-  file aside (`<exe>.old`), after which the system names the moved file, and a name read in a frame's temp memory is gone
-  by main's end. Both made the restart after an update start nothing (0.62 to 0.67.1).
-- An owner that does not answer (`Unresponsive`) leaves the second start on its own, with a line in its log: a window
-  more is better than a start that shows nothing.
+- Ordinary restarts launch `App.exe` after the old window releases the instance name.
+  This path survives a Windows rename and outlives the frame that requested the restart.
+- For a [live update](live-update.md), the candidate uses a private rendezvous. It claims the
+  instance name only after the old owner grants it. A separate lock excludes ordinary starts during the exchange.
+- If the owner does not answer (`Unresponsive`), the second start reports the failure and exits.
+  A second writer cannot safely take over an unresponsive owner's profile.

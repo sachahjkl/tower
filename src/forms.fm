@@ -43,18 +43,25 @@ Form_Req :: struct {
 	fields:   []Form_Field,
 	arena:    mem.Growing_Arena,
 	sending:  bool, // its answer or its dismissal is on its way: one at a time
+	heard:    bool, // A stream event already announced this wait.
 	born:     Seq, // the stream's clock when it came (a list asked before that does not know it: forms_replace)
 	page:     int, // several questions: the one shown, among those shown; past the last, the review
 }
 
-form_add :: proc(app: ^App, v: json.Value) {
+form_add :: proc(app: ^App, v: json.Value, streamed := false) -> (first: bool) {
 	id := json.text(v, "id")
-	if id == "" || form_find(app, id) != nil || waits_were_answered(app, id) { return }
-	f     := form_new(id, json.text(v, "sessionID"), json.text(v, "title"), json.text(v, "metadata", "kind") == "question", json.array(v, "fields"))
-	f.born = app.cx.stream_seq
-	_      = collections.append(&app.cx.forms, f)
+	if id == "" || waits_were_answered(app, id) do return false
+	if known := form_find(app, id); known != nil {
+		if !streamed || known.heard do return false
+		known.born, known.heard = app.cx.stream_seq, true
+		return true
+	}
+	f := form_new(id, json.text(v, "sessionID"), json.text(v, "title"), json.text(v, "metadata", "kind") == "question", json.array(v, "fields"))
+	f.born, f.heard = app.cx.stream_seq, streamed
+	_ = collections.append(&app.cx.forms, f)
 	marks_changed(app)
 	host.host_settle(&app.window)
+	return true
 }
 
 // What the server says a session asks: as permissions_replace. A form that stays keeps what the person has filled in.
@@ -68,7 +75,7 @@ forms_replace :: proc(app: ^App, session: string, list: json.Array, asked_at: Se
 
 		for it in to_slice(list) { if json.text(it, "id") == f.id { listed = true; break } }
 
-		if !listed { form_remove(app, f.id) }
+		if !listed { waits_gone(app, f.id); form_remove(app, f.id) }
 	}
 
 	for it in to_slice(list) { form_add(app, it) }
@@ -301,7 +308,7 @@ form_answer :: proc(f: ^Form_Req) -> (body, problem: string, at: int) {
 
 @(private = "file")
 form_send :: proc(app: ^App, f: ^Form_Req) {
-	if f.sending do return
+	if f.sending || app.continuity.preparing || app.continuity.quiesced do return
 	body, problem, at := form_answer(f)
 	if problem != "" {
 		ui.announce(&app.announcer, .Warn, problem)
@@ -313,7 +320,7 @@ form_send :: proc(app: ^App, f: ^Form_Req) {
 }
 
 form_dismiss :: proc(app: ^App, f: ^Form_Req) {
-	if f.sending do return // (an answer on its way: the server is told one thing)
+	if f.sending || app.continuity.preparing || app.continuity.quiesced do return
 	f.sending = true
 	request(app, .Form_Dismiss, "DELETE", fmt.temp("/api/session/{}/form/{}", f.session, f.id), "", f.id)
 }

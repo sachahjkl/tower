@@ -1,13 +1,22 @@
 # Updates
 
-The toolkit's Updater (`trame:update`, its docs/update.md, "Channels"), started by `prefs_page.updates_start` as in every
-program of the toolkit (`src/updates.fm`). With `update.auto` on, the installed copy looks for a new version a while
-after the start, then every day, and installs it (a copy that was not installed, run from where it was unpacked, only
-says that one exists): the new
-program runs at the next start, or at once from "Restart now". The palette's "Check for updates" and the settings' Check
-now ask at any time. The settings' Updates page is the toolkit's: `update.auto`, `update.channel` (Stable or Beta: followed
-at once) and `update.base_url`, the state and the buttons under them. Windows and Linux. A Nix package (a program that
-runs from `/nix/store`) never updates itself: Nix updates it.
+In Settings, open Updates. Select Stable or Beta. Select Check now to query the signed feed.
+The command palette also has Check for updates. An installed copy can check automatically.
+A copy that runs from an unpacked archive announces available versions. Nix manages copies in `/nix/store`.
+
+## Switch versions during a conversation
+
+When the download is ready, use the restart button in the status bar. The current window keeps the
+session while the new version restores the draft, selection, layout and connections. The server keeps
+generating the answer. Tower does not submit the prompt again. The new window takes over only after
+it can display the session. If you disable system animations, Tower skips the reveal.
+
+If Tower reports an action in progress, let the action finish. Try the button again.
+A local agent or a terminal with an incomplete history can prevent a live update.
+If the new version cannot start or restore the session, keep using the current window.
+Check for updates again to download a fresh copy.
+
+## Channels
 
 | Channel | Reads | Gets |
 |---|---|---|
@@ -26,10 +35,33 @@ manifest served to stable is refused), another platform, a version that is not s
 release's. After the download: the length, then the SHA-256 of the signed manifest. `update.base_url`, a folder that holds
 every channel's files, moves where they are read from, not what is trusted.
 
-Putting it in place (`update.place`, called by the Updater): written beside the program as `.update`, read back and checked, then the
-running program renamed to `.old` and the new one to its name. If the second rename fails the first is undone. `.old` is
-removed at the next start (`update.remove_leftovers`). On Linux the new file is made executable and renamed over the program: the running process keeps
-its open file.
+For a live update, Tower verifies the download beside the current executable. The candidate starts from
+that separate file. Tower keeps a backup until the transfer commits. If the owner stops unexpectedly,
+the next launch checks the recorded decision before it opens the profile. An ambiguous decision leaves
+both copies in place for recovery.
+
+A standalone copy without an instance owner uses the regular installer. Nix packages use the Nix update path.
+
+## Check a live update under Wayland
+
+Use two builds with different versions, `TRAME_DEVTOOLS=true` and `LIVE_UPDATE_TEST=true`.
+Sign the second build for a loopback feed with a test key trusted by the first build.
+Run a separate OpenCode service. Start a long answer and a terminal command in the same project.
+Use the session ID, title and terminal ID from that service. The transcript argument is an exact search string.
+
+```sh
+./build/towertool live-update "$initial" "$candidate" \
+  --url "$service" --service-file "$registration" --feed "$feed" \
+  --session "$session" --title "$title" --transcript "$text" \
+  --pty "$terminal" --pty-dir "$project" --motion full
+```
+
+The command uses a private headless Sway session. It needs `grim` for screenshots and FFmpeg for video.
+It rejects the first candidate on purpose. It checks the original file and selected draft before trying again.
+On success it checks the installed hash, replacement window, transcript, running agent, terminal PID and draft selection.
+Repeat with `--motion off` to check that neither transfer saves an image.
+The test builds log the IDs of streamed text events. Compare their union with a concurrent subscription to
+`/api/event`. During reconnection both processes can receive the same event. Each must apply it only once.
 
 ## Release check
 

@@ -1,0 +1,527 @@
+#+build linux
+#module towertool
+
+base :: #import "trame:base"
+cdp :: #import "trame:cdp"
+cli :: #import "trame:cli"
+fmt :: #import "std:format"
+#import "std:encoding/json"
+net :: #import "std:net/address"
+#import "std:net/socket"
+#import "std:collections"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+#import "std:threads"
+toolbox :: #import "trame:toolbox"
+
+@(private = "file") REVIEW_DRAFT_PREFIX :: "Unsent draft for live update rev"
+@(private = "file") REVIEW_DRAFT_SELECTION :: "iew"
+@(private = "file") REVIEW_DRAFT :: REVIEW_DRAFT_PREFIX + REVIEW_DRAFT_SELECTION
+REVIEW_WAIT :: 20 * time.Second
+@(private = "file") REVIEW_HANDOFF_WAIT :: 35 * time.Second
+
+Review_Motion :: enum { Full, Off }
+
+Update_Review_Options :: struct {
+	initial, candidate, url, session, title, transcript, service_file, feed: string,
+	pty, pty_dir: string,
+	motion:       Review_Motion,
+	smoke:        bool,
+}
+
+@(private = "file")
+review_options :: proc(arguments: []string) -> (options: Update_Review_Options, ok: bool) {
+	args := arguments
+	if len(args) == 0 do return
+	if args[0] == "--smoke" {
+		options.smoke = true
+		args = args[1:]
+	}
+	if len(args) == 0 || strings.has_prefix(args[0], "-") do return
+	options.initial = args[0]
+	args = args[1:]
+	if !options.smoke {
+		if len(args) == 0 || strings.has_prefix(args[0], "-") do return
+		options.candidate = args[0]
+		args = args[1:]
+	}
+	if len(args) % 2 != 0 do return
+
+	for index := 0; index < len(args); index += 2 {
+		value := args[index + 1]
+		if value == "" || strings.has_prefix(value, "--") do return
+		switch args[index] {
+		case "--url": options.url = value
+		case "--session": options.session = value
+		case "--title": options.title = value
+		case "--transcript": options.transcript = value
+		case "--service-file": options.service_file = value
+		case "--feed": options.feed = value
+		case "--pty": options.pty = value
+		case "--pty-dir": options.pty_dir = value
+		case "--motion":
+			switch value {
+			case "full": options.motion = .Full
+			case "off": options.motion = .Off
+			case: return
+			}
+		case: return
+		}
+	}
+
+	if options.smoke && options.url == "" && options.session == "" && options.title == "" &&
+	options.transcript == "" && options.service_file == "" && options.feed == "" &&
+	options.pty == "" && options.pty_dir == "" {
+		return options, true
+	}
+	if !review_loopback(options.url) || (options.smoke && options.feed != "") do return
+	if !options.smoke && !review_loopback(strings.trim_suffix(options.feed, "/")) do return
+	if (options.pty == "") != (options.pty_dir == "") do return
+	if options.pty != "" && !strings.has_prefix(options.pty_dir, "/") do return
+	ok = options.session != "" && options.title != ""
+	return
+}
+
+@(private = "file")
+review_loopback :: proc(url: string) -> bool {
+	if !strings.has_prefix(url, "http://127.0.0.1:") do return false
+	address, error := net.parse_socket_address(url[len("http://"):])
+	return error == .None && address.port != 0
+}
+
+@(private = "file")
+review_state :: proc(client: ^cdp.Client, options: Update_Review_Options, draft := false) -> bool {
+	if options.url != "" {
+		if !cdp.wait_for(client, "connected", REVIEW_WAIT) ||
+		!cdp.wait_name(client, "title", REVIEW_WAIT, text = options.title) {
+			fmt.eprintln("live-update: the selected session is not visible")
+			return false
+		}
+		if !options.smoke && !cdp.wait_name(client, "stop2", REVIEW_WAIT) {
+			fmt.eprintln("live-update: the selected session has no running agent")
+			return false
+		}
+	}
+	if draft && !review_wait_textbox(client, "Ask anything", REVIEW_DRAFT) {
+		fmt.eprintln("live-update: the unsent draft is not visible in the composer")
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+review_transcript :: proc(client: ^cdp.Client, text: string) -> bool {
+	if text == "" || cdp.has(client, text) do return true
+	// Find searches loaded messages outside the viewport. The server alone cannot prove Tower loaded them.
+	find_label := "Find in the conversation"
+	if !cdp.key(client, "ctrl+f") || !review_wait_textbox(client, find_label, focused = true) ||
+	!cdp.type_text(client, text) || !review_wait_textbox(client, find_label, text, focused = true) ||
+	!cdp.key(client, "Enter") ||
+	!cdp.wait_for(client, text, REVIEW_WAIT) {
+		fmt.eprintln("live-update: the selected conversation does not show the expected transcript")
+		return false
+	}
+	return cdp.key(client, "Escape")
+}
+
+@(private = "file")
+review_wait_textbox :: proc(client: ^cdp.Client, label: string, expected: Maybe(string) = nil, focused := false) -> bool {
+	start := time.monotonic_now()
+	name  := json.quote(label, context.temp_allocator) or { return false }
+	query := fmt.temp(`{{"role":"textbox","accessibleName":{}}}`, name)
+
+	for {
+		result := cdp.call(client, "Accessibility.queryAXTree", query) or { return false }
+		nodes  := json.array(result, "nodes")
+
+		for node in json.array_slice(&nodes) {
+			if value, check := expected.?; check && json.text(node, "value", "value") != value do continue
+			if !focused do return true
+			properties := json.array(node, "properties")
+
+			for property in json.array_slice(&properties) {
+				if json.text(property, "name") == "focused" do return true
+			}
+		}
+
+		if time.monotonic_since(start) >= REVIEW_WAIT do return false
+		threads.sleep(POLL)
+	}
+}
+
+@(private = "file")
+review_select_draft :: proc(client: ^cdp.Client) -> bool {
+	for _ in 0..<len(REVIEW_DRAFT_SELECTION) {
+		if !cdp.key(client, "shift+left") do return false
+	}
+
+	return true
+}
+
+@(private = "file")
+review_selection :: proc(client: ^cdp.Client) -> bool {
+	// Replacing the selection proves its range and focus. Restore the selected text before proceeding.
+	if !review_wait_textbox(client, "Ask anything", REVIEW_DRAFT, focused = true) ||
+	!cdp.type_text(client, "!") || !review_wait_textbox(client, "Ask anything", REVIEW_DRAFT_PREFIX + "!") {
+		fmt.eprintln("live-update: the draft selection or its focus was lost")
+		return false
+	}
+	return cdp.key(client, "backspace") && cdp.type_text(client, REVIEW_DRAFT_SELECTION) &&
+	review_wait_textbox(client, "Ask anything", REVIEW_DRAFT) && review_select_draft(client)
+}
+
+@(private = "file")
+review_register_service :: proc(desktop: ^toolbox.Sway, options: Update_Review_Options, url: string) -> (password: string, ok: bool) {
+	registration := fmt.temp(`{{"url":"{}"}}`, url)
+	if options.service_file != "" {
+		registration    = read_text(options.service_file)
+		service, error := json.parse(registration, allocator = context.temp_allocator)
+		if error.kind != .None || strings.trim_suffix(json.text(service, "url"), "/") != url {
+			fmt.eprintln("live-update: the service file does not register the supplied URL")
+			return "", false
+		}
+		password = json.text(service, "password")
+	}
+	directory := fmt.temp("{}/state/opencode", desktop.dir)
+	path      := fmt.temp("{}/service.json", directory)
+	if !make_folder(directory) do return "", false
+	file := os.open(path, { .Write, .Create }, { .Read_User, .Write_User }) or { return "", false }
+	defer _ = os.close(file)
+	bytes        := transmute([]u8)(registration)
+	count, error := os.write(file, bytes)
+	return password, error == .None && count == len(bytes)
+}
+
+@(private = "file")
+review_capture :: proc(desktop: ^toolbox.Sway, evidence, name: string) -> bool {
+	path := fmt.temp("{}/{}.png", evidence, name)
+	return toolbox.run({"grim", "-o", "HEADLESS-1", path}, {env = desktop.env, limit = REVIEW_WAIT})
+}
+
+@(private = "file")
+review_check_for_updates :: proc(client: ^cdp.Client) -> bool {
+	command := "Check for updates"
+	if !cdp.key(client, "ctrl+k") || !cdp.wait_name(client, "palette_top", REVIEW_WAIT) ||
+	!cdp.type_text(client, fmt.temp("> {}", command)) || !cdp.wait_for(client, command, REVIEW_WAIT) {
+		fmt.eprintln("live-update: palette command not found: {}", command)
+		return false
+	}
+	return cdp.key(client, "Enter") && cdp.wait_name(client, "palette_top", REVIEW_WAIT, gone = true)
+}
+
+@(private = "file")
+review_installed :: proc(path, expected: string) -> bool {
+	actual, ok := toolbox.sha256_file(path)
+	if !ok || actual != expected {
+		fmt.eprintln("live-update: unexpected executable bytes at {}", path)
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+review_wait_update_button :: proc(client: ^cdp.Client, label: string) -> bool {
+	start := time.monotonic_now()
+
+	for {
+		buttons := cdp.find_name(client, "update_badge")
+		if len(buttons) == 1 {
+			button := buttons[0]
+
+			for text in cdp.find(client, label) {
+				x, y := text.x + text.w / 2, text.y + text.h / 2
+				if x >= button.x && x < button.x + button.w && y >= button.y && y < button.y + button.h do return true
+			}
+		}
+		if time.monotonic_since(start) >= REVIEW_WAIT {
+			fmt.eprintln("live-update: no status bar button labeled {}", label)
+			return false
+		}
+		threads.sleep(POLL)
+	}
+}
+
+@(private = "file")
+review_stage :: proc(client: ^cdp.Client, desktop: ^toolbox.Sway, staged, expected, evidence := "") -> bool {
+	if !review_wait_update_button(client, "Install ") do return false
+	if evidence != "" && !review_capture(desktop, evidence, "01a-available") do return false
+	if !cdp.click_name(client, "update_badge") do return false
+	if evidence != "" {
+		if !cdp.wait_name(client, "tower_downloading", REVIEW_WAIT) ||
+		!cdp.wait_name(client, "update_badge", REVIEW_WAIT, text = "Downloading ") {
+			fmt.eprintln("live-update: the download badge was not visible for the PNG capture")
+			return false
+		}
+		if !review_capture(desktop, evidence, "01b-downloading") do return false
+	}
+	if !review_wait_update_button(client, "Restart to update to ") do return false
+	return review_installed(staged, expected)
+}
+
+@(private = "file") Review_Result :: enum { Committed, Refused, Timed_Out }
+
+@(private = "file")
+review_restart :: proc(client: ^cdp.Client, log: string) -> (result: Review_Result, reason: string) {
+	before := len(read_text(log))
+	if !review_wait_update_button(client, "Restart to update to ") do return .Timed_Out, "Restart to update was not available"
+	// Click the status bar with the pointer so the reveal begins at the button.
+	// The original endpoint can close before the click reply arrives.
+	quiet       := client.quiet
+	client.quiet = true
+	_ = cdp.click_name(client, "update_badge")
+	client.quiet = quiet
+	start       := time.monotonic_now()
+
+	for {
+		text  := read_text(log)
+		added := text[min(before, len(text)):]
+		if strings.contains(added, "tower: live update committed") do return .Committed, ""
+		_, refused, detail := strings.partition(added, "tower: live update refused:")
+		if refused != "" {
+			line, end, _ := strings.partition(detail, "\n")
+			if end != "" do return .Refused, strings.trim_space(line)
+		}
+		// Let Tower report a protocol timeout before the harness ends either window.
+		if time.monotonic_since(start) >= REVIEW_HANDOFF_WAIT do return .Timed_Out, "Tower did not report the handoff result"
+		threads.sleep(POLL)
+	}
+}
+
+@(private = "file")
+review_handoff :: proc(desktop: ^toolbox.Sway, client: ^cdp.Client, options: Update_Review_Options, terminal: Review_Terminal,
+	installed, initial_hash, candidate_hash, refusal, evidence, log: string,
+	original_pid, next_port: int) -> (ok: bool) {
+	staged := fmt.temp("{}.update-candidate", installed)
+	backup := fmt.temp("{}.handoff-old", installed)
+	// A committed candidate is independent of the original process tree. Close its private Sway window
+	// even when its DevTools endpoint never answers.
+	defer _ = toolbox.run({ "swaymsg", `[app_id="^tower$"] kill` }, {
+			env = desktop.env, .log, limit = time.Second,
+		})
+	replacement: cdp.Client
+	defer cdp.close(&replacement)
+	defer if replacement.socket != nil { _ = cdp.send(&replacement, "Browser.close") }
+	video: Review_Video
+	recorder := review_video_start(&video, evidence, desktop.env)
+	defer review_video_finish(&video, recorder, evidence)
+	defer if !ok { _ = review_capture(desktop, evidence, "handoff-failed") }
+	if !review_check_for_updates(client) ||
+	!review_prepare(desktop, client, options, terminal, evidence) ||
+	!review_stage(client, desktop, staged, candidate_hash, evidence) ||
+	!review_installed(installed, initial_hash) ||
+	!review_selection(client) {
+		return false
+	}
+	if os.write_entire_file(refusal, nil) != .None do return false
+	refused, reason := review_restart(client, log)
+	if refused != .Refused {
+		fmt.eprintln("live-update: expected refusal, got {}: {} ({})", refused, reason, log)
+		return false
+	}
+	if os.exists(staged) || os.exists(backup) {
+		fmt.eprintln("live-update: the candidate was not discarded: {}", reason)
+		return false
+	}
+	if !cdp.wait_for(client, "Could not switch to the new version:", REVIEW_WAIT) ||
+	!review_capture(desktop, evidence, "02-refused") ||
+	!review_installed(installed, initial_hash) || !review_state(client, options, draft = true) ||
+	!review_selection(client) || !review_terminal_state(client, terminal) {
+		return false
+	}
+	fmt.println("live-update: the failed candidate left the initial executable, window, draft and selection in place")
+	if os.remove(refusal) != .None || !review_stage(client, desktop, staged, candidate_hash) ||
+	!review_selection(client) do return false
+
+	committed, detail := review_restart(client, log)
+	if committed != .Committed {
+		fmt.eprintln("live-update: the replacement did not commit: {} ({})", detail, log)
+		return false
+	}
+	if !review_installed(installed, candidate_hash) do return false
+	connected: bool
+	replacement, connected, _ = cdp.connect_wait(next_port, REVIEW_WAIT)
+	if !connected {
+		fmt.eprintln("live-update: the committed replacement did not open its DevTools endpoint")
+		return false
+	}
+	cdp.set_read_limit(&replacement, REVIEW_WAIT + time.Second)
+	marker := options.motion == .Off ?"tower_instant": "tower_revealed"
+	if !cdp.wait_name(&replacement, marker, REVIEW_WAIT) {
+		fmt.eprintln("live-update: the replacement did not show {}", marker)
+		return false
+	}
+	if options.motion == .Off {
+		captures := read_text(log)
+		if strings.contains(captures, "tower: outgoing capture saved=true") {
+			fmt.eprintln("live-update: Tower saved a transition frame with animations off")
+			return false
+		}
+		if strings.count(captures, "tower: outgoing capture saved=false") != 2 {
+			fmt.eprintln("live-update: Tower did not confirm both handoffs omitted the transition capture")
+			return false
+		}
+		fmt.println("live-update: animations off; neither handoff saved a transition frame")
+	}
+	if !review_state(&replacement, options, draft = true) ||
+	!review_selection(&replacement) ||
+	!review_terminal_state(&replacement, terminal) ||
+	!review_capture(desktop, evidence, "03-committed") ||
+	!review_transcript(&replacement, options.transcript) {
+		return false
+	}
+	start := time.monotonic_now()
+
+	for os.exists(fmt.temp("/proc/{}", original_pid)) {
+		if time.monotonic_since(start) >= REVIEW_WAIT {
+			fmt.eprintln("live-update: the original process did not leave after commit")
+			return false
+		}
+		threads.sleep(POLL)
+	}
+
+	fmt.println("live-update: the replacement kept the conversation, running agent, draft and selection")
+	if terminal.pid > 0 { fmt.println("live-update: PTY {} stayed open with PID {}", terminal.id, terminal.pid) }
+	return true
+}
+
+run_live_update :: proc(args: []string) -> cli.Exit {
+	return review_update(args) ? .Done: .Failed
+}
+
+@(private = "file")
+review_prepare :: proc(desktop: ^toolbox.Sway, client: ^cdp.Client, options: Update_Review_Options,
+	terminal: Review_Terminal, evidence: string) -> bool {
+	if terminal.pid > 0 {
+		if !cdp.wait_name(client, "dir", REVIEW_WAIT, text = options.pty_dir) ||
+		!cdp.key(client, "ctrl+shift+t") || !review_terminal_state(client, terminal) {
+			return false
+		}
+	}
+	if options.url != "" {
+		if !cdp.wait_name(client, "composer", REVIEW_WAIT) || !cdp.click_name(client, "composer") ||
+		!review_wait_textbox(client, "Ask anything", focused = true) ||
+		!cdp.type_text(client, REVIEW_DRAFT) || !review_state(client, options, draft = true) ||
+		!review_select_draft(client) || !review_selection(client) {
+			_ = review_capture(desktop, evidence, "initial-failed")
+			return false
+		}
+	}
+	return review_capture(desktop, evidence, "01-initial")
+}
+
+@(private = "file")
+review_update :: proc(args: []string) -> bool {
+	options := review_options(args) or {
+		fmt.eprintln("live-update: supply <initial> <candidate> --url http://127.0.0.1:PORT --session ID --title TEXT --feed http://127.0.0.1:PORT/, or --smoke <initial>")
+		return false
+	}
+	if _, found := base.software_vulkan_driver(); !found {
+		fmt.eprintln("live-update: Mesa lavapipe is required")
+		return false
+	}
+	initial := os.canonical_path(options.initial, context.temp_allocator) or {
+		fmt.eprintln("live-update: cannot find {}", options.initial)
+		return false
+	}
+	initial_hash, candidate_hash: string
+	if !options.smoke {
+		initial_hash = toolbox.sha256_file(initial) or { return false }
+		candidate_hash = toolbox.sha256_file(options.candidate) or {
+			fmt.eprintln("live-update: cannot read {}", options.candidate)
+			return false
+		}
+		if initial_hash == candidate_hash {
+			fmt.eprintln("live-update: the two executables have the same digest")
+			return false
+		}
+	}
+	cwd := os.working_directory(context.temp_allocator) or { return false }
+	output, code := toolbox.capture({"mktemp", "-d", fmt.temp("{}/build/review-live-XXXXXXXX", cwd)})
+	if code != 0 do return false
+	evidence := strings.trim_space(output)
+	fmt.println("live-update: {}", evidence)
+	temp, temp_code := toolbox.capture({"mktemp", "-d", "/tmp/tower-review-XXXXXXXX"})
+	if temp_code != 0 do return false
+	root := strings.trim_space(temp)
+	defer _ = os.remove_all(root)
+
+	desktop: toolbox.Sway
+	defer toolbox.sway_stop(&desktop)
+	if why := toolbox.sway_start(&desktop, fmt.temp("{}/desktop", root), {
+			output = "1460x920", homes = true, cache = true,
+			// Keep both windows at the same size when the replacement maps above the original.
+			config = "default_border none\nfor_window [app_id=\"tower\"] floating enable, border none, resize set width 1460 px height 920 px, move position center\n",
+		}); why != "" {
+		fmt.eprintln("live-update: {}\n{}", why, read_text(fmt.temp("{}/sway.log", desktop.dir)))
+		return false
+	}
+	// Reserve an isolated port even for a smoke run with no server. Tower must not try the default local service.
+	offline := socket.tcp_listen(net.Socket_Address { address = net.IP4_LOOPBACK, port = 0 }) or { return false }
+	defer socket.close(&offline)
+	address  := socket.tcp_local_address(offline) or { return false }
+	url      := options.url != "" ?options.url: fmt.temp("http://127.0.0.1:{}", address.port)
+	password := review_register_service(&desktop, options, url) or { return false }
+	terminal := review_terminal(options, password) or { return false }
+	prefs_directory := fmt.temp("{}/config/FromentSoftware/Tower", desktop.dir)
+	prefs_path      := fmt.temp("{}/prefs.txt", prefs_directory)
+	animations      := options.motion == .Off ?"off": "on"
+	prefs := fmt.temp("wbprefs 1\nupdate.auto\tfalse\nupdate.base_url\t{}\nbrowser.tools\tfalse\nnotify.finished\toff\nappearance.animations\t{}\n", options.feed, animations)
+	if !make_folder(prefs_directory) || os.write_entire_file(prefs_path, transmute([]u8)(prefs)) != .None {
+		fmt.eprintln("live-update: cannot write the isolated preferences")
+		return false
+	}
+	directory := fmt.temp("{}/.local/opt/FromentSoftware/Tower", desktop.dir)
+	installed := fmt.temp("{}/tower", directory)
+	if !make_folder(directory) ||
+	!toolbox.run({"install", "-m", "755", initial, installed}, {limit = REVIEW_WAIT}) {
+		return false
+	}
+	port      := toolbox.free_port() or { return false }
+	next_port := toolbox.free_port() or { return false }
+	if port == next_port do return false
+	refusal := fmt.temp("{}/refuse", root)
+	log     := fmt.temp("{}/tower.log", evidence)
+	env     := collections.array_make(string, allocator = context.temp_allocator)
+	_        = collections.append_slice(&env, base.isolated_env(desktop.env))
+	_ = collections.append_slice(&env, []string {
+			"TOWER_NO_SETUP=1", fmt.temp("TRAME_DEVTOOLS={}", port), "LC_ALL=C.UTF-8",
+			"DBUS_SESSION_BUS_ADDRESS=" + base.ISOLATION_NO_BUS,
+			"NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1",
+			"TOWER_LIVE_UPDATE_TEST_CANDIDATE=",
+			fmt.temp("TOWER_LIVE_UPDATE_TEST_REFUSE_FILE={}", refusal),
+			fmt.temp("TOWER_LIVE_UPDATE_TEST_DEVTOOLS={}", next_port),
+		})
+	command := collections.array_make(string, allocator = context.temp_allocator)
+	_        = collections.append_slice(&command, []string {installed, "--size=1460x920"})
+	if options.session != "" {
+		_ = collections.append(&command, fmt.temp("--session={}", options.session))
+	}
+	program, why := toolbox.sway_program(&desktop, collections.to_slice(&command), collections.to_slice(&env), log)
+	if why != "" {
+		fmt.eprintln("live-update: {}", why)
+		return false
+	}
+	client, connected, ended := cdp.connect_wait(port, toolbox.PROGRAM_START_WAIT, program)
+	if !connected {
+		if ended.exited { toolbox.sway_program_reaped(&desktop, program) }
+		fmt.eprintln("live-update: Tower did not open its window: {}", log)
+		return false
+	}
+	defer cdp.close(&client)
+	defer if client.socket != nil { _ = cdp.send(&client, "Browser.close") }
+	cdp.set_read_limit(&client, REVIEW_WAIT + time.Second)
+	if !review_state(&client, options) || !review_transcript(&client, options.transcript) do return false
+	if options.smoke {
+		if !review_prepare(&desktop, &client, options, terminal, evidence) do return false
+		fmt.println("live-update: initial Tower opened on private Sway")
+		return true
+	}
+	original_pid := toolbox.sway_program_pid(&desktop, program)
+	if original_pid <= 0 {
+		fmt.eprintln("live-update: Sway did not track the original process")
+		return false
+	}
+	return review_handoff(&desktop, &client, options, terminal, installed, initial_hash, candidate_hash,
+		refusal, evidence, log, original_pid, next_port)
+}

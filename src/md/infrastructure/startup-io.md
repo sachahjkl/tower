@@ -14,3 +14,10 @@ virtual clipboard only. Keep the pixel comparison and verify that it needs no sy
 
 The project icon test drives the application on the caller. Only its input files belong to the fixture worker.
 The Linux adoption test has no interface. Its temporary environment, both starts and the cleanup stay on one worker.
+
+The live update review uses a private Sway output and a temporary home. The application reads an isolated
+signed feed through its normal updater. Compare the staged file and installed executable with the supplied
+builds. Force a refusal in the replacement before it opens a window, then retry with the same signed offer.
+Check the conversation, active generation, unsent draft and its selection in each window. If the test opens
+an existing PTY, verify that Tower restores its view and that the server reports the same process. Keep
+captures and logs outside the temporary home so they outlive cleanup.

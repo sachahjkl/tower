@@ -4,6 +4,9 @@
 #module tower
 
 #import "std:collections"
+#import "trame:fsx"
+#import "trame:handoff"
+time :: #import "std:temporal"
 host :: #import "trame:host"
 #import "std:os"
 filepath :: #import "std:path"
@@ -42,15 +45,28 @@ instance_own_run :: proc(o: Cli_Options) -> bool {
 // At the start, before the log and the window: hands `o` to a window that runs. `forwarded`: it took it, this start
 // ends. Else `owner` is this start's to serve once the window is up (`owns`), or nothing (an own run, another that
 // does not answer).
-instance_acquire :: proc(o: Cli_Options) -> (forwarded: bool, owner: instance.Owner, owns: bool) {
-	if instance_own_run(o) do return false, {}, false
+instance_acquire :: proc(o: Cli_Options, test_owner := false) -> (forwarded: bool, owner: instance.Owner, owns: bool) {
+	if !test_owner && instance_own_run(o) do return false, {}, false
+	// A replacement holds this lock from launch until the exclusive name has an active owner again.
+	gate: fsx.File_Lock
+	if handoff.supported() && fsx.private_dir(live_update_root()) {
+		lock, locked := fsx.file_lock(live_update_gate(), handoff.DEFAULT_TIMEOUT + 5 * time.Second)
+		if locked != .Locked {
+			say("tower: the profile is busy with an update\n")
+			os.exit(1)
+		}
+		gate = lock
+	}
+	defer { if gate.held { fsx.file_unlock(&gate) } }
 	message      := instance_message_make(o, platform.activation_token_from_env(context.temp_allocator))
 	outcome, got := instance.acquire(instance_options(), transmute([]u8) message)
 	switch outcome {
 	case .Forwarded: return true, {}, false
 	case .First: return false, got, true
 	case .Other_Instance: // (identity "": not given)
-	case .Unresponsive: say("tower: the window that runs does not answer: this start opens its own\n")
+	case .Unresponsive:
+		say("tower: the window that runs does not answer\n")
+		os.exit(1)
 	}
 	return false, {}, false
 }
@@ -103,6 +119,21 @@ instance_message_read :: proc(text: string) -> (token: string, o: Cli_Options) {
 // its own takes the messages.
 instance_serve :: proc(app: ^App, owner: instance.Owner) -> ^instance.Server {
 	return instance.serve_start(owner, instance_message, app)
+}
+
+// The handoff worker holds the profile claim lock. It takes only the exclusive instance name.
+live_update_instance_claim :: proc(app: ^App) -> bool {
+	options        := instance_options()
+	options.wait_ms = -1
+	outcome, owner := instance.acquire(options, transmute([]u8) string(instance.MESSAGE_PING))
+	if outcome != .First do return false
+	app.instance_server = instance_serve(app, owner)
+	return app.instance_server != nil
+}
+
+live_update_instance_stop :: proc(app: ^App) {
+	instance.serve_stop(app.instance_server)
+	app.instance_server = nil
 }
 
 // (the instance's thread) A message: what acts is handed to the interface's thread. (Not private: the tests deliver

@@ -1,0 +1,170 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+#import "std:math"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+
+Transfer_Form :: struct {
+	id, session, title: string,
+	question, edited:   bool,
+	page:   int,
+	fields: []Transfer_Form_Field,
+}
+
+Transfer_Form_Field :: struct {
+	field:        Form_Field, // The codec carries only the data fields, never the editor or its allocator.
+	text:         string,
+	cursor, mark: int,
+	scroll:       [2]f32,
+	upstream:     bool,
+}
+
+transfer_forms_capture :: proc(forms: []^Form_Req) -> ([]Transfer_Form, string) {
+	items := memory.make_slice(Transfer_Form, len(forms), context.temp_allocator) or_else nil
+	if len(items) != len(forms) { return nil, i18n.later("Tower could not allocate the forms snapshot.") }
+
+	for form, i in forms {
+		if form.sending { return nil, i18n.later("A form answer or dismissal is still in flight.") }
+		fields := memory.make_slice(Transfer_Form_Field, len(form.fields), context.temp_allocator) or_else nil
+		if len(fields) != len(form.fields) { return nil, i18n.later("Tower could not allocate the forms snapshot.") }
+		edited := false
+
+		for &field, j in form.fields {
+			editor   := &field.text
+			text     := ui.text_edit_string(editor)
+			fields[j] = {field, text, editor.cursor, editor.mark, editor.scroll, editor.upstream}
+			edited    = edited || text != field.start_text || field.choice != field.start_choice || field.on != field.start_on
+
+			for selected, k in field.picks { edited = edited || selected != field.start_picks[k] }
+		}
+
+		items[i] = {form.id, form.session, form.title, form.question, edited, form.page, fields}
+	}
+
+	return items, ""
+}
+
+transfer_forms_fields :: proc(codec: ^Transfer_Codec, forms: ^[]Transfer_Form) {
+	transfer_array(codec, forms, TRANSFER_RECORD_LIMIT)
+
+	for &form in forms^ {
+		transfer_text(codec, &form.id)
+		transfer_text(codec, &form.session)
+		transfer_text(codec, &form.title)
+		transfer_bool(codec, &form.question)
+		transfer_bool(codec, &form.edited)
+		transfer_int(codec, &form.page)
+		transfer_array(codec, &form.fields, TRANSFER_RECORD_LIMIT)
+		if form.id == "" || form.session == "" || form.page < 0 || form.page > len(form.fields) { codec.valid = false }
+
+		for &saved in form.fields { transfer_form_field(codec, &saved) }
+	}
+}
+
+transfer_form_field :: proc(codec: ^Transfer_Codec, saved: ^Transfer_Form_Field) {
+	field := &saved.field
+	transfer_text(codec, &field.key)
+	transfer_text(codec, &field.title)
+	transfer_text(codec, &field.description)
+	transfer_text(codec, &field.kind)
+	transfer_text(codec, &field.placeholder)
+	transfer_text(codec, &field.url)
+	transfer_bool(codec, &field.required)
+	transfer_bool(codec, &field.custom)
+	transfer_bool(codec, &field.hidden)
+	transfer_form_bound(codec, &field.min)
+	transfer_form_bound(codec, &field.max)
+	transfer_text(codec, &saved.text)
+	transfer_int(codec, &saved.cursor)
+	transfer_int(codec, &saved.mark)
+	transfer_f32(codec, &saved.scroll[0])
+	transfer_f32(codec, &saved.scroll[1])
+	transfer_bool(codec, &saved.upstream)
+	transfer_int(codec, &field.choice)
+	transfer_bool(codec, &field.on)
+	transfer_int(codec, &field.start_choice)
+	transfer_text(codec, &field.start_text)
+	transfer_bool(codec, &field.start_on)
+	transfer_array(codec, &field.options, TRANSFER_RECORD_LIMIT)
+	if codec.reading && codec.valid {
+		field.picks       = memory.make_slice(bool, len(field.options), codec.allocator) or_else nil
+		field.start_picks = memory.make_slice(bool, len(field.options), codec.allocator) or_else nil
+	}
+	if len(field.options) != len(field.picks) || len(field.options) != len(field.start_picks) {
+		codec.valid = false
+		return
+	}
+
+	for &option, i in field.options {
+		transfer_text(codec, &option.value)
+		transfer_text(codec, &option.label)
+		transfer_text(codec, &option.description)
+		transfer_bool(codec, &field.picks[i])
+		transfer_bool(codec, &field.start_picks[i])
+	}
+
+	transfer_array(codec, &field.shown_if, TRANSFER_RECORD_LIMIT)
+
+	for &condition in field.shown_if {
+		transfer_text(codec, &condition.key)
+		transfer_text(codec, &condition.op)
+		transfer_text(codec, &condition.value)
+	}
+
+	if field.choice < -1 || field.choice >= len(field.options) || field.start_choice < -1 || field.start_choice >= len(field.options) ||
+	!transfer_caret_valid(saved.text, saved.cursor) || !transfer_caret_valid(saved.text, saved.mark) {codec.valid = false}
+}
+
+transfer_form_bound :: proc(codec: ^Transfer_Codec, bound: ^Maybe(f64)) {
+	number, present := bound^.?
+	transfer_bool(codec, &present)
+	if !present do return
+	word := transmute(u64) number
+	transfer_u64(codec, &word)
+	number = transmute(f64) word
+	if math.is_nan(number) || math.is_inf(number, 0) { codec.valid = false }
+	if codec.reading { bound^ = number }
+}
+
+transfer_forms_restore :: proc(app: ^App, forms: []Transfer_Form) {
+	for saved in forms {
+		form       := form_new(saved.id, saved.session, saved.title, saved.question, {})
+		allocator  := arena_alloc(&form.arena)
+		form.page   = saved.page
+		form.fields = memory.make_slice(Form_Field, len(saved.fields), allocator) or_else nil
+
+		for item, i in saved.fields {
+			source     := item.field
+			field      := &form.fields[i]
+			field^      = source
+			field.key   = transfer_copy(source.key, allocator)
+			field.title = transfer_copy(source.title, allocator)
+			field.description = transfer_copy(source.description, allocator)
+			field.kind        = transfer_copy(source.kind, allocator)
+			field.placeholder = transfer_copy(source.placeholder, allocator)
+			field.url         = transfer_copy(source.url, allocator)
+			field.start_text  = transfer_copy(source.start_text, allocator)
+			field.options     = memory.make_slice(Form_Option, len(source.options), allocator) or_else nil
+			field.picks       = memory.make_slice(bool, len(source.picks), allocator) or_else nil
+			field.start_picks = memory.make_slice(bool, len(source.start_picks), allocator) or_else nil
+			field.shown_if    = memory.make_slice(Form_When, len(source.shown_if), allocator) or_else nil
+			copy(field.picks, source.picks)
+			copy(field.start_picks, source.start_picks)
+
+			for option, j in source.options {
+				field.options[j] = {transfer_copy(option.value, allocator), transfer_copy(option.label, allocator), transfer_copy(option.description, allocator)}
+			}
+
+			for condition, j in source.shown_if {
+				field.shown_if[j] = {transfer_copy(condition.key, allocator), transfer_copy(condition.op, allocator), transfer_copy(condition.value, allocator)}
+			}
+
+			ui.text_edit_set(&field.text, item.text)
+			field.text.cursor, field.text.mark, field.text.scroll, field.text.upstream = item.cursor, item.mark, item.scroll, item.upstream
+		}
+
+		_ = collections.append(&app.cx.forms, form)
+	}
+}

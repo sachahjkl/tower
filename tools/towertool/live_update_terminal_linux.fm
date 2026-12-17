@@ -1,0 +1,68 @@
+#+build linux
+#module towertool
+
+cdp :: #import "trame:cdp"
+fmt :: #import "std:format"
+#import "std:encoding/json"
+net :: #import "std:net/address"
+location :: #import "trame:location"
+
+Review_Terminal :: struct {
+	server:         net.Endpoint,
+	path, auth, id: string,
+	pid: int,
+}
+
+review_terminal :: proc(options: Update_Review_Options, password: string) -> (terminal: Review_Terminal, ok: bool) {
+	if options.pty == "" do return {}, true
+	address := net.parse_socket_address(options.url[len("http://"):]) or { return }
+	terminal = {
+		server = {address = address.address, port = int(address.port)},
+		path   = fmt.temp("/api/pty?location[directory]={}", location.percent_encode(options.pty_dir, context.temp_allocator)),
+		id     = options.pty,
+	}
+	if password != "" { terminal.auth = basic_auth("opencode", password) }
+	terminal.pid, ok = review_terminal_pid(terminal)
+	return
+}
+
+@(private = "file")
+review_terminal_pid :: proc(terminal: Review_Terminal) -> (pid: int, ok: bool) {
+	status, body, received := http_at(terminal.server, "GET", terminal.path, terminal.auth)
+	if !received || status != 200 {
+		fmt.eprintln("live-update: the isolated server did not list its PTYs (HTTP {})", status)
+		return
+	}
+	result, error := json.parse(body, allocator = context.temp_allocator)
+	if error.kind != .None do return
+	list, is_array := result.(json.Array)
+	if !is_array { list = json.array(result, "data") }
+
+	for item in json.array_slice(&list) {
+		if json.text(item, "status") != "running" do continue
+		if pid != 0 || json.text(item, "id") != terminal.id {
+			fmt.eprintln("live-update: the review directory must contain only the supplied running PTY")
+			return 0, false
+		}
+		pid = int(json.number(item, "pid"))
+	}
+
+	if pid <= 0 { fmt.eprintln("live-update: the supplied PTY has no running process") }
+	return pid, pid > 0
+}
+
+review_terminal_state :: proc(client: ^cdp.Client, terminal: Review_Terminal) -> bool {
+	if terminal.id == "" do return true
+	pid, running := review_terminal_pid(terminal)
+	if !running || pid != terminal.pid {
+		fmt.eprintln("live-update: PTY {} changed process (expected {}, got {})", terminal.id, terminal.pid, pid)
+		return false
+	}
+	if !cdp.wait_name(client, "term_box", REVIEW_WAIT) ||
+	!cdp.wait_for(client, "(lost)", REVIEW_WAIT, gone = true) ||
+	cdp.has(client, "(ended)") {
+		fmt.eprintln("live-update: the PTY view is not connected")
+		return false
+	}
+	return true
+}

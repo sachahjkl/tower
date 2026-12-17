@@ -1,0 +1,73 @@
+#+build linux
+#module towertool
+
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:threads"
+time :: #import "std:temporal"
+toolbox :: #import "trame:toolbox"
+
+REVIEW_VIDEO_LIMIT :: 90 * time.Second
+REVIEW_FRAME_LIMIT :: 1800
+
+Review_Video :: struct {
+	env:         []string,
+	folder, log: string,
+	stop:        Atomic(bool),
+	names:       [REVIEW_FRAME_LIMIT]string,
+	times:       [REVIEW_FRAME_LIMIT]f64,
+	count:       int,
+}
+
+review_video_start :: proc(video: ^Review_Video, evidence: string, env: []string) -> ^threads.Thread {
+	if !toolbox.run({ "ffmpeg", "-version" }, { log = fmt.temp("{}/video.log", evidence), limit = time.Second }) {
+		fmt.eprintln("live-update: ffmpeg unavailable; keeping PNG captures")
+		return nil
+	}
+	video.folder = fmt.temp("{}/frames", evidence)
+	video.log    = fmt.temp("{}/video.log", evidence)
+	video.env    = env
+	if !make_folder(video.folder) do return nil
+	return threads.create_and_start_with_poly_data(video, review_video_record)
+}
+
+@(private = "file")
+review_video_record :: proc(video: ^Review_Video) {
+	begun := time.monotonic_now()
+
+	for !video.stop.load(.Acquire) && video.count < REVIEW_FRAME_LIMIT &&
+	time.monotonic_since(begun) < REVIEW_VIDEO_LIMIT {
+		name     := fmt.temp("{:04}.png", video.count)
+		path     := fmt.temp("{}/{}", video.folder, name)
+		captured := time.monotonic_since(begun)
+		if !toolbox.run({ "grim", "-l", "1", "-o", "HEADLESS-1", path }, {
+				env = video.env, limit = time.Second, log = video.log,
+			}) do return
+		video.names[video.count], _ = strings.clone(name, os.heap_allocator())
+		video.times[video.count]    = time.duration_seconds(captured)
+		video.count += 1
+	}
+}
+
+review_video_finish :: proc(video: ^Review_Video, worker: ^threads.Thread, evidence: string) {
+	if worker == nil do return
+	video.stop.store(true, .Release)
+	threads.join(worker)
+	threads.destroy(worker)
+	names := video.names[:video.count]
+	defer for name in names { memory.free(name, os.heap_allocator()) }
+	if video.count < 2 do return
+	list := fmt.temp("{}/frames.ffconcat", video.folder)
+	clip := fmt.temp("{}/live-update.mp4", evidence)
+	if os.write_entire_file(list, transmute([]u8)(concat_list(names, video.times[:video.count]))) != .None ||
+	!toolbox.run({"ffmpeg", "-nostdin", "-loglevel", "error", "-f", "concat", "-i", list,
+			"-vf", "fps=25", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", clip},
+		{log = video.log, limit = time.Minute}) {
+		fmt.eprintln("live-update: video encoding failed: {}", video.log)
+		return
+	}
+	_ = os.remove_all(video.folder)
+	fmt.println("live-update: {}", clip)
+}

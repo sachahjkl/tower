@@ -1,0 +1,112 @@
+#module tower
+
+#import "std:bytes"
+#import "std:collections"
+#import "std:hash"
+#import "std:memory"
+
+TRANSFER_STATE_LIMIT :: 32 * 1024 * 1024
+TRANSFER_STATE_MAGIC :: "Tower UI\x03"
+TRANSFER_STATE_CHECKSUM_BYTES :: 4
+
+Transfer_Codec :: struct {
+	reading:   bool,
+	valid:     bool,
+	input:     bytes.Byte_Reader,
+	output:    collections.Array(u8),
+	allocator: Allocator,
+}
+
+transfer_write :: proc(codec: ^Transfer_Codec, data: []u8) {
+	if !codec.valid do return
+	if len(data) > TRANSFER_STATE_LIMIT - codec.output.count {
+		codec.valid = false
+		return
+	}
+	codec.valid = collections.append_slice(&codec.output, data) == .None
+}
+
+transfer_u64 :: proc(codec: ^Transfer_Codec, value: ^u64) {
+	if !codec.valid do return
+	if codec.reading {
+		value^, codec.valid = bytes.read_u64_le(&codec.input)
+	} else {
+		buffer: [8]u8
+		writer := bytes.writer_make(buffer)
+		_       = bytes.write_u64_le(&writer, value^)
+		transfer_write(codec, buffer)
+	}
+}
+
+transfer_int :: proc(codec: ^Transfer_Codec, value: ^int) {
+	word := u64(value^)
+	transfer_u64(codec, &word)
+	if codec.reading { value^ = int(word) }
+}
+
+transfer_f32 :: proc(codec: ^Transfer_Codec, value: ^f32) {
+	word := u64(transmute(u32) value^)
+	transfer_u64(codec, &word)
+	if codec.reading { value^ = transmute(f32) u32(word) }
+	// These coordinates go into layout and must stay finite and within pixel bounds.
+	if !(value^ >= -1_000_000 && value^ <= 1_000_000) { codec.valid = false }
+}
+
+transfer_bool :: proc(codec: ^Transfer_Codec, value: ^bool) {
+	if !codec.valid do return
+	if codec.reading {
+		byte, ok   := bytes.read_u8(&codec.input)
+		codec.valid = ok && byte <= 1
+		value^      = byte == 1
+	} else {
+		transfer_write(codec, []u8 {value^?1: 0})
+	}
+}
+
+transfer_text :: proc(codec: ^Transfer_Codec, value: ^string) {
+	count := len(value^)
+	transfer_int(codec, &count)
+	if !codec.valid do return
+	if codec.reading {
+		data, ok   := bytes.read_bytes(&codec.input, count)
+		codec.valid = ok
+		value^      = transmute(string) data
+	} else {
+		transfer_write(codec, transmute([]u8) value^)
+	}
+}
+
+// Check a record count before allocating the decoded records.
+transfer_array :: proc(codec: ^Transfer_Codec, items: ^[] $T, limit: int) {
+	count := len(items^)
+	transfer_int(codec, &count)
+	if !codec.valid || count < 0 || count > limit || (codec.reading && count > bytes.reader_remaining(&codec.input)) {
+		codec.valid = false
+		return
+	}
+	if codec.reading && count > 0 {
+		result, err := memory.make_slice(T, count, codec.allocator)
+		items^       = result
+		codec.valid  = err == .None
+	}
+}
+
+transfer_seal :: proc(codec: ^Transfer_Codec) {
+	buffer: [TRANSFER_STATE_CHECKSUM_BYTES]u8
+	writer := bytes.writer_make(buffer)
+	_       = bytes.write_u32_le(&writer, hash.crc32(collections.to_slice(&codec.output)))
+	transfer_write(codec, buffer)
+}
+
+transfer_unseal :: proc(snapshot: []u8) -> (bytes.Byte_Reader, bool) {
+	if len(snapshot) < len(TRANSFER_STATE_MAGIC) + TRANSFER_STATE_CHECKSUM_BYTES || len(snapshot) > TRANSFER_STATE_LIMIT {
+		return {}, false
+	}
+	at      := len(snapshot) - TRANSFER_STATE_CHECKSUM_BYTES
+	variant := snapshot[:len(TRANSFER_STATE_MAGIC)]
+	if transmute(string) variant != TRANSFER_STATE_MAGIC do return {}, false
+	trailer      := bytes.reader_make(snapshot[at:])
+	expected, ok := bytes.read_u32_le(&trailer)
+	if !ok || hash.crc32(snapshot[:at]) != expected do return {}, false
+	return bytes.reader_make(snapshot[len(TRANSFER_STATE_MAGIC):at]), true
+}

@@ -266,3 +266,23 @@ person's caret under the other's typing, and the toolkit's undo would undo the o
    unchanged.
 2. **A second pane in a panel**: `BTW_VIEW` shows a pane; requests and events reach it; its composer sends.
 3. **/btw**: the command, the fork, the title, the preamble.
+
+## Live update
+
+The outgoing process captures pane state once, on its interface thread. The private handoff carries a versioned
+snapshot with stable server, session and message identities. Check its version, length and checksum before decoding it.
+Validate the decoded state before applying it.
+Keep separate drafts for composers that share a session. The normal draft store joins those drafts for cold starts.
+Use message anchors to restore the reading position after the new connection loads the transcript.
+Restore selected conversation fragments in their original message rows. Wait for those rows to be built before taking over.
+Reuse the toolkit's layout memory and keep the notification log's identities and read states.
+Rebuild view and composer objects in the incoming process. Their pointers and worker requests belong to the old process.
+Keep pending permission identities until the server reconciles them. Never replay a prompt or a permission answer.
+Keep the outgoing process in charge if an open view, a drag or a pending operation cannot be transferred safely.
+
+Keep pending forms by request identity, including their page, unsent answers and field selections. If an edited
+form disappears during reconciliation, refuse the handoff. A completed response belongs to the server.
+Keep an open shell editor as text. Keep an inbox edit separate from the composer draft it replaced. The inbox
+read must confirm that the original item still waits. Neither editor submits its contents during restoration.
+Restore the main Swarm selection by node identity after the replacement has read the tree. If the tree cannot
+reconstruct the selection and its pane, keep the old window. Selection in a detached or hidden Swarm stays a refusal.

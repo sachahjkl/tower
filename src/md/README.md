@@ -51,6 +51,8 @@ purpose, the decisions, what was refused.
 
 ## File Index
 
+- [features/live-update.md](features/live-update.md): session ownership and recovery across a live update
+
 - [infrastructure/startup-io.md](infrastructure/startup-io.md): transfer loaded stores to the first window without reading files on its thread.
 
 - [features/full-diff.md](features/full-diff.md): who owns a patch during loading and review.

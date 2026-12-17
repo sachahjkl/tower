@@ -1,0 +1,236 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:platform"
+#import "trame:notices"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+remote :: #import "trame:remote"
+
+@(test)
+transfer_state_restores_tower_interface :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, source_session := bench_app(t, false, 3)
+	defer { if source != nil { transfer_state_destroy(source) } }
+	if source == nil || source_session == nil do return
+	main := main_pane(source)
+	composer_set(&main.composer, "first é draft", true)
+	main.composer.area.cursor, main.composer.area.mark = 6, 8
+	main.composer.focus_next = true
+	main.chat.new_dir        = transfer_copy("/work/project", main.chat.alloc)
+	composer_shell_open(main)
+	ui.line_edit_set(&main.composer.shell.field, "printf draft")
+	main.composer.shell.field.cursor, main.composer.shell.field.mark = 6, 12
+	chat_scroll_event(main, Scroll_Restore {"msg_1_a", 17})
+	if text := session.find_text(source_session, "That is all for this step; the next one follows."); text != nil {
+		ui.select_box(&source.state, text.key)
+	}
+	selected := ui.selected_text(&source.state, context.temp_allocator)
+	testing.expect(t, selected != "", "the source conversation has a text selection")
+	attachment := Attachment {name = transfer_copy("note.txt"), uri = transfer_copy("data:text/plain;base64,bm90ZQ=="), size = 4}
+	_ = collections.append(&main.composer.attachments, attachment)
+
+	aside := pane_free(source)
+	pane_show(source, aside, "aside-session")
+	source.btw = pane_index(source, aside)
+	composer_set(&aside.composer, "aside draft")
+	inbox, _ := json.parse_string(`{"data":[{"id":"queued","type":"user","delivery":"queue","payload":{"text":"original"}}]}`)
+	queue_switch(source, aside)
+	queue_load(source, aside, "aside-session", inbox, {})
+	queue_edit(source, aside, "queued")
+	composer_set(&aside.composer, "unsent inbox edit")
+	aside.composer.focus_next = false
+	request, _ := json.parse_string(`{"id":"form","sessionID":"aside-session","title":"Question","metadata":{"kind":"question"},"fields":[{"key":"text","type":"string","default":"initial"},{"key":"enabled","type":"boolean","default":false},{"key":"choice","type":"string","options":[{"value":"first"},{"value":"second"}]},{"key":"picks","type":"array","options":[{"value":"first"},{"value":"second"}],"default":["first"]},{"key":"number","type":"number","minimum":-2.5,"maximum":9.75,"when":[{"key":"enabled","op":"eq","value":true}]}]}`)
+	form_add(source, request)
+	form := form_find(source, "form")
+	ui.text_edit_set(&form.fields[0].text, "unsent answer")
+	form.fields[0].text.cursor, form.fields[0].text.mark = 1, 6
+	form.fields[1].on, form.fields[2].choice, form.fields[3].picks[1], form.page = true, 1, true, 2
+	ui.view_open(&source.program_views, BTW_VIEW, source, owner = &source.state)
+	ui.view_open(&source.program_views, MEDIA_VIEW, source, owner = &source.state)
+	source.media.open, source.media.kind = true, .Link
+	ui.line_edit_set(&source.sidebar.search, "project")
+	source.sidebar.search.cursor, source.sidebar.search.mark = 3, 5
+	_ = collections.set(&source.sidebar.folded, u64(77), true)
+	_ = collections.set(&source.drafts, transfer_copy("inactive"), Draft {text = transfer_copy("hidden draft")})
+	pending, _ := json.parse_string(`{"id":"permission1","sessionID":"aside-session","action":"read","message":"Read file","resources":["file"],"save":["read"]}`)
+	permission_add(source, pending)
+	_, _    = notices.put(missed_log(source), {key = "wait", group = "aside-session", title = "Permission pending"})
+	placed := platform.Placement {rect = {30, 40, 1600, 1000}}
+	platform.set_placement(source.win, placed)
+
+	snapshot, why := transfer_state_capture(source, context.allocator)
+	testing.expect(t, why == "", why)
+	if why != "" do return
+	defer delete(snapshot)
+
+	target, target_session := bench_app(t, false, 3)
+	defer { if target != nil { transfer_state_destroy(target) } }
+	if target == nil || target_session == nil do return
+	why = transfer_state_restore(target, snapshot)
+	testing.expect(t, why == "", why)
+	if why != "" do return
+	incoming := main_pane(target)
+	testing.expect_value(t, incoming.chat.id, BENCH_CHAT_ID)
+	testing.expect_value(t, incoming.chat.new_dir, "/work/project")
+	testing.expect_value(t, ui.text_edit_string(&incoming.composer.area), "first é draft")
+	testing.expect_value(t, incoming.composer.area.cursor, 6)
+	testing.expect_value(t, incoming.composer.area.mark, 8)
+	testing.expect(t, incoming.composer.focus_next)
+	testing.expect(t, incoming.composer.shell.open)
+	testing.expect_value(t, ui.line_edit_string(&incoming.composer.shell.field), "printf draft")
+	testing.expect_value(t, incoming.composer.shell.field.cursor, 6)
+	testing.expect_value(t, platform.get_placement(target.win).rect[0], 30)
+	testing.expect_value(t, platform.get_placement(target.win).rect[1], 40)
+	testing.expect_value(t, incoming.composer.attachments.count, 1)
+	if incoming.composer.attachments.count == 1 { testing.expect_value(t, to_slice(incoming.composer.attachments)[0].uri, attachment.uri) }
+	anchor, restoring := incoming.view.chat_scroll.(Scroll_Restoring)
+	testing.expect(t, restoring)
+	testing.expect_value(t, anchor.msg, "msg_1_a")
+	testing.expect_value(t, anchor.dy, f32(17))
+	pending_selection := target.transfer_parked.selection[target.main_slot]
+	testing.expect_value(t, pending_selection.session, BENCH_CHAT_ID)
+	testing.expect_value(t, ui.line_edit_string(&target.sidebar.search), "project")
+	testing.expect_value(t, target.sidebar.search.cursor, 3)
+	testing.expect(t, collections.has(&target.sidebar.folded, u64(77)))
+	draft := collections.get(&target.drafts, "inactive") or_else {}
+	testing.expect_value(t, draft.text, "hidden draft")
+	restored_aside := btw_pane(target)
+	testing.expect(t, restored_aside != nil)
+	if restored_aside != nil {
+		testing.expect_value(t, ui.text_edit_string(&restored_aside.composer.area), "unsent inbox edit")
+		testing.expect_value(t, restored_aside.queue.edit.draft, "aside draft")
+		queue_load(target, restored_aside, "aside-session", inbox, {})
+		remote.settle(&restored_aside.queue.read, .Ready, "")
+		ready, failed := transfer_waits_ready(target)
+		testing.expect(t, ready && !failed)
+	}
+	restored_form := form_find(target, "form")
+	if testing.expect(t, restored_form != nil) {
+		list := json.array_make(1, context.temp_allocator)
+		_     = json.array_append(&list, request)
+		forms_replace(target, "aside-session", list, {})
+		testing.expect(t, form_find(target, "form") == restored_form, "a confirmed form keeps its unsent answers")
+		testing.expect_value(t, restored_form.page, 2)
+		testing.expect_value(t, ui.text_edit_string(&restored_form.fields[0].text), "unsent answer")
+		testing.expect_value(t, restored_form.fields[0].text.cursor, 1)
+		testing.expect_value(t, restored_form.fields[0].text.mark, 6)
+		testing.expect_value(t, restored_form.fields[0].start_text, "initial")
+		testing.expect(t, restored_form.fields[1].on && restored_form.fields[3].picks[1])
+		testing.expect_value(t, restored_form.fields[2].choice, 1)
+		testing.expect_value(t, restored_form.fields[4].min.? or_else 0, f64(-2.5))
+		testing.expect_value(t, restored_form.fields[4].shown_if[0].value, "true")
+	}
+	testing.expect(t, ui.view_is_open(&target.program_views, MEDIA_VIEW))
+	testing.expect_value(t, target.media.kind, Media_Kind.Link)
+	testing.expect_value(t, target.permissions.count, 1)
+	if target.permissions.count == 1 {
+		permission := to_slice(target.permissions)[0]
+		testing.expect_value(t, permission.id, "permission1")
+		testing.expect(t, permission.savable && !permission.replying)
+	}
+	testing.expect(t, notices.find(missed_log(target), "wait") != nil)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+
+	// A GET reply can rebuild the original read position. The transferred draft stays in the editor through that build.
+	page, _ := json.parse_string(bench_page(3))
+	chat_load(target, incoming, page, false)
+	session.wait_until(target_session, proc(s: ^session.Session) -> bool {
+			app := (^App)(s.user)
+			return app.transfer_parked.selection[app.main_slot].applied && session.find(s, "msg_msg_1_a") != nil
+		}, "restored message and selection built")
+	testing.expect(t, target.transfer_parked.selection[target.main_slot].applied, "selection restoration was applied")
+	testing.expect_value(t, ui.text_edit_string(&incoming.composer.area), "first é draft")
+	testing.expect_value(t, ui.selected_text(&target.state, context.temp_allocator), selected)
+	testing.expect_value(t, bench_count(.Session_Shell), 0)
+	testing.expect_value(t, bench_count(.Queue_Replace), 0)
+
+	if restored_aside != nil {
+		queue_load(target, restored_aside, "aside-session", nil, {})
+		_, failed := transfer_waits_ready(target)
+		testing.expect(t, failed, "a missing inbox item prevents handoff")
+		testing.expect(t, strings.contains(ui.text_edit_string(&restored_aside.composer.area), "unsent inbox edit"))
+	}
+	forms_replace(target, "aside-session", {}, {})
+	forms_only      := target.transfer_parked.active
+	forms_only.panes = nil
+	ok, lost        := transfer_world_waits_ready(&forms_only, &target.panes, to_slice(target.cx.forms), target.cx.marks_ver)
+	testing.expect(t, !ok && lost, "a missing edited form prevents handoff")
+	form.sending         = true
+	uncaptured, refused := transfer_state_capture(source, context.allocator)
+	delete(uncaptured)
+	testing.expect(t, refused != "", "a form submission in flight prevents capture")
+	transfer_test_swarm(t)
+}
+
+transfer_test_swarm :: proc(t: ^testing.T) {
+	source, source_session := bench_app(t, false, 3)
+	if source == nil || source_session == nil do return
+	defer transfer_state_destroy(source)
+	swarm_open(source)
+	session.wait_until(source_session, proc(s: ^session.Session) -> bool {
+			app := (^App)(s.user)
+			return collections.has(&app.swarm.kept.ids, BENCH_CHAT_ID)
+		}, "the source Swarm builds its session node")
+	node := collections.get(&source.swarm.kept.ids, BENCH_CHAT_ID) or { return }
+	swarm_select(source, node)
+	source.swarm.focus_due = true
+	pane := swarm_pane(source)
+	if !testing.expect(t, pane != nil) do return
+	composer_set(&pane.composer, "draft under the graph")
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+
+	target, target_session := bench_app(t, false, 3)
+	if target == nil || target_session == nil do return
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	testing.expect(t, !ui.view_is_open(&target.program_views, SWARM_VIEW), "the Swarm waits for its tree")
+	page, _ := json.parse_string(bench_page(3))
+	chat_load(target, main_pane(target), page, false)
+	session.wait_until(target_session, proc(s: ^session.Session) -> bool {
+			app := (^App)(s.user)
+			ready, failure := transfer_state_view_ready(app)
+			return ready || failure
+		}, "the Swarm reconstructs the selection")
+	selected := swarm_selected(target)
+	if testing.expect(t, selected != nil) { testing.expect_value(t, selected.id, BENCH_CHAT_ID) }
+	restored := swarm_pane(target)
+	if testing.expect(t, restored != nil) { testing.expect_value(t, ui.text_edit_string(&restored.composer.area), "draft under the graph") }
+	ready, failure := transfer_state_view_ready(target)
+	testing.expect(t, ready && !failure)
+	testing.expect(t, target.swarm.view.key != 0 && target.state.focus_key == target.swarm.view.key)
+}
+
+@(test)
+transfer_state_rejects_corruption_before_mutating_tower :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source     := bench_new()
+	source.conn = nil
+	_ = collections.append(&source.servers, Server {name = transfer_copy("This computer"), local = true})
+	composer_set(&main_pane(source).composer, "outgoing draft")
+	snapshot, why := transfer_state_capture(source, context.allocator)
+	testing.expect(t, why == "", why)
+	if why != "" do return
+	defer delete(snapshot)
+
+	target     := bench_new()
+	target.conn = nil
+	_     = collections.append(&target.servers, Server {name = transfer_copy("This computer"), local = true})
+	pane := main_pane(target)
+	composer_set(&pane.composer, "existing draft")
+	testing.expect(t, transfer_state_restore(target, snapshot[:len(snapshot) - 1]) != "")
+	snapshot[0] ~= 1
+	testing.expect(t, transfer_state_restore(target, snapshot) != "")
+	snapshot[0] ~= 1
+	snapshot[len(snapshot) / 2] ~= 1
+	testing.expect(t, transfer_state_restore(target, snapshot) != "")
+	testing.expect(t, strings.contains(ui.text_edit_string(&pane.composer.area), "existing draft"))
+	testing.expect_value(t, bench_count(.Prompt), 0)
+}

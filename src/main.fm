@@ -30,6 +30,7 @@ pictures :: #import "trame:pictures"
 setup :: #import "trame:setup"
 crash_bar :: #import "trame:crash_bar"
 process :: #import "trame:process"
+#import "std:strings"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
@@ -86,9 +87,14 @@ App :: struct {
 	mcp:       Client_Mcp_Host, // shared client-MCP async calls
 	tower_mcp: Tower_Mcp, // Tower workspace MCP server state
 	updates:   prefs_page.Updates, // a new version: checked, downloaded, in place (updater nil: none started)
-	program_views: ui.Views, // the dialogs, the sidebar, the panels, the windows of their own, and how each was last shown (`views` is host.Shared's: their windows)
-	rename:        Rename, // a session's title
-	scale:         f32, // --scale=<factor>: the interface's scale whatever the screen says (0: the screen's)
+	instance_server: ^instance.Server,
+	live_update:     Live_Update,
+	visual_update:   Visual_Update,
+	continuity:      Continuity,
+	transfer_parked: Transfer_Parked,
+	program_views:   ui.Views, // the dialogs, the sidebar, the panels, the windows of their own, and how each was last shown (`views` is host.Shared's: their windows)
+	rename: Rename, // a session's title
+	scale:  f32, // --scale=<factor>: the interface's scale whatever the screen says (0: the screen's)
 	servers_in_clear:   bool, // passwords read in clear from the file: a save seals them, if a store takes them
 	passwords_in_clear: bool, // the last save of the servers found no store for a password: the dialog says so
 	rediscover_ms:      f64, // when this computer's server was last looked for (servers_rediscover)
@@ -155,6 +161,7 @@ App :: struct {
 	markdown_images: Markdown_Images,
 	devtools:        ^devtools.Server, // TRAME_DEVTOOLS=<port>: driven over the Chrome DevTools Protocol (the toolkit's trame cdp, or trame:cdp in towertool)
 	install:         prefs_page.Install, // the install: its offer, its dialog, the settings' Installation page
+	setup_offer:     bool,
 	about_open:      bool, // the toolkit's About modal (setup module about_frame)
 	crash_bar:       crash_bar.Bar, // the last session's crash, said in a bar under the title bar
 	quit: bool,
@@ -281,13 +288,14 @@ main_window_adopt :: proc(app: ^App) {
 	h.dragging   = main_dragging
 	h.before_input = proc(h: ^host.Host) {
 		app := (^App)(h.user)
+		visual_update_tick(app)
 		film_slow_tick(app)
 		hex_submit_pending(app)
 		request_submit_pending(app)
 		app_chores_submit_pending(app)
 		updates_follow(app) // (its news wakes the window; update.auto follows the preferences and the install)
 		pictures.frame(&app.pictures) // (before the builds ask for pictures)
-		devtools.service(app.devtools, &app.state, &app.r)
+		if !live_update_input_blocked(app) { devtools.service(app.devtools, &app.state, &app.r) }
 	}
 	h.input       = main_input
 	h.builds      = main_builds
@@ -320,6 +328,7 @@ CHILDREN_DEBOUNCE_MS :: 800
 build_params :: proc(app: ^App, win: ^platform.Window, size: draw.Vec2, events: []platform.Event, dt: f32) -> ui.Build_Params {
 	return {
 		window_size = size, .events, .dt, animations = animations_on(app),
+		disable_a11y_actions = live_update_input_blocked(app),
 		dpi_scale = app.scale > 0 ?app.scale: win.dpi_scale, window = win,
 		// (the client's own face: begin_build puts the family the person chose in its place, ui.set_text_faces)
 		base = ui.Style {pref = {.X = ui.text_size(), .Y = ui.px(30)}, font = app.own.ui[0], font_size = app.prefs.font_size, text_pad = 6, cursor = .Arrow, radius = 6},
@@ -333,6 +342,14 @@ build_params :: proc(app: ^App, win: ^platform.Window, size: draw.Vec2, events: 
 main_input :: proc(h: ^host.Host, read: []platform.Event) -> []platform.Event {
 	wall_time_sample()
 	app := (^App)(h.user)
+	if live_update_input_blocked(app) {
+		if !app.live_update.receiving {
+			for event in read {
+				if event.kind == .Key_Press && event.key == .Escape { app.live_update.cancel.store(true, .Release) }
+			}
+		}
+		return nil
+	}
 	if h.owner != nil do return term_events(app, &h.state, read) // (a view's window: its grids' keys, nothing of the main window's)
 	theme_follow_system(app) // (the system went light or dark: an integer compared)
 	events := read
@@ -476,20 +493,22 @@ main_after_frame :: proc(h: ^host.Host) {
 	app.chrome.work_ms += (work - app.chrome.work_ms) * FPS_SMOOTH
 	h.times = {} // (a frame held draws nothing: it costs nothing either)
 	answers_spent_free(app)
-	config.user_writer_save(&app.prefs_writer, &app.cfg_prefs)
+	if !live_update_input_blocked(app) { config.user_writer_save(&app.prefs_writer, &app.cfg_prefs) }
 	if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("The preferences could not be saved")) }
 	posts_moved(app, ui.post_stats(&app.state).run)
 	terminals_reap(app)
 	output_views_tick(app)
 	web_events_drain(app) // (the one place: what the page said during the frame, a modal dialog's message loop included)
 	nav_apply(app)
-	commands_apply(app)
+	if !live_update_input_blocked(app) { commands_apply(app) }
 	btw_detach_follow(app)
 	preview_follow(app)
 	moshi_visual_check(app)
 	terms_close_due(app)
-	client_mcp_tick(app)
-	servers_rediscover(app)
+	if !live_update_input_blocked(app) {
+		client_mcp_tick(app)
+		servers_rediscover(app)
+	}
 	rosters_follow(app) // The tree reads the changes applied this frame.
 	session_jump_follow(app)
 	activity_tick(app)
@@ -523,7 +542,7 @@ due_run :: proc(app: ^App, k: Due) {
 	case .Context: if app.stats.open { context_ask(app) }
 	case .Term_Size: terms_size_due(app)
 	case .Side_Wake: host.host_settle(&app.window) // (the build sees the pointer has rested)
-	case .Drafts: drafts_save(app)
+	case .Drafts: if !app.live_update.receiving { drafts_save(app) }
 	case .Downloads: downloads_look(app)
 	}
 }
@@ -671,7 +690,8 @@ app_init :: proc(app: ^App) {
 	_ = ui.chores()
 	_ = platform.os_animations_enabled()
 	app.cx.theme.scheme = platform.color_scheme_serial()
-	app.exe = process.executable_path(os.heap_allocator()) // (before any update can move it aside)
+	app.exe = app.live_update.canonical
+	if app.exe == "" { app.exe = process.executable_path(os.heap_allocator()) }
 	draw.init(&app.dc, &app.r, &app.fonts)
 	app.equations.math_layout = mermaid.math_layout
 	theme_setup(&app.theme)
@@ -684,7 +704,9 @@ app_init :: proc(app: ^App) {
 	views_start(app) // (ui.init selected the state: the sidebar's owner)
 	palette_start(app) // (after the preferences: the settings source reads them)
 	// (the announcer: a refusal of the desktop when it follows general.menu or general.autostart is said, not only logged)
-	prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options(), &app.announcer)
+	installation := setup_options()
+	installation.executable = app.exe
+	prefs_page.install_init(&app.install, &app.cfg_prefs, installation, &app.announcer)
 	prefs_page.install_vendor_mark(&app.install, &app.r, APP_PUBLISHER_MARK) // (the setup's "By" line, as the site's foot)
 	licence_init(app)
 	zooms_load(app)
@@ -733,13 +755,22 @@ main :: proc() {
 	temp_arena := mem.growing_arena_make(os.heap_allocator())
 	defer mem.destroy(&temp_arena)
 	_ctx_temp := context; _ctx_temp.temp_allocator = mem.allocator(&temp_arena); context = _ctx_temp
-	opts    := cli_start() // (--help, --version, a line not understood: said, no window; everything else reads app.cli)
+	app := (mem.new(App, context.allocator) or_else nil)
+	if app == nil do os.exit(1)
+	the_app    = app
+	candidate := len(os.args) == 2 && strings.has_prefix(os.args[1], LIVE_ARGUMENT)
+	opts      := Cli_Options {frames = -1}
+	if candidate {
+		if !live_update_startup(app, os.args[1][len(LIVE_ARGUMENT):]) do os.exit(1)
+	} else {
+		opts = cli_start()
+	}
 	started := time.monotonic_now()
 	// what Opencode Native left becomes Tower's, before anything reads the folders: --status and the single instance key
 	// on the configuration's, the log and the settings live there
 	Adoption_Result :: struct { adoption: setup.Adoption, next: Adopt_Next }
 	result: Adoption_Result
-	if !tasks.run_startup(proc(data: rawptr) {
+	if !candidate && !tasks.run_startup(proc(data: rawptr) {
 			out := (^Adoption_Result)(data)
 			out.adoption, out.next = tower_adopt_earlier(args = os.args[1:])
 		}, &result) {
@@ -752,18 +783,27 @@ main :: proc() {
 	case .Go:
 	}
 	// --install / --uninstall / --status: the install, without a window
-	if setup.command_alone(opts.command) { cli.exit(setup.command_run(opts.command, setup_options(), process.console_write)) }
+	if !candidate && setup.command_alone(opts.command) { cli.exit(setup.command_run(opts.command, setup_options(), process.console_write)) }
 	// one window per person: a second start hands what it asks to the first and ends, before it writes or shows anything
-	forwarded, owner, owns := instance_acquire(opts)
-	if forwarded { os.exit(0) }
+	owner: instance.Owner
+	owns := false
+	if !candidate {
+		forwarded: bool
+		test_owner := false
+		#if LIVE_UPDATE_TEST {
+			test_owner = os.get_env("TOWER_LIVE_UPDATE_TEST_DEVTOOLS", context.temp_allocator) != ""
+		}
+		forwarded, owner, owns = instance_acquire(opts, test_owner)
+		if forwarded { os.exit(0) }
+		if owns { live_update_recover(&owner) }
+	}
 	// (the files keep the technical name; their folders are the program's, in its vendor's; starts the early graphics device)
-	program := host.program_start({name = APP_SLUG, folder = APP_FOLDER, version = APP_VERSION}, os.heap_allocator())
+	program := host.program_start({name = APP_SLUG, folder = APP_FOLDER, version = APP_VERSION, no_session = candidate}, os.heap_allocator())
 	_ctx_log := context; _ctx_log.logger = program.logger; context = _ctx_log
 	set_app_id() // (before the first window: the taskbar groups it under the shortcuts)
 
-	app    := (mem.new(App, context.allocator) or_else nil)
-	the_app = app
-	app.cli = opts
+	app.cli         = opts
+	app.setup_offer = opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == ""
 	app.start_session = opts.session // --session=<id>: the session opened at start (else the latest)
 	app.scale         = opts.scale
 	app.seek_subagent = opts.seek_subagent // (the view follows the bottom: Chat_Scroll's zero state)
@@ -808,14 +848,19 @@ main :: proc() {
 	hex_init(app)
 	// (after app_init: the usage memory is read by a task of the state; a test gives none, it keeps it in memory)
 	ui.palette_memory_open(&app.palette.pal, &app.state, pjoin({config_dir(), "palette_choices.txt"}))
-	placement_restore(app)
-	drafts_load(app) // (what was typed before, in each session: the home page's comes back now)
+	if !candidate {
+		placement_restore(app)
+		drafts_load(app) // (what was typed before, in each session: the home page's comes back now)
+	}
 	app.previews.host = web_host_system()
 	platform.set_dark_title(app.win, !app.cx.theme.light)
 	app.devtools = devtools.start_from_env(app.win, "opencode")
 	main_window_adopt(app)
+	// Wayland needs to configure the toplevel before any buffer is attached.
+	app.window.no_picture = candidate
 	debug_panels_start(app) // (Ctrl+Alt+Shift+D: the toolkit's debug window, Tower's panels on it)
 	app.announcer = {mode = prefs_page.announce_mode(&app.cfg_prefs), window = app.win, state = &app.state}
+	if candidate { app.announcer.mode = .Off }
 	// (the host was made after the preferences: the user's rendering.partial_redraw, if any, over its own default)
 	// (the client's own faces again: standard_apply sets the text faces it is given)
 	prefs_page.standard_apply(&app.cfg_prefs, &app.state, {partial_redraw = &app.window.partial_redraw, faces = own_text_faces(app)})
@@ -823,7 +868,14 @@ main :: proc() {
 	host.host_settle(&app.window)
 
 	// the event stream: its first connection loads everything (stream_up)
-	server_connect(app, app.server, all = true) // (once what it needs is read, on a chore)
+	if candidate {
+		if reason := transfer_state_restore(app, app.live_update.snapshot); reason != "" { live_update_refuse_startup(app, reason) }
+		render.set_fixed_surface(&app.r, platform.monitor_size(app.win))
+		if !live_services_prepare(app) { live_update_refuse_startup(app, "The service manifest did not validate") }
+		if app.continuity.manifest.server_url != "" { server_connect(app, app.server, all = true) }
+	} else {
+		server_connect(app, app.server, all = true)
+	}
 
 	if frames := opts.frames; frames >= 0 { // --frames=N: N frames of the hidden window, then exit (a check that it runs)
 		first: time.Duration // from the start of main to the end of the first frame
@@ -842,20 +894,14 @@ main :: proc() {
 		os.exit(0)
 	}
 
-	updates_start(app) // (a server or none: this program's own updates)
-	// (after an update, once: a message that stays opens the settings at What's new)
-	prefs_page.changelog_after_update(&app.changelog, &app.cfg_prefs, APP_VERSION, &app.announcer, proc(user: rawptr) {
-			settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
-		}, app)
-	tower_adopt_announce(app, &result.adoption) // (once: what came along from Opencode Native)
-	// (the install read on a task: the installed copy cleans what an update left; TOWER_NO_SETUP: never offered)
-	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == "")
-	cli_show(app, opts) // what the line asks to see at start
-	if opts.slow_motion != 0 { film_slow_start(app, opts.slow_motion) }
-	// (the posts' queue exists: a second start's message reaches the window from here on)
-	server: ^instance.Server
-	if owns { server = instance_serve(app, owner) }
-	platform.show_window(app.win)
+	if !candidate {
+		if owns { app.instance_server = instance_serve(app, owner) }
+		main_start_services(app)
+		tower_adopt_announce(app, &result.adoption)
+		cli_show(app, opts)
+		if opts.slow_motion != 0 { film_slow_start(app, opts.slow_motion) }
+		platform.show_window(app.win)
+	}
 	// (the windows of the views are the main window's: host_frame makes their frames after its own, hosts_wait counts them)
 	hosts := [1]^host.Host {&app.window}
 
@@ -865,11 +911,19 @@ main :: proc() {
 			host.hosts_wait(hosts)
 		}
 		frame(app) // (what it still owes goes down there: host_frame)
-		placement_track(app)
+		receiving := app.live_update.receiving
+		live_update_tick(app)
+		if receiving && !app.live_update.receiving {
+			program.session    = true
+			app.announcer.mode = prefs_page.announce_mode(&app.cfg_prefs)
+			main_start_services(app)
+		}
+		if !live_update_input_blocked(app) && !app.live_update.transferred { placement_track(app) }
 	}
 
 	// (the name let go before the long end: a start from now on owns it; Restart's copy starts last, below)
-	instance.serve_stop(server)
+	live_update_stop(app)
+	live_update_instance_stop(app)
 	// (after the last build: which views were open is written, their windows close)
 	hex_end(app)
 	session_drag_destroy(app)
@@ -882,13 +936,14 @@ main :: proc() {
 	updates_stop(app) // (before the state's posts close: no news after it)
 	downloads_stop(app) // (their temps removed: the window is gone, nothing waits on a frame)
 	server_files_end(app) // (the thumbnails' workers stop before the state's posts close)
-	if app.cx.due[.Drafts].due_ms != 0 { drafts_save(app) } // (what was typed in the last second)
+	if !app.live_update.transferred && app.cx.due[.Drafts].due_ms != 0 { drafts_save(app) }
 	config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
 	ui.post_close(&app.state)
 	chores_done := app_chores_finish(app)
 	stores_close(app, close_servers = chores_done) // (the server store still belongs to the chores on a timeout)
 	ui.keymap_destroy(&app.keymap) // (after the preferences' writer: the palette changes it no more)
 	zooms_destroy(app)
+	transfer_state_destroy(app)
 	sessions_end_all(app)
 	prefs_page.install_end(&app.install)
 	crash_bar.destroy(&app.crash_bar)
@@ -897,6 +952,15 @@ main :: proc() {
 	delete(app.exe, os.heap_allocator())
 	host.program_end(&program)
 	os.exit(0)
+}
+
+@(private = "file")
+main_start_services :: proc(app: ^App) {
+	updates_start(app)
+	prefs_page.changelog_after_update(&app.changelog, &app.cfg_prefs, APP_VERSION, &app.announcer, proc(user: rawptr) {
+			settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
+		}, app)
+	prefs_page.install_offer(&app.install, &app.state, offer = app.setup_offer)
 }
 
 // The window opens where it was, on the monitor it was on (set_placement brings it onto one that is there), unless --size asks

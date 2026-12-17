@@ -243,6 +243,7 @@ Permission :: struct {
 	resources: []string,
 	replying:  bool, // the answer is on its way
 	savable:   bool, // the server can keep an "Always": its save list is not empty (permission-always.md)
+	heard:     bool, // A stream event already announced this wait.
 	born:      Seq, // the stream's clock when it came (a list asked before that does not know it: permissions_replace)
 }
 
@@ -949,11 +950,16 @@ permission_free :: proc(p: Permission) {
 	delete(p.resources)
 }
 
-permission_add :: proc(app: ^App, v: json.Value) {
+permission_add :: proc(app: ^App, v: json.Value, streamed := false) -> (first: bool) {
 	id := json.text(v, "id")
-	if id == "" || waits_were_answered(app, id) do return
+	if id == "" || waits_were_answered(app, id) do return false
 
-	for p in to_slice(app.permissions) { if p.id == id do return }
+	for &p in to_slice(app.permissions) {
+		if p.id != id do continue
+		if !streamed || p.heard do return false
+		p.born, p.heard = app.cx.stream_seq, true
+		return true
+	}
 
 	res  := json.array(v, "resources")
 	list := (mem.make_slice(string, res.items.count, context.allocator) or_else nil)
@@ -963,9 +969,10 @@ permission_add :: proc(app: ^App, v: json.Value) {
 	_ = collections.append(&app.permissions, Permission {
 			id = (strings.clone(id, context.allocator) or_else ""), session = (strings.clone(json.text(v, "sessionID"), context.allocator) or_else ""), action = (strings.clone(json.text(v, "action"), context.allocator) or_else ""),
 			message = (strings.clone(json.text(v, "message"), context.allocator) or_else ""), resources = list, born = app.cx.stream_seq,
-			savable = json.array(v, "save").items.count > 0,
+			savable = json.array(v, "save").items.count > 0, heard = streamed,
 		})
 	marks_changed(app)
+	return true
 }
 
 // What the server says a session waits for: it replaces what is shown for that session, so that a card whose event was missed
@@ -978,7 +985,12 @@ permissions_replace :: proc(app: ^App, session: string, list: json.Array, asked_
 
 		for it in to_slice(list) { if json.text(it, "id") == p.id { listed = true; break } }
 
-		if !listed { permission_free(p); collections.ordered_remove(&app.permissions, i); marks_changed(app) }
+		if !listed {
+			waits_gone(app, p.id)
+			permission_free(p)
+			collections.ordered_remove(&app.permissions, i)
+			marks_changed(app)
+		}
 	}
 
 	for it in to_slice(list) { permission_add(app, it) }
@@ -1908,11 +1920,11 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	case "permission.asked":
 		req := (json.path(d, "request") or_else nil)
 		if req == nil { req = d }
-		permission_add(app, req)
+		if !permission_add(app, req, streamed = true) do break
 		asker  := json.text(req, "sessionID")
 		detail := permission_words(req)
-		if !pane_shows(app, asker) { effect_session_toast(app, .Warn, asker, i18n.tr("Permission"), detail) }
-		effect_waiting(app, missed_key(app, .Permission, json.text(req, "id"), asker), asker, "Permission", detail)
+		id     := json.text(req, "id")
+		effect_waiting(app, id, missed_key(app, .Permission, id, asker), asker, i18n.tr("Permission"), detail, toast = !pane_shows(app, asker))
 	case "session.permissions": // (a session's approval mode, set here or by another client)
 		approval_seen(app, sid, approval_of((json.path(d, "permissions") or_else nil)))
 	case "permission.replied":
@@ -1922,11 +1934,12 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 		permission_remove(app, id)
 	case "form.created":
 		form := (json.path(d, "form") or_else nil)
-		form_add(app, form)
+		if !form_add(app, form, streamed = true) do break
 		asker  := json.text(form, "sessionID")
 		detail := form_words(form)
-		if asker != "" && !pane_shows_or_child(app, asker) { effect_session_toast(app, .Warn, asker, i18n.tr("Question"), detail) } // (no session: shown in the conversation, no toast)
-		effect_waiting(app, asker != "" ?missed_key(app, .Question, json.text(form, "id"), asker): "", asker, "Question", detail)
+		id     := json.text(form, "id")
+		effect_waiting(app, id, asker != "" ?missed_key(app, .Question, id, asker): "", asker, i18n.tr("Question"), detail,
+			toast = asker != "" && !pane_shows_or_child(app, asker))
 	case "form.replied", "form.cancelled":
 		waits_gone(app, json.text(d, "id"))
 		form_remove(app, json.text(d, "id"))

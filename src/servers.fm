@@ -444,6 +444,10 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 server_connect_now :: proc(app: ^App, i: int) {
 	if i < 0 || i >= app.servers.count do return
 	s := to_slice(app.servers)[i]
+	if app.continuity.preparing && (s.command != "" || s.url != app.continuity.manifest.server_url || s.url == "") {
+		app.continuity.failed = true
+		return
+	}
 	c: ^Conn
 	#if TOWER_DEMO {
 		c = demo_conn_make(app)
@@ -451,8 +455,10 @@ server_connect_now :: proc(app: ^App, i: int) {
 		c = s.command != "" ?acp_conn_make(app, s): conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
 	}
 	c.server = i
+	c.continuity.require_connected_event = app.continuity.preparing
 	world_new(app, c) // (the one shown stays live, parked: connections module)
 	server_shown(app, i)
+	_ = transfer_state_world_open(app)
 	open_next_take(app, i)
 	#if TOWER_DEMO { demo_start(app, c); return }
 	if c.acp != nil { acp_start(c.acp); return } // (its process is its event stream: acp module)
@@ -466,6 +472,34 @@ server_start_events :: proc(data: rawptr) {
 	if conn_stopped(c) { conn_release_post(c); return }
 	c.event_thread = thread.create_and_start_with_data(c, events_thread)
 	if c.event_thread == nil { conn_release_post(c) }
+}
+
+// Initial credential discovery reads all entries. A parked connection uses those resolved credentials and never switches the window.
+continuity_attach_parked :: proc(app: ^App, records: []Continuity_Server) -> bool {
+	for record in records {
+		index := -1
+
+		for server, i in to_slice(app.servers) {
+			if server.name != record.name || server.url != record.url || server.command != "" do continue
+			if index >= 0 do return false
+			index = i
+		}
+
+		if index < 0 || index == app.conn.server do return false
+		if live_find(app, index) != nil do continue
+		server     := to_slice(app.servers)[index]
+		conn       := conn_make(app, http_init(server.url, "opencode", server.password), HTTP_TRANSPORT, CONN_WORKERS)
+		conn.server = index
+		conn.continuity.require_connected_event = true
+		world_new_parked(app, conn)
+		restored := transfer_state_world_open(app)
+		world_leave(app, conn)
+		if !restored do return false
+		conn_hold(conn)
+		app_chore(app, server_start_events, conn)
+	}
+
+	return true
 }
 
 // Server `i` is the one shown, and the one the next start shows.

@@ -50,11 +50,12 @@ Term_Link :: enum u8 {
 
 // What a shell's thread shares with the interface. (Never freed: a thread may still look at it after the shell is gone, and it is small.)
 Term_Conn :: struct {
-	stop:      Atomic(bool),
-	renew:     Atomic(bool), // (atomic) the socket may be dead without knowing it: opened again, from the cursor
-	out:       ^Term_Input,
-	out_bytes: Atomic(int),
-	cursor:    i64, // how far its output was read, as the server counts: where the next socket starts (the thread's while it runs)
+	stop:        Atomic(bool),
+	renew:       Atomic(bool), // (atomic) the socket may be dead without knowing it: opened again, from the cursor
+	socket_live: Atomic(bool),
+	out:         ^Term_Input,
+	out_bytes:   Atomic(int),
+	cursor:      i64, // how far its output was read, as the server counts: where the next socket starts (the thread's while it runs)
 }
 
 Term_Input :: struct {
@@ -74,6 +75,9 @@ Term :: struct {
 	view:      term.View,
 	emulation: ^vt.Terminal, // (nil: the library refused)
 	conn:      ^Term_Conn,
+	applied_cursor: i64,
+	replay_minimum: i64,
+	replay_muted, replay_ready, replay_failed: bool,
 	size_sent, size_asked: [2]u16, // what the server was last told, what is on its way
 	size_flying: bool, // one at a time: the size that goes next is the last one
 	told_ms:     f64, // when the shell took a size: what it paints then comes in pieces (0: nothing is awaited)
@@ -179,7 +183,8 @@ term_title_changed :: proc(user: rawptr, title: string) {
 
 // (Nothing reads the outbox of a shell without a socket: keys typed then are dropped, and they would run later, unseen.)
 term_send :: proc(t: ^Term, s: string) {
-	if t.conn == nil || len(s) == 0 || t.link >= .Lost do return
+	if t.conn == nil || len(s) == 0 || t.link >= .Lost || t.replay_muted do return
+	if t.app != nil && t.app.continuity.quiesced do return
 	c := t.conn
 	if len(s) > TERM_OUT_MAX - c.out_bytes.load(.Acquire) do return
 	allocator := os.heap_allocator()
@@ -245,8 +250,8 @@ term_output_clear :: proc(c: ^Term_Conn) {
 term_flush :: proc(ws: ^tk_http.Socket, c: ^Term_Conn) {
 	input := intrinsics.atomic_exchange(&c.out, nil)
 	data  := term_output_text(input)
-	term_output_release(c, input)
 	if len(data) > 0 { _ = WS_OPS.send(ws, data) }
+	term_output_release(c, input)
 	memory.free_all(context.temp_allocator)
 }
 
@@ -258,17 +263,30 @@ Term_Thread :: struct { app: ^App, conn: ^Term_Conn, server: ^Conn, id, path, li
 
 // What a shell's thread says: output, or where its socket stands.
 @(private = "file")
-Term_News :: struct { conn: ^Term_Conn, text: string, is_link: bool, link: Term_Link, given_up: bool }
+Term_News :: struct {
+	conn:     ^Term_Conn,
+	text:     string,
+	is_link:  bool,
+	link:     Term_Link,
+	given_up: bool,
+	cursor, before: i64,
+	marker:         bool,
+}
 
 // A frame of the socket: the output it holds moves the cursor. The server counts what a JavaScript string counts, 16-bit units, whatever
 // the bytes on the wire; a frame with a zero first and a cursor says where it stands and is not output. (A zero that only starts the output is.)
-term_frame :: proc(c: ^Term_Conn, frame: string) -> (output: bool) {
+term_frame :: proc(c: ^Term_Conn, frame: string, marker: ^bool = nil, binary := true) -> (output: bool) {
+	if marker != nil { marker^ = false }
 	if len(frame) == 0 do return false
-	if frame[0] == 0 {
+	if binary && frame[0] == 0 {
 		v, err := json.parse(transmute([]u8)(frame[1:]), allocator = context.temp_allocator)
-		if err == nil && (json.path(v, "cursor") or_else nil) != nil {
-			c.cursor = i64(json.number(v, "cursor"))
-			return false
+		if err == nil {
+			number, ok := json.as_f64(json.path(v, "cursor") or_else nil)
+			if ok && number >= 0 && number < 9007199254740992 && number == f64(i64(number)) {
+				c.cursor = i64(number)
+				if marker != nil { marker^ = true }
+				return false
+			}
 		}
 	}
 
@@ -278,6 +296,26 @@ term_frame :: proc(c: ^Term_Conn, frame: string) -> (output: bool) {
 	}
 
 	return true
+}
+
+@(private = "file")
+term_read_frame :: proc(job: ^Term_Thread, message: tk_http.Message) -> bool {
+	text   := string(message.data)
+	before := job.conn.cursor
+	marker: bool
+	output := term_frame(job.conn, text, &marker, binary = message.kind == .Binary)
+	posted := true
+	if output {
+		if copy, error := strings.clone(text, context.allocator); error == .None {
+			posted = term_post(job, {text = copy, cursor = job.conn.cursor, .before})
+		} else {
+			posted = false
+		}
+	} else if marker {
+		posted = term_post(job, {marker = true, cursor = job.conn.cursor, .before})
+	}
+	if !posted { job.conn.cursor = before }
+	return posted
 }
 
 // How long before the `tries`-th attempt.
@@ -294,20 +332,26 @@ term_listed :: proc(list: string, id: string) -> bool {
 }
 
 @(private = "file")
-term_post :: proc(job: ^Term_Thread, news: Term_News) {
-	d     := (memory.new(Term_News, context.allocator) or_else nil)
+term_post :: proc(job: ^Term_Thread, news: Term_News) -> bool {
+	d     := memory.new(Term_News, context.allocator) or { delete(news.text); return false }
 	d^     = news
 	d.conn = job.conn
-	if !ui.post(&job.app.state, term_news, d) { delete(d.text); memory.free(d, context.allocator) }
+	if ui.post(&job.app.state, term_news, d) do return true
+	delete(d.text)
+	memory.free(d, context.allocator)
+	return false
 }
 
-// Reads until the socket goes.
+// Keep the opcode: only binary frames can attest to the replay cursor.
 @(private = "file")
 term_read :: proc(job: ^Term_Thread, ws: ^tk_http.Socket) {
-	ws_pump(WS_OPS, ws, TERM_READ_MS * time.Millisecond, job,
-		proc(job: ^Term_Thread) -> bool { return !job.conn.stop.load(.Acquire) && !job.conn.renew.load(.Acquire) },
-		proc(job: ^Term_Thread, ws: ^tk_http.Socket) { term_flush(ws, job.conn) },
-		proc(job: ^Term_Thread, text: string) { if term_frame(job.conn, text) { term_post(job, { text = (strings.clone(text, context.allocator) or_else "") }) } })
+	for !job.conn.stop.load(.Acquire) && !job.conn.renew.load(.Acquire) {
+		term_flush(ws, job.conn)
+		message, error := WS_OPS.recv(ws, TERM_READ_MS * time.Millisecond)
+		if error == .Timed_Out do continue
+		if error != .None || message.kind == .Close do return
+		if !term_read_frame(job, message) do return
+	}
 }
 
 // A socket that ends says nothing of why: the list of the server does. A shell that exited is over, at once; a server that does not answer
@@ -324,9 +368,12 @@ term_thread :: proc(job: ^Term_Thread) {
 		memory.free_all(context.temp_allocator)
 		if ws != nil {
 			began := time.monotonic_now()
-			term_post(job, {is_link = true, link = .Attached})
-			term_read(job, ws)
+			c.socket_live.store(true, .Release)
+			posted := term_post(job, {is_link = true, link = .Attached})
+			if posted { term_read(job, ws) }
+			c.socket_live.store(false, .Release)
 			WS_OPS.close(ws)
+			if !posted do break
 			if time.duration_milliseconds(time.monotonic_since(began)) >= TERM_STABLE_MS { tries = 0 }
 		}
 		if c.stop.load(.Acquire) do break
@@ -388,9 +435,33 @@ term_news :: proc(data: rawptr, _: u64) {
 	defer { delete(d.text); memory.free(d, context.allocator) }
 	t := term_of_conn(app, d.conn)
 	if t == nil do return // (a shell closed, a server left)
-	if d.is_link { term_link_set(app, t, d.link, d.given_up) } else { term_feed(t, d.text) }
+	if d.is_link {
+		if t.replay_muted && d.link >= .Lost { t.replay_failed = true }
+		term_link_set(app, t, d.link, d.given_up)
+	} else if d.marker {
+		term_replay_marker(t, d.cursor, d.before)
+	} else {
+		term_apply_output(t, d.text, d.before, d.cursor)
+	}
 	if t.told_ms != 0 { ui.deferred_ask(&app.cx.due[.Term_Size], TERM_PAINT_QUIET_MS, TERM_PAINT_MOST_MS) }
 	host.host_settle(&app.window)
+}
+
+term_apply_output :: proc(t: ^Term, text: string, before, cursor: i64) {
+	if t.applied_cursor != before {
+		t.replay_failed = true
+		return
+	}
+	term_feed(t, text)
+	t.applied_cursor = cursor
+}
+
+term_replay_marker :: proc(t: ^Term, cursor, before: i64) {
+	if t.replay_muted && !t.replay_ready {
+		if cursor == before && cursor == t.applied_cursor && cursor >= t.replay_minimum && !t.replay_failed { t.replay_ready = true }
+		else { t.replay_failed = true }
+	}
+	t.applied_cursor = cursor
 }
 
 term_link_set :: proc(app: ^App, t: ^Term, link: Term_Link, given_up := false) {
@@ -553,17 +624,40 @@ terminals_hide :: proc(app: ^App) {
 // (a shell the list and this client both know is left as it is: the reading only adds)
 @(private = "file")
 term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
-	s  := &app.cx.terms
 	id := json.text(it, "id")
 	if id == "" || term_find(app, id) != nil do return nil
 	t := term_new(id, json.text(it, "title"), dir)
+	term_register(app, t)
+	term_connect(app, t)
+	return t
+}
+
+@(private = "file")
+term_register :: proc(app: ^App, t: ^Term) {
 	t.view.zone.memory = &app.term_zooms // (its grid's zoom is remembered by its id: term.build's zoom_key)
 	t.server = app.conn
 	t.app    = app
 	if t.emulation != nil { term.group_add(term_group(app), &t.view) }
-	_ = collections.append(&s.list, t)
-	term_connect(app, t)
-	return t
+	_ = collections.append(&app.cx.terms.list, t)
+}
+
+continuity_terminals_start :: proc(app: ^App, record: ^Continuity_Manifest) -> bool {
+	s := &app.cx.terms
+	if s.list.count != 0 || app.conn == nil do return false
+	s.open = record.terminals_open
+
+	for saved in record.terminals {
+		t := term_new(saved.id, saved.title, saved.directory, saved.columns, saved.rows)
+		t.replay_muted, t.replay_minimum = true, saved.cursor
+		term_register(app, t)
+		if t.emulation == nil do return false
+		if t.id == record.terminal_last { s.last = t }
+		term_connect(app, t)
+	}
+
+	if s.list.count > 0 { remote.settle(&s.read, .Ready, "") }
+	terminals_views(app)
+	return true
 }
 
 // What was left running comes back, in the places the layout keeps for it; else a first shell, if the panel still waits for one.
@@ -954,6 +1048,7 @@ term_painting :: proc(now, told_ms, fed_ms, asked_ms: f64) -> bool {
 
 // (Only to a shell attached: one that ended has no size to take; what happened meanwhile goes when it is attached, term_link_set.)
 term_size_send :: proc(app: ^App, t: ^Term) {
+	if t.replay_muted || app.continuity.quiesced do return
 	size := [2]u16 {u16(t.view.cols), u16(t.view.rows)}
 	if t.link != .Attached || !t.view.fitted || t.size_flying || size == t.size_sent { return }
 	t.size_flying, t.size_asked, t.asked_ms = true, size, ui.now_ms()

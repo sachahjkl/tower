@@ -1,0 +1,349 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:log"
+memory :: #import "std:memory"
+#import "std:strings"
+i18n :: #import "trame:i18n"
+#import "trame:ui"
+
+Continuity_Terminal :: struct {
+	id, title, directory: string,
+	columns, rows:        u16,
+	cursor: i64,
+}
+
+Continuity_Server :: struct { name, url: string }
+
+Continuity_Tool_Link :: struct {
+	server: Continuity_Server,
+	tool, directory: string,
+	shown: bool,
+}
+
+Continuity_Manifest :: struct {
+	terminals:      []Continuity_Terminal,
+	terminals_open: bool,
+	terminal_last:  string,
+	server_url:     string,
+	parked:         []Continuity_Server,
+	tool_links:     []Continuity_Tool_Link,
+}
+
+Continuity :: struct {
+	manifest: Continuity_Manifest,
+	preparing, quiesced, failed, terminals_started: bool,
+}
+
+Continuity_Fact :: enum { Messages, Identity, Permissions, Forms, Inbox }
+CONTINUITY_READ_MS :: 300
+
+Continuity_Pane :: struct {
+	id:        string,
+	left:      bit_set[Continuity_Fact],
+	reconcile: bool,
+	read_due:  f64,
+}
+
+Continuity_Connection :: struct {
+	require_connected_event: bool, // Set before the stream thread starts.
+	active_read, stream_up:  bool,
+	panes:         [PANES_MAX]Continuity_Pane,
+	event_cut:     u64,
+	event_cut_set: bool,
+}
+
+live_services_check :: proc(app: ^App) -> string {
+	if app.hex.phase != .Idle { return i18n.later("Finish dictation before updating.") }
+
+	for c in to_slice(app.cx.conns) {
+		if c.acp != nil { return i18n.later("A local agent cannot move to the replacement window.") }
+		if client_mcp_replies_pending(c) { return i18n.later("Wait for the client tool response to be sent.") }
+	}
+
+	for f in to_slice(app.cx.flights) {
+		if f.writes { return i18n.later("Wait for the server to confirm the pending action.") }
+	}
+
+	for c in to_slice(app.live) {
+		outgoing := app.cx.outgoing
+		panes    := &app.panes
+		if c.world != nil { outgoing, panes = c.world.outgoing, &c.world.panes }
+		if outgoing.count > 0 { return i18n.later("A prompt is still owned by this window.") }
+		if c.http.base == "" { return i18n.later("The server address is not known.") }
+
+		for &pane in panes^ {
+			if pane.composer.slash_editor_pending != nil {
+				return i18n.later("Close the draft editor before updating.")
+			}
+		}
+	}
+
+	for download in to_slice(app.downloads.list) {
+		if download.state <= .Running { return i18n.later("A download is still running.") }
+	}
+
+	if app.browser.calls.count > 0 || app.mcp.calls.count > 0 {
+		return i18n.later("Wait for client tools to finish before updating.")
+	}
+	if app.preview.tabs.count > 0 { return i18n.later("Close the preview before updating.") }
+
+	for parked in app.previews.by_session.entries {
+		if parked.state == .Occupied && parked.value.tabs.count > 0 {
+			return i18n.later("Close the preview before updating.")
+		}
+	}
+
+	if app.cx.outputs.list.count > 0 { return i18n.later("Close command output views before updating.") }
+
+	terms := &app.cx.terms
+	if terms.make_after || terms.close_due != nil || terms.replaces != nil || terms.read.state == .Loading || terms.made.state == .Loading {
+		return i18n.later("Wait for the terminal action to finish.")
+	}
+
+	for t in to_slice(terms.list) {
+		if t.server != app.conn || t.link != .Attached || t.replay_failed || t.conn == nil || !t.conn.socket_live.load(.Acquire) || t.conn.out_bytes.load(.Acquire) != 0 {
+			return i18n.later("Wait for the terminal to connect and send its pending input.")
+		}
+	}
+
+	return ""
+}
+
+live_services_capture :: proc(app: ^App, allocator: Allocator) -> Continuity_Manifest {
+	terms := &app.cx.terms
+	out := Continuity_Manifest {
+		server_url     = strings.clone(server_base(app), allocator) or_else "",
+		terminals_open = terms.open,
+	}
+	if term_alive(app, terms.last) { out.terminal_last = strings.clone(terms.last.id, allocator) or_else "" }
+	out.terminals = memory.make_slice(Continuity_Terminal, terms.list.count, allocator) or_else nil
+
+	for &record, i in out.terminals {
+		t := to_slice(terms.list)[i]
+		record = {
+			strings.clone(t.id, allocator) or_else "",
+			strings.clone(t.title, allocator) or_else "",
+			strings.clone(t.dir, allocator) or_else "",
+			u16(t.view.cols), u16(t.view.rows), t.applied_cursor,
+		}
+	}
+
+	parked := collections.array_make(Continuity_Server, allocator = allocator)
+	links  := collections.array_make(Continuity_Tool_Link, allocator = allocator)
+
+	for c in to_slice(app.live) {
+		entry := to_slice(app.servers)[c.server]
+		server := Continuity_Server {
+			strings.clone(entry.name, allocator) or_else "",
+			strings.clone(c.http.base, allocator) or_else "",
+		}
+		if c != app.conn { _ = collections.append(&parked, server) }
+		client_mcp_capture(c, server, &links, allocator)
+	}
+
+	out.parked     = to_slice(parked)
+	out.tool_links = to_slice(links)
+	return out
+}
+
+live_services_prepare :: proc(app: ^App) -> bool {
+	handoff := &app.continuity
+	if app.conn != nil || handoff.preparing do return false
+	manifest := &handoff.manifest
+	if len(manifest.parked) >= LIVE_MAX do return false
+	if manifest.server_url == "" && (len(manifest.terminals) > 0 || len(manifest.parked) > 0) do return false
+
+	for record, i in manifest.terminals {
+		if record.id == "" || record.cursor < 0 || record.columns == 0 || record.rows == 0 do return false
+
+		for previous in manifest.terminals[:i] { if record.id == previous.id do return false }
+	}
+
+	handoff.preparing = true
+	return true
+}
+
+live_services_ready :: proc(app: ^App) -> (ready, failed: bool) {
+	handoff := &app.continuity
+	if handoff.failed || !handoff.preparing do return false, true
+	manifest := &handoff.manifest
+	if manifest.server_url == "" do return app.conn == nil, app.conn != nil
+	if app.conn == nil do return false, false
+	if app.conn.http.base != manifest.server_url do return false, true
+	if !continuity_attach_parked(app, manifest.parked) do return false, true
+	if app.live.count != 1 + len(manifest.parked) do return false, true
+
+	for c in to_slice(app.live) {
+		if !c.continuity.stream_up || !c.continuity.active_read || !c.stream_connected.load(.Acquire) { return false, false }
+
+		for pane in c.continuity.panes { if pane.left != {} do return false, false }
+	}
+
+	for flight in to_slice(app.cx.flights) {
+		if !flight.superseded && (flight.kind == .Permissions || flight.kind == .Forms) do return false, false
+	}
+
+	for c in to_slice(app.live) {
+		if !continuity_events_caught_up(c) do return false, false
+	}
+
+	if !handoff.terminals_started {
+		handoff.terminals_started = true
+		if (len(manifest.terminals) > 0 || manifest.terminals_open) && !continuity_terminals_start(app, manifest) { return false, true }
+	}
+
+	if app.cx.terms.list.count != len(manifest.terminals) do return false, true
+
+	for t, index in to_slice(app.cx.terms.list) {
+		if t.id != manifest.terminals[index].id || t.dir != manifest.terminals[index].directory do return false, true
+		if t.replay_failed || t.link >= .Lost {
+			log.warn(fmt.temp("live update: PTY {} did not confirm replay to cursor {}", t.id, t.replay_minimum))
+			return false, true
+		}
+		if !t.replay_ready || t.link != .Attached || !t.conn.socket_live.load(.Acquire) { return false, false }
+	}
+
+	return true, false
+}
+
+continuity_events_caught_up :: proc(conn: ^Conn) -> bool {
+	recovery := &conn.continuity
+	if !recovery.event_cut_set {
+		recovery.event_cut     = conn.event_posts.load(.Acquire)
+		recovery.event_cut_set = true
+	}
+	return conn.events_applied >= recovery.event_cut
+}
+
+live_services_commit :: proc(app: ^App) {
+	app.continuity.preparing = false
+	client_mcp_restore(app, app.continuity.manifest.tool_links)
+	client_mcp_tick(app)
+
+	for t in to_slice(app.cx.terms.list) { t.replay_muted = false; term_size_send(app, t) }
+}
+
+live_services_quiesce :: proc(app: ^App) { app.continuity.quiesced = true }
+
+live_services_resume :: proc(app: ^App) { app.continuity.quiesced = false }
+
+live_services_release :: proc(app: ^App) {
+	for c in to_slice(app.cx.conns) { conn_stop(c) }
+
+	terminals_stop(app)
+	browser_stop(app)
+}
+
+// Only the interface writes barrier state. A worker can neither declare readiness nor transfer ownership.
+continuity_stream_started :: proc(app: ^App, c: ^Conn) {
+	if c.acp != nil || (!app.continuity.preparing && app.link != .Retrying) do return
+	if app.continuity.preparing { c.continuity.stream_up = true }
+
+	for &pane, index in app.panes {
+		slot := &c.continuity.panes[index]
+		delete(slot.id)
+		slot^ = {}
+		if pane.chat.id == "" || !pane_is_shown(app, index) do continue
+		slot.id = strings.clone(pane.chat.id, context.allocator) or_else ""
+		if slot.id == "" { app.continuity.failed = true; return }
+		if app.continuity.preparing {
+			slot.left = {.Messages, .Identity, .Permissions}
+			if caps_has(app, .Questions) { slot.left += { .Forms } }
+			if caps_has(app, .Queue) { slot.left += { .Inbox } }
+		}
+		slot.reconcile = true
+	}
+}
+
+continuity_fact :: proc(kind: Req_Kind) -> Maybe(Continuity_Fact) {
+	#partial switch kind {
+	case .Messages: return .Messages
+	case .Self: return .Identity
+	case .Permissions: return .Permissions
+	case .Forms: return .Forms
+	case .Queue_List: return .Inbox
+	}
+	return nil
+}
+
+continuity_answer :: proc(app: ^App, req: ^Request, value: json.Value, success: bool) {
+	if !app.continuity.preparing || !req.continuity_read do return
+	state   := &req.conn.continuity
+	payload := json.path(value, "data") or_else nil
+	if req.kind == .Active {
+		_, object := payload.(json.Object)
+		if !success || !object { continuity_read_failed(app, req); return }
+		state.active_read = true
+		return
+	}
+	if fact, ok := continuity_fact(req.kind).?; ok {
+		valid := success
+		if fact == .Identity {
+			valid = valid && json.text(payload, "id") == req.tag
+		} else {
+			_, array := payload.(json.Array)
+			valid     = valid && array
+		}
+		if !valid && (fact == .Permissions || fact == .Forms) { continuity_read_failed(app, req); return }
+
+		for &slot, i in state.panes {
+			if slot.id != req.tag || fact not_in slot.left do continue
+			if fact != .Permissions && fact != .Forms && i != req.pane do continue
+			if !valid { continuity_read_failed(app, req); return }
+			slot.left -= {fact}
+		}
+	}
+}
+
+@(private = "file")
+continuity_read_failed :: proc(app: ^App, req: ^Request) {
+	if !app.continuity.failed {
+		log.warn(fmt.temp("live update: cannot verify {} (HTTP {})", req.path, req.status))
+	}
+	app.continuity.failed = true
+}
+
+continuity_intercept :: proc(app: ^App, conn: ^Conn, event: json.Value) -> bool {
+	if conn == nil do return false
+	kind    := json.text(event, "type")
+	session := json.text(event, "data", "sessionID")
+	if session == "" do return false
+	delta := kind == "session.text.delta" || kind == "session.reasoning.delta" || kind == "session.tool.input.delta"
+	skip  := false
+
+	for &slot, index in conn.continuity.panes {
+		if !slot.reconcile || slot.id != session do continue
+		if app.panes[index].chat.id != session { slot.reconcile = false; slot.read_due = 0; continue }
+		if kind == "session.deleted" && app.continuity.preparing { app.continuity.failed = true }
+		if kind == "session.execution.started" && !app.continuity.preparing && app.panes[index].read.state != .Loading {
+			slot.reconcile, slot.read_due = false, 0
+		} else if delta {
+			if slot.read_due == 0 { slot.read_due = ui.now_ms() + CONTINUITY_READ_MS }
+			skip = true
+		}
+	}
+
+	return skip
+}
+
+continuity_refresh :: proc(app: ^App, conn: ^Conn) -> (soonest: int) {
+	for &slot, index in conn.continuity.panes {
+		if slot.read_due == 0 do continue
+		left := int(slot.read_due - ui.now_ms())
+		if left > 0 {
+			soonest = soonest == 0 ?left: min(soonest, left)
+			continue
+		}
+		if !world_enter(app, conn) do continue
+		pane := &app.panes[index]
+		if slot.id != pane.chat.id { slot.read_due = 0 }
+		else if pane.read.state == .Loading { slot.read_due = ui.now_ms() + CONTINUITY_READ_MS; soonest = soonest == 0 ?CONTINUITY_READ_MS: min(soonest, CONTINUITY_READ_MS) }
+		else { slot.read_due = 0; load_messages(app, pane, slot.id) }
+		world_leave(app, conn)
+	}
+
+	return
+}

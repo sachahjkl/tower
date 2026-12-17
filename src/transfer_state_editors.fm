@@ -1,0 +1,145 @@
+#module tower
+
+#import "std:collections"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+
+Transfer_Editors :: struct {
+	shell_open, shell_focus: bool,
+	shell_text: string,
+	shell_cursor, shell_mark: int,
+	shell_scroll: f32,
+	inbox_item:   Queue_Item,
+	inbox_draft:  Transfer_Draft,
+}
+
+transfer_editors_capture :: proc(pane: ^Chat_Pane) -> (Transfer_Editors, string) {
+	shell := &pane.composer.shell
+	field := &shell.field
+	editors := Transfer_Editors {
+		shell_open = shell.open, shell_focus = shell.focus, shell_text = ui.line_edit_string(field),
+		shell_cursor = field.cursor, shell_mark = field.mark, shell_scroll = field.scroll_x,
+	}
+	queue := &pane.queue
+	if queue.first.phase != .Idle || queue.first.outs.count != 0 || queue.first.waiting.count != 0 || queue.now.phase != .Idle {
+		return {}, i18n.later("An inbox operation is still in flight.")
+	}
+
+	for item in to_slice(queue.items) {
+		if item.act != .None { return {}, i18n.later("An inbox operation is still in flight.") }
+	}
+
+	if queue.edit.id != "" {
+		for item in to_slice(queue.items) {
+			if item.id != queue.edit.id do continue
+			editors.inbox_item = item
+			break
+		}
+
+		if editors.inbox_item.id == "" || queue.session != pane.chat.id || editors.inbox_item.skills {
+			return {}, i18n.later("The original inbox item cannot be identified safely.")
+		}
+		editors.inbox_draft = {text = queue.edit.draft, hex = queue.edit.draft_hex,
+			attachments = to_slice(queue.edit.files), mentions = to_slice(queue.edit.mentions)}
+	}
+	return editors, ""
+}
+
+transfer_editor_fields :: proc(codec: ^Transfer_Codec, editors: ^Transfer_Editors) {
+	transfer_bool(codec, &editors.shell_open)
+	if editors.shell_open {
+		transfer_bool(codec, &editors.shell_focus)
+		transfer_text(codec, &editors.shell_text)
+		transfer_int(codec, &editors.shell_cursor)
+		transfer_int(codec, &editors.shell_mark)
+		transfer_f32(codec, &editors.shell_scroll)
+		if !transfer_caret_valid(editors.shell_text, editors.shell_cursor) || !transfer_caret_valid(editors.shell_text, editors.shell_mark) {
+			codec.valid = false
+		}
+	}
+	item := &editors.inbox_item
+	transfer_text(codec, &item.id)
+	if item.id == "" do return
+	transfer_text(codec, &item.text)
+	transfer_text(codec, &item.payload)
+	transfer_int(codec, &item.files)
+	queued := item.delivery == .Queue
+	transfer_bool(codec, &queued)
+	if codec.reading { item.delivery = queued ? .Queue: .Steer }
+	if item.files < 0 { codec.valid = false }
+	transfer_draft_fields(codec, &editors.inbox_draft)
+}
+
+transfer_editors_restore :: proc(pane: ^Chat_Pane, editors: Transfer_Editors) {
+	if editors.shell_open {
+		shell := &pane.composer.shell
+		shell.open, shell.focus = true, editors.shell_focus
+		ui.line_edit_set(&shell.field, editors.shell_text)
+		shell.field.cursor, shell.field.mark, shell.field.scroll_x = editors.shell_cursor, editors.shell_mark, editors.shell_scroll
+	}
+	if editors.inbox_item.id == "" do return
+	queue        := &pane.queue
+	queue.session = transfer_copy(pane.chat.id)
+	item         := editors.inbox_item
+	item.id, item.text, item.payload = transfer_copy(item.id), transfer_copy(item.text), transfer_copy(item.payload)
+	_ = collections.append(&queue.items, item)
+	// Seed the actual item so an authoritative inbox read can detect and cancel a lost edit.
+	draft     := transfer_restore_draft(editors.inbox_draft)
+	queue.edit = {id = transfer_copy(item.id), draft = draft.text, draft_hex = draft.hex, files = draft.attachments, mentions = draft.mentions}
+}
+
+transfer_inbox_ready :: proc(wanted: Transfer_Pane, pane: ^Chat_Pane) -> (bool, bool) {
+	id := wanted.editors.inbox_item.id
+	if id == "" do return true, false
+	if pane.chat.id != wanted.draft.id || pane.queue.edit.id != id do return false, true
+	switch pane.queue.read.state {
+	case .Ready: return true, false
+	case .Failed, .Refused: return false, true
+	case .Idle, .Loading: return false, false
+	}
+	return false, true
+}
+
+transfer_waits_ready :: proc(app: ^App) -> (bool, bool) {
+	pending       := &app.transfer_parked
+	ready, failed := transfer_world_waits_ready(&pending.active, &app.panes, to_slice(app.cx.forms), app.cx.marks_ver)
+	if failed do return false, true
+
+	for &saved in pending.worlds {
+		if !saved.applied do return false, false
+		connection := live_find(app, saved.server_index)
+		if connection == nil || connection.world == nil do return false, true
+		world    := connection.world
+		ok, lost := transfer_world_waits_ready(&saved, &world.panes, to_slice(world.forms), world.world_ver)
+		if lost do return false, true
+		ready = ready && ok
+	}
+
+	return ready, false
+}
+
+transfer_world_waits_ready :: proc(saved: ^Transfer_World, panes: ^[PANES_MAX]Chat_Pane, forms: []^Form_Req, marks: u64) -> (bool, bool) {
+	if !saved.forms_checked || saved.checked_marks != marks {
+		saved.forms_checked, saved.checked_marks = true, marks
+
+		for expected in saved.forms {
+			if !expected.edited do continue
+			found := false
+
+			for form in forms {
+				if form.id == expected.id && form.session == expected.session { found = true; break }
+			}
+
+			if !found do return false, true
+		}
+	}
+	ready := true
+
+	for expected, slot in saved.panes {
+		ok, lost := transfer_inbox_ready(expected, &panes[slot])
+		if lost do return false, true
+		ready = ready && ok
+	}
+
+	return ready, false
+}

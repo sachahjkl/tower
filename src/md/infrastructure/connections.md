@@ -62,6 +62,51 @@ list": the merged list is not built here.
   and the tab cannot show a wait before the replay.
 - **Background notifications.** They need a session identity that carries its server, which the merged list brings.
 
+## Live replacement
+
+The server owns each execution and PTY. Tower owns its connections, terminal
+emulations, unsent input and local ACP processes. Closing an OpenCode connection
+only stops Tower's threads and sockets. It does not stop the server, interrupt a
+session or delete a PTY.
+
+The candidate uses the saved server identity and verifies the resolved endpoint.
+It opens its own event stream and waits for `server.connected`. It then reads the
+active executions and the restored panes' session identities, messages, waits and
+inboxes. Errors in those reads prevent takeover. A parked world synchronizes
+without changing the shown server.
+
+The event stream can deliver deltas that overlap a transcript page. Those deltas
+have no offsets. For a resumed execution, refresh the page on delta activity
+instead of appending ambiguous bytes. Resume ordinary delta handling at a new
+execution boundary. Remember a bounded set of server event IDs per connection
+across reopens. Accept events without an ID without guessing a duplicate.
+After the first successful reads, wait for the interface to apply the events
+already posted. A finite cut lets the update proceed while fresh deltas arrive.
+Until takeover, the candidate sends no mutations.
+
+A permission or form reported by both a list and a stream event is one wait.
+An event can renew the wait's place in the stream order without creating a
+second card or notification. A reply is a tombstone against a stale list.
+During the relay, reconcile the What You Missed log without replaying system
+notifications or transient toasts. Only the owner emits live notifications.
+
+Reconnect each terminal by PTY ID and location, without creating a shell. Build
+its emulation from the server's replay at cursor zero. Require a cursor marker
+in a binary frame that confirms the replay covers both the full prefix and the previous client's
+applied cursor. A successful socket upgrade alone does not confirm replay. The
+candidate sends no terminal input, emulation replies or size changes until
+takeover.
+The interface verifies the marker against the bytes it has applied. If a
+terminal post fails, reopen from the last cursor published to the interface.
+
+Refuse live replacement while Tower owns an ACP process, unsent input, an
+unsettled write or a client-side task without a transfer protocol. If a server,
+session or terminal cannot be verified, keep the current process as the owner.
+An idle client tool socket does not prevent takeover. Wait for accepted calls
+and their responses. Once the old process grants takeover, it rejects new tool
+calls without executing them. At commit, the replacement registers tools for the
+same servers and directories.
+
 ## Subtle points
 
 - **A swap costs a copy of the world.** `size_of(World)` is about 24 KB (four panes of 4 KB) on 2026-12-01. A post of a

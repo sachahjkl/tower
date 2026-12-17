@@ -1,0 +1,62 @@
+#module tower
+
+#import "trame:draw"
+#import "trame:host"
+#import "trame:reveal"
+
+Visual_Update :: struct {
+	outgoing: host.Frame_Transfer,
+	incoming: reveal.Reveal,
+	revealed, instant: bool,
+}
+
+visual_update_prepare :: proc(app: ^App) {
+	host.frame_request(&app.window, &app.visual_update.outgoing, app.state.mouse)
+}
+
+visual_update_write :: proc(app: ^App, directory: string) -> bool {
+	// A missing frame must not prevent the live session from moving.
+	saved := host.frame_save(&app.visual_update.outgoing, directory)
+	#if LIVE_UPDATE_TEST { say("tower: outgoing capture saved={}\n", saved) }
+	_ = saved
+	return true
+}
+
+visual_update_read :: proc(app: ^App, directory: string) {
+	reveal.load(&app.visual_update.incoming, directory)
+	#if LIVE_UPDATE_TEST { say("tower: incoming capture {}\n", app.visual_update.incoming.image.size) }
+}
+
+visual_update_tick :: proc(app: ^App) {
+	host.frame_collect(&app.window, &app.visual_update.outgoing)
+	#if LIVE_UPDATE_TEST {
+		if app.visual_update.incoming.finished && app.visual_update.incoming.committed { app.visual_update.revealed = true }
+	}
+	reveal.tick(&app.visual_update.incoming, &app.window, visual_update_paint, .Wave, 740)
+}
+
+visual_update_paint :: proc(h: ^host.Host, dc: ^draw.Context, size: draw.Vec2) {
+	app  := (^App)(h.user)
+	view := &app.visual_update.incoming
+	#if LIVE_UPDATE_TEST {
+		if view.committed && view.start_ms == 0 { say("tower: first reveal size={} shader={}\n", size, view.shader) }
+	}
+	reveal.paint(view, h, dc, size)
+	#if LIVE_UPDATE_TEST {
+		if view.finished { say("tower: reveal finished after {} ms\n", h.last_ms - view.start_ms) }
+	}
+}
+
+visual_update_commit :: proc(app: ^App) {
+	#if LIVE_UPDATE_TEST {
+		view := &app.visual_update.incoming
+		app.visual_update.instant = app.state.anim_rate == 0 && view.image.pixels == nil && view.shader == 0
+		say("tower: reveal commit image={} window={} motion={}\n", view.image.size, app.win.size, app.state.anim_rate)
+	}
+	reveal.commit(&app.visual_update.incoming, &app.window)
+}
+
+visual_update_destroy :: proc(app: ^App) {
+	host.frame_cancel(&app.window, &app.visual_update.outgoing)
+	reveal.release(&app.visual_update.incoming, &app.window)
+}

@@ -240,6 +240,7 @@ Req_Kind :: enum u8 {
 }
 
 Request :: struct {
+	number:    u64,
 	kind:      Req_Kind,
 	method:    string,
 	path:      string,
@@ -256,6 +257,7 @@ Request :: struct {
 	asked_at:  Seq, // App_Context.stream_seq when it left: what the stream said after that is newer than its answer
 	life:      Req_Life, // (REQ_FACTS: read here, for its worker)
 	pane_mark: u64, // its pane's mark when it left: its worker sees that the pane's conversation changed since
+	continuity_read: bool,
 	// the answer
 	status:  int,
 	resp:    string,
@@ -282,25 +284,36 @@ Request :: struct {
 
 // (`conn`: a server left, for what must be undone there: answer_left.)
 // A request on its way. Its answer ends it, whatever that answer is and whoever reads it: no flag to lower on each way out.
-Flight :: struct { kind: Req_Kind, tag: string, conn: ^Conn } // (tag owned)
+Flight :: struct { kind: Req_Kind, tag: string, conn: ^Conn, writes, superseded: bool, number: u64 } // (tag owned)
 
 // Whether that is on its way to the server of now.
 flying :: proc(app: ^App, kind: Req_Kind, tag: string, conn: ^Conn = nil) -> bool {
 	to := conn != nil ?conn: app.conn
 
-	for f in to_slice(app.cx.flights) { if f.kind == kind && f.conn == to && f.tag == tag do return true }
+	for f in to_slice(app.cx.flights) { if f.kind == kind && f.conn == to && f.tag == tag && !f.superseded do return true }
 
 	return false
 }
 
 @(private = "file")
-flight_ends :: proc(app: ^App, r: ^Request) {
+flight_ends :: proc(app: ^App, r: ^Request) -> (superseded: bool) {
 	for f, i in to_slice(app.cx.flights) {
-		if f.kind == r.kind && f.conn == r.conn && f.tag == r.tag {
+		if f.conn == r.conn && f.number == r.number {
 			delete(f.tag)
 			collections.ordered_remove(&app.cx.flights, i)
-			return
+			return f.superseded
 		}
+	}
+
+	return false
+}
+
+@(private = "file")
+supersede_server_read :: proc(app: ^App, r: ^Request) {
+	if r.kind != .Permissions && r.kind != .Forms && r.kind != .Active do return
+
+	for &f in to_slice(app.cx.flights) {
+		if f.kind == r.kind && f.conn == r.conn && f.tag == r.tag { f.superseded = true }
 	}
 }
 
@@ -309,6 +322,13 @@ flight_ends :: proc(app: ^App, r: ^Request) {
 // (a shell's size). `pane`: the pane it is asked for; nil is the main view's, whose acts (the sidebar, the commands,
 // the palette) name no pane.
 request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag := "", delay := 0, reading: ^remote.Remote = nil, out: u64 = 0, conn: ^Conn = nil, prompt: Maybe(Prompt_Parts) = nil, pane: ^Chat_Pane = nil, artifact_destination := "", artifact_view := Artifact_View_Target {}, slash_draft := "") {
+	writes := method != "GET" && method != "HEAD"
+	frozen := app.continuity.preparing || app.continuity.quiesced
+	if frozen && kind == .Inbox do return // Reading this queue initiates a write in its answer.
+	if frozen && writes {
+		if reading != nil { remote.settle(reading, .Failed, i18n.later("The replacement window is still synchronizing.")) }
+		return
+	}
 	to := conn != nil ?conn: app.conn
 	if to == nil { // (no server yet: nothing to ask)
 		if reading != nil { remote.settle(reading, .Failed, i18n.tr("Not connected")) }
@@ -322,6 +342,7 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	r := (mem.new(Request, context.allocator) or_else nil)
 	r^ = {.kind, method = (strings.clone(method, context.allocator) or_else ""), path = (strings.clone(path, context.allocator) or_else ""), body = (strings.clone(body, context.allocator) or_else ""), tag = (strings.clone(tag, context.allocator) or_else ""), pane = pane_index(app, p), gen = p.chat.gen, conn = to, .app, .delay, .reading, .out, asked_at = app.cx.stream_seq, .prompt}
 	r.life, r.pane_mark    = REQ_FACTS[kind].life, to.marks[r.pane].load(.Acquire)
+	r.continuity_read      = app.continuity.preparing && to.continuity.stream_up && (kind == .Active || continuity_fact(kind) != nil)
 	r.artifact_destination = strings.clone(artifact_destination, context.allocator) or_else ""
 	r.slash_draft   = strings.clone(slash_draft, context.allocator) or_else ""
 	r.artifact_view = {strings.clone(artifact_view.entry, context.allocator) or_else "", strings.clone(artifact_view.suffix, context.allocator) or_else ""}
@@ -338,7 +359,10 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	}
 	if reading != nil { r.ticket = reading.ticket }
 	intrinsics.atomic_add(&app.pending, 1)
-	_ = collections.append(&app.cx.flights, Flight {kind, (strings.clone(tag, context.allocator) or_else ""), to})
+	to.request_number += 1
+	r.number = to.request_number
+	supersede_server_read(app, r)
+	_ = collections.append(&app.cx.flights, Flight {.kind, tag = strings.clone(tag, context.allocator) or_else "", conn = to, .writes, number = r.number})
 	conn_hold(to)
 	if delay > 0 { r.due_ms = request_clock(to) + i64(delay) }
 	#if #config(TEST, false) {
@@ -715,7 +739,7 @@ answer :: proc(app: ^App, r: ^Request) {
 		conn_release(app, c)
 	}
 	intrinsics.atomic_sub(&app.pending, 1)
-	flight_ends(app, r)
+	if flight_ends(app, r) do return
 	// (its connection's world in the App while it runs: a live one in the background answers too)
 	if world_enter(app, r.conn) {
 		defer world_leave(app, r.conn)
@@ -760,6 +784,7 @@ answer_live :: proc(app: ^App, r: ^Request) {
 	if unreadable && REQ_FACTS[r.kind].json { answer_failed(app, r, .Unreadable, i18n.tr("Unreadable answer")); return }
 	if r.reading != nil { remote.settle(r.reading, .Ready, "") }
 	if ok := REQ_FACTS[r.kind].on_ok; ok != nil { ok(app, r, v) }
+	continuity_answer(app, r, v, r.status == 200)
 }
 
 // How a request failed.
@@ -772,6 +797,7 @@ Failure :: enum u8 {
 
 // Every failure comes here: its Remote, what it leaves undone (the kind's on_fail), what the reader is told.
 answer_failed :: proc(app: ^App, r: ^Request, f: Failure, message: string) {
+	continuity_answer(app, r, nil, false)
 	if r.reading != nil { remote.settle(r.reading, f == .Refused ? .Refused: .Failed, message) }
 	if f == .Auth { conn_auth_refused(app) }
 	if f == .Unreadable { unreadable_note(app, fmt.temp("answer {}", int(r.kind)), r.resp) } // (counted before on_fail: it may tell no one)
@@ -871,7 +897,7 @@ interrupt_session :: proc(app: ^App, id: string) {
 
 // One answer to it: the second click of a double click finds it on its way.
 reply_permission :: proc(app: ^App, p: ^Permission, decision: string) {
-	if p.replying do return
+	if p.replying || app.continuity.preparing || app.continuity.quiesced do return
 	if decision == "always" && !p.savable do return // (the server's policy keeps no rule for it: permission-always.md)
 	p.replying = true
 	request(app, .Permission_Reply, "POST", fmt.temp("/api/session/{}/permission/{}/reply", p.session, p.id), fmt.temp(`{{"decision":{}}}`, (json.quote(decision, context.temp_allocator) or_else `""`)), p.id)
@@ -914,17 +940,32 @@ Stream_Run :: struct { conn: ^Conn, up: bool }
 // Reads the stream until it ends; its status (0: the server was not reached).
 stream_run :: proc(c: ^Conn) -> (status: int, err: tk_http.Error) {
 	run := Stream_Run {conn = c}
+	defer c.stream_connected.store(false, .Release)
 	status, err = http_events(&c.http, "/api/event", &c.stop, proc(user: rawptr, ev: tk_http.Event) -> tk_http.Keep_Going {
 			run := (^Stream_Run)(user)
 			c   := run.conn
-			if !run.up {
-				run.up = true
-				ui.post(&c.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, c)
+			e   := event_read(c, ev.data)
+			#if LIVE_UPDATE_TEST {
+				if json.text(e.value, "type") == "session.text.delta" {
+					say("tower: delta {} {}\n", APP_VERSION, json.text(e.value, "id"))
+				}
 			}
-			e := event_read(c, ev.data)
+			if !run.up {
+				if c.continuity.require_connected_event && json.text(e.value, "type") != "server.connected" {
+					event_free(e)
+					return .Stop
+				}
+				run.up = true
+				c.stream_connected.store(true, .Release)
+				if !ui.post(&c.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, c) {
+					event_free(e)
+					return .Stop
+				}
+			}
+			e.serial = c.event_posts.add(1, .Acq_Rel) + 1
 			if !ui.post(&c.app.state, on_event, e, EVENT_WORD) { event_free(e); return .Stop }
 			return .Continue
-		}, &run)
+		}, &run, no_redirects = c.continuity.require_connected_event)
 	mem.free_all(context.temp_allocator)
 	return
 }
@@ -967,6 +1008,7 @@ events_thread :: proc(data: rawptr) {
 // gone once applied (event_take).
 Event_Msg :: struct {
 	conn:       ^Conn,
+	serial:     u64, // Zero for events that do not come from the HTTP event thread.
 	value:      json.Value,
 	unreadable: bool,
 	excerpt:    string, // an unreadable one's first bytes, for the log
@@ -1022,6 +1064,7 @@ online :: proc(app: ^App) -> bool { return app.link == .Online }
 conn_stream_up :: proc(c: ^Conn) {
 	app := the_app
 	if !world_enter(app, c) do return
+	continuity_stream_started(app, c)
 	stream_up(app)
 	world_leave(app, c)
 }
@@ -1076,6 +1119,7 @@ dialogs_reread :: proc(app: ^App) {
 // The stream ended, or could not start: `status` is what its response said (0: no response; 200: it was up, and it dropped or
 // stayed silent past STREAM_SILENCE).
 stream_down :: proc(app: ^App, status: int) {
+	if app.continuity.preparing { app.continuity.failed = true }
 	app.link = status == 401 ? .Auth_Refused: .Retrying
 }
 
@@ -1097,13 +1141,17 @@ on_event :: proc(data: rawptr, _: u64) { event_take(the_app, (^Event_Msg)(data))
 // (shared_moved): a delta of a session nobody looks at leaves them at rest. (main module posts_moved counts the other posts.)
 event_take :: proc(app: ^App, e: ^Event_Msg) {
 	defer event_free(e)
+	defer { if e.conn != nil && e.serial != 0 { e.conn.events_applied = e.serial } }
 	app.cx.events_run += 1
 	if !world_enter(app, e.conn) do return // a server left
 	defer world_leave(app, e.conn)
 	if e.unreadable {
+		if app.continuity.preparing { app.continuity.failed = true }
 		unreadable_note(app, "event", e.excerpt)
 		return
 	}
+	if e.conn != nil && !recent_event_accept(&e.conn.recent_events, json.text(e.value, "id")) do return
+	if continuity_intercept(app, e.conn, e.value) do return
 	// (a parked world's change moves no window: its tab's marks say themselves, world_marks)
 	if apply_event(app, e.value) && app.visiting == nil { app.cx.shared_moved = true }
 }

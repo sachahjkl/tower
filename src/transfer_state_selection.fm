@@ -1,0 +1,149 @@
+#module tower
+
+#import "std:collections"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+
+Transfer_Selection :: struct {
+	session:      string,
+	ends:         [2]Transfer_Selection_End,
+	copy_keys:    bool,
+	checked:      u64,
+	checked_once: bool,
+	applied:      bool,
+}
+
+Transfer_Selection_End :: struct {
+	message: string,
+	box:     u64,
+	index:   int,
+}
+
+// Trame's box key identifies a text fragment within the same view. The message ID identifies its row across pages.
+transfer_selection_capture :: proc(app: ^App, world: ^Transfer_World) -> string {
+	for &saved in world.panes {
+		pane  := &app.panes[saved.source_slot]
+		state := pane_window(app, pane)
+		if state == nil do continue
+		saved.focused = pane.composer.focus_next || (pane.composer.edit_key != 0 && state.focus_key == pane.composer.edit_key)
+		if saved.editors.shell_open && !saved.editors.shell_focus {
+			box := collections.get(&state.boxes, state.focus_key) or_else nil
+			if box != nil && box.name == "composer_shell_command" {
+				for box != nil && box.key != pane.conversation.root { box = box.parent }
+
+				saved.editors.shell_focus = box != nil
+			}
+		}
+		if state.sel.phase == .None do continue
+		selection     := &state.sel
+		region, found := collections.get(&selection.regions, selection.ends[0].region)
+		if !found || region.user != pane do continue
+		if selection.phase == .Dragging { return i18n.later("A conversation selection is still being dragged.") }
+		if selection.ends[0].region != selection.ends[1].region { return i18n.later("A selection spans more than one view.") }
+		saved.selection.session, saved.selection.copy_keys = pane.chat.id, selection.copy_keys
+		positions := [2]ui.Sel_Pos {selection.anchor, selection.focus}
+
+		for end, i in selection.ends {
+			if end.row < 0 || end.row >= pane.chat.messages.count || end.id != message_row_id(pane, end.row) {
+				return i18n.later("A selected message is no longer available.")
+			}
+			saved.selection.ends[i] = {message = to_slice(pane.chat.messages)[end.row].id, box = u64(positions[i].box), index = positions[i].index}
+		}
+	}
+
+	return ""
+}
+
+transfer_selection_fields :: proc(codec: ^Transfer_Codec, selection: ^Transfer_Selection) {
+	transfer_text(codec, &selection.session)
+
+	for &end in selection.ends {
+		transfer_text(codec, &end.message)
+		transfer_u64(codec, &end.box)
+		transfer_int(codec, &end.index)
+		if selection.session != "" && (end.message == "" || end.box == 0 || end.index < 0 || end.index > TRANSFER_STATE_LIMIT) {
+			codec.valid = false
+		}
+	}
+
+	transfer_bool(codec, &selection.copy_keys)
+}
+
+// Run before the lazy list builds so Trame can hold the destination rows regardless of their visibility.
+transfer_state_selection_build :: proc(app: ^App, pane: ^Chat_Pane) {
+	if app.visiting != nil do return
+	saved := &app.transfer_parked.selection[pane_index(app, pane)]
+	if saved.session == "" || saved.applied do return
+	if pane.chat.id != saved.session { app.transfer_parked.failed = true; return }
+	if !pane.chat.loaded do return
+	version := messages_version(&pane.chat)
+	if saved.checked_once && saved.checked == version do return
+	saved.checked_once, saved.checked = true, version
+	rows := [2]int {-1, -1}
+
+	for message, i in to_slice(pane.chat.messages) {
+		if message.id == saved.ends[0].message { rows[0] = i }
+		if message.id == saved.ends[1].message { rows[1] = i }
+		if rows[0] >= 0 && rows[1] >= 0 do break
+	}
+
+	if rows[0] < 0 || rows[1] < 0 {
+		if pane.chat.older == "" { app.transfer_parked.failed = true }
+		return
+	}
+	state     := ui.current_state()
+	selection := &state.sel
+	selection.anchor = {ui.Key(saved.ends[0].box), saved.ends[0].index}
+	selection.focus  = {ui.Key(saved.ends[1].box), saved.ends[1].index}
+	selection.phase, selection.copy_keys = .Shown, saved.copy_keys
+	region := ui.parent_box().key
+
+	for row, i in rows {
+		selection.ends[i] = {.region, .row, id = message_row_id(pane, row), checked = state.build_index}
+	}
+
+	saved.applied = true
+}
+
+transfer_state_view_ready :: proc(app: ^App) -> (ready, failed: bool) {
+	pending := &app.transfer_parked
+	if pending.failed do return false, true
+	ready, failed = transfer_waits_ready(app)
+	if failed {
+		pending.failed = true
+		return false, true
+	}
+	swarm_ready, swarm_failed := transfer_swarm_ready(app)
+	if swarm_failed {
+		pending.failed = true
+		return false, true
+	}
+	ready = ready && swarm_ready
+
+	for &pane, slot in app.panes {
+		if anchor := pending.anchor[slot]; anchor != "" {
+			_, restoring := pane.view.chat_scroll.(Scroll_Restoring)
+			if restoring || !pane.chat.loaded || pane.chat.view_box == nil {
+				ready = false
+			} else if find_message(&pane.chat, anchor) == nil {
+				return false, true
+			} else {
+				pending.anchor[slot] = ""
+			}
+		}
+		if selection := &pending.selection[slot]; selection.session != "" {
+			if !selection.applied {
+				ready = false
+			} else {
+				state := pane_window(app, &pane)
+				if state == nil || state.sel.phase == .None do return false, true
+				if u64(state.sel.anchor.box) != selection.ends[0].box || u64(state.sel.focus.box) != selection.ends[1].box {
+					return false, true
+				}
+				selection^ = {}
+			}
+		}
+	}
+
+	return ready, false
+}

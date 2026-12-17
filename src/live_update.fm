@@ -1,0 +1,408 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:log"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+#import "std:threads"
+crash :: #import "trame:crash"
+#import "trame:fsx"
+#import "trame:handoff"
+#import "trame:host"
+i18n :: #import "trame:i18n"
+instance :: #import "trame:instance"
+#import "trame:platform"
+process :: #import "trame:process"
+#import "trame:render"
+setup :: #import "trame:setup"
+store :: #import "trame:store"
+#import "trame:tasks"
+#import "trame:ui"
+update :: #import "trame:update"
+
+LIVE_ARGUMENT :: "--tower-live-update="
+LIVE_UPDATE_TEST :: #config(LIVE_UPDATE_TEST, false)
+
+Live_Progress :: enum { Working, Verify, Allow, Reject, Complete, Failed }
+
+Live_Update :: struct {
+	receiving, requested, mapped, transferred: bool,
+	thread:   ^threads.Thread,
+	final:    Atomic(Live_Progress),
+	cancel:   Atomic(bool),
+	result:   handoff.Result,
+	deadline: time.Monotonic_Instant,
+	presents_at_map: u64,
+	incoming:        handoff.Incoming,
+	snapshot:        []u8,
+	canonical:       string,
+}
+
+live_update_root :: proc() -> string {
+	return pjoin({config_dir(), "live-update"})
+}
+
+live_update_gate :: proc() -> string {
+	return fsx.path_join(live_update_root(), "instance.lock")
+}
+
+// Recovery runs before opening shared state. A process loaded from an uncommitted file must start the restored copy.
+live_update_recover :: proc(owner: ^instance.Owner) {
+	Recovery :: struct { exe: string, restored, launched: bool, error: update.Error }
+	result: Recovery
+	if !tasks.run_startup(proc(data: rawptr) {
+			if !handoff.supported() do return
+			result    := (^Recovery)(data)
+			result.exe = process.executable_path(os.heap_allocator())
+			result.restored, result.error = update.recover_handoff(result.exe)
+		}, &result) {
+		say("tower: Cannot start the update recovery worker\n")
+		os.exit(1)
+	}
+	defer delete(result.exe, os.heap_allocator())
+	if result.restored {
+		instance.owner_stop(owner)
+		started := tasks.run_startup(proc(data: rawptr) {
+				result         := (^Recovery)(data)
+				result.launched = setup.launch(result.exe, args = os.args[1:])
+			}, &result)
+		if !started || !result.launched {
+			say("tower: Cannot start the recovered version\n")
+			os.exit(1)
+		}
+		os.exit(0)
+	}
+	if result.error == .Recovery_Ambiguous || result.error == .Recovery_Required {
+		say("tower: Cannot recover the live update: {}\n", result.error)
+		instance.owner_stop(owner)
+		os.exit(1)
+	}
+}
+
+live_update_input_blocked :: proc(app: ^App) -> bool {
+	return app.live_update.receiving || app.live_update.thread != nil
+}
+
+// Interpret the private argument before adoption, ordinary forwarding or shared-store setup.
+live_update_startup :: proc(app: ^App, ticket: string) -> bool {
+	if ticket == "" do return false
+	Request :: struct { app: ^App, ticket: string, ok: bool }
+	request := Request {app, ticket, false}
+	if !tasks.run_startup(proc(data: rawptr) {
+			request := (^Request)(data)
+			app     := request.app
+			state   := &app.live_update
+			incoming, snapshot, metadata, ok := handoff.open(live_update_root(), request.ticket, os.heap_allocator())
+			if !ok {
+				#if LIVE_UPDATE_TEST { say("tower: candidate could not open the rendezvous\n") }
+				return
+			}
+			state.incoming = incoming
+			state.snapshot = snapshot
+			defer delete(metadata, os.heap_allocator())
+			version, separator, canonical := strings.partition(metadata, "\n")
+			if separator == "" || canonical == "" || version != APP_VERSION {
+				#if LIVE_UPDATE_TEST { say("tower: candidate version {} does not match the offered version {}\n", APP_VERSION, version) }
+				handoff.refuse(&state.incoming)
+				return
+			}
+			#if LIVE_UPDATE_TEST {
+				if file := os.get_env("TOWER_LIVE_UPDATE_TEST_REFUSE_FILE", context.temp_allocator); file != "" && fsx.path_kind(file) != .Absent {
+					handoff.refuse(&state.incoming)
+					return
+				}
+				devtools := os.get_env("TOWER_LIVE_UPDATE_TEST_DEVTOOLS", context.temp_allocator)
+				if devtools != "" { _ = os.set_env("TRAME_DEVTOOLS", devtools) }
+			}
+			state.canonical = strings.clone(canonical, os.heap_allocator()) or_else ""
+			if state.canonical == "" do return
+			visual_update_read(app, state.incoming.directory)
+			store.writes_suspend()
+			state.receiving = true
+			state.deadline  = time.monotonic_advance(time.monotonic_now(), handoff.DEFAULT_TIMEOUT)
+			request.ok      = true
+		}, &request) do return false
+	return request.ok
+}
+
+live_update_request :: proc(app: ^App) {
+	state := &app.live_update
+	if state.receiving || state.thread != nil do return
+	state.requested = true
+	host.host_settle(&app.window)
+}
+
+@(private = "file")
+live_update_failure :: proc(app: ^App, reason: string) {
+	ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Could not switch to the new version: {}"), i18n.tr(reason)))
+	#if LIVE_UPDATE_TEST { say("tower: live update refused: {}\n", reason) }
+}
+
+@(private = "file")
+live_update_result_words :: proc(result: handoff.Result) -> string {
+	switch result {
+	case .Committed: return ""
+	case .Refused: return i18n.tr("The new version could not restore the window")
+	case .Cancelled: return i18n.tr("The update was cancelled")
+	case .Timed_Out: return i18n.tr("The new version did not become ready in time")
+	case .Launch_Failed: return i18n.tr("The new version could not start")
+	case .Candidate_Exited: return i18n.tr("The new version closed before it was ready")
+	case .Transport_Failed: return i18n.tr("The update could not transfer the window")
+	case .Activation_Failed: return i18n.tr("The new version could not take control")
+	}
+	return ""
+}
+
+@(private = "file")
+live_update_begin :: proc(app: ^App) {
+	state := &app.live_update
+	state.requested = false
+	if app.instance_server == nil {
+		live_update_failure(app, i18n.tr("This window does not own the profile"))
+		return
+	}
+	if reason := live_services_check(app); reason != "" {
+		live_update_failure(app, reason)
+		return
+	}
+	snapshot, reason := transfer_state_capture(app, os.heap_allocator())
+	if reason != "" {
+		live_update_failure(app, reason)
+		return
+	}
+	state.snapshot = snapshot
+	state.final.store(.Working, .Release)
+	state.cancel.store(false, .Release)
+	visual_update_prepare(app)
+	state.thread = threads.create_and_start_with_data(app, live_update_outgoing)
+	if state.thread == nil {
+		delete(state.snapshot, os.heap_allocator())
+		state.snapshot = nil
+		live_update_failure(app, i18n.tr("The update worker did not start"))
+	}
+}
+
+@(private = "file")
+live_update_outgoing :: proc(data: rawptr) {
+	app         := (^App)(data)
+	state       := &app.live_update
+	state.result = live_update_run(app)
+	state.final.store(state.result == .Committed ? .Complete: .Failed, .Release)
+	platform.wake(app.win)
+}
+
+@(private = "file")
+live_update_run :: proc(app: ^App) -> handoff.Result {
+	state := &app.live_update
+	root  := live_update_root()
+	if !fsx.private_dir(root) do return .Transport_Failed
+	gate, locked := fsx.file_lock(live_update_gate(), time.Second)
+	if locked != .Locked do return .Transport_Failed
+	defer fsx.file_unlock(&gate)
+	executable := update.candidate_executable(app.updates.updater, context.temp_allocator)
+	version    := update.status(app.updates.updater).version
+	options := handoff.Outgoing {
+		.root, .executable, argument_prefix = LIVE_ARGUMENT, snapshot = state.snapshot,
+		metadata = fmt.temp("{}\n{}", version, app.exe), user = app,
+		prepare = proc(user: rawptr, directory: string) -> bool {
+			return visual_update_write((^App)(user), directory)
+		},
+		cancelled = proc(user: rawptr) -> bool { return (^App)(user).live_update.cancel.load(.Acquire) },
+		cede      = live_update_cede,
+		apply = proc(user: rawptr, decision_path: string) -> bool {
+			app := (^App)(user)
+			return update.apply_handoff(app.updates.updater, decision_path) == .None
+		},
+		finish = live_update_finish,
+	}
+	#if LIVE_UPDATE_TEST { options.stdout, options.stderr = os.stdout, os.stderr }
+	return handoff.run(options)
+}
+
+@(private = "file")
+live_update_cede :: proc(data: rawptr) -> bool {
+	app := (^App)(data)
+	if !live_update_verify(app) do return false
+	store.writes_suspend()
+	if !store.writes_quiesce(time.Second) do return false
+	live_update_instance_stop(app)
+	return true
+}
+
+@(private = "file")
+live_update_finish :: proc(data: rawptr, committed: bool) -> (clean: bool) {
+	app  := (^App)(data)
+	clean = true
+	if error := update.finish_handoff(app.updates.updater, committed); error != .None {
+		log.errorf("Could not finalize the live update: {}", error)
+		clean = false
+	}
+	if committed {
+		if version := update.status(app.updates.updater).version; version != "" {
+			if ok, why := setup.updated(setup_options(), version, app.exe); !ok { log.error(why) }
+		}
+	}
+	if !committed {
+		if app.instance_server == nil && !live_update_instance_claim(app) {
+			log.error("Could not reclaim the Tower instance after the live update failed")
+		}
+		store.writes_resume()
+	}
+	return
+}
+
+@(private = "file")
+live_update_verify :: proc(app: ^App) -> bool {
+	state := &app.live_update
+	state.final.store(.Verify, .Release)
+	platform.wake(app.win)
+	started := time.monotonic_now()
+
+	for state.final.load(.Acquire) == .Verify {
+		if state.cancel.load(.Acquire) || time.monotonic_since(started) >= 3 * time.Second do return false
+		threads.sleep(20 * time.Millisecond)
+	}
+
+	return state.final.load(.Acquire) == .Allow && !state.cancel.load(.Acquire)
+}
+
+@(private = "file")
+live_update_incoming :: proc(data: rawptr) {
+	app       := (^App)(data)
+	state     := &app.live_update
+	reason    := live_update_accept(app)
+	committed := reason == ""
+	if !committed {
+		#if LIVE_UPDATE_TEST { say("tower: candidate activation failed: {}\n", reason) }
+		handoff.refuse(&state.incoming)
+		live_update_instance_stop(app)
+	}
+	handoff.close(&state.incoming, committed, os.heap_allocator())
+	if committed { crash.begin_session() }
+	state.final.store(committed ? .Complete: .Failed, .Release)
+	platform.wake(app.win)
+}
+
+@(private = "file")
+live_update_accept :: proc(app: ^App) -> string {
+	incoming := &app.live_update.incoming
+	if !handoff.ready(incoming) do return "Could not report readiness"
+	if !handoff.wait(incoming, .Grant) do return "The current process did not grant authority"
+	if !live_update_verify(app) do return "The restored window or service stopped responding"
+	if !live_update_instance_claim(app) do return "Could not claim the primary instance"
+	if !handoff.claimed(incoming) do return "Could not report the new instance"
+	if !handoff.wait(incoming, .Commit) do return "The current process did not confirm the update"
+	return ""
+}
+
+live_update_refuse_startup :: proc(app: ^App, reason: string) {
+	#if LIVE_UPDATE_TEST { say("tower: candidate startup refused: {}\n", reason) }
+	_ = reason
+	_ = tasks.run_startup(proc(data: rawptr) {
+			app := (^App)(data)
+			handoff.refuse(&app.live_update.incoming)
+			handoff.close(&app.live_update.incoming, false, os.heap_allocator())
+		}, app)
+	os.exit(1)
+}
+
+// The last frame counts only if it was presented after the application reached service readiness.
+live_update_tick :: proc(app: ^App) {
+	state := &app.live_update
+	if state.thread != nil {
+		switch state.final.load(.Acquire) {
+		case .Working:
+		case .Verify:
+			if state.receiving {
+				ready, failed := live_update_candidate_ready(app)
+				state.final.store(ready && !failed ? .Allow: .Reject, .Release)
+			} else {
+				allowed := live_services_check(app) == ""
+				if allowed { live_services_quiesce(app) }
+				state.final.store(allowed ? .Allow: .Reject, .Release)
+			}
+		case .Allow, .Reject:
+		case .Complete, .Failed:
+			if !threads.is_done(state.thread) {
+				ui.wake_within(&app.state, 10)
+				return
+			}
+			finished := state.final.load(.Acquire) == .Complete
+			// A rollback can publish its status after before_input. Consume it before unblocking
+			// notifications so the specific refusal is the only announcement.
+			if !state.receiving && !finished { updates_follow(app) }
+			threads.destroy(state.thread)
+			state.thread = nil
+			delete(state.snapshot, os.heap_allocator())
+			state.snapshot = nil
+			if state.receiving {
+				if !finished do os.exit(1)
+				state.receiving = false
+				store.writes_resume()
+				live_services_commit(app)
+				visual_update_commit(app)
+			} else if finished {
+				state.transferred = true
+				#if LIVE_UPDATE_TEST { say("tower: live update committed\n") }
+				app.quit = true
+			} else {
+				live_services_resume(app)
+				live_update_failure(app, live_update_result_words(state.result))
+			}
+		}
+	} else if state.receiving {
+		ready, failed := live_update_candidate_ready(app)
+		if failed || time.monotonic_diff(time.monotonic_now(), state.deadline) <= 0 {
+			#if LIVE_UPDATE_TEST { say("tower: candidate readiness failed: refused={}, mapped={}\n", failed, state.mapped) }
+			os.exit(1)
+		}
+		if ready {
+			if !state.mapped {
+				state.mapped = true
+				state.presents_at_map, _, _ = render.present_totals(&app.r)
+				platform.show_window(app.win)
+				app.window.no_picture = false
+				host.host_settle(&app.window)
+			} else if presents, _, _ := render.present_totals(&app.r); presents > state.presents_at_map && app.window.shown != {} {
+				state.thread = threads.create_and_start_with_data(app, live_update_incoming)
+				if state.thread == nil do os.exit(1)
+			}
+		}
+		if state.thread == nil { ui.wake_within(&app.state, 25) }
+	} else if state.requested {
+		live_update_begin(app)
+	}
+}
+
+@(private = "file")
+live_update_candidate_ready :: proc(app: ^App) -> (ready, failed: bool) {
+	services_ready, services_failed := live_services_ready(app)
+	view_ready, view_failed         := transfer_state_view_ready(app)
+	#if LIVE_UPDATE_TEST {
+		if services_failed || view_failed {
+			say("tower: candidate refused services={} view={}\n", services_failed, view_failed)
+		}
+	}
+	return services_ready && view_ready, services_failed || view_failed
+}
+
+live_update_stop :: proc(app: ^App) {
+	state := &app.live_update
+	if state.receiving {
+		#if LIVE_UPDATE_TEST { say("tower: candidate window closed before commit\n") }
+		os.exit(1)
+	}
+	if state.thread != nil {
+		state.cancel.store(true, .Release)
+		threads.join(state.thread)
+		threads.destroy(state.thread)
+		delete(state.snapshot, os.heap_allocator())
+		state.thread, state.snapshot = nil, nil
+		if state.result == .Committed {
+			state.transferred = true
+		}
+	}
+	if state.transferred { live_services_release(app) }
+	visual_update_destroy(app)
+}

@@ -1,0 +1,312 @@
+#module tower
+
+#import "std:collections"
+#import "std:math"
+#import "std:memory"
+#import "trame:notices"
+#import "trame:platform"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+
+Transfer_View :: struct {
+	id, instance, layout: string,
+	order: u64,
+	active, maximised: bool,
+}
+
+Transfer_Space :: struct { name, layout: string }
+
+Transfer_Flag :: struct { key: u64, value: bool }
+
+Transfer_Layout :: struct {
+	placement: platform.Placement,
+	search, settings_page: string,
+	cursor, mark:  int,
+	search_scroll: f32,
+	focus:         u64,
+	folded, sub_open, expanded: []Transfer_Flag,
+	views:  []Transfer_View,
+	spaces: []Transfer_Space,
+	sidebar_seen, activity_open: bool,
+	media_kind: int,
+}
+
+transfer_layout_capture :: proc(app: ^App) -> (Transfer_Layout, string) {
+	layout := Transfer_Layout {
+		search = ui.line_edit_string(&app.sidebar.search), settings_page = app.settings.prefs.current,
+		cursor = app.sidebar.search.cursor, mark = app.sidebar.search.mark, search_scroll = app.sidebar.search.scroll_x,
+		focus = u64(app.state.focus_key), folded = transfer_keys(app.sidebar.folded), sub_open = transfer_keys(app.sidebar.sub_open),
+		expanded = transfer_keys(app.expanded), sidebar_seen = ui.view_is_open(&app.program_views, SIDEBAR_VIEW),
+		activity_open = app.activity.open, media_kind = int(app.media.kind),
+	}
+	layout.placement = transfer_main_placement(app)
+	views := &app.program_views
+	saved := collections.array_make(Transfer_View, views.records.count, context.temp_allocator)
+
+	for record in to_slice(views.records) {
+		machine := record.machine
+		if machine.state == .Closed do continue
+		if machine.state == .Dragged { return {}, i18n.later("A view is still being dragged.") }
+		id := record.kind.id
+		if !transfer_view_known(id) { return {}, i18n.later("An open view cannot be transferred safely.") }
+		memory     := ui.views_memory_read(views, id, record.instance) or_else ui.View_Memory {}
+		memory.as   = machine.as
+		memory.open = true
+		switch machine.as {
+		case .Dialog: memory.dialog = record.size
+		case .Panel: memory.dock = ui.View_Dock_Memory {place = machine.place}
+		case .Internal:
+			scale := max(record.owner.scale, 0.01)
+			rect  := record.irect
+			size  := rect.max - rect.min
+			memory.internal = {i32(math.round(rect.min.x / scale)), i32(math.round(rect.min.y / scale)),
+				i32(math.round(size.x / scale)), i32(math.round(size.y / scale))}
+		case .External:
+			if window := record.w_win; window != nil {
+				scale        := max(window.dpi_scale, 0.01)
+				memory.window = {i32(math.round(f32(window.size.x) / scale)), i32(math.round(f32(window.size.y) / scale))}
+				memory.at     = window.outer_position
+				if platform.is_offscreen(window) {
+					placement := platform.get_placement(window)
+					memory.at  = [2]int {placement.rect[0], placement.rect[1]}
+				}
+			}
+		}
+		info, _ := ui.view_info(views, id, record.instance)
+		_ = collections.append(&saved, Transfer_View {.id, instance = record.instance, layout = ui.views_format(memory),
+				order = record.dock_order, active = info.active, maximised = record.maximised})
+	}
+
+	layout.views = to_slice(saved)
+	spaces      := collections.array_make(Transfer_Space, views.spaces.count, context.temp_allocator)
+
+	for entry in views.spaces.entries {
+		if entry.state != .Occupied do continue
+		space := entry.value
+		_      = collections.append(&spaces, Transfer_Space {name = space.name, layout = ui.views_space_format(space.mem)})
+	}
+
+	layout.spaces = to_slice(spaces)
+	return layout, ""
+}
+
+transfer_main_placement :: proc(app: ^App) -> platform.Placement {
+	window := app.win
+	if window == nil do return {}
+	if platform.is_offscreen(window) do return platform.get_placement(window)
+	// Use the last normal rectangle for a maximized window. Reading it from the window server can block.
+	cached := platform.placement_parse(app.cx.placement.seen) or_else platform.Placement {}
+	cached.maximized = platform.is_maximized(window)
+	if !cached.maximized || cached.rect[2] == 0 || cached.rect[3] == 0 {
+		position   := window.outer_position.? or_else [2]int {cached.rect[0], cached.rect[1]}
+		cached.rect = {position.x, position.y, window.size.x, window.size.y}
+	}
+	return cached
+}
+
+transfer_keys :: proc(map: collections.Map(u64, bool)) -> []Transfer_Flag {
+	keys := collections.array_make(Transfer_Flag, map.count, context.temp_allocator)
+
+	for entry in map.entries {
+		if entry.state == .Occupied { _ = collections.append(&keys, Transfer_Flag { entry.key, entry.value }) }
+	}
+
+	return to_slice(keys)
+}
+
+transfer_view_known :: proc(id: string) -> bool {
+	switch id {
+	case SIDEBAR_VIEW, BTW_VIEW, SESSION_WINDOW_VIEW, MEDIA_VIEW, STATS_VIEW, SWARM_VIEW, MISSED_VIEW, SETTINGS_VIEW, TERMINAL_VIEW:
+		return true
+	}
+	return false
+}
+
+transfer_window_body :: proc(value: string) -> string {
+	switch value {
+	case STATS_VIEW: return STATS_VIEW
+	case MEDIA_VIEW: return MEDIA_VIEW
+	case SWARM_VIEW: return SWARM_VIEW
+	case BLOCK_VIEW: return BLOCK_VIEW
+	}
+	return ""
+}
+
+transfer_layout_validate :: proc(app: ^App, layout: Transfer_Layout) -> bool {
+	if !transfer_caret_valid(layout.search, layout.cursor) || !transfer_caret_valid(layout.search, layout.mark) { return false }
+	if layout.media_kind < 0 || layout.media_kind > int(Media_Kind.Link) { return false }
+
+	for coordinate in layout.placement.rect {
+		if coordinate < -1_000_000 || coordinate > 1_000_000 do return false
+	}
+
+	for item in layout.views {
+		if !transfer_view_known(item.id) || !ui.view_registered(&app.program_views, item.id) { return false }
+		memory, ok := ui.views_parse(item.layout)
+		if !ok || memory.as == nil do return false
+	}
+
+	for item in layout.spaces { if _, ok := ui.views_space_parse(item.layout); !ok { return false } }
+
+	return true
+}
+
+transfer_layout_restore :: proc(app: ^App, layout: Transfer_Layout, defer_swarm: bool) {
+	app.activity.open = layout.activity_open
+	app.media.kind    = Media_Kind(layout.media_kind)
+	if app.win != nil && layout.placement.rect[2] > 0 && layout.placement.rect[3] > 0 {
+		platform.set_placement(app.win, layout.placement)
+	}
+	search := &app.sidebar.search
+	ui.line_edit_set(search, layout.search)
+	search.cursor, search.mark, search.scroll_x = layout.cursor, layout.mark, layout.search_scroll
+	delete(app.settings.prefs.current)
+	app.settings.prefs.current = transfer_copy(layout.settings_page)
+
+	for item in layout.folded { _ = collections.set(&app.sidebar.folded, item.key, item.value) }
+
+	for item in layout.sub_open { _ = collections.set(&app.sidebar.sub_open, item.key, item.value) }
+
+	for item in layout.expanded { _ = collections.set(&app.expanded, item.key, item.value) }
+
+	views      := &app.program_views
+	persistent := views.memory.persistent
+	views.memory.persistent = false
+	defer { views.memory.persistent = persistent }
+	if !layout.sidebar_seen { ui.view_close(views, SIDEBAR_VIEW) }
+
+	for saved in layout.spaces {
+		mem := ui.views_space_parse(saved.layout) or_else {}
+		space, known := collections.get(&views.spaces, saved.name)
+		if !known {
+			// The toolkit creates a space when its first view opens or on the first frame.
+			space      = memory.new(ui.View_Space, views.allocator) or_else nil
+			space.name = transfer_copy(saved.name, views.allocator)
+			_ = collections.set(&views.spaces, space.name, space)
+		}
+		space.mem, space.max_seen = mem, false
+	}
+
+	for saved in layout.views {
+		if !defer_swarm || saved.id != SWARM_VIEW { transfer_layout_view(app, saved) }
+	}
+
+	app.state.focus_key = ui.Key(layout.focus)
+}
+
+transfer_layout_view :: proc(app: ^App, saved: Transfer_View) {
+	views := &app.program_views
+	mem   := ui.views_parse(saved.layout) or_else {}
+	ui.views_memory_write(views, saved.id, mem, saved.instance)
+	if saved.id == TERMINAL_VIEW do return // The service barrier opens existing terminals by their IDs.
+	if saved.id == SESSION_WINDOW_VIEW {
+		window := session_window_for(app, saved.instance)
+		if window == nil do return
+		ui.view_open(views, saved.id, window, saved.instance, &app.state)
+		if window.body == STATS_VIEW { app.stats.open, app.stats.owner = true, window }
+	} else {
+		ui.view_open(views, saved.id, app, owner = &app.state)
+		if saved.id == STATS_VIEW { app.stats.open = true }
+		if saved.id == MEDIA_VIEW { app.media.open = true }
+		if saved.id == SWARM_VIEW { app.swarm.open = true }
+	}
+	ui.view_present(views, saved.id, mem.as.? or_else .Panel,
+		(mem.dock.? or_else ui.View_Dock_Memory {}).place, saved.instance)
+
+	for record in to_slice(views.records) {
+		if record.kind.id != saved.id || record.instance != saved.instance do continue
+		record.dock_order, record.maximised = saved.order, saved.maximised
+		record.workspace_tab = true
+		views.dock_next      = max(views.dock_next, saved.order)
+		if saved.active && record.machine.as == .Panel {
+			place := record.machine.place
+			if space, known := collections.get(&views.spaces, place.space); known {
+				old := &space.active[place.edge][place.stack]
+				memory.free(old^, views.allocator)
+				old^ = transfer_copy(record.modal_name, views.allocator)
+			}
+		}
+		break
+	}
+}
+
+transfer_layout_fields :: proc(codec: ^Transfer_Codec, layout: ^Transfer_Layout) {
+	for &coordinate in layout.placement.rect { transfer_int(codec, &coordinate) }
+
+	transfer_bool(codec, &layout.placement.maximized)
+	transfer_text(codec, &layout.search)
+	transfer_text(codec, &layout.settings_page)
+	transfer_int(codec, &layout.cursor)
+	transfer_int(codec, &layout.mark)
+	transfer_f32(codec, &layout.search_scroll)
+	transfer_u64(codec, &layout.focus)
+	transfer_flag_fields(codec, &layout.folded)
+	transfer_flag_fields(codec, &layout.sub_open)
+	transfer_flag_fields(codec, &layout.expanded)
+
+	transfer_array(codec, &layout.views, TRANSFER_RECORD_LIMIT)
+
+	for &view in layout.views {
+		transfer_text(codec, &view.id)
+		transfer_text(codec, &view.instance)
+		transfer_text(codec, &view.layout)
+		transfer_u64(codec, &view.order)
+		transfer_bool(codec, &view.active)
+		transfer_bool(codec, &view.maximised)
+	}
+
+	transfer_array(codec, &layout.spaces, TRANSFER_RECORD_LIMIT)
+
+	for &space in layout.spaces {
+		transfer_text(codec, &space.name)
+		transfer_text(codec, &space.layout)
+	}
+
+	transfer_bool(codec, &layout.sidebar_seen)
+	transfer_bool(codec, &layout.activity_open)
+	transfer_int(codec, &layout.media_kind)
+}
+
+transfer_flag_fields :: proc(codec: ^Transfer_Codec, flags: ^[]Transfer_Flag) {
+	transfer_array(codec, flags, TRANSFER_RECORD_LIMIT)
+
+	for &flag in flags^ {
+		transfer_u64(codec, &flag.key)
+		transfer_bool(codec, &flag.value)
+	}
+}
+
+transfer_notices_restore :: proc(app: ^App, saved: ^Transfer_Snapshot) {
+	log       := missed_log(app)
+	allocator := log.allocator
+	missed_rows_free(app)
+
+	for entry in to_slice(log.entries) {
+		memory.free(entry.key, allocator)
+		memory.free(entry.group, allocator)
+		memory.free(entry.title, allocator)
+		memory.free(entry.text, allocator)
+		memory.free(entry, allocator)
+	}
+
+	clear(&log.entries)
+	clear(&log.live)
+	log.counts = {}
+
+	for entry in saved.notices {
+		copy       := memory.new(notices.Entry, allocator) or_else nil
+		copy^       = entry
+		copy.key    = transfer_copy(entry.key, allocator)
+		copy.group  = transfer_copy(entry.group, allocator)
+		copy.title  = transfer_copy(entry.title, allocator)
+		copy.text   = transfer_copy(entry.text, allocator)
+		copy.system = 0 // This handle belongs to the outgoing process.
+		_ = collections.append(&log.entries, copy)
+		if copy.state != .Acknowledged { _ = collections.set(&log.live, copy.key, copy) }
+		log.counts[copy.state] += 1
+	}
+
+	log.next_id = max(saved.notice_next, 1)
+	log.ver    += 1
+	app.missed.history = saved.notice_history
+}

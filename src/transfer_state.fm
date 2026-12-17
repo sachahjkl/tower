@@ -1,0 +1,413 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+#import "std:strings"
+#import "trame:ui"
+#import "trame:notices"
+i18n :: #import "trame:i18n"
+
+TRANSFER_RECORD_LIMIT :: 16_384
+
+Transfer_Server :: struct {
+	name, url:   string,
+	local, argv: bool,
+}
+
+Transfer_Draft :: struct {
+	id, text:    string,
+	hex:         bool,
+	attachments: []Attachment,
+	mentions:    []Mention,
+}
+
+Transfer_Pane_Kind :: enum { Main, Aside, Detached, Swarm }
+
+Transfer_Pane :: struct {
+	draft:       Transfer_Draft,
+	kind:        Transfer_Pane_Kind,
+	source_slot: int, // Capture only. Pane slots are assigned again when the snapshot is applied.
+	directory, agent, model, provider, variant: string,
+	anchor:       Nav_Place,
+	cursor, mark: int,
+	scroll:       [2]f32,
+	upstream, focused: bool,
+	selection:         Transfer_Selection,
+	editors:      Transfer_Editors,
+	window_body:  string,
+	window_share: f32,
+}
+
+Transfer_World :: struct {
+	server:        Transfer_Server,
+	panes:         []Transfer_Pane,
+	permissions:   []Permission,
+	forms:         []Transfer_Form,
+	drilled:       []string,
+	visited:       []Nav_Place,
+	visited_at:    int,
+	applied:       bool,
+	forms_checked: bool,
+	checked_marks: u64,
+	server_index:  int,
+}
+
+Transfer_Parked :: struct {
+	arena:     memory.Growing_Arena,
+	worlds:    []Transfer_World,
+	active:    Transfer_World,
+	swarm:     Transfer_Swarm,
+	selection: [PANES_MAX]Transfer_Selection,
+	anchor:    [PANES_MAX]string,
+	failed:    bool,
+}
+
+Transfer_Snapshot :: struct {
+	worlds:      []Transfer_World,
+	drafts:      []Transfer_Draft,
+	services:    Continuity_Manifest,
+	layout:      Transfer_Layout,
+	swarm:       Transfer_Swarm,
+	notices:     []notices.Entry,
+	notice_next: u64,
+	notice_history: bool,
+}
+
+transfer_state_capture :: proc(app: ^App, allocator: Allocator) -> ([]u8, string) {
+	if app.visiting != nil || app.servers.count == 0 { return nil, i18n.later("Tower has no active server view to transfer.") }
+	temporary := memory.growing_arena_make(context.allocator)
+	defer memory.destroy(&temporary)
+	saved_context := context
+	saved_context.temp_allocator = memory.allocator(&temporary)
+	context   = saved_context
+	snapshot := Transfer_Snapshot {}
+	worlds   := collections.array_make(Transfer_World, app.live.count + 1, context.temp_allocator)
+	server   := transfer_server_at(app, app.server)
+	world, why := transfer_capture_world(server, &app.panes, app.main_slot, app.btw, app.swarm.pane, &app.session_windows,
+		to_slice(app.permissions), to_slice(app.cx.forms), &app.nav, app.cx.outgoing.count)
+	if why != "" do return nil, why
+	why = transfer_selection_capture(app, &world)
+	if why != "" do return nil, why
+	_ = collections.append(&worlds, world)
+
+	for conn in to_slice(app.live) {
+		if conn.world == nil do continue
+		parked := conn.world
+		world, why = transfer_capture_world(transfer_server_at(app, conn.server), &parked.panes, parked.main_slot, parked.btw, nil, nil,
+			to_slice(parked.known.permissions), to_slice(parked.forms), &parked.nav, parked.outgoing.count)
+		if why != "" do return nil, why
+		_ = collections.append(&worlds, world)
+	}
+
+	for waiting in app.transfer_parked.worlds {
+		if !waiting.applied { _ = collections.append(&worlds, waiting) }
+	}
+
+	snapshot.worlds = to_slice(worlds)
+	drafts         := collections.array_make(Transfer_Draft, app.drafts.count, context.temp_allocator)
+
+	for entry in app.drafts.entries {
+		if entry.state != .Occupied do continue
+		draft := entry.value
+		_ = collections.append(&drafts, Transfer_Draft {
+				id = entry.key, text = draft.text, hex = draft.hex, attachments = to_slice(draft.attachments), mentions = to_slice(draft.mentions),
+			})
+	}
+
+	snapshot.drafts      = to_slice(drafts)
+	snapshot.services    = live_services_capture(app, context.temp_allocator)
+	snapshot.layout, why = transfer_layout_capture(app)
+	if why != "" do return nil, why
+	snapshot.swarm, why = transfer_swarm_capture(app, snapshot.layout.views)
+	if why != "" do return nil, why
+	notice_log := missed_log(app)
+	entries    := memory.make_slice(notices.Entry, notice_log.entries.count, context.temp_allocator) or_else nil
+
+	for entry, i in to_slice(notice_log.entries) { entries[i] = entry^ }
+
+	snapshot.notices, snapshot.notice_next, snapshot.notice_history = entries, notice_log.next_id, app.missed.history
+	codec := Transfer_Codec {valid = true, output = collections.array_make(u8, 4096, allocator)}
+	transfer_write(&codec, transmute([]u8) TRANSFER_STATE_MAGIC)
+	transfer_snapshot_fields(&codec, &snapshot)
+	transfer_seal(&codec)
+	if !codec.valid {
+		collections.destroy(&codec.output)
+		return nil, i18n.later("Tower's interface state does not fit in the update snapshot.")
+	}
+	// The protocol frees an exact-size slice.
+	result, error := memory.make_slice_non_zeroed(u8, codec.output.count, allocator)
+	if error == .None { copy(result, to_slice(codec.output)) }
+	collections.destroy(&codec.output)
+	if error != .None { return nil, i18n.later("Tower could not allocate the update snapshot.") }
+	return result, ""
+}
+
+transfer_server_at :: proc(app: ^App, index: int) -> Transfer_Server {
+	if index < 0 || index >= app.servers.count do return {}
+	server := to_slice(app.servers)[index]
+	url    := server.url
+	if server.argv && url == "" { url = app.cli.url }
+	return {name = server.name, .url, local = server.local, argv = server.argv}
+}
+
+transfer_server_index :: proc(app: ^App, wanted: Transfer_Server) -> int {
+	for _, i in to_slice(app.servers) {
+		have := transfer_server_at(app, i)
+		if have.local != wanted.local || have.argv != wanted.argv do continue
+		if have.local || (have.url == wanted.url && (have.argv || have.name == wanted.name)) { return i }
+	}
+
+	return -1
+}
+
+transfer_capture_world :: proc(server: Transfer_Server, panes: ^[PANES_MAX]Chat_Pane, main_slot: int, aside, swarm: Maybe(int),
+	windows: ^Session_Windows, permissions: []Permission, forms: []^Form_Req, nav: ^Nav, outgoing_count: int) -> (Transfer_World, string) {
+	if outgoing_count != 0 { return {}, i18n.later("A prompt is still being transferred to or from the server.") }
+	saved_forms, reason := transfer_forms_capture(forms)
+	if reason != "" do return {}, reason
+
+	for permission in permissions {
+		if permission.replying { return {}, i18n.later("A permission answer is still in flight.") }
+	}
+
+	items := collections.array_make(Transfer_Pane, PANES_MAX, context.temp_allocator)
+
+	for ordinal in 0..<PANES_MAX {
+		slot := ordinal == 0 ?main_slot: ordinal <= main_slot ?ordinal - 1: ordinal
+		pane := &panes[slot]
+		if slot != main_slot && !pane.shown do continue
+		if pane.composer.attaching.count != 0 { return {}, i18n.later("An attachment is still being read.") }
+		if pane_forking(pane) { return {}, i18n.later("A conversation fork is still in flight.") }
+		composer := &pane.composer
+		item := Transfer_Pane {
+			source_slot = slot,
+			draft = {id = pane.chat.id, text = ui.text_edit_string(&composer.area), hex = composer_has_hex(composer),
+				attachments = to_slice(composer.attachments), mentions = to_slice(composer.mentions.chosen)},
+			directory = pane.chat.new_dir, agent = pane.chat.chose_agent, model = pane.chat.chose_model,
+			provider = pane.chat.chose_provider, variant = pane.chat.chose_variant,
+			anchor = {msg = pane.chat.view_msg, dy = pane.chat.view_dy, bottom = chat_following(pane)},
+			cursor = composer.area.cursor, mark = composer.area.mark, scroll = composer.area.scroll, upstream = composer.area.upstream,
+			focused = composer.focused || composer.focus_next,
+		}
+		editors, editor_error := transfer_editors_capture(pane)
+		if editor_error != "" do return {}, editor_error
+		item.editors = editors
+		if anchor, ok := pane.view.chat_scroll.(Scroll_Restoring); ok {
+			item.anchor.msg, item.anchor.dy = anchor.msg, anchor.dy
+		}
+		if composer.history.at > 0 {
+			item.draft.text, item.draft.hex     = composer.history.draft, composer.history.draft_hex
+			item.cursor, item.mark, item.scroll = len(item.draft.text), len(item.draft.text), {}
+		}
+		switch {
+		case slot == main_slot:
+			item.kind = .Main
+		case windows != nil && windows.slots[slot].app != nil:
+			window := &windows.slots[slot]
+			item.kind, item.window_body, item.window_share = .Detached, window.body, window.share
+		case slot == (aside.? or_else -1):
+			item.kind = .Aside
+		case slot == (swarm.? or_else -1):
+			item.kind = .Swarm
+		case:
+			return {}, i18n.later("An open conversation pane has no transferable view.")
+		}
+		_ = collections.append(&items, item)
+	}
+
+	return {.server, panes = to_slice(items), .permissions, forms = saved_forms, drilled = to_slice(nav.drilled),
+		visited = to_slice(nav.visited), visited_at = nav.at}, ""
+}
+
+transfer_state_restore :: proc(app: ^App, snapshot: []u8) -> string {
+	if app.conn != nil || app.visiting != nil { return "Tower can restore the interface only before connecting." }
+	input, ok := transfer_unseal(snapshot)
+	if !ok { return "Tower's update snapshot is corrupt or uses another version." }
+	arena     := memory.growing_arena_make(context.allocator)
+	allocator := memory.allocator(&arena)
+	// The caller can release the snapshot after this call. Parked worlds and the service manifest still borrow from it.
+	payload, error := memory.make_slice_non_zeroed(u8, len(input.data), allocator)
+	if error != .None { memory.destroy(&arena); return "Tower could not allocate the update snapshot." }
+	copy(payload, input.data)
+	codec := Transfer_Codec {valid = true, reading = true, input = {data = payload}, .allocator}
+	saved: Transfer_Snapshot
+	transfer_snapshot_fields(&codec, &saved)
+	if !codec.valid || codec.input.position != len(payload) || !transfer_validate(app, &saved) {
+		memory.destroy(&arena)
+		return "Tower's update snapshot does not match the current interface or servers."
+	}
+	draft_leave(app, main_pane(app))
+	drafts_destroy(app)
+
+	for draft in saved.drafts {
+		copy := transfer_restore_draft(draft)
+		_     = collections.set(&app.drafts, transfer_copy(draft.id), copy)
+	}
+
+	app.server = transfer_server_index(app, saved.worlds[0].server)
+	transfer_restore_world(app, &saved.worlds[0])
+	transfer_layout_restore(app, saved.layout, len(saved.swarm.nodes) != 0)
+	transfer_notices_restore(app, &saved)
+	drafts_save_soon(app)
+	transfer_state_destroy(app)
+	app.transfer_parked.arena  = arena
+	app.transfer_parked.worlds = saved.worlds[1:]
+	app.transfer_parked.active = saved.worlds[0]
+	app.transfer_parked.swarm  = saved.swarm
+
+	for view in saved.layout.views {
+		if view.id == SWARM_VIEW { app.transfer_parked.swarm.view = view; break }
+	}
+
+	for &world in app.transfer_parked.worlds { world.server_index = transfer_server_index(app, world.server) }
+
+	for pane, slot in saved.worlds[0].panes {
+		app.transfer_parked.selection[slot] = pane.selection
+		if !pane.anchor.bottom && (pane.kind == .Main || pane.kind == .Detached) {
+			app.transfer_parked.anchor[slot] = pane.anchor.msg
+		}
+	}
+
+	app.continuity.manifest = saved.services
+	return ""
+}
+
+transfer_state_world_open :: proc(app: ^App) -> bool {
+	if app.conn == nil do return false
+
+	for &world in app.transfer_parked.worlds {
+		if world.applied || world.server_index != app.conn.server do continue
+		if main_pane(app).chat.gen != 0 { draft_leave(app, main_pane(app)) }
+		transfer_restore_world(app, &world)
+		world.applied = true
+		return true
+	}
+
+	return false
+}
+
+transfer_state_destroy :: proc(app: ^App) {
+	memory.destroy(&app.transfer_parked.arena)
+	app.transfer_parked = {}
+}
+
+transfer_copy :: proc(text: string, allocator := context.allocator) -> string {
+	return strings.clone(text, allocator) or_else ""
+}
+
+transfer_restore_draft :: proc(saved: Transfer_Draft) -> Draft {
+	draft := Draft {text = transfer_copy(saved.text), hex = saved.hex}
+
+	for item in saved.attachments {
+		attachment := Attachment {name = transfer_copy(item.name), uri = transfer_copy(item.uri), size = item.size}
+		if split := strings.index_byte(attachment.uri, ';'); strings.has_prefix(attachment.uri, "data:image/") && split >= 5 {
+			attachment.ref = image_ref(attachment.uri, .Data_Url, attachment.uri[5:split], attachment.name)
+		}
+		_ = collections.append(&draft.attachments, attachment)
+	}
+
+	for item in saved.mentions {
+		_ = collections.append(&draft.mentions, Mention {kind = item.kind, text = transfer_copy(item.text),
+				target = transfer_copy(item.target), name = transfer_copy(item.name)})
+	}
+
+	return draft
+}
+
+transfer_restore_world :: proc(app: ^App, world: ^Transfer_World) {
+	app.main_slot = 0
+	app.btw       = nil
+	app.opened_first = true // The first roster must not replace a restored Home view.
+
+	for &saved, slot in world.panes {
+		pane := &app.panes[slot]
+		if saved.kind == .Main { app.main_slot = slot }
+		chat_reset(&pane.chat)
+		pane_marked(app, pane)
+		chat_view_start(pane, ui.now_ms())
+		chat        := &pane.chat
+		chat.id      = transfer_copy(saved.draft.id, chat.alloc)
+		chat.new_dir = transfer_copy(saved.directory, chat.alloc)
+		chat.chose_agent    = transfer_copy(saved.agent, chat.alloc)
+		chat.chose_model    = transfer_copy(saved.model, chat.alloc)
+		chat.chose_provider = transfer_copy(saved.provider, chat.alloc)
+		chat.chose_variant  = transfer_copy(saved.variant, chat.alloc)
+		chat.loaded, chat.loading = chat.id == "", chat.id != ""
+		chat.live = collections.map_make(string, Sub_Live, allocator = chat.alloc)
+		draft    := transfer_restore_draft(saved.draft)
+		composer := &pane.composer
+		composer_set(composer, draft.text, draft.hex)
+		delete(draft.text)
+		delete(composer.attachments)
+		delete(composer.mentions.chosen)
+		composer.attachments, composer.mentions.chosen = draft.attachments, draft.mentions
+		composer.area.cursor, composer.area.mark, composer.area.scroll = saved.cursor, saved.mark, saved.scroll
+		composer.area.upstream, composer.focus_next = saved.upstream, saved.focused
+		transfer_editors_restore(pane, saved.editors)
+		if !saved.anchor.bottom && saved.anchor.msg != "" {
+			chat.view_msg, chat.view_dy = transfer_copy(saved.anchor.msg, chat.alloc), saved.anchor.dy
+			chat_scroll_event(pane, Scroll_Restore {saved.anchor.msg, saved.anchor.dy})
+		}
+		pane.shown = saved.kind != .Main
+		switch saved.kind {
+		case .Main:
+		case .Aside: app.btw = slot
+		case .Swarm: app.swarm.pane = slot
+		case .Detached:
+			window := &app.session_windows.slots[slot]
+			window^ = {.app, .slot, body = transfer_window_body(saved.window_body), share = saved.window_share}
+			app.session_windows.count += 1
+		}
+	}
+
+	for id in world.drilled { _ = collections.append(&app.nav.drilled, transfer_copy(id)) }
+
+	for place in world.visited {
+		_ = collections.append(&app.nav.visited, Nav_Place {id = transfer_copy(place.id), msg = transfer_copy(place.msg), dy = place.dy, bottom = place.bottom})
+	}
+
+	app.nav.at = world.visited_at
+
+	for saved in world.permissions {
+		resources := memory.make_slice(string, len(saved.resources), context.allocator) or_else nil
+
+		for resource, i in saved.resources { resources[i] = transfer_copy(resource) }
+
+		_ = collections.append(&app.permissions, Permission {id = transfer_copy(saved.id), session = transfer_copy(saved.session),
+				action = transfer_copy(saved.action), message = transfer_copy(saved.message), .resources, savable = saved.savable})
+	}
+
+	transfer_forms_restore(app, world.forms)
+	marks_changed(app)
+}
+
+transfer_validate :: proc(app: ^App, saved: ^Transfer_Snapshot) -> bool {
+	if len(saved.worlds) == 0 || !transfer_layout_validate(app, saved.layout) { return false }
+	servers := collections.map_make(int, bool, 0, context.temp_allocator)
+
+	for world, index in saved.worlds {
+		server := transfer_server_index(app, world.server)
+		if server < 0 || collections.has(&servers, server) || len(world.panes) == 0 || world.panes[0].kind != .Main { return false }
+		_ = collections.set(&servers, server, true)
+		if world.visited_at < 0 || world.visited_at > len(world.visited) do return false
+		kinds: [Transfer_Pane_Kind]int
+
+		for pane in world.panes {
+			kinds[pane.kind] += 1
+			if pane.kind != .Main && pane.draft.id == "" do return false
+			if index != 0 && pane.kind == .Detached do return false
+			if pane.editors.inbox_item.id != "" && pane.draft.id == "" do return false
+			if !transfer_caret_valid(pane.draft.text, pane.cursor) || !transfer_caret_valid(pane.draft.text, pane.mark) { return false }
+		}
+
+		if kinds[.Main] != 1 || kinds[.Aside] > 1 || kinds[.Swarm] > 1 || kinds[.Detached] > SESSION_WINDOWS_MAX { return false }
+
+		for p in world.permissions { if p.id == "" || p.session == "" do return false }
+	}
+
+	return true
+}
+
+transfer_caret_valid :: proc(text: string, position: int) -> bool {
+	return position >= 0 && position <= len(text) && (position == len(text) || (text[position] & 0xC0) != 0x80)
+}

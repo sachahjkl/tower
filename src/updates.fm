@@ -1,10 +1,6 @@
-// Updates: trame's Updater (trame:update, its docs/update.md) on this program's channels, run by the toolkit's
-// prefs_page.updates_* as in every program of the toolkit. A release publishes a signed manifest per platform and channel
-// (docs/updates.md); the Updater checks it on its own thread, downloads the program it names and puts it in place of the
-// running one, with this program's product (src/update). The settings' Updates page is the toolkit's: update.auto (the
-// installed copy only), update.channel (a choice of UPDATE_CHANNELS) and update.base_url, the state under them and their
-// buttons; the installed copy's manifest takes the new version on a chore. A Nix package is never updated here: Nix
-// updates it. What stays here: the words said once, and Restart.
+// The updater verifies signed downloads on a worker. The instance owner starts the candidate
+// from a staged file. Only a ready candidate can replace the installed executable.
+// The package manager owns Nix installations. See docs/updates.md.
 #module tower
 
 fmt :: #import "std:format"
@@ -34,6 +30,7 @@ updates_start :: proc(app: ^App) {
 	if app.updates.updater != nil || app.prefs_file == "" do return
 	prefs_page.updates_start(&app.updates, {
 			product = tower_update.PRODUCT, repository = "sachahjkl/tower", version = APP_VERSION,
+			exe = app.exe, stage_for_handoff = app.instance_server != nil,
 			channels = UPDATE_CHANNELS[:], prefs = &app.cfg_prefs, install = &app.install, state = &app.state, window = app.win,
 		})
 }
@@ -48,6 +45,8 @@ updates_follow :: proc(app: ^App) {
 	changed, st := prefs_page.updates_follow(&app.updates)
 	if !changed do return
 	host.host_settle(&app.window) // (the status bar and the settings show the state)
+	// The handoff reports its own outcome. Keep download and signature errors on the normal updater path.
+	if live_update_input_blocked(app) do return
 	if words, bad := update.notice(st); words != "" { ui.announce(&app.announcer, bad ? .Bad: .Good, words) }
 }
 
@@ -60,15 +59,23 @@ update_install_now :: proc(app: ^App) {
 	if app.updates.updater != nil { _ = prefs_page.update_install(app.updates.updater) }
 }
 
+// The swap starts with the previous label. Capture a download in progress, not the pressed button.
+update_review_progress :: proc(app: ^App) -> bool {
+	return app.updates.updater != nil && update.progress(update.status(app.updates.updater)) >= 0.5
+}
+
 update_phase :: proc(app: ^App) -> update.Phase {
 	if app.updates.updater == nil do return .Idle
 	return update.status(app.updates.updater).phase
 }
 
-// The program starts again: this one ends, then another of it starts from the same file (the same one, or the one an update
-// put there). The new one starts at main's very end, once the single instance is let go: started before, it would hand its
-// start to this window, which then ends (src/md/features/single-instance.md).
+// A staged update needs both processes during the exchange. Ordinary restarts release
+// the instance first so the new process does not forward its request to the old one.
 app_restart :: proc(app: ^App) {
+	if update_phase(app) == .Staged {
+		live_update_request(app)
+		return
+	}
 	// (app.exe, not the system's name of the running file: after an update that is <exe>.old, and a name read in the
 	// frame's temp memory would be gone by main's end)
 	app.launch_after = app.exe
@@ -86,7 +93,7 @@ app_launch_after :: proc(app: ^App) {
 update_pill :: proc(app: ^App, em: f32) {
 	// (the height is for the badge alone: when it has nothing to say, nothing is built, and no other box may take it)
 	#partial switch update_phase(app) {
-	case .Available, .Downloading, .Installed:
+	case .Available, .Downloading, .Staged, .Installed:
 	case: return
 	}
 	ui.next({height = ui.px(math.round(em * PILL_H_EM))})
