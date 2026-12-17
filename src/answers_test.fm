@@ -19,7 +19,8 @@ thread :: #import "std:threads"
 time :: #import "std:temporal"
 #import "trame:draw"
 #import "trame:config"
-fsx :: #import "trame:fsx"
+filepath :: #import "std:path"
+#import "trame:base"
 #import "trame:png"
 #import "trame:ui"
 remote :: #import "trame:remote"
@@ -1214,18 +1215,22 @@ a_new_session_starts_with_the_default_approvals :: proc(t: ^testing.T) {
 // what is no image goes nowhere, a removal empties it; the projects read again say which have one.
 @(test)
 a_projects_icon_is_set_on_the_server :: proc(t: ^testing.T) {
+	// This test uses ui.task without opening the window that normally starts the pool.
+	_ = ui.chores()
+	base.interface_thread_mark()
+	blocked := base.blocking_count_here()
+	defer testing.expect_value(t, base.blocking_count_here() - blocked, 0)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app := bench_new()
-	dir := fmt.temp("{}/tower_project_icon", fsx.temp_dir(context.temp_allocator))
-	fsx.make_dirs(dir)
-	defer fsx.remove_tree(dir)
+	app      := bench_new()
+	jpg_like := persistence_test_path(t, "wide.png")
+	if jpg_like == "" do return
+	defer persistence_test_remove(t, jpg_like)
 	// a real image, larger than the icon's side: what goes is a PNG of PROJECT_ICON_SIDE at most, its proportions kept
 	big := (mem.make_slice(u8, int(600 * 300 * 4), context.temp_allocator) or_else nil)
 
 	for i in 0..<600 * 300 { big[i * 4], big[i * 4 + 3] = 200, 255 }
 
-	jpg_like := fmt.temp("{}/wide.png", dir)
-	_         = os.write_entire_file(jpg_like, png.encode(big, 600, 300, allocator = context.temp_allocator))
+	testing.expect_value(t, fixture_write(t, jpg_like, png.encode(big, 600, 300, allocator = context.temp_allocator)), os.Error.None)
 	project_icon_set_file(app, "p1", jpg_like)
 	testing.expect(t, wait_for(proc(data: rawptr) -> bool { return ui.posts_pending(&(^App)(data).state) }, app), "the file read by its task")
 	bench_drain(app)
@@ -1239,8 +1244,8 @@ a_projects_icon_is_set_on_the_server :: proc(t: ^testing.T) {
 		w, h, ok := png_size(sent)
 		testing.expect(t, ok && w == PROJECT_ICON_SIDE && h == PROJECT_ICON_SIDE / 2, "made the icon's size, its proportions kept")
 	}
-	txt := fmt.temp("{}/notes.txt", dir)
-	_    = os.write_entire_file(txt, transmute([]u8) string("hello"))
+	txt := fmt.temp("{}/notes.txt", filepath.parent(jpg_like))
+	testing.expect_value(t, fixture_write(t, txt, transmute([]u8) string("hello")), os.Error.None)
 	project_icon_set_file(app, "p1", txt)
 	testing.expect(t, wait_for(proc(data: rawptr) -> bool { return ui.posts_pending(&(^App)(data).state) }, app), "the file read by its task")
 	bench_drain(app)
