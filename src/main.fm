@@ -659,6 +659,7 @@ ANIMATION_WAIT_MS :: 16 // the longest sleep while something pulses (33 made a s
 // Store writers keep pointers into App. Load in place before any window can observe partial state.
 startup_load :: proc(data: rawptr) {
 	app := (^App)(data)
+	_    = platform.dark_mode_preferred()
 	stores_open(app)
 	servers_init(app)
 	prefs_load(app, prefs_path())
@@ -668,7 +669,6 @@ startup_load :: proc(data: rawptr) {
 app_init :: proc(app: ^App) {
 	message_id_seed()
 	_ = ui.chores()
-	_ = platform.dark_mode_preferred()
 	_ = platform.os_animations_enabled()
 	app.cx.theme.scheme = platform.color_scheme_serial()
 	app.exe = process.executable_path(os.heap_allocator()) // (before any update can move it aside)
@@ -737,8 +737,16 @@ main :: proc() {
 	started := time.monotonic_now()
 	// what Opencode Native left becomes Tower's, before anything reads the folders: --status and the single instance key
 	// on the configuration's, the log and the settings live there
-	adoption, adopted := tower_adopt_earlier(args = os.args[1:])
-	switch adopted {
+	Adoption_Result :: struct { adoption: setup.Adoption, next: Adopt_Next }
+	result: Adoption_Result
+	if !tasks.run_startup(proc(data: rawptr) {
+			out := (^Adoption_Result)(data)
+			out.adoption, out.next = tower_adopt_earlier(args = os.args[1:])
+		}, &result) {
+		say("tower: Cannot start the folder adoption worker\n")
+		os.exit(1)
+	}
+	switch result.next {
 	case .Relaunched: os.exit(0)
 	case .Stop: os.exit(1)
 	case .Go:
@@ -839,7 +847,7 @@ main :: proc() {
 	prefs_page.changelog_after_update(&app.changelog, &app.cfg_prefs, APP_VERSION, &app.announcer, proc(user: rawptr) {
 			settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
 		}, app)
-	tower_adopt_announce(app, &adoption) // (once: what came along from Opencode Native)
+	tower_adopt_announce(app, &result.adoption) // (once: what came along from Opencode Native)
 	// (the install read on a task: the installed copy cleans what an update left; TOWER_NO_SETUP: never offered)
 	prefs_page.install_offer(&app.install, &app.state, offer = opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == "")
 	cli_show(app, opts) // what the line asks to see at start
