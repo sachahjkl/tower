@@ -1,5 +1,6 @@
 #module tower
 
+#import "std:collections"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:memory"
@@ -16,6 +17,7 @@ http :: #import "trame:http"
 Hex_Service :: struct {
 	app: ^App,
 	control, streams: tasks.Pool,
+	pending: collections.Array(tasks.Work), // commands the interface has yet to submit
 	stop: http.Stop,
 	enabled, available, partials: bool,
 	skip: int,
@@ -46,13 +48,29 @@ hex_answer :: proc(data: rawptr, _: u64) {
 hex_init :: proc(app: ^App) {
 	s := &app.hex.service
 	s.app, s.enabled = app, app.prefs.hex
-	tasks.start(&s.control, {threads = 1})
-	hex_queue(app, hex_tick)
+	tasks.start(&s.control, {threads = 1, submission_capacity = 32})
+	_ = tasks.add(&s.control, hex_tick, s)
 }
 
 hex_queue :: proc(app: ^App, work: tasks.Work) {
 	s := &app.hex.service
-	if s.app != nil { tasks.add(&s.control, work, s) }
+	if s.app == nil do return
+	if s.pending.count == 0 && tasks.submit(&s.control, work, s) do return
+	_ = collections.append(&s.pending, work)
+	ui.wake_within(&app.state, 4)
+}
+
+hex_submit_pending :: proc(app: ^App) {
+	s := &app.hex.service
+	submitted := 0
+	for work in collections.to_slice(&s.pending) {
+		if !tasks.submit(&s.control, work, s) {
+			ui.wake_within(&app.state, 4)
+			break
+		}
+		submitted += 1
+	}
+	if submitted > 0 { collections.remove_range(&s.pending, 0, submitted) }
 }
 
 hex_cancel :: proc(app: ^App) {
@@ -79,8 +97,14 @@ hex_disable_work :: proc(data: rawptr) {
 
 hex_end :: proc(app: ^App) {
 	s := &app.hex.service
+	bound := 4 * time.Second
+	started := time.monotonic_now()
 	hex_cancel(app)
-	if tasks.stop(&s.control, bound = 4 * time.Second) {
+	if s.pending.count > 0 && tasks.wait_rest(&s.control, bound) {
+		for work in collections.to_slice(&s.pending) { _ = tasks.add(&s.control, work, s) }
+	}
+	collections.destroy(&s.pending)
+	if tasks.stop(&s.control, bound = max(bound - time.monotonic_since(started), time.Nanosecond)) {
 		delete(s.url, os.heap_allocator())
 		delete(s.bearer, os.heap_allocator())
 	}

@@ -163,12 +163,14 @@ md_image_get :: proc(app: ^App, source: Markdown_Image_Source, load := true) -> 
 	if conn != nil { conn_hold(conn) }
 	slot.job      = j
 	cache.active += 1
-	if !cache.started {
-		tasks.start(&cache.pool, {threads = MD_IMAGE_READERS})
-		cache.started = true
-	}
-	if !tasks.add(&cache.pool, md_image_work, j) { md_image_done(app, j) }
+	if !tasks.submit(&cache.pool, md_image_work, j) { md_image_done(app, j) }
 	return {}
+}
+
+md_images_prepare :: proc(app: ^App) {
+	cache := &app.markdown_images
+	tasks.start(&cache.pool, {threads = MD_IMAGE_READERS, submission_capacity = 64})
+	cache.started = true
 }
 
 @(private = "file")
@@ -208,14 +210,14 @@ md_image_read :: proc(j: ^Markdown_Image_Job) {
 			data = transmute([]u8) text
 		}
 		if len(data) > r.limit do return
-		collections.append_slice(&r.data, data)
+		_ = collections.append_slice(&r.data, data)
 	} else if r.conn != nil {
 		data, status       := server_file_read_buffer(r.conn, r.read, r.limit, os.heap_allocator(), &r.stop, inline_file = true)
 		r.data, r.truncated = data, status != .Complete
 	} else {
 		f, ok := md_image_open_local(j.dir, r.read)
 		if !ok do return
-		defer os.close(f)
+		defer _ = os.close(f)
 		if !file_link_read_open(r, f) do return
 	}
 	if r.truncated do return

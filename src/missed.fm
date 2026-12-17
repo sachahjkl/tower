@@ -82,7 +82,7 @@ Missed :: struct {
 ////////////////////////////////
 // The log
 
-// At the start, before the window (stores_open): the file is read on this thread. A test opens none: missed_log makes one in memory.
+// Load the log before the first frame. Tests pass an empty path for an in-memory log.
 missed_open :: proc(app: ^App, path: string) {
 	m := &app.missed
 	notices.open(&m.log, path, NOTICES_KEEP_MAX) // (the preference lowers it once read: an entry past the default is not dropped before)
@@ -107,14 +107,9 @@ missed_close :: proc(app: ^App) {
 	missed_reports_free(app)
 }
 
-// The log, opened in memory when nothing opened it (a test).
+// The log prepared at startup.
 missed_log :: proc(app: ^App) -> ^notices.Log {
-	m := &app.missed
-	if !m.opened {
-		notices.open(&m.log, "", NOTICES_KEEP_MAX)
-		missed_adopt(app)
-	}
-	return &m.log
+	return &app.missed.log
 }
 
 @(private = "file")
@@ -288,10 +283,10 @@ missed_inbox :: proc(app: ^App, sid: string, d: json.Value) {
 	m := &app.missed
 	if old, ok := collections.get(&m.automation_runs, sid); ok {
 		delete(old.id); delete(old.text)
-		collections.set(&m.automation_runs, sid, {(strings.clone(id, context.allocator) or_else ""), (strings.clone(missed_excerpt(text), context.allocator) or_else "")})
+		_ = collections.set(&m.automation_runs, sid, {(strings.clone(id, context.allocator) or_else ""), (strings.clone(missed_excerpt(text), context.allocator) or_else "")})
 		return
 	}
-	collections.set(&m.automation_runs, (strings.clone(sid, context.allocator) or_else ""), {(strings.clone(id, context.allocator) or_else ""), (strings.clone(missed_excerpt(text), context.allocator) or_else "")})
+	_ = collections.set(&m.automation_runs, (strings.clone(sid, context.allocator) or_else ""), {(strings.clone(id, context.allocator) or_else ""), (strings.clone(missed_excerpt(text), context.allocator) or_else "")})
 }
 
 // A command of the background ended (the tray's reading of the session shown). `session`: whose ("": the session shown).
@@ -322,7 +317,7 @@ missed_visit :: proc(app: ^App, id: string) {
 
 	for e in to_slice(log.entries) {
 		if e.state == .Acknowledged || e.group != group do continue
-		if k := Missed_Kind(e.kind); k == .Shell || k == .Automation || k == .Sub { collections.append(&keys, e.key) }
+		if k := Missed_Kind(e.kind); k == .Shell || k == .Automation || k == .Sub { _ = collections.append(&keys, e.key) }
 	}
 
 	for k in to_slice(keys) { notices.acknowledge(log, k) }
@@ -372,14 +367,14 @@ missed_sync :: proc(app: ^App) {
 	for &p in to_slice(app.permissions) {
 		if p.session == "" do continue
 		key := missed_key(app, .Permission, p.id, p.session)
-		collections.set(&waiting, key, true)
+		_ = collections.set(&waiting, key, true)
 		if !missed_is_open(log, key) { missed_put(app, .Permission, key, session_root(app, p.session), "Permission", permission_line(&p), .Unknown, now) }
 	}
 
 	for f in to_slice(app.cx.forms) {
 		if f.session == "" do continue // (no session: the conversation shows it)
 		key := missed_key(app, .Question, f.id, f.session)
-		collections.set(&waiting, key, true)
+		_ = collections.set(&waiting, key, true)
 		if !missed_is_open(log, key) { missed_put(app, .Question, key, session_root(app, f.session), "Question", form_line(f), .Unknown, now) }
 	}
 
@@ -391,7 +386,7 @@ missed_sync :: proc(app: ^App) {
 			if e.state == .Acknowledged || !missed_is_wait(e) || collections.has(&waiting, e.key) { continue }
 			id, asker := missed_key_parts(app, e.key) or_continue
 			if !waits_were_answered(app, id) && (flying(app, .Permissions, asker) || flying(app, .Forms, asker)) { continue }
-			collections.append(&gone, e.key)
+			_ = collections.append(&gone, e.key)
 		}
 
 		for k in to_slice(gone) { notices.acknowledge(log, k) }
@@ -449,7 +444,7 @@ missed_acknowledge_where :: proc(app: ^App, group: string) -> (n: int) {
 		if e.state == .Acknowledged || missed_is_wait(e) do continue
 		if group != "" && e.group != group do continue
 		if _, mine := missed_unscoped(app, e.key); !mine { continue }
-		collections.append(&keys, (strings.clone(e.key, context.temp_allocator) or_else ""))
+		_ = collections.append(&keys, (strings.clone(e.key, context.temp_allocator) or_else ""))
 	}
 
 	for k in to_slice(keys) { if missed_acknowledge(app, k) { n += 1 } }

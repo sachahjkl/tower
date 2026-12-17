@@ -9,6 +9,7 @@ mem :: #import "std:memory"
 tasks :: #import "trame:tasks"
 #import "std:sync"
 thread :: #import "std:threads"
+time :: #import "std:temporal"
 tk_http :: #import "trame:http"
 #import "trame:ui"
 
@@ -18,6 +19,10 @@ Conn :: struct {
 	http:      Http,
 	transport: Transport,
 	pool:      tasks.Pool, // its requests' workers
+	workers:   int,
+	clock:     ^i64,
+	created:   time.Monotonic_Instant,
+	pool_ready: Atomic(bool),
 	event_thread: ^thread.Thread, // event stream thread; joined in conn_free or conns_join
 	stop:         tk_http.Stop, // its threads stop: the event stream within a second, a shell's at its next read
 	stop_wake:    sync.Futex, // wakes events_thread immediately from its retry wait on conn_stop
@@ -44,6 +49,7 @@ Conn :: struct {
 // Requests are short reads, mostly: stream_up asks for about fifteen at once, which a server answers four at a time faster than a
 // frame. Not more: each is a thread and a socket to the server. Not fewer: a slow one (a large file, an export) leaves three for the rest.
 CONN_WORKERS :: 4
+REQUEST_SUBMISSIONS :: 256
 
 // How a connection's calls reach its server. The program's is HTTP (HTTP_TRANSPORT); a test's keeps the requests for the test to answer
 //, with the same path around it.
@@ -100,10 +106,17 @@ http_close :: proc(c: ^Conn) {
 conn_make :: proc(app: ^App, http: Http, transport: Transport, workers: int, clock: ^i64 = nil, caps := BACKEND_ALL) -> ^Conn {
 	c := (mem.new(Conn, context.allocator) or_else nil)
 	app.conn_seq += 1
-	c^ = {number = app.conn_seq, .app, .http, .transport, holders = 1, .caps}
-	tasks.start(&c.pool, {threads = workers, .clock})
-	collections.append(&app.cx.conns, c)
+	c^ = {number = app.conn_seq, .app, .http, .transport, holders = 1, .caps, .workers, .clock, created = time.monotonic_now()}
+	if workers > 0 { app_chore(app, conn_start_pool, c) }
+	_ = collections.append(&app.cx.conns, c)
 	return c
+}
+
+@(private = "file")
+conn_start_pool :: proc(data: rawptr) {
+	c := (^Conn)(data)
+	tasks.start(&c.pool, {threads = c.workers, clock = c.clock, submission_capacity = REQUEST_SUBMISSIONS})
+	c.pool_ready.store(true, .Release)
 }
 
 conn_hold :: proc(c: ^Conn) { c.holders += 1 }
@@ -116,7 +129,7 @@ conn_release :: proc(app: ^App, c: ^Conn) {
 
 	for x, i in to_slice(app.cx.conns) { if x == c { collections.unordered_remove(&app.cx.conns, i); break } }
 
-	tasks.add(&app.cx.chores, conn_free_work, c)
+	app_chore(app, conn_free_work, c)
 }
 
 // From a thread that held it: its posts run first (Conn.holders). A post refused (the program ends) keeps it.
@@ -129,11 +142,16 @@ conn_release_post :: proc(c: ^Conn) {
 
 // Its threads are told to stop: a server left, the window closed.
 conn_stop :: proc(c: ^Conn) {
+	conn_signal_stop(c)
+	if c.acp != nil { acp_stop(c.acp) }
+}
+
+@(private = "file")
+conn_signal_stop :: proc(c: ^Conn) {
 	tk_http.stop_ask(&c.stop)
 	if c.app != nil { md_images_cancel_connection(c.app, c.number) }
 	_ = c.stop_wake.add(1, .Seq_Cst)
 	sync.futex_broadcast(&c.stop_wake)
-	if c.acp != nil { acp_stop(c.acp) }
 }
 
 conn_stopped :: proc(c: ^Conn) -> bool { return c.stop.asked.load(.Acquire) }
@@ -141,7 +159,8 @@ conn_stopped :: proc(c: ^Conn) -> bool { return c.stop.asked.load(.Acquire) }
 // Stops and joins every connection's threads before destroying App in a live process (tests).
 conns_join :: proc(app: ^App) {
 	for c in to_slice(app.cx.conns) {
-		conn_stop(c)
+		conn_signal_stop(c)
+		if c.acp != nil { acp_stop_now(c.acp) }
 		if c.event_thread != nil {
 			thread.destroy(c.event_thread)
 			c.event_thread = nil
@@ -169,3 +188,44 @@ conn_free :: proc(c: ^Conn) {
 
 // The App's own chores: one thread, so that they keep their order (a list saved, then a password forgotten under its old name).
 CHORES_WORKERS :: 1
+CHORE_SUBMISSIONS :: 128
+
+App_Chore :: struct { work: tasks.Work, data: rawptr }
+
+app_chore :: proc(app: ^App, work: tasks.Work, data: rawptr) {
+	pool := &app.cx.chores
+	#if #config(TEST, false) {
+		if pool.o.threads == 0 { work(data); return }
+	}
+	if app.cx.chores_pending.count == 0 && tasks.submit(pool, work, data) do return
+	_ = collections.append(&app.cx.chores_pending, App_Chore {work, data})
+	ui.wake_within(&app.state, 4)
+}
+
+app_chores_submit_pending :: proc(app: ^App) {
+	pending := &app.cx.chores_pending
+	submitted := 0
+	for chore in collections.to_slice(pending) {
+		if !tasks.submit(&app.cx.chores, chore.work, chore.data) {
+			ui.wake_within(&app.state, 4)
+			break
+		}
+		submitted += 1
+	}
+	if submitted > 0 { collections.remove_range(pending, 0, submitted) }
+}
+
+// Close the post queue first so completed chores cannot wait for the interface.
+app_chores_finish :: proc(app: ^App, bound := 3 * time.Second) -> bool {
+	pool := &app.cx.chores
+	if pool.o.threads == 0 do return true
+	started := time.monotonic_now()
+	pending := &app.cx.chores_pending
+	if pending.count > 0 {
+		if !tasks.wait_rest(pool, bound > 0 ?bound: 60 * time.Second) do return false
+		for chore in collections.to_slice(pending) { _ = tasks.add(pool, chore.work, chore.data) }
+	}
+	collections.destroy(pending)
+	left := bound > 0 ?max(bound - time.monotonic_since(started), time.Nanosecond): bound
+	return tasks.stop(pool, bound = left)
+}

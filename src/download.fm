@@ -226,13 +226,15 @@ download_pick :: proc(app: ^App) {
 		}, p, source = source)
 }
 
+downloads_prepare :: proc(app: ^App) {
+	ds := &app.downloads
+	tasks.start(&ds.pool, {threads = DOWNLOAD_WORKERS, submission_capacity = 64})
+	ds.started = true
+}
+
 // The download, on its way: `c` is held for it until its end. `target` "": into this computer's Downloads.
 download_start :: proc(app: ^App, c: ^Conn, read, name, target: string, local := false, preview_link := false) -> ^Download {
 	ds := &app.downloads
-	if !ds.started {
-		tasks.start(&ds.pool, {threads = DOWNLOAD_WORKERS})
-		ds.started = true
-	}
 	ds.seq += 1
 	h      := os.heap_allocator()
 	d      := (memory.new(Download, context.allocator) or_else nil)
@@ -240,14 +242,16 @@ download_start :: proc(app: ^App, c: ^Conn, read, name, target: string, local :=
 	d.local, d.preview_link = local, preview_link
 	d.total.store(-1, .Relaxed)
 	if c != nil { conn_hold(c) }
-	collections.append(&ds.list, d)
+	_ = collections.append(&ds.list, d)
 	// (a system's notification when the person's messages go to the system; else the pill)
 	if app.win != nil && app.announcer.mode == .System && !app.announcer.missing {
 		d.note = .Asking
-		if !platform.notify_async(app.win, download_notification(d), download_noted, d) { d.note = .Off }
+		if !platform.notify_later(app.win, download_notification(d), download_noted, proc(user: rawptr, _: platform.Notification, _: u64) {
+				download_noted(user, 0, false)
+			}, d, 0) { d.note = .Off }
 	}
-	if !tasks.add(&ds.pool, download_run, d) {
-		d.ended, d.why = .Failed, (strings.clone(i18n.tr("the program is ending"), h) or_else "")
+	if !tasks.submit(&ds.pool, download_run, d) {
+		d.ended, d.why = .Failed, (strings.clone(i18n.tr("the download queue is unavailable"), h) or_else "")
 		download_ended(d, 0)
 	}
 	return d
@@ -409,7 +413,7 @@ download_local_receive :: proc(d: ^Download, s: ^Download_Sink) -> Receive_Answe
 		s.why = i18n.tr("The file could not be read")
 		return {}
 	}
-	defer os.close(f)
+	defer _ = os.close(f)
 	buf: [FILE_LINK_CHUNK]u8
 	total: i64
 
@@ -625,9 +629,19 @@ download_note_send :: proc(d: ^Download) {
 	case .Asking: d.note_again = true; return
 	case .Shown:
 	}
-	if !platform.notify_async(d.app.win, download_notification(d)) {
+	if !platform.notify_later(d.app.win, download_notification(d), nil, download_note_refused, d.app, u64(d.n)) {
+		download_note_refused(d.app, {}, u64(d.n))
+	}
+}
+
+@(private = "file")
+download_note_refused :: proc(user: rawptr, _: platform.Notification, number: u64) {
+	app := (^App)(user)
+	for d in to_slice(app.downloads.list) {
+		if u64(d.n) != number || d.note != .Shown do continue
 		d.note = .Gone
 		if d.state == .Done || d.state == .Failed { download_announce(d) }
+		return
 	}
 }
 

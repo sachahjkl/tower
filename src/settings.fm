@@ -335,11 +335,11 @@ model_toggle_favorite :: proc(app: ^App, provider, model: string) {
 	for item in strings.split_iterator(&rest, " ") {
 		if item == key { found = true; continue }
 		if item == "" do continue
-		strings.builder_write_string(&out, item)
-		strings.builder_write_byte(&out, ' ')
+		_, _ = strings.builder_write_string(&out, item)
+		_ = strings.builder_write_byte(&out, ' ')
 	}
 
-	if !found { strings.builder_write_string(&out, key) }
+	if !found { _, _ = strings.builder_write_string(&out, key) }
 	pref_set(app, "composer.model_favorites", strings.trim_space(strings.to_string(&out)))
 }
 
@@ -363,16 +363,7 @@ prefs_track_zoom :: proc(app: ^App) {
 
 // Whether the system asks for motion (Build_Params.animations): the user's word on it (appearance.animations) is the
 // toolkit's, over it (ui.set_animations, by standard_watch).
-animations_on :: proc(_: ^App) -> bool {
-	// (the system's setting, read now and then: it is asked at every build)
-	@(static) read_ms: f64
-	@(static) enabled: bool
-	if now := ui.now_ms(); read_ms == 0 || now - read_ms > OS_SETTINGS_READ_MS {
-		read_ms = max(now, 1)
-		enabled = platform.os_animations_enabled()
-	}
-	return enabled
-}
+animations_on :: proc(_: ^App) -> bool { return platform.os_animations_enabled_cached() }
 
 ////////////////////////////////
 // Notifications
@@ -464,17 +455,23 @@ notify_system :: proc(app: ^App, key, sid, what, detail: string) -> bool {
 	h    := os.heap_allocator()
 	n    := (mem.new(Notify_Sent, h) or_else nil)
 	n^    = {.app, key = (strings.clone(key, h) or_else ""), sid = (strings.clone(sid, h) or_else ""), what = (strings.clone(what, h) or_else "")}
-	sent := platform.notify_async(app.win, { title = session_title_of(app, sid), .body, replace = missed_system_of(app, key) }, proc(user: rawptr, id: platform.Notification_Id, ok: bool) {
-			n := (^Notify_Sent)(user)
-			if ok { missed_system_set(n.app, n.key, id) } else { toast_session(n.app, .Info, n.sid, n.what, "") }
-			notify_sent_free(n)
-		}, n)
+	sent := platform.notify_later(app.win, {title = session_title_of(app, sid), .body, replace = missed_system_of(app, key)},
+		notify_system_done, proc(user: rawptr, _: platform.Notification, _: u64) {
+			notify_system_done(user, 0, false)
+		}, n, 0)
 	if !sent { notify_sent_free(n) }
 	return sent
 }
 
 @(private = "file")
 Notify_Sent :: struct { app: ^App, key, sid, what: string }
+
+@(private = "file")
+notify_system_done :: proc(user: rawptr, id: platform.Notification_Id, ok: bool) {
+	n := (^Notify_Sent)(user)
+	if ok { missed_system_set(n.app, n.key, id) } else { toast_session(n.app, .Info, n.sid, n.what, "") }
+	notify_sent_free(n)
+}
 
 @(private = "file")
 notify_sent_free :: proc(n: ^Notify_Sent) {
@@ -622,21 +619,21 @@ server_facts_answer :: proc(app: ^App, kind: Req_Kind, v: json.Value) {
 			path := json.text(doc, "path")
 			if path == "" do continue
 			keys := collections.array_make(string, allocator = a)
-			if obj, ok := (json.path(doc, "info") or_else nil).(json.Object); ok { for _me in json.object_entries(&obj) { if _me.state != .Occupied do continue; k := _me.key; collections.append(&keys, (strings.clone(k, a) or_else "")) } }
-			collections.append(&f.files, Config_File {path = (strings.clone(path, a) or_else ""), keys = to_slice(keys)})
+			if obj, ok := (json.path(doc, "info") or_else nil).(json.Object); ok { for _me in json.object_entries(&obj) { if _me.state != .Occupied do continue; k := _me.key; _ = collections.append(&keys, (strings.clone(k, a) or_else "")) } }
+			_ = collections.append(&f.files, Config_File {path = (strings.clone(path, a) or_else ""), keys = to_slice(keys)})
 		}
 	case .Shells:
-		for it in to_slice(list) { collections.append(&f.shells, Shell_Info { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(json.text(it, "path"), a) or_else ""), json.boolean(it, "acceptable") }) }
+		for it in to_slice(list) { _ = collections.append(&f.shells, Shell_Info { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(json.text(it, "path"), a) or_else ""), json.boolean(it, "acceptable") }) }
 	case .Mcp:
 		for it in to_slice(list) {
 			st := json.text(it, "status", "status")
 			if st == "" { st = json.text(it, "status") }
 			status := st == "connected" ?Mcp_Status.Connected: st == "failed" ?Mcp_Status.Failed: Mcp_Status.Other
-			collections.append(&f.mcp, Mcp_Server {name = (strings.clone(json.text(it, "name"), a) or_else ""), .status, word = (strings.clone(st, a) or_else ""), error = (strings.clone(json.text(it, "status", "error"), a) or_else "")})
+			_ = collections.append(&f.mcp, Mcp_Server {name = (strings.clone(json.text(it, "name"), a) or_else ""), .status, word = (strings.clone(st, a) or_else ""), error = (strings.clone(json.text(it, "status", "error"), a) or_else "")})
 		}
 	case .Saved:
 		for it in to_slice(list) {
-			collections.append(&f.saved, Saved_Perm {
+			_ = collections.append(&f.saved, Saved_Perm {
 					id = (strings.clone(json.text(it, "id"), a) or_else ""), action = (strings.clone(json.text(it, "action"), a) or_else ""), resource = (strings.clone(json.text(it, "resource"), a) or_else ""),
 					effect = (strings.clone(json.text(it, "effect"), a) or_else ""), project = (strings.clone(json.text(it, "projectID"), a) or_else ""),
 				})
@@ -648,19 +645,19 @@ server_facts_answer :: proc(app: ^App, kind: Req_Kind, v: json.Value) {
 			for name in ([]string { "rolling", "weekly", "monthly" }) {
 				w := json.object_get(&goo, name) or_else nil
 				if w == nil do continue
-				collections.append(&f.limits, Limit {name, json.number(w, "percent"), json.boolean(w, "limited"), json.number(w, "resetsAt")})
+				_ = collections.append(&f.limits, Limit {name, json.number(w, "percent"), json.boolean(w, "limited"), json.number(w, "resetsAt")})
 			}
 		}
 
 		for b in to_slice(json.array(data, "budgets")) {
-			collections.append(&f.budgets, Budget {(strings.clone(json.text(b, "scope"), a) or_else ""), json.number(b, "limit"), json.number(b, "spent"), json.number(b, "resetsAt")})
+			_ = collections.append(&f.budgets, Budget {(strings.clone(json.text(b, "scope"), a) or_else ""), json.number(b, "limit"), json.number(b, "spent"), json.number(b, "resetsAt")})
 		}
 	case .Providers:
-		for it in to_slice(list) { collections.append(&f.providers, Named { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(json.text(it, "id"), a) or_else "") }) }
+		for it in to_slice(list) { _ = collections.append(&f.providers, Named { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(json.text(it, "id"), a) or_else "") }) }
 	case .Skills:
-		for it in to_slice(list) { collections.append(&f.skills, Named { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(first_line(json.text(it, "description")), a) or_else "") }) }
+		for it in to_slice(list) { _ = collections.append(&f.skills, Named { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(first_line(json.text(it, "description")), a) or_else "") }) }
 	case .Commands:
-		for it in to_slice(list) { collections.append(&f.commands, Named { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(first_line(json.text(it, "description")), a) or_else "") }) }
+		for it in to_slice(list) { _ = collections.append(&f.commands, Named { (strings.clone(json.text(it, "name"), a) or_else ""), (strings.clone(first_line(json.text(it, "description")), a) or_else "") }) }
 	}
 }
 
@@ -675,7 +672,7 @@ mcp_going :: proc(f: ^Server_Facts, name: string) -> ^Mcp_Going {
 mcp_switch :: proc(app: ^App, name: string, connect: bool) {
 	f := &app.facts
 	if mcp_going(f, name) != nil do return
-	collections.append(&f.going, Mcp_Going {(strings.clone(name, context.allocator) or_else ""), connect})
+	_ = collections.append(&f.going, Mcp_Going {(strings.clone(name, context.allocator) or_else ""), connect})
 	request(app, .Mcp_Done, "POST", fmt.temp("/api/experimental/mcp/{}/{}", tk_http.component_encode(name, context.temp_allocator), connect ?"connect": "disconnect"), tag = name)
 }
 
@@ -870,7 +867,9 @@ settings_page_foot :: proc(user: rawptr, category: string, em: f32) {
 		ui.space(ui.SPACE_3)
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 		if ui.row(.Center, id = "###adv_b") {
-			if ui.button("adv_dir", i18n.tr("Open the settings folder"), lucide.FOLDER).clicked { system_open(filepath.parent(prefs_path())) }
+			if ui.button("adv_dir", i18n.tr("Open the settings folder"), lucide.FOLDER, {disabled = app.prefs_file == ""}).clicked {
+				system_open(filepath.parent(app.prefs_file))
+			}
 			ui.space(ui.CONTROL_GAP)
 			if ui.button("adv_lic", ui.text_shown(app.settings.show_licence ?i18n.tr("Hide the terminal's licence"): i18n.tr("The terminal's licence")), o = { face = .Ghost }).clicked { app.settings.show_licence = !app.settings.show_licence }
 		}
@@ -1089,7 +1088,7 @@ saved_revoking :: proc(f: ^Server_Facts, id: string) -> bool {
 saved_revoke :: proc(app: ^App, id: string) {
 	f := &app.facts
 	if saved_revoking(f, id) do return
-	collections.append(&f.revoking, (strings.clone(id, context.allocator) or_else ""))
+	_ = collections.append(&f.revoking, (strings.clone(id, context.allocator) or_else ""))
 	request(app, .Saved_Done, "DELETE", fmt.temp("/api/permission/saved/{}", id), tag = id)
 }
 

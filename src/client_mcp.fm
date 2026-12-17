@@ -2,17 +2,18 @@
 // registered Mcp_Server_Def (`preview` and `tower`), JSON-RPC 2.0 dispatch on the UI thread, serial-stamped outboxes,
 // tools/list_changed notifications when Backend_Caps changes, and bounded async Mcp_Call tracking.
 //
-// Each link thread owns its WebSocket and outbox mutex; it never reads or mutates App. Incoming frames are posted to
+// Each link thread owns its WebSocket and drains the outbox; it never reads or mutates App. Incoming frames are posted to
 // the UI thread via ui.post carrying Mcp_To{link, socket}. Replies tagged with a stale socket serial are dropped.
 #module tower
 
+#import "base:intrinsics"
 #import "std:collections"
 #import "std:memory"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 #import "std:log"
+#import "std:os"
 #import "std:strings"
-#import "std:sync"
 thread :: #import "std:threads" // (only used under `when !ODIN_TEST`: -vet in tests requires @require)
 time :: #import "std:temporal"
 tk_http :: #import "trame:http"
@@ -27,6 +28,7 @@ Mcp_Link_State :: enum u8 {
 }
 
 Mcp_Out :: struct {
+	next:   ^Mcp_Out,
 	socket: u64,
 	text:   string, // (owned)
 }
@@ -66,13 +68,20 @@ Mcp_Link :: struct {
 	state:     Atomic(Mcp_Link_State), // (atomic)
 	socket:    Atomic(u64), // (atomic) serial of the open socket, 0: none
 	serial:    u64, // last serial given (owned by the link thread)
-	lock:      sync.Mutex, // guards dir, moved, outbox
-	dir:       string, // folder the tools are offered to (owned)
-	moved:     u32, // incremented when dir changes or link is renewed
-	outbox:    collections.Array(Mcp_Out),
+	dir:       string, // folder the tools are offered to (interface-owned)
+	next_dir:  ^Mcp_Folder,
+	target_dir: string, // last folder received by the link worker (owned)
+	moved:     Atomic(u32), // incremented when dir changes or link is renewed
+	outbox:    ^Mcp_Out,
 	caps_sent: Backend_Caps, // UI thread: Backend_Caps last advertised in tools/list on caps_sock
 	caps_sock: u64, // UI thread: socket serial for caps_sent (0: not listed on current socket)
 }
+
+@(private = "file")
+Mcp_Folder :: struct { path: string }
+
+@(private = "file")
+MCP_OUTBOX_CLOSED :: uintptr(1)
 
 @(private = "file")
 Mcp_Pump :: struct {
@@ -124,33 +133,45 @@ mcp_link_def :: proc(l: ^Mcp_Link) -> ^Mcp_Server_Def {
 // Link thread & folder tracking
 
 mcp_link_follow :: proc(l: ^Mcp_Link, dir: string) {
-	if dir == "" do return
-	sync.lock(&l.lock)
-	defer sync.unlock(&l.lock)
-	if dir == l.dir do return
+	if dir == "" || dir == l.dir do return
+	allocator := os.heap_allocator()
+	folder := memory.new(Mcp_Folder, allocator) or { return }
+	folder.path = strings.clone(dir, allocator) or { memory.free(folder, allocator); return }
+	current := strings.clone(dir, context.allocator) or {
+		delete(folder.path, allocator); memory.free(folder, allocator); return
+	}
 	delete(l.dir)
-	l.dir    = (strings.clone(dir, context.allocator) or_else "")
-	l.moved += 1
+	l.dir = current
+	if previous := intrinsics.atomic_exchange(&l.next_dir, folder); previous != nil {
+		delete(previous.path, allocator)
+		memory.free(previous, allocator)
+	}
+	_ = l.moved.add(1, .Release)
+}
+
+@(private = "file")
+mcp_link_read_folder :: proc(l: ^Mcp_Link) {
+	if folder := intrinsics.atomic_exchange(&l.next_dir, nil); folder != nil {
+		allocator := os.heap_allocator()
+		delete(l.target_dir, allocator)
+		l.target_dir = folder.path
+		memory.free(folder, allocator)
+	}
 }
 
 mcp_link_target :: proc(l: ^Mcp_Link) -> (path: string, moved: u32) {
 	def := mcp_link_def(l)
-	sync.lock(&l.lock)
-	defer sync.unlock(&l.lock)
-	return fmt.to_string("/api/experimental/client-mcp?name={}{}", def.name, l.dir != "" ?fmt.temp("&location%5Bdirectory%5D={}", tk_http.component_encode(l.dir, context.temp_allocator)): "", allocator = context.allocator), l.moved
+	version := l.moved.load(.Acquire)
+	mcp_link_read_folder(l)
+	return fmt.to_string("/api/experimental/client-mcp?name={}{}", def.name, l.target_dir != "" ?fmt.temp("&location%5Bdirectory%5D={}", tk_http.component_encode(l.target_dir, context.temp_allocator)): "", allocator = context.allocator), version
 }
 
-mcp_link_moved :: proc(l: ^Mcp_Link, since: u32) -> bool {
-	sync.lock(&l.lock)
-	defer sync.unlock(&l.lock)
-	return l.moved != since
-}
+mcp_link_moved :: proc(l: ^Mcp_Link, since: u32) -> bool { return l.moved.load(.Acquire) != since }
 
 @(private = "file")
 mcp_link_knows :: proc(l: ^Mcp_Link) -> bool {
-	sync.lock(&l.lock)
-	defer sync.unlock(&l.lock)
-	return l.dir != ""
+	mcp_link_read_folder(l)
+	return l.target_dir != ""
 }
 
 @(private = "file")
@@ -160,17 +181,32 @@ mcp_link_over :: proc(l: ^Mcp_Link) -> bool {
 
 @(private = "file")
 mcp_link_flush :: proc(l: ^Mcp_Link, ws: ^tk_http.Socket, socket: u64) {
-	sync.lock(&l.lock)
-	batch   := l.outbox
-	l.outbox = {}
-	sync.unlock(&l.lock)
-
-	for o in to_slice(batch) {
+	list := mcp_take_outbox(l)
+	for o := list; o != nil; o = o.next {
 		if o.socket == socket { _ = l.ws.send(ws, transmute([]u8) o.text) }
-		delete(o.text)
 	}
+	mcp_free_outbox(list)
+}
 
-	delete(batch)
+// Take the published replies in order. Later replies remain with the link for its next poll.
+mcp_take_outbox :: proc(l: ^Mcp_Link) -> ^Mcp_Out {
+	head := intrinsics.atomic_exchange(&l.outbox, nil)
+	ordered: ^Mcp_Out
+	for head != nil {
+		next := head.next
+		head.next, ordered, head = ordered, head, next
+	}
+	return ordered
+}
+
+mcp_free_outbox :: proc(list: ^Mcp_Out) {
+	allocator := os.heap_allocator()
+	for item := list; item != nil; {
+		next := item.next
+		delete(item.text, allocator)
+		memory.free(item, allocator)
+		item = next
+	}
 }
 
 mcp_link_thread :: proc(l: ^Mcp_Link) {
@@ -222,6 +258,9 @@ mcp_link_thread :: proc(l: ^Mcp_Link) {
 		thread.sleep(BROWSER_REOPEN_MS * time.Millisecond)
 	}
 
+	mcp_link_read_folder(l)
+	delete(l.target_dir, os.heap_allocator())
+	mcp_free_outbox(intrinsics.atomic_exchange(&l.outbox, (^Mcp_Out)(rawptr(MCP_OUTBOX_CLOSED))))
 	l.state.store(.Over, .Release)
 	conn_release_post(l.conn)
 }
@@ -232,9 +271,17 @@ mcp_link_start :: proc(app: ^App, def: ^Mcp_Server_Def) -> ^Mcp_Link {
 	l.app, l.ws, l.conn, l.server = app, WS_OPS, app.conn, def
 	#if !#config(TEST, false) {
 		conn_hold(app.conn)
-		thread.create_and_start_with_poly_data(l, mcp_link_thread, self_cleanup = true)
+		app_chore(app, mcp_link_start_work, l)
 	}
 	return l
+}
+
+@(private = "file")
+mcp_link_start_work :: proc(data: rawptr) {
+	l := (^Mcp_Link)(data)
+	if thread.create_and_start_with_poly_data(l, mcp_link_thread, self_cleanup = true) != nil do return
+	l.state.store(.Over, .Release)
+	conn_release_post(l.conn)
 }
 
 @(private = "file")
@@ -292,7 +339,7 @@ mcp_pool_follow :: proc(app: ^App, def: ^Mcp_Server_Def) {
 		has_any := def.has_calls != nil && def.has_calls(app, l)
 		switch {
 		case l.dir != "" && mcp_dir_busy(app, l.dir):
-			collections.append(left, l)
+			_ = collections.append(left, l)
 			active^ = nil
 			if parked >= 0 {
 				active^ = to_slice(left^)[parked]
@@ -324,10 +371,7 @@ mcp_pool_follow :: proc(app: ^App, def: ^Mcp_Server_Def) {
 mcp_pool_renew :: proc(c: ^Conn, def: ^Mcp_Server_Def) {
 	if c == nil do return
 	active, left := def.pool(c)
-	renew :: proc(l: ^Mcp_Link) {
-		sync.lock_scope(&l.lock)
-		l.moved += 1
-	}
+	renew :: proc(l: ^Mcp_Link) { _ = l.moved.add(1, .Release) }
 	if active^ != nil { renew(active^) }
 
 	for l in to_slice(left^) { renew(l) }
@@ -363,10 +407,20 @@ mcp_send :: proc(to: Mcp_To, text: string) -> bool {
 		log.warn("client_mcp: an answer for a socket gone was dropped")
 		return false
 	}
-	sync.lock(&l.lock)
-	collections.append(&l.outbox, Mcp_Out {to.socket, (strings.clone(text, context.allocator) or_else "")})
-	sync.unlock(&l.lock)
-	return true
+	allocator := os.heap_allocator()
+	item := memory.new(Mcp_Out, allocator) or { return false }
+	item.text = strings.clone(text, allocator) or { memory.free(item, allocator); return false }
+	item.socket = to.socket
+	head := intrinsics.atomic_load(&l.outbox)
+	for uintptr(rawptr(head)) != MCP_OUTBOX_CLOSED {
+		item.next = head
+		previous, published := intrinsics.atomic_compare_exchange_strong(&l.outbox, head, item)
+		if published do return true
+		head = previous
+	}
+	item.next = nil
+	mcp_free_outbox(item)
+	return false
 }
 
 mcp_reply :: proc(to: Mcp_To, id, result: string) -> bool {
@@ -459,7 +513,7 @@ mcp_call_free :: proc(c: Mcp_Call) {
 mcp_call_begin_req :: proc(app: ^App, to: Mcp_To, rpc_id: string, kind: Mcp_Call_Kind, target_id := "", extra := "", flag := false) -> u64 {
 	app.mcp.next_id += 1
 	id := app.mcp.next_id
-	collections.append(&app.mcp.calls, Mcp_Call {
+	_ = collections.append(&app.mcp.calls, Mcp_Call {
 			req_id = id,
 			rpc_id = (strings.clone(rpc_id, context.allocator) or_else ""),
 			.to,
@@ -473,7 +527,7 @@ mcp_call_begin_req :: proc(app: ^App, to: Mcp_To, rpc_id: string, kind: Mcp_Call
 }
 
 mcp_call_begin_out :: proc(app: ^App, to: Mcp_To, rpc_id: string, kind: Mcp_Call_Kind, out_id: u64, target_id := "", extra := "", flag := false) {
-	collections.append(&app.mcp.calls, Mcp_Call {
+	_ = collections.append(&app.mcp.calls, Mcp_Call {
 			.out_id,
 			rpc_id = (strings.clone(rpc_id, context.allocator) or_else ""),
 			.to,

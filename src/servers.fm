@@ -5,7 +5,6 @@
 
 #import "std:collections"
 fmt :: #import "std:format"
-tasks :: #import "trame:tasks"
 #import "std:math"
 mem :: #import "std:memory"
 #import "std:strings"
@@ -103,15 +102,15 @@ servers_init :: proc(app: ^App) {
 			if has_local { server_free(s); continue }
 			has_local = true
 		}
-		collections.append(&app.servers, s)
+		_ = collections.append(&app.servers, s)
 	}
 
 	if !has_local {
-		collections.insert(&app.servers, 0, Server {name = (strings.clone(i18n.later("This computer"), context.allocator) or_else ""), local = true})
+		_ = collections.insert(&app.servers, 0, Server {name = (strings.clone(i18n.later("This computer"), context.allocator) or_else ""), local = true})
 	}
 	app.server = 0
 	if argv {
-		collections.append(&app.servers, Server {name = (strings.clone(i18n.later("Command line"), context.allocator) or_else ""), argv = true})
+		_ = collections.append(&app.servers, Server {name = (strings.clone(i18n.later("Command line"), context.allocator) or_else ""), argv = true})
 		app.server = app.servers.count - 1
 	} else if last := settings_get(app, "server"); last != "" {
 		for s, i in to_slice(app.servers) { if s.name == last { app.server = i } }
@@ -126,7 +125,7 @@ servers_init :: proc(app: ^App) {
 servers_visible :: proc(app: ^App) -> []int {
 	out := collections.array_make(int, app.servers.count, context.temp_allocator)
 
-	for s, i in to_slice(app.servers) { if !s.hidden { collections.append(&out, i) } }
+	for s, i in to_slice(app.servers) { if !s.hidden { _ = collections.append(&out, i) } }
 
 	return to_slice(out)
 }
@@ -168,7 +167,7 @@ servers_rediscover :: proc(app: ^App) {
 	if now - app.rediscover_ms < REDISCOVER_MS do return
 	app.rediscover_ms   = now
 	app.rediscover_busy = true
-	tasks.add(&app.cx.chores, rediscover_work, app)
+	app_chore(app, rediscover_work, app)
 }
 
 @(private = "file")
@@ -235,10 +234,10 @@ servers_save :: proc(app: ^App, forget := "") {
 
 	for s in to_slice(app.servers) {
 		if s.argv do continue
-		collections.append(&job.servers, Server {name = (strings.clone(s.name, context.allocator) or_else ""), url = (strings.clone(s.url, context.allocator) or_else ""), password = (strings.clone(s.password, context.allocator) or_else ""), field = (strings.clone(s.field, context.allocator) or_else ""), local = s.local, command = (strings.clone(s.command, context.allocator) or_else ""), folder = (strings.clone(s.folder, context.allocator) or_else ""), hidden = s.hidden})
+		_ = collections.append(&job.servers, Server {name = (strings.clone(s.name, context.allocator) or_else ""), url = (strings.clone(s.url, context.allocator) or_else ""), password = (strings.clone(s.password, context.allocator) or_else ""), field = (strings.clone(s.field, context.allocator) or_else ""), local = s.local, command = (strings.clone(s.command, context.allocator) or_else ""), folder = (strings.clone(s.folder, context.allocator) or_else ""), hidden = s.hidden})
 	}
 
-	tasks.add(&app.cx.chores, servers_save_work, job)
+	app_chore(app, servers_save_work, job)
 }
 
 @(private = "file")
@@ -261,9 +260,10 @@ servers_save_work :: proc(data: rawptr) {
 			delete(s.field)
 			s.field = field
 		}
-		collections.append(&job.entries, store.Entry {(strings.clone(s.name, context.allocator) or_else ""), server_entry_value(s)})
+		_ = collections.append(&job.entries, store.Entry {(strings.clone(s.name, context.allocator) or_else ""), server_entry_value(s)})
 	}
 
+	store.replace(&job.app.stores.servers, to_slice(job.entries))
 	if server_forget_after(job.forget, to_slice(job.servers)) { secrets.forget(SECRETS_APP, job.forget) }
 	if !ui.post(&job.app.state, servers_saved, job) { servers_save_free(job) }
 }
@@ -282,7 +282,6 @@ servers_saved :: proc(data: rawptr, _: u64) {
 	job := (^Servers_Save)(data)
 	defer servers_save_free(job)
 	app := job.app
-	store.replace(&app.stores.servers, to_slice(job.entries))
 	app.servers_in_clear   = false
 	app.passwords_in_clear = job.in_clear
 
@@ -428,7 +427,7 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 			job.cli_url, job.cli_password = (strings.clone(app.cli.url, context.allocator) or_else ""), (strings.clone(app.cli.password, context.allocator) or_else "")
 		}
 		if !s.local && !s.argv && s.password == "" && s.field != "" && (all || k == i) {
-			collections.append(&job.fields, Field_Read {name = (strings.clone(s.name, context.allocator) or_else ""), field = (strings.clone(s.field, context.allocator) or_else "")})
+			_ = collections.append(&job.fields, Field_Read {name = (strings.clone(s.name, context.allocator) or_else ""), field = (strings.clone(s.field, context.allocator) or_else "")})
 		}
 	}
 
@@ -437,7 +436,7 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 		server_connect_now(app, i)
 		return
 	}
-	tasks.add(&app.cx.chores, servers_read_work, job)
+	app_chore(app, servers_read_work, job)
 }
 
 // Connects to server `i`, all it needs known.
@@ -458,8 +457,15 @@ server_connect_now :: proc(app: ^App, i: int) {
 	#if TOWER_DEMO { demo_start(app, c); return }
 	if c.acp != nil { acp_start(c.acp); return } // (its process is its event stream: acp module)
 	conn_hold(c) // (the event thread's: conn_release_post at its end)
+	app_chore(app, server_start_events, c)
+}
+
+@(private = "file")
+server_start_events :: proc(data: rawptr) {
+	c := (^Conn)(data)
+	if conn_stopped(c) { conn_release_post(c); return }
 	c.event_thread = thread.create_and_start_with_data(c, events_thread)
-	if c.event_thread == nil { conn_release(app, c) }
+	if c.event_thread == nil { conn_release_post(c) }
 }
 
 // Server `i` is the one shown, and the one the next start shows.
@@ -625,6 +631,7 @@ server_known_end :: proc(app: ^App) {
 threads_stop :: proc(app: ^App) {
 	diff_full_close(&app.cx.diff_full)
 	recent_chat_clear(&app.recent_chat)
+	request_discard_pending(app)
 
 	for c in to_slice(app.cx.conns) { conn_stop(c) }
 
@@ -939,7 +946,7 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 				server_free(old)
 				to_slice(app.servers)[i] = s
 			} else {
-				collections.append(&app.servers, s)
+				_ = collections.append(&app.servers, s)
 				i = app.servers.count - 1
 			}
 			servers_save(app, forget = forget)
@@ -964,7 +971,7 @@ secret_available :: proc(app: ^App) -> (up, known: bool) {
 	if stale && !store_asking.load(.Acquire) {
 		store_asking.store(true, .Release)
 		store_asked = time.monotonic_now()
-		tasks.add(&app.cx.chores, secret_ask_work, app)
+		app_chore(app, secret_ask_work, app)
 	}
 	return store_up.load(.Acquire), store_known.load(.Acquire)
 }

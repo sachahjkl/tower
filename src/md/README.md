@@ -22,6 +22,16 @@ purpose, the decisions, what was refused.
   Pixel checks, screenshots and performance measurements use the renderer.
 - Each test app starts with empty transport lists. The test runner can reuse a thread while an earlier app
   still has unanswered requests.
+- Open the notification log before the first frame. Tests open an in-memory log during setup.
+- Submit dictation commands without waiting for the worker. If its queue fills, retry the commands in order.
+- Submit requests without taking the connection pool's lock. A worker admits requests for a later deadline into the timed queue.
+- Keep application chores in submission order. In particular, a password removal must follow the save that replaced it.
+- Keep settings, pins and swarm templates available in memory. Persist each accepted edit in order on the store worker.
+- The window pump applies notifications. A worker prepares the pixels for a diagram copy.
+  Linux publishes copies in the window pump. Windows orders copies and pastes on one clipboard worker.
+- The interface publishes MCP replies with their socket serial. The link drains those replies in order and drops stale serials.
+- Sample wall time before building a window. Its time labels and outgoing IDs share that sample. Generate the random part of each ID from a key seeded at startup.
+- The terminal publishes typed bytes to a bounded outbox. The socket thread takes them in order. A lost connection drops pending input.
 - Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while
   Git flake inputs use LF. Including that file gives the same revision two different cache paths.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can

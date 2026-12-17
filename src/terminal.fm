@@ -16,6 +16,7 @@
 // about it goes by, and leaving that server leaves its shells running there (terminals_forget).
 #module tower
 
+#import "base:intrinsics"
 #import "std:collections"
 #import "std:memory"
 host :: #import "trame:host"
@@ -23,8 +24,8 @@ host :: #import "trame:host"
 fmt :: #import "std:format"
 tk_http :: #import "trame:http"
 #import "std:math"
+#import "std:os"
 #import "std:strings"
-#import "std:sync"
 thread :: #import "std:threads"
 time :: #import "std:temporal"
 #import "trame:draw"
@@ -51,9 +52,14 @@ Term_Link :: enum u8 {
 Term_Conn :: struct {
 	stop:   Atomic(bool),
 	renew:  Atomic(bool), // (atomic) the socket may be dead without knowing it: opened again, from the cursor
-	lock:   sync.Mutex,
-	out:    collections.Array(u8), // what goes to the shell
+	out:    ^Term_Input,
+	out_bytes: Atomic(int),
 	cursor: i64, // how far its output was read, as the server counts: where the next socket starts (the thread's while it runs)
+}
+
+Term_Input :: struct {
+	next: ^Term_Input,
+	text: string,
 }
 
 Term :: struct {
@@ -153,7 +159,10 @@ terms_recolour :: proc(app: ^App) {
 }
 
 term_free :: proc(t: ^Term) {
-	if t.conn != nil { t.conn.stop.store(true, .Release) }
+	if t.conn != nil {
+		t.conn.stop.store(true, .Release)
+		term_output_clear(t.conn)
+	}
 	vt.destroy(t.emulation)
 	term.destroy(&t.view)
 	delete(t.id); delete(t.title); delete(t.dir)
@@ -171,19 +180,66 @@ term_title_changed :: proc(user: rawptr, title: string) {
 // (Nothing reads the outbox of a shell without a socket: keys typed then are dropped, and they would run later, unseen.)
 term_send :: proc(t: ^Term, s: string) {
 	if t.conn == nil || len(s) == 0 || t.link >= .Lost do return
-	sync.lock(&t.conn.lock)
-	if t.conn.out.count + len(s) <= TERM_OUT_MAX { collections.append_slice(&t.conn.out, transmute([]u8)(s)) }
-	sync.unlock(&t.conn.lock)
+	c := t.conn
+	if len(s) > TERM_OUT_MAX - c.out_bytes.load(.Acquire) do return
+	allocator := os.heap_allocator()
+	input := (memory.new(Term_Input, allocator) or_else nil)
+	if input == nil do return
+	text, err := strings.clone(s, allocator)
+	if err != .None {
+		memory.free(input, allocator)
+		return
+	}
+	input.text = text
+	_ = c.out_bytes.add(len(text), .Acq_Rel)
+	head := intrinsics.atomic_load(&c.out)
+
+	for {
+		input.next = head
+		previous, published := intrinsics.atomic_compare_exchange_strong(&c.out, head, input)
+		if published do return
+		head = previous
+	}
+}
+
+// Each batch is published last input first. Fill the output from the end to restore typing order.
+term_output_text :: proc(input: ^Term_Input, allocator := context.temp_allocator) -> []u8 {
+	count := 0
+	for item := input; item != nil; item = item.next { count += len(item.text) }
+	if count == 0 do return nil
+	data := (memory.make_slice(u8, count, allocator) or_else nil)
+	if data == nil do return nil
+	for item := input; item != nil; item = item.next {
+		count -= len(item.text)
+		copy(data[count:], transmute([]u8)(item.text))
+	}
+	return data
+}
+
+@(private = "file")
+term_output_release :: proc(c: ^Term_Conn, input: ^Term_Input) {
+	allocator := os.heap_allocator()
+	count := 0
+	for item := input; item != nil; {
+		next := item.next
+		count += len(item.text)
+		delete(item.text, allocator)
+		memory.free(item, allocator)
+		item = next
+	}
+	_ = c.out_bytes.sub(count, .Acq_Rel)
+}
+
+term_output_clear :: proc(c: ^Term_Conn) {
+	term_output_release(c, intrinsics.atomic_exchange(&c.out, nil))
 }
 
 // (on the shell's thread)
 @(private = "file")
 term_flush :: proc(ws: ^tk_http.Socket, c: ^Term_Conn) {
-	sync.lock(&c.lock)
-	data := (memory.make_slice(u8, int(c.out.count), context.temp_allocator) or_else nil)
-	copy(data, to_slice(c.out))
-	clear(&c.out)
-	sync.unlock(&c.lock)
+	input := intrinsics.atomic_exchange(&c.out, nil)
+	data := term_output_text(input)
+	term_output_release(c, input)
 	if len(data) > 0 { _ = WS_OPS.send(ws, data) }
 	memory.free_all(context.temp_allocator)
 }
@@ -281,6 +337,11 @@ term_thread :: proc(job: ^Term_Thread) {
 		for left := term_backoff_ms(tries); left > 0 && !c.stop.load(.Acquire); left -= TERM_RETRY_STEP_MS { thread.sleep(TERM_RETRY_STEP_MS * time.Millisecond) }
 	}
 
+	term_thread_free(job)
+}
+
+@(private = "file")
+term_thread_free :: proc(job: ^Term_Thread) {
 	conn_release_post(job.server)
 	delete(job.id); delete(job.path); delete(job.list_path)
 	memory.free(job, context.allocator)
@@ -300,7 +361,17 @@ term_connect :: proc(app: ^App, t: ^Term) {
 	job := (memory.new(Term_Thread, context.allocator) or_else nil)
 	job^ = {app, t.conn, t.server, (strings.clone(t.id, context.allocator) or_else ""), (strings.clone(term_path(t, "/connect"), context.allocator) or_else ""), (strings.clone(term_list_path(t.dir), context.allocator) or_else "")}
 	conn_hold(t.server)
-	thread.create_and_start_with_poly_data(job, term_thread, self_cleanup = true)
+	app_chore(app, term_connect_work, job)
+}
+
+@(private = "file")
+term_connect_work :: proc(data: rawptr) {
+	job := (^Term_Thread)(data)
+	if !job.conn.stop.load(.Acquire) {
+		if thread.create_and_start_with_poly_data(job, term_thread, self_cleanup = true) != nil do return
+		term_post(job, {is_link = true, link = .Lost, given_up = true})
+	}
+	term_thread_free(job)
 }
 
 // On the interface's thread.
@@ -319,9 +390,7 @@ term_news :: proc(data: rawptr, _: u64) {
 term_link_set :: proc(app: ^App, t: ^Term, link: Term_Link, given_up := false) {
 	t.link, t.given_up = link, given_up
 	if link >= .Lost && t.conn != nil {
-		sync.lock(&t.conn.lock)
-		clear(&t.conn.out)
-		sync.unlock(&t.conn.lock)
+		term_output_clear(t.conn)
 	}
 	if link == .Attached {
 		t.size_sent = {} // (a shell found again, a server back: it is told, once)
@@ -486,7 +555,7 @@ term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 	t.server = app.conn
 	t.app    = app
 	if t.emulation != nil { term.group_add(term_group(app), &t.view) }
-	collections.append(&s.list, t)
+	_ = collections.append(&s.list, t)
 	term_connect(app, t)
 	return t
 }
@@ -582,7 +651,7 @@ term_forget_one :: proc(app: ^App, t: ^Term) {
 	for o, i in to_slice(s.list) { if o == t { collections.ordered_remove(&s.list, i); break } }
 
 	if t.conn != nil { t.conn.stop.store(true, .Release) }
-	collections.append(&s.gone, t)
+	_ = collections.append(&s.gone, t)
 }
 
 // A tab closed: the shell is closed on its server (unless it is over already). The last one closes the area.
@@ -698,7 +767,6 @@ term_group :: proc(app: ^App) -> ^term.Group {
 			s := &(^App)(user).cx.terms
 			s.menu_for, s.menu_at = v, at
 		}
-		g.on_copy = proc(user: rawptr, v: ^term.View, text: string) { clip_set(text) }
 		g.on_focus = proc(user: rawptr, v: ^term.View) {
 			app := (^App)(user)
 

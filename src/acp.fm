@@ -51,6 +51,7 @@ Acp :: struct {
 	lock:        sync.Mutex, // what follows, and closing
 	closing:     bool,
 	stopping:    bool, // intentionally stopped (acp_stop): never auto-restarts
+	stop_requested: Atomic(bool),
 	auth_needed: bool, // waiting for user sign-in: never auto-restarts
 	restarting:  bool, // a delayed restart is queued on pool
 	crashes:     int, // unexpected exits in this run
@@ -224,17 +225,43 @@ acp_spawn_peer :: proc(a: ^Acp) {
 	rpc.call(a.peer, "initialize", params, tag = u64(Tag.Initialize), timeout = ACP_CALL_TIMEOUT)
 }
 
-// (The interface's thread.) The process starts, initialize is asked; the connection is held until its end is drained.
+// The connection stays alive until startup fails or the agent's end is drained.
 acp_start :: proc(a: ^Acp) {
 	conn_hold(a.conn)
-	tasks.start(&a.pool, {threads = 1})
+	app_chore(a.conn.app, acp_start_work, a)
+}
+
+@(private = "file")
+acp_start_work :: proc(data: rawptr) {
+	a := (^Acp)(data)
 	sync.lock(&a.lock)
+	if a.stop_requested.load(.Acquire) || a.stopping {
+		sync.unlock(&a.lock)
+		conn_release_post(a.conn)
+		return
+	}
+	tasks.start(&a.pool, {threads = 1})
 	acp_spawn_peer(a)
 	sync.unlock(&a.lock)
 }
 
-// Its end is asked (a server switch, Disconnect, the window closed): cancels any pending restart, closes stdin, then the tree goes. Any thread.
+// The interface asks the serial worker to stop the peer and cancel any pending restart.
 acp_stop :: proc(a: ^Acp) {
+	if a.stop_requested.exchange(true, .Acq_Rel) do return
+	conn_hold(a.conn)
+	app_chore(a.conn.app, acp_stop_work, a)
+}
+
+@(private = "file")
+acp_stop_work :: proc(data: rawptr) {
+	a := (^Acp)(data)
+	acp_stop_now(a)
+	conn_release_post(a.conn)
+}
+
+// The worker stops the process. The test teardown can also call this after the interface closes.
+acp_stop_now :: proc(a: ^Acp) {
+	a.stop_requested.store(true, .Release)
 	sync.lock(&a.lock)
 	a.stopping = true
 	peer      := a.peer
@@ -338,14 +365,14 @@ acp_split_command :: proc(line: string) -> []string {
 		case r == '"':
 			quoted, has = !quoted, true
 		case (r == ' ' || r == '\t') && !quoted:
-			if has { collections.append(&out, (strings.clone(strings.to_string(&b), context.allocator) or_else "")); strings.clear(&b); has = false }
+			if has { _ = collections.append(&out, (strings.clone(strings.to_string(&b), context.allocator) or_else "")); strings.clear(&b); has = false }
 		case:
-			strings.builder_write_rune(&b, r)
+			_, _ = strings.builder_write_rune(&b, r)
 			has = true
 		}
 	}
 
-	if has { collections.append(&out, (strings.clone(strings.to_string(&b), context.allocator) or_else "")) }
+	if has { _ = collections.append(&out, (strings.clone(strings.to_string(&b), context.allocator) or_else "")) }
 	return to_slice(out)
 }
 
@@ -376,20 +403,20 @@ Ev :: struct {
 ev_start :: proc(e: ^Ev, kind, sid: string) {
 	e.b = strings.builder_make(allocator = context.temp_allocator)
 	e.w = json.writer_make(&e.b)
-	json.write_object_begin(&e.w)
-	json.write_key(&e.w, "type"); json.write_string(&e.w, kind)
-	json.write_key(&e.w, "created"); json.write_float(&e.w, now_epoch_ms())
-	json.write_key(&e.w, "data"); json.write_object_begin(&e.w)
-	if sid != "" { json.write_key(&e.w, "sessionID"); json.write_string(&e.w, sid) }
+	_ = json.write_object_begin(&e.w)
+	_ = json.write_key(&e.w, "type"); _ = json.write_string(&e.w, kind)
+	_ = json.write_key(&e.w, "created"); _ = json.write_float(&e.w, now_epoch_ms())
+	_ = json.write_key(&e.w, "data"); _ = json.write_object_begin(&e.w)
+	if sid != "" { _ = json.write_key(&e.w, "sessionID"); _ = json.write_string(&e.w, sid) }
 }
 
 @(private = "file")
-ev_text :: proc(e: ^Ev, k, v: string) { json.write_key(&e.w, k); json.write_string(&e.w, v) }
+ev_text :: proc(e: ^Ev, k, v: string) { _ = json.write_key(&e.w, k); _ = json.write_string(&e.w, v) }
 
 @(private = "file")
 ev_post :: proc(a: ^Acp, e: ^Ev) {
-	json.write_object_end(&e.w)
-	json.write_object_end(&e.w)
+	_ = json.write_object_end(&e.w)
+	_ = json.write_object_end(&e.w)
 	m := event_read(a.conn, strings.to_string(&e.b))
 	if !ui.post(&a.app.state, on_event, m, EVENT_WORD) { event_free(m) }
 }
@@ -617,7 +644,7 @@ acp_options_read :: proc(a: ^Acp, s: ^Acp_Session, options: json.Array) {
 			ex.current = (strings.clone(json.text(o, "currentValue"), a.alloc) or_else "")
 			acp_select_values_read(a, &ex.values, o)
 		}
-		collections.append(&s.extras, ex)
+		_ = collections.append(&s.extras, ex)
 	}
 }
 
@@ -642,7 +669,7 @@ acp_choice_reset :: proc(a: ^Acp, c: ^Acp_Choice, current, option: string) {
 @(private = "file")
 acp_value_add :: proc(a: ^Acp, list: ^collections.Array(Acp_Value), id: string, it: json.Value) {
 	if id == "" do return
-	collections.append(list, Acp_Value {(strings.clone(id, a.alloc) or_else ""), (strings.clone(json.text(it, "name"), a.alloc) or_else ""), (strings.clone(json.text(it, "description"), a.alloc) or_else "")})
+	_ = collections.append(list, Acp_Value {(strings.clone(id, a.alloc) or_else ""), (strings.clone(json.text(it, "name"), a.alloc) or_else ""), (strings.clone(json.text(it, "description"), a.alloc) or_else "")})
 }
 
 @(private = "file")
@@ -663,7 +690,7 @@ acp_catalog_note :: proc(a: ^Acp, s: ^Acp_Session) {
 		values := to_slice(s.choices[setting].values)
 		if len(values) == 0 || acp_values_same(to_slice(a.catalog[setting]), values) { continue }
 		clear(&a.catalog[setting])
-		collections.append_slice(&a.catalog[setting], values) // (the strings are the arena's: shared, never freed one by one)
+		_ = collections.append_slice(&a.catalog[setting], values) // (the strings are the arena's: shared, never freed one by one)
 		changed[setting] = true
 	}
 
@@ -736,38 +763,38 @@ acp_selected :: proc(a: ^Acp, s: ^Acp_Session) {
 		e: Ev
 		ev_start(&e, "session.model.selected", s.id)
 		std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-		json.write_key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(s.choices[.Model].current, s.choices[.Speed].current, std), s.choices[.Effort].current)
+		_ = json.write_key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(s.choices[.Model].current, s.choices[.Speed].current, std), s.choices[.Effort].current)
 		ev_post(a, &e)
 	}
 }
 
 @(private = "file")
 acp_options_json :: proc(w: ^json.Writer, extras: []Acp_Extra) {
-	json.write_array_begin(w)
+	_ = json.write_array_begin(w)
 
 	for ex in extras {
-		json.write_object_begin(w)
-		json.write_key(w, "id"); json.write_string(w, ex.id)
-		json.write_key(w, "name"); json.write_string(w, ex.name != "" ?ex.name: ex.id)
-		json.write_key(w, "description"); json.write_string(w, ex.description)
-		json.write_key(w, "category"); json.write_string(w, ex.category)
-		json.write_key(w, "boolean"); json.write_bool(w, ex.is_bool)
-		json.write_key(w, "currentValue"); json.write_string(w, ex.current)
-		json.write_key(w, "options"); json.write_array_begin(w)
+		_ = json.write_object_begin(w)
+		_ = json.write_key(w, "id"); _ = json.write_string(w, ex.id)
+		_ = json.write_key(w, "name"); _ = json.write_string(w, ex.name != "" ?ex.name: ex.id)
+		_ = json.write_key(w, "description"); _ = json.write_string(w, ex.description)
+		_ = json.write_key(w, "category"); _ = json.write_string(w, ex.category)
+		_ = json.write_key(w, "boolean"); _ = json.write_bool(w, ex.is_bool)
+		_ = json.write_key(w, "currentValue"); _ = json.write_string(w, ex.current)
+		_ = json.write_key(w, "options"); _ = json.write_array_begin(w)
 
 		for v in to_slice(ex.values) {
-			json.write_object_begin(w)
-			json.write_key(w, "value"); json.write_string(w, v.id)
-			json.write_key(w, "name"); json.write_string(w, v.name)
-			json.write_key(w, "description"); json.write_string(w, v.description)
-			json.write_object_end(w)
+			_ = json.write_object_begin(w)
+			_ = json.write_key(w, "value"); _ = json.write_string(w, v.id)
+			_ = json.write_key(w, "name"); _ = json.write_string(w, v.name)
+			_ = json.write_key(w, "description"); _ = json.write_string(w, v.description)
+			_ = json.write_object_end(w)
 		}
 
-		json.write_array_end(w)
-		json.write_object_end(w)
+		_ = json.write_array_end(w)
+		_ = json.write_object_end(w)
 	}
 
-	json.write_array_end(w)
+	_ = json.write_array_end(w)
 }
 
 @(private = "file")
@@ -775,17 +802,17 @@ acp_options_post :: proc(a: ^Acp, s: ^Acp_Session) {
 	if s.loading || s.extras.count == 0 do return
 	e: Ev
 	ev_start(&e, "session.options.updated", s.id)
-	json.write_key(&e.w, "options"); acp_options_json(&e.w, to_slice(s.extras))
+	_ = json.write_key(&e.w, "options"); acp_options_json(&e.w, to_slice(s.extras))
 	ev_post(a, &e)
 }
 
 @(private = "file")
 acp_model_json :: proc(w: ^json.Writer, a: ^Acp, model, variant: string) {
-	json.write_object_begin(w)
-	json.write_key(w, "id"); json.write_string(w, model)
-	json.write_key(w, "providerID"); json.write_string(w, a.name)
-	if variant != "" { json.write_key(w, "variant"); json.write_string(w, variant) }
-	json.write_object_end(w)
+	_ = json.write_object_begin(w)
+	_ = json.write_key(w, "id"); _ = json.write_string(w, model)
+	_ = json.write_key(w, "providerID"); _ = json.write_string(w, a.name)
+	if variant != "" { _ = json.write_key(w, "variant"); _ = json.write_string(w, variant) }
+	_ = json.write_object_end(w)
 }
 
 // What an answer of the session is by: its mode, else the agent's own name (an agent with no modes).
@@ -835,7 +862,7 @@ acp_session_add :: proc(a: ^Acp, id, cwd: string) -> ^Acp_Session {
 	for &c in s.choices { c.values = collections.array_make(Acp_Value, allocator = a.alloc) }
 
 	s.extras = collections.array_make(Acp_Extra, allocator = a.alloc)
-	collections.append(&a.sessions, s)
+	_ = collections.append(&a.sessions, s)
 	return s
 }
 
@@ -867,7 +894,7 @@ acp_part_close :: proc(a: ^Acp, s: ^Acp_Session) {
 	e: Ev
 	ev_start(&e, p.kind == .Text ?"session.text.ended": "session.reasoning.ended", s.id)
 	ev_text(&e, "assistantMessageID", m.id)
-	json.write_key(&e.w, "ordinal"); json.write_int(&e.w, i64(p.ordinal))
+	_ = json.write_key(&e.w, "ordinal"); _ = json.write_int(&e.w, i64(p.ordinal))
 	ev_text(&e, "text", string(to_slice(p.text)))
 	ev_post(a, &e)
 }
@@ -895,7 +922,7 @@ acp_answer :: proc(a: ^Acp, s: ^Acp_Session, id: string) -> ^Acp_Message {
 	if s.assistant >= 0 && (id == "" || to_slice(s.messages)[s.assistant].id == id) { return &to_slice(s.messages)[s.assistant] }
 	acp_answer_close(a, s, "")
 	mid := id != "" ? (strings.clone(id, a.alloc) or_else ""): acp_id(a, "msg")
-	collections.append(&s.messages, Acp_Message {id = mid, kind = .Assistant, created = now_epoch_ms(), parts = collections.array_make(Acp_Part, allocator = a.alloc),
+	_ = collections.append(&s.messages, Acp_Message {id = mid, kind = .Assistant, created = now_epoch_ms(), parts = collections.array_make(Acp_Part, allocator = a.alloc),
 			agent = acp_mode(a, s), model = s.choices[.Model].current, variant = s.choices[.Effort].current, speed = s.choices[.Speed].current})
 	s.assistant = s.messages.count - 1
 	if !s.loading {
@@ -906,9 +933,9 @@ acp_answer :: proc(a: ^Acp, s: ^Acp_Session, id: string) -> ^Acp_Message {
 		ev_text(&e, "agent", m.agent)
 		if m.model != "" {
 			std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-			json.write_key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
+			_ = json.write_key(&e.w, "model"); acp_model_json(&e.w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
 		}
-		json.write_key(&e.w, "started"); json.write_float(&e.w, now_epoch_ms())
+		_ = json.write_key(&e.w, "started"); _ = json.write_float(&e.w, now_epoch_ms())
 		ev_post(a, &e)
 	}
 	return &to_slice(s.messages)[s.assistant]
@@ -924,23 +951,23 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 
 		for p in to_slice(m.parts) { if p.kind == kind { n += 1 } }
 
-		collections.append(&m.parts, Acp_Part {.kind, ordinal = n, text = collections.array_make(u8, allocator = a.alloc)})
+		_ = collections.append(&m.parts, Acp_Part {.kind, ordinal = n, text = collections.array_make(u8, allocator = a.alloc)})
 		s.part = m.parts.count - 1
 		if !s.loading {
 			e: Ev
 			ev_start(&e, kind == .Text ?"session.text.started": "session.reasoning.started", s.id)
 			ev_text(&e, "assistantMessageID", m.id)
-			json.write_key(&e.w, "ordinal"); json.write_int(&e.w, i64(n))
+			_ = json.write_key(&e.w, "ordinal"); _ = json.write_int(&e.w, i64(n))
 			ev_post(a, &e)
 		}
 	}
 	p := &to_slice(m.parts)[s.part]
-	collections.append_slice(&p.text, transmute([]u8)(delta))
+	_ = collections.append_slice(&p.text, transmute([]u8)(delta))
 	if s.loading do return
 	e: Ev
 	ev_start(&e, kind == .Text ?"session.text.delta": "session.reasoning.delta", s.id)
 	ev_text(&e, "assistantMessageID", m.id)
-	json.write_key(&e.w, "ordinal"); json.write_int(&e.w, i64(p.ordinal))
+	_ = json.write_key(&e.w, "ordinal"); _ = json.write_int(&e.w, i64(p.ordinal))
 	ev_text(&e, "delta", delta)
 	ev_post(a, &e)
 }
@@ -950,13 +977,13 @@ acp_text :: proc(a: ^Acp, s: ^Acp_Session, kind: Part_Kind, delta, id: string) {
 acp_user_text :: proc(a: ^Acp, s: ^Acp_Session, text, id: string) {
 	n := s.messages.count
 	if n > 0 && to_slice(s.messages)[n - 1].kind == .User && (id == "" || to_slice(s.messages)[n - 1].id == id) {
-		collections.append_slice(&to_slice(s.messages)[n - 1].text, transmute([]u8)(text))
+		_ = collections.append_slice(&to_slice(s.messages)[n - 1].text, transmute([]u8)(text))
 		return
 	}
 	acp_answer_close(a, s, "")
 	m := Acp_Message {id = id != "" ? (strings.clone(id, a.alloc) or_else ""): acp_id(a, "msg"), kind = .User, created = now_epoch_ms(), text = collections.array_make(u8, allocator = a.alloc)}
-	collections.append_slice(&m.text, transmute([]u8)(text))
-	collections.append(&s.messages, m)
+	_ = collections.append_slice(&m.text, transmute([]u8)(text))
+	_ = collections.append(&s.messages, m)
 }
 
 // The tool an ACP kind is in Tower's views (the tool views module reads the name).
@@ -999,7 +1026,7 @@ acp_tool_child :: proc(u: json.Value) -> string {
 acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
+	_ = json.write_object_begin(&w)
 	raw := json.object(update, "rawInput")
 	// (an update without rawInput adds to what the call had: Claude's last update of a sub-agent carries only its result)
 	if !json.has(update, "rawInput") && prev != "" {
@@ -1007,11 +1034,11 @@ acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 		raw   = json.object(v)
 	}
 
-	for _me in json.object_entries(&raw) { if _me.state != .Occupied do continue; k, v := _me.key, _me.value; json.write_key(&w, k); json.write_value(&w, v) }
+	for _me in json.object_entries(&raw) { if _me.state != .Occupied do continue; k, v := _me.key, _me.value; _ = json.write_key(&w, k); _ = json.write_value(&w, v) }
 
 	add :: proc(w: ^json.Writer, raw: json.Object, k, v: string) {
 		if v == "" || json.object_has(&raw, k) do return
-		json.write_key(w, k); json.write_string(w, v)
+		_ = json.write_key(w, k); _ = json.write_string(w, v)
 	}
 	path := ""
 	if locs := json.array(update, "locations"); locs.items.count > 0 { path = json.text(to_slice(locs)[0], "path") }
@@ -1035,7 +1062,7 @@ acp_tool_input :: proc(update: json.Value, name, prev: string) -> string {
 		add(&w, raw, "sessionID", child)
 	}
 	if json.object_len(&raw) == 0 && path == "" && name != "bash" { add(&w, raw, "title", json.text(update, "title")) }
-	json.write_object_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -1051,8 +1078,8 @@ acp_tool_output :: proc(update: json.Value) -> string {
 		case "diff": t = json.text(c, "path")
 		}
 		if t == "" do continue
-		if strings.builder_len(&b) > 0 { strings.builder_write_byte(&b, '\n') }
-		strings.builder_write_string(&b, t)
+		if strings.builder_len(&b) > 0 { _ = strings.builder_write_byte(&b, '\n') }
+		_, _ = strings.builder_write_string(&b, t)
 	}
 
 	if strings.builder_len(&b) == 0 {
@@ -1085,7 +1112,7 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 		name := acp_claude_tool(u)
 		if name == "" { name = json.text(u, "name") }
 		if name == "" { name = acp_tool_name(json.text(u, "kind"), json.text(u, "title")) }
-		collections.append(&m.parts, Acp_Part {kind = .Tool, tool_id = (strings.clone(id, a.alloc) or_else ""), name = (strings.clone(name, a.alloc) or_else ""), status = "running"})
+		_ = collections.append(&m.parts, Acp_Part {kind = .Tool, tool_id = (strings.clone(id, a.alloc) or_else ""), name = (strings.clone(name, a.alloc) or_else ""), status = "running"})
 		p = &to_slice(m.parts)[m.parts.count - 1]
 	}
 	if fresh || json.has(u, "rawInput") || json.array(u, "content").items.count > 0 || json.has(u, "locations") {
@@ -1099,7 +1126,7 @@ acp_tool :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, made: bool) {
 			}
 			ev_start(&e, "session.tool.called", s.id)
 			ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-			json.write_key(&e.w, "input"); json.write_raw(&e.w, p.input)
+			_ = json.write_key(&e.w, "input"); _ = json.write_raw(&e.w, p.input)
 			ev_post(a, &e)
 		}
 	}
@@ -1147,13 +1174,13 @@ acp_tool_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^Acp_Message, p: ^Acp_Part, st
 	if status == "completed" {
 		ev_start(&e, "session.tool.success", s.id)
 		ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-		json.write_key(&e.w, "content"); json.write_array_begin(&e.w)
-		json.write_object_begin(&e.w); ev_text(&e, "type", "text"); ev_text(&e, "text", p.output); json.write_object_end(&e.w)
-		json.write_array_end(&e.w)
+		_ = json.write_key(&e.w, "content"); _ = json.write_array_begin(&e.w)
+		_ = json.write_object_begin(&e.w); ev_text(&e, "type", "text"); ev_text(&e, "text", p.output); _ = json.write_object_end(&e.w)
+		_ = json.write_array_end(&e.w)
 	} else {
 		ev_start(&e, "session.tool.failed", s.id)
 		ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-		json.write_key(&e.w, "error"); json.write_object_begin(&e.w); ev_text(&e, "message", p.output); json.write_object_end(&e.w)
+		_ = json.write_key(&e.w, "error"); _ = json.write_object_begin(&e.w); ev_text(&e, "message", p.output); _ = json.write_object_end(&e.w)
 	}
 	ev_post(a, &e)
 }
@@ -1163,22 +1190,22 @@ acp_tool_end :: proc(a: ^Acp, s: ^Acp_Session, m: ^Acp_Message, p: ^Acp_Part, st
 acp_plan :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "todos"); json.write_array_begin(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "todos"); _ = json.write_array_begin(&w)
 
 	for it in to_slice(json.array(u, "entries")) {
-		json.write_object_begin(&w)
-		json.write_key(&w, "content"); json.write_string(&w, json.text(it, "content"))
-		json.write_key(&w, "status"); json.write_string(&w, json.text(it, "status"))
-		json.write_key(&w, "priority"); json.write_string(&w, json.text(it, "priority"))
-		json.write_object_end(&w)
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "content"); _ = json.write_string(&w, json.text(it, "content"))
+		_ = json.write_key(&w, "status"); _ = json.write_string(&w, json.text(it, "status"))
+		_ = json.write_key(&w, "priority"); _ = json.write_string(&w, json.text(it, "priority"))
+		_ = json.write_object_end(&w)
 	}
 
-	json.write_array_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
 	m := acp_answer(a, s, "")
 	acp_part_close(a, s)
-	collections.append(&m.parts, Acp_Part {kind = .Tool, tool_id = acp_id(a, "plan"), name = "todowrite", status = "completed", input = (strings.clone(strings.to_string(&b), a.alloc) or_else "")})
+	_ = collections.append(&m.parts, Acp_Part {kind = .Tool, tool_id = acp_id(a, "plan"), name = "todowrite", status = "completed", input = (strings.clone(strings.to_string(&b), a.alloc) or_else "")})
 	p := &to_slice(m.parts)[m.parts.count - 1]
 	if s.loading do return
 	e: Ev
@@ -1187,7 +1214,7 @@ acp_plan :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	ev_post(a, &e)
 	ev_start(&e, "session.tool.called", s.id)
 	ev_text(&e, "assistantMessageID", m.id); ev_text(&e, "id", p.tool_id)
-	json.write_key(&e.w, "input"); json.write_raw(&e.w, p.input)
+	_ = json.write_key(&e.w, "input"); _ = json.write_raw(&e.w, p.input)
 	ev_post(a, &e)
 	acp_tool_end(a, s, m, p, "completed")
 }
@@ -1238,10 +1265,10 @@ acp_update :: proc(a: ^Acp, params: json.Value) {
 		if s.loading do return
 		e: Ev
 		ev_start(&e, "session.usage.updated", s.id)
-		json.write_key(&e.w, "cost"); json.write_float(&e.w, json.number(u, "cost", "amount"))
-		json.write_key(&e.w, "tokens"); json.write_object_begin(&e.w)
-		json.write_key(&e.w, "input"); json.write_float(&e.w, json.number(u, "used"))
-		json.write_object_end(&e.w)
+		_ = json.write_key(&e.w, "cost"); _ = json.write_float(&e.w, json.number(u, "cost", "amount"))
+		_ = json.write_key(&e.w, "tokens"); _ = json.write_object_begin(&e.w)
+		_ = json.write_key(&e.w, "input"); _ = json.write_float(&e.w, json.number(u, "used"))
+		_ = json.write_object_end(&e.w)
 		ev_post(a, &e)
 	}
 }
@@ -1296,12 +1323,12 @@ acp_child :: proc(a: ^Acp, parent: ^Acp_Session, u: json.Value) {
 @(private = "file")
 acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	strings.builder_write_string(&b, json.text(u, "content", "text")) // (a chunk carries one block)
+	_, _ = strings.builder_write_string(&b, json.text(u, "content", "text")) // (a chunk carries one block)
 
 	for c in to_slice(json.array(u, "content")) {
 		t := json.text(c, "text")
 		if strings.has_prefix(t, "<tools-used-before-summary>") do continue // (the adapter's note for the model)
-		strings.builder_write_string(&b, t)
+		_, _ = strings.builder_write_string(&b, t)
 	}
 
 	text := strings.to_string(&b)
@@ -1323,17 +1350,17 @@ acp_message :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value, mid: string) {
 	c.card = (strings.clone(mid, a.alloc) or_else "")
 	vb    := strings.builder_make(allocator = context.temp_allocator)
 	w     := json.writer_make(&vb)
-	json.write_object_begin(&w)
-	json.write_key(&w, "toolCallId"); json.write_string(&w, mid)
-	json.write_key(&w, "name"); json.write_string(&w, "subagent")
-	json.write_key(&w, "status"); json.write_string(&w, "pending")
-	json.write_key(&w, "rawInput"); json.write_object_begin(&w)
-	json.write_key(&w, "agent"); json.write_string(&w, c.agent != "" ?c.agent: "agent")
-	json.write_key(&w, "description"); json.write_string(&w, c.title)
-	json.write_key(&w, "prompt"); json.write_string(&w, text)
-	json.write_key(&w, "sessionID"); json.write_string(&w, c.id)
-	json.write_object_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "toolCallId"); _ = json.write_string(&w, mid)
+	_ = json.write_key(&w, "name"); _ = json.write_string(&w, "subagent")
+	_ = json.write_key(&w, "status"); _ = json.write_string(&w, "pending")
+	_ = json.write_key(&w, "rawInput"); _ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "agent"); _ = json.write_string(&w, c.agent != "" ?c.agent: "agent")
+	_ = json.write_key(&w, "description"); _ = json.write_string(&w, c.title)
+	_ = json.write_key(&w, "prompt"); _ = json.write_string(&w, text)
+	_ = json.write_key(&w, "sessionID"); _ = json.write_string(&w, c.id)
+	_ = json.write_object_end(&w)
+	_ = json.write_object_end(&w)
 	v, _ := json.parse(transmute([]u8)(strings.to_string(&vb)), allocator = context.temp_allocator)
 	acp_tool(a, s, v, true)
 }
@@ -1344,17 +1371,17 @@ acp_card_end :: proc(a: ^Acp, parent, c: ^Acp_Session, report, status: string) {
 	if c.card == "" do return
 	vb := strings.builder_make(allocator = context.temp_allocator)
 	w  := json.writer_make(&vb)
-	json.write_object_begin(&w)
-	json.write_key(&w, "toolCallId"); json.write_string(&w, c.card)
-	json.write_key(&w, "status"); json.write_string(&w, status)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "toolCallId"); _ = json.write_string(&w, c.card)
+	_ = json.write_key(&w, "status"); _ = json.write_string(&w, status)
 	if report != "" {
-		json.write_key(&w, "content"); json.write_array_begin(&w); json.write_object_begin(&w)
-		json.write_key(&w, "type"); json.write_string(&w, "content")
-		json.write_key(&w, "content"); json.write_object_begin(&w)
-		json.write_key(&w, "type"); json.write_string(&w, "text"); json.write_key(&w, "text"); json.write_string(&w, report)
-		json.write_object_end(&w); json.write_object_end(&w); json.write_array_end(&w)
+		_ = json.write_key(&w, "content"); _ = json.write_array_begin(&w); _ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "type"); _ = json.write_string(&w, "content")
+		_ = json.write_key(&w, "content"); _ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "type"); _ = json.write_string(&w, "text"); _ = json.write_key(&w, "text"); _ = json.write_string(&w, report)
+		_ = json.write_object_end(&w); _ = json.write_object_end(&w); _ = json.write_array_end(&w)
 	}
-	json.write_object_end(&w)
+	_ = json.write_object_end(&w)
 	v, _  := json.parse(transmute([]u8)(strings.to_string(&vb)), allocator = context.temp_allocator)
 	c.card = ""
 	acp_tool(a, parent, v, false)
@@ -1417,7 +1444,7 @@ acp_compaction :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 	if st != "" && st != "completed" && st != "done" do return
 	acp_answer_close(a, s, "")
 	id := acp_id(a, "cmp")
-	collections.append(&s.messages, Acp_Message {.id, kind = .Compaction, created = now_epoch_ms()})
+	_ = collections.append(&s.messages, Acp_Message {.id, kind = .Compaction, created = now_epoch_ms()})
 	if s.loading do return
 	e: Ev
 	ev_start(&e, "session.compaction.ended", s.id)
@@ -1462,7 +1489,7 @@ acp_job_upsert :: proc(a: ^Acp, s: ^Acp_Session, id, call, command, status: stri
 			started = now,
 			output  = collections.array_make(u8, allocator = a.alloc),
 		}
-		collections.append(&a.jobs, j)
+		_ = collections.append(&a.jobs, j)
 		acp_caps_grow(a, {.Jobs})
 	} else {
 		if command != "" && j.command == j.id { j.command = (strings.clone(command, a.alloc) or_else "") }
@@ -1488,7 +1515,7 @@ acp_job_output :: proc(a: ^Acp, id, data: string, replace: bool) {
 	j := acp_job_find(a, id)
 	if j == nil || data == "" do return
 	if replace { clear(&j.output) }
-	collections.append_slice(&j.output, transmute([]u8)(data))
+	_ = collections.append_slice(&j.output, transmute([]u8)(data))
 }
 
 @(private = "file")
@@ -1526,7 +1553,7 @@ acp_state_update :: proc(a: ^Acp, s: ^Acp_Session, u: json.Value) {
 			id := json.text(it, "id")
 			if id == "" { id = json.text(it, "taskId") }
 			if id == "" do continue
-			collections.set(&seen, id, true)
+			_ = collections.set(&seen, id, true)
 			cmd := json.text(it, "title")
 			if cmd == "" { cmd = json.text(it, "description") }
 			if cmd == "" { cmd = json.text(it, "command") }
@@ -1586,18 +1613,18 @@ acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
 	props  := json.object(schema, "properties")
 	keys   := collections.array_make(string, allocator = context.temp_allocator)
 
-	for _me in json.object_entries(&props) { if _me.state != .Occupied do continue; k := _me.key; collections.append(&keys, k) }
+	for _me in json.object_entries(&props) { if _me.state != .Occupied do continue; k := _me.key; _ = collections.append(&keys, k) }
 
 	slice.sort(to_slice(keys))
 	required := json.array(schema, "required")
 	id       := acp_id(a, "frm")
 	b        := strings.builder_make(allocator = context.temp_allocator)
 	w        := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "id"); json.write_string(&w, id)
-	json.write_key(&w, "sessionID"); json.write_string(&w, sid)
-	json.write_key(&w, "title"); json.write_string(&w, json.text(m.params, "message"))
-	json.write_key(&w, "fields"); json.write_array_begin(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "id"); _ = json.write_string(&w, id)
+	_ = json.write_key(&w, "sessionID"); _ = json.write_string(&w, sid)
+	_ = json.write_key(&w, "title"); _ = json.write_string(&w, json.text(m.params, "message"))
+	_ = json.write_key(&w, "fields"); _ = json.write_array_begin(&w)
 
 	for k in to_slice(keys) {
 		f       := (json.object_get(&props, k) or_else nil)
@@ -1608,25 +1635,25 @@ acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
 		case "number", "integer", "boolean":
 		case: kind = "string"
 		}
-		json.write_object_begin(&w)
-		json.write_key(&w, "key"); json.write_string(&w, k)
-		json.write_key(&w, "type"); json.write_string(&w, kind)
-		json.write_key(&w, "title"); json.write_string(&w, json.text(f, "title"))
-		json.write_key(&w, "description"); json.write_string(&w, json.text(f, "description"))
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "key"); _ = json.write_string(&w, k)
+		_ = json.write_key(&w, "type"); _ = json.write_string(&w, kind)
+		_ = json.write_key(&w, "title"); _ = json.write_string(&w, json.text(f, "title"))
+		_ = json.write_key(&w, "description"); _ = json.write_string(&w, json.text(f, "description"))
 		must := false
 
 		for r in to_slice(required) { if json.text(r) == k { must = true } }
 
-		json.write_key(&w, "required"); json.write_bool(&w, must)
-		if json.has(f, "minimum") { json.write_key(&w, "minimum"); json.write_float(&w, json.number(f, "minimum")) }
-		if json.has(f, "maximum") { json.write_key(&w, "maximum"); json.write_float(&w, json.number(f, "maximum")) }
-		if d := (json.path(f, "default") or_else nil); d != nil { json.write_key(&w, "default"); json.write_value(&w, d) }
-		json.write_key(&w, "options"); json.write_array_begin(&w)
+		_ = json.write_key(&w, "required"); _ = json.write_bool(&w, must)
+		if json.has(f, "minimum") { _ = json.write_key(&w, "minimum"); _ = json.write_float(&w, json.number(f, "minimum")) }
+		if json.has(f, "maximum") { _ = json.write_key(&w, "maximum"); _ = json.write_float(&w, json.number(f, "maximum")) }
+		if d := (json.path(f, "default") or_else nil); d != nil { _ = json.write_key(&w, "default"); _ = json.write_value(&w, d) }
+		_ = json.write_key(&w, "options"); _ = json.write_array_begin(&w)
 
 		for e in to_slice(json.array(choices, "enum")) {
-			json.write_object_begin(&w)
-			json.write_key(&w, "value"); json.write_string(&w, json.text(e)); json.write_key(&w, "label"); json.write_string(&w, json.text(e))
-			json.write_object_end(&w)
+			_ = json.write_object_begin(&w)
+			_ = json.write_key(&w, "value"); _ = json.write_string(&w, json.text(e)); _ = json.write_key(&w, "label"); _ = json.write_string(&w, json.text(e))
+			_ = json.write_object_end(&w)
 		}
 
 		listed := json.array(choices, "oneOf")
@@ -1635,25 +1662,25 @@ acp_elicit :: proc(a: ^Acp, m: ^rpc.Message) {
 		for o in to_slice(listed) {
 			value := json.text(o, "const")
 			label := json.text(o, "title")
-			json.write_object_begin(&w)
-			json.write_key(&w, "value"); json.write_string(&w, value)
-			json.write_key(&w, "label"); json.write_string(&w, label != "" ?label: value)
-			json.write_key(&w, "description"); json.write_string(&w, json.text(o, "description"))
-			json.write_object_end(&w)
+			_ = json.write_object_begin(&w)
+			_ = json.write_key(&w, "value"); _ = json.write_string(&w, value)
+			_ = json.write_key(&w, "label"); _ = json.write_string(&w, label != "" ?label: value)
+			_ = json.write_key(&w, "description"); _ = json.write_string(&w, json.text(o, "description"))
+			_ = json.write_object_end(&w)
 		}
 
-		json.write_array_end(&w)
-		json.write_object_end(&w)
+		_ = json.write_array_end(&w)
+		_ = json.write_object_end(&w)
 	}
 
-	json.write_array_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
 	form := Acp_Form {.id, rpc_id = m.id, session = (strings.clone(sid, a.alloc) or_else ""), json = (strings.clone(strings.to_string(&b), a.alloc) or_else "")}
-	collections.append(&a.forms, form)
+	_ = collections.append(&a.forms, form)
 	acp_caps_grow(a, {.Questions})
 	e: Ev
 	ev_start(&e, "form.created", sid)
-	json.write_key(&e.w, "form"); json.write_raw(&e.w, form.json)
+	_ = json.write_key(&e.w, "form"); _ = json.write_raw(&e.w, form.json)
 	ev_post(a, &e)
 }
 
@@ -1676,33 +1703,33 @@ acp_permission_ask :: proc(a: ^Acp, m: ^rpc.Message) {
 	perm := Acp_Permission {id = acp_id(a, "per"), rpc_id = m.id, session = (strings.clone(sid, a.alloc) or_else ""), options = collections.array_make(Acp_Option, allocator = a.alloc)}
 
 	for o in to_slice(json.array(m.params, "options")) {
-		collections.append(&perm.options, Acp_Option {(strings.clone(json.text(o, "optionId"), a.alloc) or_else ""), (strings.clone(json.text(o, "kind"), a.alloc) or_else "")})
+		_ = collections.append(&perm.options, Acp_Option {(strings.clone(json.text(o, "optionId"), a.alloc) or_else ""), (strings.clone(json.text(o, "kind"), a.alloc) or_else "")})
 	}
 
-	collections.append(&a.perms, perm)
+	_ = collections.append(&a.perms, perm)
 	e: Ev
 	ev_start(&e, "permission.asked", sid)
-	json.write_key(&e.w, "request"); json.write_object_begin(&e.w)
+	_ = json.write_key(&e.w, "request"); _ = json.write_object_begin(&e.w)
 	ev_text(&e, "id", perm.id)
 	ev_text(&e, "sessionID", sid)
 	kind := json.text(call, "kind")
 	ev_text(&e, "action", kind != "" ?kind: "tool")
 	ev_text(&e, "message", json.text(call, "title"))
-	json.write_key(&e.w, "resources"); json.write_array_begin(&e.w)
+	_ = json.write_key(&e.w, "resources"); _ = json.write_array_begin(&e.w)
 
-	for l in to_slice(json.array(call, "locations")) { json.write_string(&e.w, json.text(l, "path")) }
+	for l in to_slice(json.array(call, "locations")) { _ = json.write_string(&e.w, json.text(l, "path")) }
 
-	if c := json.text(call, "rawInput", "command"); c != "" { json.write_string(&e.w, c) }
-	json.write_array_end(&e.w)
+	if c := json.text(call, "rawInput", "command"); c != "" { _ = json.write_string(&e.w, c) }
+	_ = json.write_array_end(&e.w)
 
 	// (the agent keeps the rule itself: the list only says that an "Always" exists, as opencode's save does)
 	for o in to_slice(perm.options) {
 		if o.kind != "allow_always" do continue
-		json.write_key(&e.w, "save"); json.write_array_begin(&e.w); json.write_string(&e.w, o.id); json.write_array_end(&e.w)
+		_ = json.write_key(&e.w, "save"); _ = json.write_array_begin(&e.w); _ = json.write_string(&e.w, o.id); _ = json.write_array_end(&e.w)
 		break
 	}
 
-	json.write_object_end(&e.w)
+	_ = json.write_object_end(&e.w)
 	ev_post(a, &e)
 }
 
@@ -1896,12 +1923,12 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		return acp_new(a, r)
 	case sid == "active" && len(parts) == 1:
 		b := strings.builder_make(allocator = context.temp_allocator)
-		strings.builder_write_string(&b, `{"data":{`)
+		_, _ = strings.builder_write_string(&b, `{"data":{`)
 		n := 0
 
-		for s in to_slice(a.sessions) { if s.busy { fmt.write(&b, "{}{}:{{}}", n > 0 ?",": "", (json.quote(s.id, context.temp_allocator) or_else `""`)); n += 1 } }
+		for s in to_slice(a.sessions) { if s.busy { _, _ = fmt.write(&b, "{}{}:{{}}", n > 0 ?",": "", (json.quote(s.id, context.temp_allocator) or_else `""`)); n += 1 } }
 
-		strings.builder_write_string(&b, "}}")
+		_, _ = strings.builder_write_string(&b, "}}")
 		return acp_answer_now(r, 200, strings.to_string(&b))
 	}
 	s := acp_session(a, sid)
@@ -1913,7 +1940,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 	case what == "message" && r.method == "GET":
 		if strings.contains(query, "cursor=") { return acp_answer_now(r, 200, `{"data":[]}`) } // (one page holds it all)
 		if !s.loaded && a.load_session {
-			collections.append(&s.waiting, r)
+			_ = collections.append(&s.waiting, r)
 			if !s.loading {
 				s.loading = true
 				clear(&s.messages)
@@ -1962,17 +1989,17 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		return acp_answer_now(r, 200, "{}")
 	case what == "form" && len(parts) == 2 && r.method == "GET":
 		b := strings.builder_make(allocator = context.temp_allocator)
-		strings.builder_write_string(&b, `{"data":[`)
+		_, _ = strings.builder_write_string(&b, `{"data":[`)
 		n := 0
 
 		for f in to_slice(a.forms) {
 			if f.session != s.id do continue
-			if n > 0 { strings.builder_write_byte(&b, ',') }
-			strings.builder_write_string(&b, f.json)
+			if n > 0 { _ = strings.builder_write_byte(&b, ',') }
+			_, _ = strings.builder_write_string(&b, f.json)
 			n += 1
 		}
 
-		strings.builder_write_string(&b, "]}")
+		_, _ = strings.builder_write_string(&b, "]}")
 		return acp_answer_now(r, 200, strings.to_string(&b))
 	case what == "form" && len(parts) >= 3 && (r.method == "DELETE" || (len(parts) == 4 && parts[3] == "reply" && r.method == "POST")):
 		for f, i in to_slice(a.forms) {
@@ -1990,16 +2017,16 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		return acp_answer_now(r, 404, acp_error_body(i18n.tr("That request was answered")))
 	case what == "permission" && len(parts) == 2 && r.method == "GET":
 		b := strings.builder_make(allocator = context.temp_allocator)
-		strings.builder_write_string(&b, `{"data":[`)
+		_, _ = strings.builder_write_string(&b, `{"data":[`)
 		n := 0
 
 		for perm in to_slice(a.perms) {
 			if perm.session != s.id do continue
-			fmt.write(&b, `{}{{"id":{},"sessionID":{}}}`, n > 0 ?",": "", (json.quote(perm.id, context.temp_allocator) or_else `""`), (json.quote(perm.session, context.temp_allocator) or_else `""`))
+			_, _ = fmt.write(&b, `{}{{"id":{},"sessionID":{}}}`, n > 0 ?",": "", (json.quote(perm.id, context.temp_allocator) or_else `""`), (json.quote(perm.session, context.temp_allocator) or_else `""`))
 			n += 1
 		}
 
-		strings.builder_write_string(&b, "]}")
+		_, _ = strings.builder_write_string(&b, "]}")
 		return acp_answer_now(r, 200, strings.to_string(&b))
 	case what == "permission" && len(parts) == 4 && parts[3] == "reply" && r.method == "POST":
 		v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
@@ -2052,29 +2079,29 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	if s.parent != "" { return acp_answer_now(r, 409, acp_error_body(i18n.tr("A sub-agent takes its work from its parent"))) }
 	if s.loading { return acp_answer_now(r, 409, acp_error_body(i18n.tr("The session is still loading"))) }
 	b := strings.builder_make(allocator = context.temp_allocator)
-	fmt.write(&b, `{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(text, context.temp_allocator) or_else `""`))
+	_, _ = fmt.write(&b, `{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}`, (json.quote(s.id, context.temp_allocator) or_else `""`), (json.quote(text, context.temp_allocator) or_else `""`))
 
 	for f in to_slice(files) {
 		uri, name := json.text(f, "uri"), json.text(f, "name")
 		if json.has(f, "mention") {
 			// (a link is baseline in v1: the agent reads the file itself, it runs on this computer)
-			fmt.write(&b, `,{{"type":"resource_link","uri":{},"name":{}}}`, (json.quote(uri, context.temp_allocator) or_else `""`), (json.quote(name, context.temp_allocator) or_else `""`))
+			_, _ = fmt.write(&b, `,{{"type":"resource_link","uri":{},"name":{}}}`, (json.quote(uri, context.temp_allocator) or_else `""`), (json.quote(name, context.temp_allocator) or_else `""`))
 			continue
 		}
 		mime, data, is_data := acp_data_url(uri)
 		switch {
 		case is_data && strings.has_prefix(mime, "image/") && a.image:
-			fmt.write(&b, `,{{"type":"image","mimeType":{},"data":`, (json.quote(mime, context.temp_allocator) or_else `""`))
+			_, _ = fmt.write(&b, `,{{"type":"image","mimeType":{},"data":`, (json.quote(mime, context.temp_allocator) or_else `""`))
 		case is_data && a.embedded:
-			fmt.write(&b, `,{{"type":"resource","resource":{{"uri":{},"mimeType":{},"blob":`, (json.quote((strings.concatenate({"attachment:", name}, context.temp_allocator) or_else ""), context.temp_allocator) or_else `""`), (json.quote(mime, context.temp_allocator) or_else `""`))
+			_, _ = fmt.write(&b, `,{{"type":"resource","resource":{{"uri":{},"mimeType":{},"blob":`, (json.quote((strings.concatenate({"attachment:", name}, context.temp_allocator) or_else ""), context.temp_allocator) or_else `""`), (json.quote(mime, context.temp_allocator) or_else `""`))
 		case:
 			return acp_answer_now(r, 415, acp_error_body(fmt.temp(i18n.tr("This agent does not take this file: {}"), name)))
 		}
-		json.quote_into(&b, data) // (megabytes: quoted once, into the params)
-		strings.builder_write_string(&b, a.image && strings.has_prefix(mime, "image/") ?"}": "}}")
+		_ = json.quote_into(&b, data) // (megabytes: quoted once, into the params)
+		_, _ = strings.builder_write_string(&b, a.image && strings.has_prefix(mime, "image/") ?"}": "}}")
 	}
 
-	strings.builder_write_string(&b, "]}")
+	_, _ = strings.builder_write_string(&b, "]}")
 	if _, err := rpc.call(a.peer, "session/prompt", strings.to_string(&b), tag = u64(Tag.Prompt), user = s); err != .None {
 		return acp_answer_now(r, 503, acp_error_body(i18n.tr("The agent is not running")))
 	}
@@ -2082,9 +2109,9 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	acp_answer_close(a, s, "")
 	id := acp_id(a, "msg")
 	m  := Acp_Message {.id, kind = .User, created = now_epoch_ms(), text = collections.array_make(u8, allocator = a.alloc)}
-	collections.append_slice(&m.text, transmute([]u8)(text))
+	_ = collections.append_slice(&m.text, transmute([]u8)(text))
 	if files.items.count > 0 { m.files = (strings.clone((json.marshal_string(files, { sort_keys = true }, context.temp_allocator) or_else ""), a.alloc) or_else "") }
-	collections.append(&s.messages, m)
+	_ = collections.append(&s.messages, m)
 	if s.title == "" { s.title = (strings.clone(first_line(text), a.alloc) or_else "") }
 	was_busy := s.busy
 	s.busy    = true
@@ -2092,13 +2119,13 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 	e: Ev
 	ev_start(&e, "session.inbox.enqueued", s.id)
 	ev_text(&e, "inboxID", id)
-	json.write_key(&e.w, "item"); json.write_object_begin(&e.w)
+	_ = json.write_key(&e.w, "item"); _ = json.write_object_begin(&e.w)
 	ev_text(&e, "type", "user")
 	ev_text(&e, "delivery", "steer")
-	json.write_key(&e.w, "payload"); json.write_object_begin(&e.w); ev_text(&e, "text", text)
-	if m.files != "" { json.write_key(&e.w, "files"); json.write_raw(&e.w, m.files) }
-	json.write_object_end(&e.w)
-	json.write_object_end(&e.w)
+	_ = json.write_key(&e.w, "payload"); _ = json.write_object_begin(&e.w); ev_text(&e, "text", text)
+	if m.files != "" { _ = json.write_key(&e.w, "files"); _ = json.write_raw(&e.w, m.files) }
+	_ = json.write_object_end(&e.w)
+	_ = json.write_object_end(&e.w)
 	ev_post(a, &e)
 	if !was_busy { ev_simple(a, "session.execution.started", s.id) }
 	ev_simple(a, "session.updated", s.id)
@@ -2109,22 +2136,22 @@ acp_prompt :: proc(a: ^Acp, s: ^Acp_Session, r: ^Request, text: string, files: j
 acp_session_json :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "id"); json.write_string(&w, s.id)
-	json.write_key(&w, "title"); json.write_string(&w, s.title)
-	if s.parent != "" { json.write_key(&w, "parentID"); json.write_string(&w, s.parent) }
-	json.write_key(&w, "location"); json.write_object_begin(&w); json.write_key(&w, "directory"); json.write_string(&w, s.cwd); json.write_object_end(&w)
-	json.write_key(&w, "time"); json.write_object_begin(&w)
-	json.write_key(&w, "created"); json.write_float(&w, s.created)
-	json.write_key(&w, "updated"); json.write_float(&w, s.updated)
-	json.write_object_end(&w)
-	if mode := s.choices[.Mode].current; mode != "" { json.write_key(&w, "agent"); json.write_string(&w, mode) }
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "id"); _ = json.write_string(&w, s.id)
+	_ = json.write_key(&w, "title"); _ = json.write_string(&w, s.title)
+	if s.parent != "" { _ = json.write_key(&w, "parentID"); _ = json.write_string(&w, s.parent) }
+	_ = json.write_key(&w, "location"); _ = json.write_object_begin(&w); _ = json.write_key(&w, "directory"); _ = json.write_string(&w, s.cwd); _ = json.write_object_end(&w)
+	_ = json.write_key(&w, "time"); _ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "created"); _ = json.write_float(&w, s.created)
+	_ = json.write_key(&w, "updated"); _ = json.write_float(&w, s.updated)
+	_ = json.write_object_end(&w)
+	if mode := s.choices[.Mode].current; mode != "" { _ = json.write_key(&w, "agent"); _ = json.write_string(&w, mode) }
 	if model := s.choices[.Model].current; model != "" {
 		std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-		json.write_key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(model, s.choices[.Speed].current, std), s.choices[.Effort].current)
+		_ = json.write_key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(model, s.choices[.Speed].current, std), s.choices[.Effort].current)
 	}
-	if s.extras.count > 0 { json.write_key(&w, "options"); acp_options_json(&w, to_slice(s.extras)) }
-	json.write_object_end(&w)
+	if s.extras.count > 0 { _ = json.write_key(&w, "options"); acp_options_json(&w, to_slice(s.extras)) }
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2133,20 +2160,20 @@ acp_session_json :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 acp_agents_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "data"); json.write_array_begin(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "data"); _ = json.write_array_begin(&w)
 
 	for v in to_slice(a.catalog[.Mode]) {
-		json.write_object_begin(&w)
-		json.write_key(&w, "id"); json.write_string(&w, v.id)
-		json.write_key(&w, "name"); json.write_string(&w, v.name)
-		json.write_key(&w, "description"); json.write_string(&w, v.description)
-		json.write_key(&w, "mode"); json.write_string(&w, "primary")
-		json.write_object_end(&w)
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "id"); _ = json.write_string(&w, v.id)
+		_ = json.write_key(&w, "name"); _ = json.write_string(&w, v.name)
+		_ = json.write_key(&w, "description"); _ = json.write_string(&w, v.description)
+		_ = json.write_key(&w, "mode"); _ = json.write_string(&w, "primary")
+		_ = json.write_object_end(&w)
 	}
 
-	json.write_array_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2154,47 +2181,47 @@ acp_agents_json :: proc(a: ^Acp) -> string {
 acp_models_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "data"); json.write_array_begin(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "data"); _ = json.write_array_begin(&w)
 	std := acp_standard_speed(to_slice(a.catalog[.Speed]))
 
 	for v in to_slice(a.catalog[.Model]) {
-		json.write_object_begin(&w)
-		json.write_key(&w, "id"); json.write_string(&w, v.id)
-		json.write_key(&w, "providerID"); json.write_string(&w, a.name)
-		json.write_key(&w, "name"); json.write_string(&w, v.name)
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "id"); _ = json.write_string(&w, v.id)
+		_ = json.write_key(&w, "providerID"); _ = json.write_string(&w, a.name)
+		_ = json.write_key(&w, "name"); _ = json.write_string(&w, v.name)
 		// (ACP sets the level per session: each model has the session's levels)
-		json.write_key(&w, "variants"); json.write_array_begin(&w)
+		_ = json.write_key(&w, "variants"); _ = json.write_array_begin(&w)
 
 		for e in to_slice(a.catalog[.Effort]) {
 			if e.id == ACP_DEFAULT do continue // (the composer's own "default" is it: acp_choose)
-			json.write_object_begin(&w); json.write_key(&w, "id"); json.write_string(&w, e.id); json.write_object_end(&w)
+			_ = json.write_object_begin(&w); _ = json.write_key(&w, "id"); _ = json.write_string(&w, e.id); _ = json.write_object_end(&w)
 		}
 
-		json.write_array_end(&w)
-		json.write_object_end(&w)
+		_ = json.write_array_end(&w)
+		_ = json.write_object_end(&w)
 		// (ACP speed tiers exposed as opencode experimental.speed models so the speeds module drives them with no second control)
 		if a.catalog[.Speed].count > 1 {
 			for sp in to_slice(a.catalog[.Speed]) {
 				if sp.id == std do continue
-				json.write_object_begin(&w)
-				json.write_key(&w, "id"); json.write_string(&w, acp_model_speed_id(v.id, sp.id, std))
-				json.write_key(&w, "providerID"); json.write_string(&w, a.name)
-				json.write_key(&w, "name"); json.write_string(&w, v.name)
-				json.write_key(&w, "experimental"); json.write_object_begin(&w)
-				json.write_key(&w, "speed"); json.write_object_begin(&w)
-				json.write_key(&w, "base"); json.write_string(&w, v.id)
-				json.write_key(&w, "id"); json.write_string(&w, sp.id)
-				json.write_key(&w, "faster"); json.write_bool(&w, !acp_speed_slower(sp.id))
-				json.write_object_end(&w)
-				json.write_object_end(&w)
-				json.write_object_end(&w)
+				_ = json.write_object_begin(&w)
+				_ = json.write_key(&w, "id"); _ = json.write_string(&w, acp_model_speed_id(v.id, sp.id, std))
+				_ = json.write_key(&w, "providerID"); _ = json.write_string(&w, a.name)
+				_ = json.write_key(&w, "name"); _ = json.write_string(&w, v.name)
+				_ = json.write_key(&w, "experimental"); _ = json.write_object_begin(&w)
+				_ = json.write_key(&w, "speed"); _ = json.write_object_begin(&w)
+				_ = json.write_key(&w, "base"); _ = json.write_string(&w, v.id)
+				_ = json.write_key(&w, "id"); _ = json.write_string(&w, sp.id)
+				_ = json.write_key(&w, "faster"); _ = json.write_bool(&w, !acp_speed_slower(sp.id))
+				_ = json.write_object_end(&w)
+				_ = json.write_object_end(&w)
+				_ = json.write_object_end(&w)
 			}
 		}
 	}
 
-	json.write_array_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2202,38 +2229,38 @@ acp_models_json :: proc(a: ^Acp) -> string {
 acp_shell_json :: proc(j: ^Acp_Job) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "id"); json.write_string(&w, j.id)
-	json.write_key(&w, "command"); json.write_string(&w, j.command)
-	json.write_key(&w, "cwd"); json.write_string(&w, j.cwd)
-	json.write_key(&w, "status"); json.write_string(&w, j.status)
-	if j.has_exit { json.write_key(&w, "exit"); json.write_int(&w, i64(j.exit_code)) }
-	json.write_key(&w, "time"); json.write_object_begin(&w)
-	json.write_key(&w, "started"); json.write_float(&w, j.started)
-	if j.ended > 0 { json.write_key(&w, "completed"); json.write_float(&w, j.ended) }
-	json.write_object_end(&w)
-	json.write_key(&w, "metadata"); json.write_object_begin(&w)
-	if j.session != "" { json.write_key(&w, "sessionID"); json.write_string(&w, j.session) }
-	if j.call != "" { json.write_key(&w, "callID"); json.write_string(&w, j.call) }
-	json.write_object_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "id"); _ = json.write_string(&w, j.id)
+	_ = json.write_key(&w, "command"); _ = json.write_string(&w, j.command)
+	_ = json.write_key(&w, "cwd"); _ = json.write_string(&w, j.cwd)
+	_ = json.write_key(&w, "status"); _ = json.write_string(&w, j.status)
+	if j.has_exit { _ = json.write_key(&w, "exit"); _ = json.write_int(&w, i64(j.exit_code)) }
+	_ = json.write_key(&w, "time"); _ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "started"); _ = json.write_float(&w, j.started)
+	if j.ended > 0 { _ = json.write_key(&w, "completed"); _ = json.write_float(&w, j.ended) }
+	_ = json.write_object_end(&w)
+	_ = json.write_key(&w, "metadata"); _ = json.write_object_begin(&w)
+	if j.session != "" { _ = json.write_key(&w, "sessionID"); _ = json.write_string(&w, j.session) }
+	if j.call != "" { _ = json.write_key(&w, "callID"); _ = json.write_string(&w, j.call) }
+	_ = json.write_object_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
 @(private = "file")
 acp_shells_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	strings.builder_write_string(&b, `{"data":[`)
+	_, _ = strings.builder_write_string(&b, `{"data":[`)
 	n := 0
 
 	for j in to_slice(a.jobs) {
 		if j.status != "running" do continue
-		if n > 0 { strings.builder_write_byte(&b, ',') }
-		strings.builder_write_string(&b, acp_shell_json(j))
+		if n > 0 { _ = strings.builder_write_byte(&b, ',') }
+		_, _ = strings.builder_write_string(&b, acp_shell_json(j))
 		n += 1
 	}
 
-	strings.builder_write_string(&b, "]}")
+	_, _ = strings.builder_write_string(&b, "]}")
 	return strings.to_string(&b)
 }
 
@@ -2251,12 +2278,12 @@ acp_shell_output_json :: proc(j: ^Acp_Job, query: string) -> string {
 	chunk := string(to_slice(j.output)[from:total])
 	b     := strings.builder_make(allocator = context.temp_allocator)
 	w     := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "data"); json.write_object_begin(&w)
-	json.write_key(&w, "output"); json.write_string(&w, chunk)
-	json.write_key(&w, "cursor"); json.write_int(&w, i64(total))
-	json.write_object_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "data"); _ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "output"); _ = json.write_string(&w, chunk)
+	_ = json.write_key(&w, "cursor"); _ = json.write_int(&w, i64(total))
+	_ = json.write_object_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2274,8 +2301,8 @@ acp_jobs_json :: proc(a: ^Acp, query: string) -> string {
 
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "data"); json.write_array_begin(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "data"); _ = json.write_array_begin(&w)
 
 	for j in to_slice(a.jobs) {
 		if want_status != "" && j.status != want_status do continue
@@ -2283,21 +2310,21 @@ acp_jobs_json :: proc(a: ^Acp, query: string) -> string {
 			c := acp_session(a, j.session)
 			if c == nil || c.parent != want_sid do continue
 		}
-		json.write_object_begin(&w)
-		json.write_key(&w, "id"); json.write_string(&w, j.id)
-		json.write_key(&w, "shellID"); json.write_string(&w, j.id)
-		json.write_key(&w, "sessionID"); json.write_string(&w, j.session)
-		json.write_key(&w, "kind"); json.write_string(&w, "shell")
-		json.write_key(&w, "title"); json.write_string(&w, j.command)
-		json.write_key(&w, "status"); json.write_string(&w, j.status)
-		json.write_key(&w, "time"); json.write_object_begin(&w)
-		json.write_key(&w, "started"); json.write_float(&w, j.started)
-		json.write_object_end(&w)
-		json.write_object_end(&w)
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "id"); _ = json.write_string(&w, j.id)
+		_ = json.write_key(&w, "shellID"); _ = json.write_string(&w, j.id)
+		_ = json.write_key(&w, "sessionID"); _ = json.write_string(&w, j.session)
+		_ = json.write_key(&w, "kind"); _ = json.write_string(&w, "shell")
+		_ = json.write_key(&w, "title"); _ = json.write_string(&w, j.command)
+		_ = json.write_key(&w, "status"); _ = json.write_string(&w, j.status)
+		_ = json.write_key(&w, "time"); _ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "started"); _ = json.write_float(&w, j.started)
+		_ = json.write_object_end(&w)
+		_ = json.write_object_end(&w)
 	}
 
-	json.write_array_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2305,18 +2332,18 @@ acp_jobs_json :: proc(a: ^Acp, query: string) -> string {
 acp_commands_json :: proc(a: ^Acp) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "data"); json.write_array_begin(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "data"); _ = json.write_array_begin(&w)
 
 	for v in to_slice(a.commands) {
-		json.write_object_begin(&w)
-		json.write_key(&w, "name"); json.write_string(&w, v.id)
-		json.write_key(&w, "description"); json.write_string(&w, v.description)
-		json.write_object_end(&w)
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "name"); _ = json.write_string(&w, v.id)
+		_ = json.write_key(&w, "description"); _ = json.write_string(&w, v.description)
+		_ = json.write_object_end(&w)
 	}
 
-	json.write_array_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
@@ -2429,10 +2456,10 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 
 	if dir == "" { dir = acp_cwd(a, "") }
 	b := strings.builder_make(allocator = context.temp_allocator)
-	fmt.write(&b, `{{"location":{{"directory":{}}},"data":[`, (json.quote(dir, context.temp_allocator) or_else `""`))
+	_, _ = fmt.write(&b, `{{"location":{{"directory":{}}},"data":[`, (json.quote(dir, context.temp_allocator) or_else `""`))
 	n := 0
 	entry :: proc(b: ^strings.Builder, n: ^int, rel: string, folder: bool) {
-		fmt.write(b, `{}{{"path":{},"type":{}}}`, n^ > 0 ?",": "", (json.quote(rel, context.temp_allocator) or_else `""`), folder ?`"directory"`: `"file"`)
+		_, _ = fmt.write(b, `{}{{"path":{},"type":{}}}`, n^ > 0 ?",": "", (json.quote(rel, context.temp_allocator) or_else `""`), folder ?`"directory"`: `"file"`)
 		n^ += 1
 	}
 	switch path {
@@ -2447,7 +2474,7 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 	case "/api/fs/find":
 		// (breadth first: the nearest files first; hidden folders and node_modules are not walked)
 		queue := collections.array_make(string, allocator = context.temp_allocator)
-		collections.append(&queue, "")
+		_ = collections.append(&queue, "")
 		read := 0
 
 		walk: for i := 0; i < queue.count && read < ACP_FIND_BOUND; i += 1 {
@@ -2460,7 +2487,7 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 				if e.hidden do continue
 				child := rel == "" ?e.name: (strings.concatenate({rel, "/", e.name}, context.temp_allocator) or_else "")
 				if e.kind == .Directory {
-					if e.name != "node_modules" { collections.append(&queue, child) }
+					if e.name != "node_modules" { _ = collections.append(&queue, child) }
 				} else if e.kind == .File && strings.contains((strings.to_lower(child, context.temp_allocator) or_else ""), words) {
 					entry(&b, &n, child, false)
 					if n == limit do break walk
@@ -2470,7 +2497,7 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 	case:
 		return false
 	}
-	strings.builder_write_string(&b, "]}")
+	_, _ = strings.builder_write_string(&b, "]}")
 	return acp_answer_now(r, 200, strings.to_string(&b))
 }
 
@@ -2478,17 +2505,17 @@ acp_files :: proc(a: ^Acp, r: ^Request, path, query: string) -> bool {
 @(private = "file")
 acp_list :: proc(a: ^Acp, parent: string, children: bool) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
-	strings.builder_write_string(&b, `{"data":[`)
+	_, _ = strings.builder_write_string(&b, `{"data":[`)
 	n := 0
 
 	for s in to_slice(a.sessions) {
 		if children && s.parent != parent do continue
-		if n > 0 { strings.builder_write_byte(&b, ',') }
-		strings.builder_write_string(&b, acp_session_json(a, s))
+		if n > 0 { _ = strings.builder_write_byte(&b, ',') }
+		_, _ = strings.builder_write_string(&b, acp_session_json(a, s))
 		n += 1
 	}
 
-	strings.builder_write_string(&b, "]}")
+	_, _ = strings.builder_write_string(&b, "]}")
 	return strings.to_string(&b)
 }
 
@@ -2496,69 +2523,69 @@ acp_list :: proc(a: ^Acp, parent: string, children: bool) -> string {
 acp_page :: proc(a: ^Acp, s: ^Acp_Session) -> string {
 	b := strings.builder_make(allocator = context.temp_allocator)
 	w := json.writer_make(&b)
-	json.write_object_begin(&w)
-	json.write_key(&w, "data"); json.write_array_begin(&w)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "data"); _ = json.write_array_begin(&w)
 
 	#reverse for &m in to_slice(s.messages) {
-		json.write_object_begin(&w)
-		json.write_key(&w, "id"); json.write_string(&w, m.id)
-		json.write_key(&w, "type"); json.write_string(&w, m.kind == .User ?"user": m.kind == .Compaction ?"compaction": "assistant")
-		json.write_key(&w, "time"); json.write_object_begin(&w)
-		json.write_key(&w, "created"); json.write_float(&w, m.created)
-		if m.completed > 0 { json.write_key(&w, "completed"); json.write_float(&w, m.completed) }
-		json.write_object_end(&w)
+		_ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "id"); _ = json.write_string(&w, m.id)
+		_ = json.write_key(&w, "type"); _ = json.write_string(&w, m.kind == .User ?"user": m.kind == .Compaction ?"compaction": "assistant")
+		_ = json.write_key(&w, "time"); _ = json.write_object_begin(&w)
+		_ = json.write_key(&w, "created"); _ = json.write_float(&w, m.created)
+		if m.completed > 0 { _ = json.write_key(&w, "completed"); _ = json.write_float(&w, m.completed) }
+		_ = json.write_object_end(&w)
 		switch m.kind {
 		case .User:
-			json.write_key(&w, "text"); json.write_string(&w, string(to_slice(m.text)))
-			if m.files != "" { json.write_key(&w, "files"); json.write_raw(&w, m.files) }
+			_ = json.write_key(&w, "text"); _ = json.write_string(&w, string(to_slice(m.text)))
+			if m.files != "" { _ = json.write_key(&w, "files"); _ = json.write_raw(&w, m.files) }
 		case .Compaction:
 		case .Assistant:
-			json.write_key(&w, "finish"); json.write_string(&w, m.finish)
-			if m.agent != "" { json.write_key(&w, "agent"); json.write_string(&w, m.agent) }
+			_ = json.write_key(&w, "finish"); _ = json.write_string(&w, m.finish)
+			if m.agent != "" { _ = json.write_key(&w, "agent"); _ = json.write_string(&w, m.agent) }
 			if m.model != "" {
 				std := acp_standard_speed(to_slice(s.choices[.Speed].values))
-				json.write_key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
+				_ = json.write_key(&w, "model"); acp_model_json(&w, a, acp_model_speed_id(m.model, m.speed, std), m.variant)
 			}
-			json.write_key(&w, "content"); json.write_array_begin(&w)
+			_ = json.write_key(&w, "content"); _ = json.write_array_begin(&w)
 
 			for &p in to_slice(m.parts) { acp_part_json(&w, &p) }
 
-			json.write_array_end(&w)
+			_ = json.write_array_end(&w)
 		}
-		json.write_object_end(&w)
+		_ = json.write_object_end(&w)
 	}
 
-	json.write_array_end(&w)
-	json.write_object_end(&w)
+	_ = json.write_array_end(&w)
+	_ = json.write_object_end(&w)
 	return strings.to_string(&b)
 }
 
 @(private = "file")
 acp_part_json :: proc(w: ^json.Writer, p: ^Acp_Part) {
-	json.write_object_begin(w)
-	defer json.write_object_end(w)
+	_ = json.write_object_begin(w)
+	defer _ = json.write_object_end(w)
 	if p.kind != .Tool {
-		json.write_key(w, "type"); json.write_string(w, p.kind == .Text ?"text": "reasoning")
-		json.write_key(w, "text"); json.write_string(w, string(to_slice(p.text)))
+		_ = json.write_key(w, "type"); _ = json.write_string(w, p.kind == .Text ?"text": "reasoning")
+		_ = json.write_key(w, "text"); _ = json.write_string(w, string(to_slice(p.text)))
 		return
 	}
-	json.write_key(w, "type"); json.write_string(w, "tool")
-	json.write_key(w, "id"); json.write_string(w, p.tool_id)
-	json.write_key(w, "name"); json.write_string(w, p.name)
-	json.write_key(w, "state"); json.write_object_begin(w)
-	json.write_key(w, "status"); json.write_string(w, p.status)
-	json.write_key(w, "input"); json.write_raw(w, p.input != "" ?p.input: "{}")
+	_ = json.write_key(w, "type"); _ = json.write_string(w, "tool")
+	_ = json.write_key(w, "id"); _ = json.write_string(w, p.tool_id)
+	_ = json.write_key(w, "name"); _ = json.write_string(w, p.name)
+	_ = json.write_key(w, "state"); _ = json.write_object_begin(w)
+	_ = json.write_key(w, "status"); _ = json.write_string(w, p.status)
+	_ = json.write_key(w, "input"); _ = json.write_raw(w, p.input != "" ?p.input: "{}")
 	if p.status == "error" {
-		json.write_key(w, "error"); json.write_object_begin(w)
-		json.write_key(w, "message"); json.write_string(w, p.output)
-		json.write_object_end(w)
+		_ = json.write_key(w, "error"); _ = json.write_object_begin(w)
+		_ = json.write_key(w, "message"); _ = json.write_string(w, p.output)
+		_ = json.write_object_end(w)
 	} else {
-		json.write_key(w, "content"); json.write_array_begin(w)
-		json.write_object_begin(w)
-		json.write_key(w, "type"); json.write_string(w, "text")
-		json.write_key(w, "text"); json.write_string(w, p.output)
-		json.write_object_end(w)
-		json.write_array_end(w)
+		_ = json.write_key(w, "content"); _ = json.write_array_begin(w)
+		_ = json.write_object_begin(w)
+		_ = json.write_key(w, "type"); _ = json.write_string(w, "text")
+		_ = json.write_key(w, "text"); _ = json.write_string(w, p.output)
+		_ = json.write_object_end(w)
+		_ = json.write_array_end(w)
 	}
-	json.write_object_end(w)
+	_ = json.write_object_end(w)
 }
