@@ -197,21 +197,21 @@ Server_Known :: struct {
 App_Context :: struct {
 	home_lists:      Home_Lists, // what the home page lists of the sessions
 	catalog_version: u64, // counts the changes of the agents and the models (the pickers keep their lists until it moves)
-	theme:         Theme_State, // the themes, the one shown, its colours
-	conns:         collections.Array(^Conn), // every connection not freed yet: their threads stop at close (servers module threads_stop)
-	chores:        tasks.Pool, // what the interface must not wait for and keeps its order: the keyring, where the server runs
-	chores_pending: collections.Array(App_Chore),
-	outgoing:      collections.Array(^Outgoing), // prompts between the composer and the server
-	outgoing_last: u64, // ... the last one's id
-	waits_unread:  bool, // the stream just came up: what sessions wait on, asked before it, is read from the next list
-	answers_spent: collections.Array(^mem.Growing_Arena), // what this frame's answers were read into
-	effects:       collections.Array(Effect), // what the model asked of the interface, done by the build
-	flights:       collections.Array(Flight), // what is on its way
+	theme:  Theme_State, // the themes, the one shown, its colours
+	conns:  collections.Array(^Conn), // every connection not freed yet: their threads stop at close (servers module threads_stop)
+	chores: tasks.Pool, // what the interface must not wait for and keeps its order: the keyring, where the server runs
+	chores_pending:  collections.Array(App_Chore),
+	outgoing:        collections.Array(^Outgoing), // prompts between the composer and the server
+	outgoing_last:   u64, // ... the last one's id
+	waits_unread:    bool, // the stream just came up: what sessions wait on, asked before it, is read from the next list
+	answers_spent:   collections.Array(^mem.Growing_Arena), // what this frame's answers were read into
+	effects:         collections.Array(Effect), // what the model asked of the interface, done by the build
+	flights:         collections.Array(Flight), // what is on its way
 	request_waiting: collections.Array(^Request),
-	test_answers: collections.Array(^Request),
-	stream_seq:    Seq, // events applied so far: the clock of what is newer than an answer (Request.asked_at)
-	busy_seq:      collections.Map(string, Seq), // when the stream last said a session started or ended (keys owned)
-	waits_gone:    Gone_List, // permissions and forms answered, the last WAITS_GONE_MAX
+	test_answers:    collections.Array(^Request),
+	stream_seq:      Seq, // events applied so far: the clock of what is newer than an answer (Request.asked_at)
+	busy_seq:        collections.Map(string, Seq), // when the stream last said a session started or ended (keys owned)
+	waits_gone:      Gone_List, // permissions and forms answered, the last WAITS_GONE_MAX
 	due:         [Due]ui.Deferred, // what was put off
 	reopen:      Nav_Place, // what was shown when this computer's server moved (servers_rediscover), owned, id "": none
 	gliding:     bool, // a panel's height moves in this build
@@ -656,10 +656,16 @@ POSTS_PER_BUILD :: 4000
 CHECK_FRAME_SLEEP_MS :: 50 // --frames=N
 ANIMATION_WAIT_MS :: 16 // the longest sleep while something pulses (33 made a stutter of what glides)
 
-// What the window's interface needs once it has a renderer (and the fonts, fonts_init): the state, the theme, the
-// preferences (read from `prefs_file`; "": the defaults), the queue of what the threads post. A test makes the same on an
-// offscreen window.
-app_init :: proc(app: ^App, prefs_file: string) {
+// Store writers keep pointers into App. Load in place before any window can observe partial state.
+startup_load :: proc(data: rawptr) {
+	app := (^App)(data)
+	stores_open(app)
+	servers_init(app)
+	prefs_load(app, prefs_path())
+	ui.views_init(&app.program_views, {path = views_path(app.prefs_file)})
+}
+
+app_init :: proc(app: ^App) {
 	message_id_seed()
 	_ = ui.chores()
 	_ = platform.dark_mode_preferred()
@@ -673,9 +679,9 @@ app_init :: proc(app: ^App, prefs_file: string) {
 	ui.init(&app.state, &app.fonts, &app.theme)
 	app.state.icon_font = app.icons // (Lucide: the menus' icons are its characters)
 	ui.keymap_use(&app.state, &app.keymap) // (the views' own windows read their owner's)
-	prefs_init(app, prefs_file) // (after ui.init: it sets the zoom, the density, the rounding and the palette)
+	prefs_init(app) // (after ui.init: it sets the zoom, the density, the rounding and the palette)
 	logo_load(app)
-	views_start(app, views_path(prefs_file)) // (ui.init selected the state: the sidebar's owner)
+	views_start(app) // (ui.init selected the state: the sidebar's owner)
 	palette_start(app) // (after the preferences: the settings source reads them)
 	// (the announcer: a refusal of the desktop when it follows general.menu or general.autostart is said, not only logged)
 	prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options(), &app.announcer)
@@ -755,8 +761,11 @@ main :: proc() {
 	app.seek_subagent = opts.seek_subagent // (the view follows the bottom: Chat_Scroll's zero state)
 	chat_home(app)
 
-	stores_open(app) // (before the window and its loop: the servers and the last session decide the first frame)
-	servers_init(app)
+	if !tasks.run_startup(startup_load, app) {
+		render.release_preloaded_device()
+		startup_fail(APP_TITLE, "Cannot start the settings worker")
+		os.exit(1)
+	}
 
 	// On Windows with both Direct3D 12 and Vulkan compiled in, choose the backend before opening the window so
 	// platform.gdi_presents() is set before CreateWindowExW decides WS_EX_NOREDIRECTIONBITMAP.
@@ -787,7 +796,7 @@ main :: proc() {
 	}
 	if !opts.no_fixed_surface { render.set_fixed_surface(&app.r, platform.monitor_size(app.win)) }
 	_ = platform.drop_target_enable(app.win, true) // (files dropped on the window are attached: attach_drop)
-	app_init(app, prefs_path())
+	app_init(app)
 	hex_init(app)
 	// (after app_init: the usage memory is read by a task of the state; a test gives none, it keeps it in memory)
 	ui.palette_memory_open(&app.palette.pal, &app.state, pjoin({config_dir(), "palette_choices.txt"}))

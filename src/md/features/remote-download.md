@@ -108,6 +108,14 @@ stop aborts its writer. A worker still in a request after the bound (a server th
 `downloads_stop`, which removes it from the ending thread: the worker publishes the temp's name under `Download.lock`
 when it opens the writer and marks it gone when it commits or aborts, under the same lock.
 
+## Tests
+
+The interface thread drives the download, handles its posts and checks the visible state. A test worker prepares
+and removes the fixtures and reads the files for assertions. The test that forces a unique commit failure runs the
+writer and commit on a test worker, as the transfer does in the program. Keep the blocking check active on the
+interface thread so that fixture operations cannot hide a regression in the download path.
+The session captures the frame on the interface thread. Trame writes the PNG on a test worker.
+
 ## Refused
 
 - **Ranges (4 MiB requests with `If-Range`).** They were the stream while trame:http gave bodies whole. One stream makes

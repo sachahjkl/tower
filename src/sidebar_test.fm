@@ -8,8 +8,10 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:os"
 #import "std:testing"
+#import "trame:base"
 #import "trame:config"
 #import "trame:fsx"
+#import "trame:testkit"
 #import "trame:ui"
 
 // The session `id` asks for a permission.
@@ -450,27 +452,44 @@ a_pinned_session_leads_the_list_and_an_unpin_puts_it_back :: proc(t: ^testing.T)
 @(test)
 a_pin_is_written_off_the_interface_and_read_again_at_the_next_start :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	dir := fmt.temp("{}/tower_pins_{}", fsx.temp_dir(context.temp_allocator), os.pid())
-	testing.expect(t, os.make_directory_all(dir) == nil, dir)
-	defer _ = os.remove_all(dir)
-	path := fmt.temp("{}/{}", dir, PINS_FILE)
-	app  := pins_app()
-	app_store_open(&app.stores.pins, path, wait_ms = 60_000, most_ms = 60_000)
+	base.interface_thread_mark()
+	blocked := base.blocking_count_here()
+	defer testing.expect_value(t, base.blocking_count_here() - blocked, 0)
+	path := persistence_test_path(t, PINS_FILE)
+	if path == "" do return
+	defer persistence_test_remove(t, path)
+	app := pins_app()
+	if !persistence_test_store_open(t, &app.stores.pins, path, wait_ms = 60_000, most_ms = 60_000) do return
 	session_pin(app, "new", true)
-	_, written := fsx.read_all(path, context.temp_allocator)
+	before, written := pin_file_read(t, path)
+	defer delete(before, os.heap_allocator())
 	testing.expect(t, !written, "the pin is in memory: the worker writes it once the changes rest")
-	app_store_close(&app.stores.pins)
-	data, ok := fsx.read_all(path, context.temp_allocator)
+	if !persistence_test_store_close(t, &app.stores.pins) do return
+	data, ok := pin_file_read(t, path)
+	defer delete(data, os.heap_allocator())
 	testing.expect(t, ok)
 	testing.expect_value(t, string(data), "local new\t\n")
 
 	again := pins_app()
-	app_store_open(&again.stores.pins, path)
+	if !persistence_test_store_open(t, &again.stores.pins, path) do return
 	testing.expect_value(t, dealt(again, sidebar_sections(again, sidebar_rows(again, ""), .Inbox)), "Pinned: new | Waits for you: waits | Finished: ended never | Running: runs | Recent: seen")
 	session_pin(again, "new", false)
-	app_store_close(&again.stores.pins)
-	data, _ = fsx.read_all(path, context.temp_allocator)
-	testing.expect_value(t, string(data), "")
+	if !persistence_test_store_close(t, &again.stores.pins) do return
+	empty, exists := pin_file_read(t, path)
+	defer delete(empty, os.heap_allocator())
+	testing.expect(t, exists, "unpinning leaves a pins file")
+	testing.expect_value(t, string(empty), "")
+}
+
+@(private = "file")
+pin_file_read :: proc(t: ^testing.T, path: string) -> ([]byte, bool) {
+	Read :: struct { path: string, data: []byte, ok: bool }
+	read := Read {.path}
+	if !testkit.run_worker(t, proc(raw: rawptr) {
+			r := (^Read)(raw)
+			r.data, r.ok = fsx.read_all(r.path, os.heap_allocator())
+		}, &read) do return nil, false
+	return read.data, read.ok
 }
 
 // Each server has its own pins: this computer's under "local" (its port changes at its restarts), another under its address.

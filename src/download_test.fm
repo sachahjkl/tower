@@ -12,6 +12,7 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:sync"
 #import "std:testing"
+#import "trame:base"
 thread :: #import "std:threads"
 time :: #import "std:temporal"
 fsx :: #import "trame:fsx"
@@ -24,6 +25,7 @@ tk_http :: #import "trame:http"
 tasks :: #import "trame:tasks"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
+#import "trame:testkit"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 
@@ -45,7 +47,7 @@ markdown_table_and_remote_download :: proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t)
 			_, f   := dl_fake_conn(app, "file contents")
-			defer { downloads_stop(app); app.conn = nil }
+			defer { dl_stop(t, app); app.conn = nil }
 			detail_load_page(t, app, s, `{"data":[{"id":"files","type":"assistant","content":[{"type":"text","text":"[Report](file:///srv/My%20report.txt)\n\n| Stage | Time |\n| --- | --- |\n| Read | 2 ms |\n| Write | 5 ms |"}]}]}`)
 			frame := session.get(s, "files_0_b1")
 			expect_transcript_plate(t, s, frame)
@@ -404,24 +406,17 @@ markdown_image_and_caption_open_the_original_file :: proc(t: ^testing.T) {
 markdown_file_link_local_preview :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-			dir     := dl_dir(t, "file_link")
-			fixture := (memory.new(string, os.heap_allocator()) or_else nil)
-			fixture^ = dir
-			testing.cleanup(t, proc(p: rawptr) {
-					dir := (^string)(p)^
-					_    = fsx.remove_tree(dir)
-					delete(dir, os.heap_allocator())
-					memory.free((^string)(p), os.heap_allocator())
-				}, fixture)
+			dir := dl_dir(t, "file_link")
 			rgba: [64 * 32 * 4]u8
 
 			for i in 0..<64 * 32 { rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3] = 62, 139, 192, 255 }
 
 			pixels := png.encode(rgba, 64, 32, allocator = context.temp_allocator)
-			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/my #image.png", dir), pixels), os.Error.None)
-			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/report.pdf", dir), transmute([]u8) string("%PDF-1.6")), os.Error.None)
-			testing.expect_value(t, os.write_entire_file(fmt.temp("{}/notes.mD", dir), transmute([]u8) string("# Local notes")), os.Error.None)
-			app, s     := bench_app(t)
+			testing.expect_value(t, dl_write(t, fmt.temp("{}/my #image.png", dir), pixels), os.Error.None)
+			testing.expect_value(t, dl_write(t, fmt.temp("{}/report.pdf", dir), transmute([]u8) string("%PDF-1.6")), os.Error.None)
+			testing.expect_value(t, dl_write(t, fmt.temp("{}/notes.mD", dir), transmute([]u8) string("# Local notes")), os.Error.None)
+			app, s := bench_app(t)
+			dl_check_interface_io(t)
 			c, f       := dl_fake_conn(app, "not read from the connection")
 			c.http.base = "http://127.0.0.1:4096"
 			detail_load_page(t, app, s, `{"data":[{"id":"local","type":"assistant","content":[{"type":"text","text":"[Image](my%20%23image.png)\n\n[Report](report.pdf)"}]}]}`)
@@ -575,7 +570,7 @@ dl_bench :: proc(t: ^testing.T, bytes: string, name: string) -> (app: ^App, c: ^
 	sync.lock(&io_lock)
 	_ = collections.append(&io_ui_threads, os.current_thread_id())
 	sync.unlock(&io_lock)
-	app  = bench_new()
+	app = bench_new()
 	file_link_preview_start(app)
 	downloads_prepare(app)
 	c, f = dl_fake_conn(app, bytes)
@@ -598,13 +593,71 @@ dl_fake_conn :: proc(app: ^App, bytes: string) -> (c: ^Conn, f: ^Fake_File) {
 // An empty folder of the test's own.
 @(private = "file")
 dl_dir :: proc(t: ^testing.T, name: string) -> string {
-	dir := fmt.to_string("{}/tower_download_{}_{}", fsx.temp_dir(context.temp_allocator), name, os.current_thread_id(), allocator = context.allocator)
-	_    = fsx.remove_tree(dir)
-	testing.expect(t, fsx.make_dirs(dir), dir)
-	return dir
+	Dir_Request :: struct { name: string, thread_id: int }
+	Dir_Result :: struct { path: string, ready: bool }
+	result := dl_fixture(t, Dir_Result, Dir_Request { name, os.current_thread_id() }, proc(request: Dir_Request) -> Dir_Result {
+			path := fmt.to_string("{}/tower_download_{}_{}_{}", fsx.temp_dir(context.temp_allocator), os.pid(), request.name, request.thread_id, allocator = os.heap_allocator())
+			return {path, fsx.remove_tree(path) && fsx.make_dirs(path)}
+		})
+	testing.expect(t, result.ready, result.path)
+	Cleanup :: struct { t: ^testing.T, dir: string }
+	fixture := (memory.new(Cleanup, os.heap_allocator()) or_else nil)
+	fixture^ = {t, result.path}
+	testing.cleanup(t, proc(p: rawptr) {
+			fixture := (^Cleanup)(p)
+			removed := dl_fixture(fixture.t, bool, fixture.dir, proc(path: string) -> bool {
+					return fsx.remove_tree(path)
+				})
+			testing.expect(fixture.t, removed, "remove the download fixture")
+			delete(fixture.dir, os.heap_allocator())
+			memory.free(fixture, os.heap_allocator())
+		}, fixture)
+	return result.path
 }
 
 @(private = "file") DL_BOUND :: 5 * time.Second
+
+@(private = "file")
+dl_check_interface_io :: proc(t: ^testing.T) #expand {
+	base.interface_thread_mark()
+	before := base.blocking_count_here()
+	defer testing.expect_value(t, base.blocking_count_here() - before, 0)
+}
+
+// The interface owns the test state. The fixture worker only receives inputs and produces a result.
+@(private = "file")
+dl_fixture :: proc(t: ^testing.T, $O: typeid, input: $I, work: proc(I) -> O) -> O {
+	Job :: struct { input: I, work: proc(I) -> O, result: O, on_interface: bool }
+	before := base.blocking_count_here()
+	job    := Job {.input, .work}
+	if testkit.run_worker(t, proc(data: rawptr) {
+			job := (^Job)(data)
+			job.on_interface = base.on_interface_thread()
+			job.result       = job.work(job.input)
+		}, &job) {
+		testing.expect(t, !job.on_interface, "fixture work runs off the interface thread")
+	}
+	testing.expect_value(t, base.blocking_count_here() - before, 0)
+	return job.result
+}
+
+@(private = "file")
+dl_stop :: proc(t: ^testing.T, app: ^App, bound := DOWNLOAD_STOP_BOUND) {
+	End :: struct { app: ^App, bound: time.Duration }
+	job := End {app, bound}
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			job := (^End)(data)
+			downloads_stop(job.app, job.bound)
+		}, &job)
+}
+
+@(private = "file")
+dl_write :: proc(t: ^testing.T, path: string, bytes: []u8) -> os.Error {
+	Write :: struct { path: string, bytes: []u8 }
+	return dl_fixture(t, os.Error, Write { path, bytes }, proc(write: Write) -> os.Error {
+			return os.write_entire_file(write.path, write.bytes)
+		})
+}
 
 // The posts run until `done` says so, within DL_BOUND.
 @(private = "file")
@@ -636,13 +689,27 @@ dl_ended :: proc(_: ^App, user: rawptr) -> bool {
 dl_none :: proc(app: ^App, _: rawptr) -> bool { return app.downloads.list.count == 0 }
 
 @(private = "file")
-dl_exists :: proc(path: string) -> bool { return os.exists(path) }
+dl_exists :: proc(t: ^testing.T, path: string) -> bool {
+	return dl_fixture(t, bool, path, proc(path: string) -> bool { return os.exists(path) })
+}
 
 // The names in `dir`: what a download left there, its temps included.
 @(private = "file")
-dl_files :: proc(dir: string) -> int {
-	entries, err := os.read_directory(dir, context.temp_allocator)
-	return err == nil ?len(entries): -1
+dl_files :: proc(t: ^testing.T, dir: string) -> int {
+	return dl_fixture(t, int, dir, proc(dir: string) -> int {
+			entries, err := os.read_directory(dir, context.temp_allocator)
+			return err == nil ?len(entries): -1
+		})
+}
+
+@(private = "file")
+dl_read :: proc(t: ^testing.T, path: string) -> (bytes: []u8, ok: bool) {
+	Read :: struct { bytes: []u8, ok: bool }
+	result := dl_fixture(t, Read, path, proc(path: string) -> Read {
+			bytes, err := read_file_bytes(os.heap_allocator(), path)
+			return {bytes, err == nil}
+		})
+	return result.bytes, result.ok
 }
 
 // The toasts alive whose words hold `s`.
@@ -662,10 +729,11 @@ toasts_saying :: proc(app: ^App, s: string) -> int {
 // Cancel; the interface's thread makes no file operation.
 @(test)
 a_download_writes_its_bytes_through_a_temp :: proc(t: ^testing.T) {
+	dl_check_interface_io(t)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	CONTENT :: "a\x00b\xffcdefg\xff"
 	app, c, f, dir := dl_bench(t, CONTENT, "bytes")
-	defer downloads_stop(app)
+	defer dl_stop(t, app)
 	f.hold_after = 1
 	target      := fmt.temp("{}/f.bin", dir)
 	read        := download_read_path("/srv/p", "/srv/p/data/f.bin")
@@ -673,8 +741,8 @@ a_download_writes_its_bytes_through_a_temp :: proc(t: ^testing.T) {
 	testing.expect(t, dl_until(app, dl_got, d), "the first chunk came")
 	temp := (strings.clone(d.temp, context.temp_allocator) or_else "")
 	testing.expect(t, strings.has_prefix(temp, target) && temp != target, "the temp is beside the target")
-	testing.expect(t, dl_exists(temp), "what came so far is in the temp")
-	testing.expect(t, !dl_exists(target), "the target is not written before the end")
+	testing.expect(t, dl_exists(t, temp), "what came so far is in the temp")
+	testing.expect(t, !dl_exists(t, target), "the target is not written before the end")
 	testing.expect_value(t, d.total.load(.Acquire), i64(10))
 	words := fmt.temp("{} (4 B of 10 B)", i18n.percent(0.4))
 	testing.expect_value(t, download_progress_words(d), words)
@@ -691,11 +759,12 @@ a_download_writes_its_bytes_through_a_temp :: proc(t: ^testing.T) {
 
 	testing.expect(t, dl_until(app, dl_ended, d), "it ended")
 	testing.expect_value(t, d.state, Download_State.Done)
-	data, err := read_file_bytes(context.temp_allocator, target)
-	testing.expect(t, err == nil, "the target is there")
+	data, ok := dl_read(t, target)
+	defer delete(data, os.heap_allocator())
+	testing.expect(t, ok, "the target is there")
 	testing.expect_value(t, string(data), CONTENT)
-	testing.expect(t, !dl_exists(temp), "the temp was renamed")
-	testing.expect_value(t, dl_files(dir), 1)
+	testing.expect(t, !dl_exists(t, temp), "the temp was renamed")
+	testing.expect_value(t, dl_files(t, dir), 1)
 	testing.expect(t, io_count(temp) >= 3, "the temp was written chunk by chunk")
 	testing.expect_value(t, io_on_ui_count(), 0)
 	sync.lock(&f.lock)
@@ -713,21 +782,22 @@ a_download_writes_its_bytes_through_a_temp :: proc(t: ^testing.T) {
 // Cancel: the temp goes, no file is made, nothing is said, and it leaves the list.
 @(test)
 a_cancelled_download_removes_its_temp :: proc(t: ^testing.T) {
+	dl_check_interface_io(t)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app, c, f, dir := dl_bench(t, "0123456789", "cancel")
-	defer downloads_stop(app)
+	defer dl_stop(t, app)
 	f.hold_after = 1
 	target      := fmt.temp("{}/c.bin", dir)
 	d := download_start(app, c, download_read_path("/srv", "/srv/c.bin"), "c.bin", target)
 	testing.expect(t, dl_until(app, dl_got, d), "the first chunk came")
 	temp := (strings.clone(d.temp, context.temp_allocator) or_else "")
-	testing.expect(t, dl_exists(temp), "the temp holds the first chunk")
+	testing.expect(t, dl_exists(t, temp), "the temp holds the first chunk")
 	download_cancel(d)
 	sync.sema_post(&f.gate)
 	testing.expect(t, dl_until(app, dl_none, nil), "it left the list")
-	testing.expect(t, !dl_exists(temp), "the temp is gone")
-	testing.expect(t, !dl_exists(target), "no file")
-	testing.expect_value(t, dl_files(dir), 0)
+	testing.expect(t, !dl_exists(t, temp), "the temp is gone")
+	testing.expect(t, !dl_exists(t, target), "no file")
+	testing.expect_value(t, dl_files(t, dir), 0)
 	testing.expect_value(t, toasts_saying(app, "c.bin"), 0)
 	testing.expect_value(t, io_on_ui_count(), 0)
 }
@@ -735,17 +805,18 @@ a_cancelled_download_removes_its_temp :: proc(t: ^testing.T) {
 // A 404: why, said once; no file, no temp, not even opened.
 @(test)
 a_missing_file_says_why_and_writes_nothing :: proc(t: ^testing.T) {
+	dl_check_interface_io(t)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app, c, f, dir := dl_bench(t, "", "missing")
-	defer downloads_stop(app)
+	defer dl_stop(t, app)
 	f.status = 404
 	target  := fmt.temp("{}/gone.txt", dir)
 	d       := download_start(app, c, download_read_path("/srv", "/srv/gone.txt"), "gone.txt", target)
 	testing.expect(t, dl_until(app, dl_ended, d), "it ended")
 	testing.expect_value(t, d.state, Download_State.Failed)
 	testing.expect(t, strings.contains(d.why, "not on the server"), d.why)
-	testing.expect(t, !dl_exists(target), "nothing written")
-	testing.expect_value(t, dl_files(dir), 0)
+	testing.expect(t, !dl_exists(t, target), "nothing written")
+	testing.expect_value(t, dl_files(t, dir), 0)
 	testing.expect_value(t, io_count(target), 0)
 	testing.expect_value(t, toasts_saying(app, "not on the server"), 1)
 }
@@ -753,38 +824,44 @@ a_missing_file_says_why_and_writes_nothing :: proc(t: ^testing.T) {
 // An empty file is a whole body without a chunk: an empty file, not a failure.
 @(test)
 an_empty_file_downloads_empty :: proc(t: ^testing.T) {
+	dl_check_interface_io(t)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app, c, _, dir := dl_bench(t, "", "empty")
-	defer downloads_stop(app)
+	defer dl_stop(t, app)
 	target := fmt.temp("{}/e.txt", dir)
 	d      := download_start(app, c, download_read_path("/srv", "/srv/e.txt"), "e.txt", target)
 	testing.expect(t, dl_until(app, dl_ended, d), "it ended")
 	testing.expect_value(t, d.state, Download_State.Done)
-	size, _, ok := fsx.stat(target)
-	testing.expect(t, ok && size == 0, "an empty file")
-	testing.expect_value(t, dl_files(dir), 1)
+	empty := dl_fixture(t, bool, target, proc(path: string) -> bool {
+			size, _, ok := fsx.stat(path)
+			return ok && size == 0
+		})
+	testing.expect(t, empty, "an empty file")
+	testing.expect_value(t, dl_files(t, dir), 1)
 }
 
 // A file cut while it is read ends before the length the server announced: the download fails, not a file of two
 // versions, and nothing is left.
 @(test)
 a_file_changed_during_the_download_fails :: proc(t: ^testing.T) {
+	dl_check_interface_io(t)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app, c, f, dir := dl_bench(t, "0123456789", "changed")
-	defer downloads_stop(app)
+	defer dl_stop(t, app)
 	f.short = 4
 	target := fmt.temp("{}/x.bin", dir)
 	d      := download_start(app, c, download_read_path("/srv", "/srv/x.bin"), "x.bin", target)
 	testing.expect(t, dl_until(app, dl_ended, d), "it ended")
 	testing.expect_value(t, d.state, Download_State.Failed)
 	testing.expect(t, strings.contains(d.why, "changed"), d.why)
-	testing.expect(t, !dl_exists(target), "no file")
-	testing.expect_value(t, dl_files(dir), 0)
+	testing.expect(t, !dl_exists(t, target), "no file")
+	testing.expect_value(t, dl_files(t, dir), 0)
 }
 
 // The program's end stops the downloads; a temp whose worker is still in a request is removed all the same.
 @(test)
 the_end_removes_the_temps :: proc(t: ^testing.T) {
+	dl_check_interface_io(t)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app, c, f, dir := dl_bench(t, "0123456789", "end")
 	f.hold_after    = 1
@@ -792,10 +869,10 @@ the_end_removes_the_temps :: proc(t: ^testing.T) {
 	d := download_start(app, c, download_read_path("/srv", "/srv/z.bin"), "z.bin", target)
 	testing.expect(t, dl_until(app, dl_got, d), "the first chunk came")
 	temp := (strings.clone(d.temp, context.temp_allocator) or_else "")
-	testing.expect(t, dl_exists(temp))
-	downloads_stop(app, 50 * time.Millisecond) // (its worker waits on the gate: past the bound)
-	testing.expect(t, !dl_exists(temp), "the temp is gone")
-	testing.expect(t, !dl_exists(target), "no file")
+	testing.expect(t, dl_exists(t, temp))
+	dl_stop(t, app, 50 * time.Millisecond) // (its worker waits on the gate: past the bound)
+	testing.expect(t, !dl_exists(t, temp), "the temp is gone")
+	testing.expect(t, !dl_exists(t, target), "no file")
 	sync.sema_post(&f.gate) // (the worker sees its stop and ends)
 }
 
@@ -819,43 +896,50 @@ a_download_reads_from_the_right_folder :: proc(t: ^testing.T) {
 // and a failed commit cleans up both the temp file and the reserved path.
 @(test)
 unique_downloads_number_without_overwriting :: proc(t: ^testing.T) {
+	dl_check_interface_io(t)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	dir := dl_dir(t, "unique")
-	defer { _ = fsx.remove_tree(dir); delete(dir) }
-	commit_one :: proc(dir, name, body: string) -> (string, bool) {
+	Commit :: struct { dir, body: string, fail: bool }
+	Result :: struct { path: string, opened, committed: bool }
+	commit_one :: proc(request: Commit) -> Result {
 		h := os.heap_allocator()
-		d := Download {.name, target = fsx.path_join(dir, name, allocator = h), to_downloads = true}
+		NAME :: "a.txt"
+		d := Download {name = NAME, target = fsx.path_join(request.dir, NAME, allocator = h), to_downloads = true}
 		w: fsx.Writer
-		if !fsx.writer_open(&w, d.target) { memory.free(d.target, h); return "", false }
-		if !fsx.writer_append(&w, transmute([]u8) body) { fsx.writer_abort(&w); memory.free(d.target, h); return "", false }
-		ok := download_commit_unique(&d, &w, dir)
-		if !ok { memory.free(d.target, h); return "", false }
-		return d.target, true
+		if !fsx.writer_open(&w, d.target) { memory.free(d.target, h); return {} }
+		if request.fail {
+			w.failed = true
+		} else if !fsx.writer_append(&w, transmute([]u8) request.body) {
+			fsx.writer_abort(&w)
+			memory.free(d.target, h)
+			return {opened = true}
+		}
+		if !download_commit_unique(&d, &w, request.dir) {
+			memory.free(d.target, h)
+			return {opened = true}
+		}
+		return {d.target, true, true}
 	}
-	p1, ok1 := commit_one(dir, "a.txt", "first")
-	defer delete(p1)
-	testing.expect(t, ok1 && strings.has_suffix(p1, "a.txt"), p1)
-	p2, ok2 := commit_one(dir, "a.txt", "second")
-	defer delete(p2)
-	testing.expect(t, ok2 && strings.has_suffix(p2, "a (2).txt"), p2)
-	p3, ok3 := commit_one(dir, "a.txt", "third")
-	defer delete(p3)
-	testing.expect(t, ok3 && strings.has_suffix(p3, "a (3).txt"), p3)
-	b1, e1 := read_file_bytes(context.temp_allocator, p1)
-	b2, e2 := read_file_bytes(context.temp_allocator, p2)
-	b3, e3 := read_file_bytes(context.temp_allocator, p3)
-	testing.expect(t, e1 == nil && string(b1) == "first", "first kept")
-	testing.expect(t, e2 == nil && string(b2) == "second", "second kept")
-	testing.expect(t, e3 == nil && string(b3) == "third", "third kept")
+	first  := dl_fixture(t, Result, Commit {dir, "first", false}, commit_one)
+	second := dl_fixture(t, Result, Commit {dir, "second", false}, commit_one)
+	third  := dl_fixture(t, Result, Commit {dir, "third", false}, commit_one)
+	defer { delete(first.path); delete(second.path); delete(third.path) }
+	testing.expect(t, first.committed && strings.has_suffix(first.path, "a.txt"), first.path)
+	testing.expect(t, second.committed && strings.has_suffix(second.path, "a (2).txt"), second.path)
+	testing.expect(t, third.committed && strings.has_suffix(third.path, "a (3).txt"), third.path)
+	b1, ok1 := dl_read(t, first.path)
+	b2, ok2 := dl_read(t, second.path)
+	b3, ok3 := dl_read(t, third.path)
+	defer { delete(b1, os.heap_allocator()); delete(b2, os.heap_allocator()); delete(b3, os.heap_allocator()) }
+	testing.expect(t, ok1 && string(b1) == "first", "first kept")
+	testing.expect(t, ok2 && string(b2) == "second", "second kept")
+	testing.expect(t, ok3 && string(b3) == "third", "third kept")
 	// A failed writer leaves neither its temp nor a reserved placeholder behind.
-	h  := os.heap_allocator()
-	df := Download {name = "a.txt", target = fsx.path_join(dir, "a.txt", allocator = h), to_downloads = true}
-	defer memory.free(df.target, h)
-	wf: fsx.Writer
-	testing.expect(t, fsx.writer_open(&wf, df.target))
-	wf.failed = true
-	testing.expect(t, !download_commit_unique(&df, &wf, dir))
-	testing.expect_value(t, dl_files(dir), 3)
+	failed := dl_fixture(t, Result, Commit {.dir, fail = true}, commit_one)
+	defer delete(failed.path)
+	testing.expect(t, failed.opened)
+	testing.expect(t, !failed.committed)
+	testing.expect_value(t, dl_files(t, dir), 3)
 }
 
 // A read, edit or write call's menu offers to download its file.
@@ -931,9 +1015,10 @@ the_pill_follows_the_bytes_at_rest :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t)
+			dl_check_interface_io(t)
 			app.announcer.mode = .Window // (the pill: no notification on this desktop)
 			c, f := dl_fake_conn(app, "0123456789")
-			defer { downloads_stop(app); app.conn = nil }
+			defer { dl_stop(t, app); app.conn = nil }
 			f.hold_after = 0
 			target      := fmt.temp("{}/r.bin", dl_dir(t, "rest"))
 			session.activate(s, false) // (no caret that blinks: nothing wakes the window but the download)
@@ -961,9 +1046,10 @@ a_running_download_shows_in_the_pill_beside_its_notification :: proc(t: ^testing
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t)
+			dl_check_interface_io(t)
 			app.announcer.mode = .Window // (no notification asked of this desktop: its state is set below)
 			c, f := dl_fake_conn(app, "0123456789")
-			defer { downloads_stop(app); app.conn = nil }
+			defer { dl_stop(t, app); app.conn = nil }
 			f.hold_after = 1
 			target      := fmt.temp("{}/n.bin", dl_dir(t, "noted"))
 			d := download_start(app, c, download_read_path("/srv", "/srv/n.bin"), "n.bin", target)

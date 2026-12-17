@@ -6,13 +6,13 @@
 // Launch a swarm (src/md/features/swarm-launch.md): the instruction a preset makes, the launch's requests and the swarm view
 // it opens, the templates per server on the store's worker, /swarm's form, and a picture of the form.
 
-fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
+#import "trame:base"
 #import "trame:config"
-#import "trame:fsx"
 store :: #import "trame:store"
 #import "trame:ui"
+#import "trame:testkit"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 
@@ -139,17 +139,18 @@ slash_swarm_opens_the_form_with_the_goal :: proc(t: ^testing.T) {
 @(test)
 templates_are_kept_per_server_by_the_store :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	base.interface_thread_mark()
+	blocked := base.blocking_count_here()
+	defer testing.expect_value(t, base.blocking_count_here() - blocked, 0)
 	app := bench_new()
 	defer swarm_launch_free(app)
 	_ = collections.append(&app.servers, Server {name = "home", url = "http://home:4096"}); _ = collections.append(&app.servers, Server {name = "work", url = "http://work:4096"})
 	app.server = 0
-	dir       := fmt.temp("{}/tower_swarm_templates", fsx.temp_dir(context.temp_allocator))
-	fsx.remove_tree(dir)
-	fsx.make_dirs(dir)
-	defer fsx.remove_tree(dir)
-	path := fmt.temp("{}/{}", dir, SWARM_TEMPLATES_FILE)
-	app_store_open(&app.stores.swarm_templates, path)
-	defer app_store_close(&app.stores.swarm_templates)
+	path      := persistence_test_path(t, SWARM_TEMPLATES_FILE)
+	if path == "" do return
+	defer persistence_test_remove(t, path)
+	if !persistence_test_store_open(t, &app.stores.swarm_templates, path) do return
+	defer persistence_test_store_close(t, &app.stores.swarm_templates)
 
 	l := &app.swarm_launch
 	swarm_launch_open(app, "a goal that is not kept")
@@ -163,13 +164,18 @@ templates_are_kept_per_server_by_the_store :: proc(t: ^testing.T) {
 	testing.expect(t, !swarm_template_load(app, "fixes"), "not on another server")
 	app.server = 0
 
-	// the worker writes it: the file has it, the next start reads it
-	store.flush(&app.stores.swarm_templates.file)
-	again: store.Store
-	store.open(&again, path)
-	text, ok := store.get(&again, "http://home:4096 fixes")
-	store.close(&again)
-	testing.expect(t, ok && strings.contains(text, `"parallel":2`) && !strings.contains(text, "not kept"), text)
+	Reload :: struct { file: ^store.Store, path, text: string, found: bool }
+	reload := Reload {file = &app.stores.swarm_templates.file, .path}
+	if !testkit.run_worker(t, proc(raw: rawptr) {
+			r := (^Reload)(raw)
+			store.flush(r.file)
+			again: store.Store
+			store.open(&again, r.path)
+			r.text, r.found = store.get(&again, "http://home:4096 fixes", os.heap_allocator())
+			store.close(&again)
+		}, &reload) do return
+	defer delete(reload.text, os.heap_allocator())
+	testing.expect(t, reload.found && strings.contains(reload.text, `"parallel":2`) && !strings.contains(reload.text, "not kept"), reload.text)
 
 	swarm_launch_preset(app, 0)
 	testing.expect(t, swarm_template_load(app, "fixes"), "loaded")
@@ -178,6 +184,21 @@ templates_are_kept_per_server_by_the_store :: proc(t: ^testing.T) {
 	testing.expect_value(t, l.parallel, 2)
 	testing.expect_value(t, l.from, len(SWARM_PRESETS))
 	testing.expect_value(t, ui.text_edit_string(&l.goal), "a goal that is not kept")
+}
+
+persistence_test_store_open :: proc(t: ^testing.T, s: ^App_Store, path: string, wait_ms := store.WAIT_MS, most_ms := store.MOST_MS) -> bool {
+	Open :: struct { s: ^App_Store, path: string, wait_ms, most_ms: int }
+	open := Open {s, path, wait_ms, most_ms}
+	return testkit.run_worker(t, proc(raw: rawptr) {
+			d := (^Open)(raw)
+			app_store_open(d.s, d.path, wait_ms = d.wait_ms, most_ms = d.most_ms)
+		}, &open)
+}
+
+persistence_test_store_close :: proc(t: ^testing.T, s: ^App_Store) -> bool {
+	return testkit.run_worker(t, proc(raw: rawptr) {
+			app_store_close((^App_Store)(raw))
+		}, s)
 }
 
 // The form in the window with the Review preset and its instruction open, wide then narrow, measured on the frame shown: every

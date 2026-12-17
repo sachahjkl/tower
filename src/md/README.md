@@ -51,6 +51,8 @@ purpose, the decisions, what was refused.
 
 ## File Index
 
+- [infrastructure/startup-io.md](infrastructure/startup-io.md): transfer loaded stores to the first window without reading files on its thread.
+
 - [features/full-diff.md](features/full-diff.md): who owns a patch during loading and review.
 
 - [features/home-search.md](features/home-search.md): title search beyond the recent sessions on one server.
@@ -130,6 +132,7 @@ purpose, the decisions, what was refused.
   panel, the list made again by message when the messages change; the image viewer walks the images and videos.
 - [features/swarm.md](features/swarm.md): the tree of a session's sub-agents, jobs and waits as a live graph; its own
   small model (the seam a backend-neutral agent model will feed), made on a change; a stable layout; hover, drill-down, acts.
+- [features/swarm-fixtures.md](features/swarm-fixtures.md): disk fixtures and blocking checks for pins and swarm persistence.
 - [features/swarm-launch.md](features/swarm-launch.md): `/swarm` launches a hierarchy of agents: the form, what
   opencode's `subagent` tool allows, the generated instruction, the launch as a new session, the templates per server.
 - [features/draw-on-images.md](features/draw-on-images.md): draw on a picture before asking (the toolkit's mark

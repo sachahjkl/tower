@@ -13,13 +13,15 @@ fmt :: #import "std:format"
 #import "std:testing"
 #import "trame:platform"
 #import "trame:term"
+base :: #import "trame:base"
+#import "trame:testkit"
 store :: #import "trame:store"
 #import "trame:ui"
 remote :: #import "trame:remote"
 
 @(private = "file")
 shells :: proc(ids: ..string) -> string {
-	b := strings.builder_make(allocator = context.temp_allocator)
+	b   := strings.builder_make(allocator = context.temp_allocator)
 	_, _ = strings.builder_write_string(&b, `{"data":[`)
 
 	for id, i in ids { _, _ = fmt.write(&b, `{}{{"id":{},"title":"C:\\sh\\pwsh.exe","status":"running"}}`, i > 0 ?",": "", (json.quote(id, context.temp_allocator) or_else `""`)) }
@@ -823,12 +825,14 @@ bench_link :: proc(app: ^App) -> ^Browser_Link {
 
 @(private = "file")
 sent :: proc(l: ^Browser_Link) -> string {
-	b := strings.builder_make(allocator = context.temp_allocator)
+	b    := strings.builder_make(allocator = context.temp_allocator)
 	list := mcp_take_outbox(l)
 	defer mcp_free_outbox(list)
+
 	for o := list; o != nil; o = o.next {
 		_, _ = strings.builder_write_string(&b, o.text)
 	}
+
 	return strings.to_string(&b)
 }
 
@@ -1144,13 +1148,19 @@ closing_stops_every_connection_and_shell :: proc(t: ^testing.T) {
 // and it is kept by the shell's id: the program started again finds it on the same shell. Reset or closed: forgotten.
 @(test)
 each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
+	base.interface_thread_mark()
+	blocked := base.blocking_count_here()
+	defer testing.expect_value(t, base.blocking_count_here() - blocked, 0)
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	tmp, _ := compat_temp_dir(context.temp_allocator)
-	file   := pjoin({tmp, fmt.temp("tower_term_zoom_{}.txt", os.pid())})
-	_ = os.remove(file)
-	defer _ = os.remove(file)
 	app := bench_new()
-	store.open_queued(&app.stores.zooms, file, wait_ms = 0, most_ms = 0)
+	Fixture :: struct { file: string, first, second: ^store.Store, empty: bool }
+	f := Fixture {first = &app.stores.zooms, file = persistence_test_path(t, "terminal_zoom.txt")}
+	if f.file == "" do return
+	defer persistence_test_remove(t, f.file)
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			f := (^Fixture)(data)
+			store.open_queued(f.first, f.file, wait_ms = 0, most_ms = 0, allocator = os.heap_allocator())
+		}, &f) do return
 	open_shells(t, app, "a", "b")
 	a, b := to_slice(app.cx.terms.list)[0], to_slice(app.cx.terms.list)[1]
 	built(app, a, 11)
@@ -1164,11 +1174,14 @@ each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
 	ui.zoom_zone_by(&b.view.zone, 0.8)
 	testing.expect(t, ui.zoom_zone_value(&a.view.zone) > 1.05 && ui.zoom_zone_value(&b.view.zone) < 0.95, "each its own")
 	// the program again: the same shells, their zooms
-	store.flush(&app.stores.zooms)
-	app2 := bench_new()
-	store.open(&app2.stores.zooms, file)
+	app2    := bench_new()
+	f.second = &app2.stores.zooms
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			f := (^Fixture)(data)
+			store.flush(f.first)
+			store.open(f.second, f.file, allocator = os.heap_allocator())
+		}, &f) do return
 	zooms_load(app2)
-	store.close(&app2.stores.zooms)
 	open_shells(t, app2, "a", "b")
 	a2, b2 := to_slice(app2.cx.terms.list)[0], to_slice(app2.cx.terms.list)[1]
 	testing.expect_value(t, ui.zoom_zone(&a2.view.zone, a2.id), ui.zoom_zone_value(&a.view.zone))
@@ -1177,9 +1190,14 @@ each_shell_has_its_own_zoom_kept_by_its_id :: proc(t: ^testing.T) {
 	ui.zoom_zone_reset(&a.view.zone)
 	term_close(app, b)
 	testing.expect_value(t, app.term_zooms.kept.values.count, 0)
-	store.close(&app.stores.zooms) // (what was set last, on the disk)
-	data, _ := read_file_bytes(context.temp_allocator, file)
-	testing.expect_value(t, string(data), "")
+	if !testkit.run_worker(t, proc(data: rawptr) {
+			f := (^Fixture)(data)
+			store.close(f.second)
+			store.close(f.first)
+			bytes, err := read_file_bytes(context.temp_allocator, f.file)
+			f.empty     = err == nil && len(bytes) == 0
+		}, &f) do return
+	testing.expect(t, f.empty, "the saved file contains no zoom after reset and close")
 }
 
 // The start reads nothing on the interface's thread: where this computer's server runs (its files) and a saved server's password (the
