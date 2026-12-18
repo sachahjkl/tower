@@ -4,6 +4,13 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.114.2] - 2026-12-18 19:49
+
+### Fixed
+- **Keep text steady on Windows.** Words stay visible as replies arrive. Settings labels, line breaks and the typing cursor no longer jump after the first frame.
+- **Fewer flickers and stutters on one AMD graphics configuration**: Tower now defaults to full redraw when Windows Vulkan reports the AMD Radeon(TM) Graphics adapter. Your saved redraw preference still applies.
+- **Keep the conversation steady while typing**: Growing the draft keeps the latest reply at the bottom when following it.
+
 ## [0.114.1] - 2026-12-18 15:24
 
 ### Fixed
@@ -2562,6 +2569,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.114.2]: https://github.com/sachahjkl/tower/releases/tag/v0.114.2
 [0.114.1]: https://github.com/sachahjkl/tower/releases/tag/v0.114.1
 [0.114.0]: https://github.com/sachahjkl/tower/releases/tag/v0.114.0
 [0.113.2]: https://github.com/sachahjkl/tower/releases/tag/v0.113.2
