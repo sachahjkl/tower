@@ -49,11 +49,19 @@ so the reveal must work from an edge too. The host samples only the old window:
 drawing the live transcript below it keeps incoming tokens visible during the wave.
 
 The Restart action on an installed update takes a bounded snapshot and launches the
-candidate with a private rendezvous ID. The old window keeps its last frame while the
-candidate restores without input. A claim lock keeps ordinary starts from taking the
-instance name during the exchange. If the exchange fails, the old window resumes input.
-A brief disconnect during the final grant keeps verification pending within the worker's
-three-second bound. A late frame cannot overwrite the worker's timeout result.
+candidate with a private rendezvous ID. The old process continues to draw and handle input
+while the candidate restores without input. The interface handles actions in the old windows
+and invalidates the snapshot in the same frame. Escape only cancels. Passive
+pointer movement and system focus changes do not invalidate the snapshot.
+
+The interface decides whether to cede at the end of a frame, after reading the detached
+windows too. If an action cancelled the snapshot, the worker cannot get permission to cede.
+Once the interface gives permission, the old process blocks input and service mutations.
+Only then does its worker suspend store writes and release the instance name. A claim lock
+keeps ordinary starts from taking the instance name during the exchange. A failed transfer
+restores authority to the old process. A brief disconnect during the final grant keeps
+verification pending within the worker's three-second bound. A late frame cannot approve a
+verification that the worker timed out.
 
 Snapshot version 8 associates command output with the main window or a detached session ID.
 Only one external session view and one detached pane can identify that owner. Refuse an
@@ -77,3 +85,5 @@ Rebuild private grids on a worker. Publish them together before opening views or
 Keep preview tabs and Swarm selections for each owner.
 A candidate with an earlier layout must refuse before it changes the session.
 Restore a hidden selection without opening the graph or moving keyboard focus.
+The WebView2 child owns input inside the page. Cancel on the key notifications it exposes.
+Keep the child visible and leave its input delivery to WebView2.

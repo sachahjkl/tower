@@ -15,6 +15,10 @@ If a command awaits confirmation or a local task is running, Tower waits up to 3
 You can keep working. To cancel the switch, select Restart again. Tower keeps the task running.
 If the wait expires, select Restart after the task finishes.
 
+While the new version starts, any input in the current window or a detached window cancels
+the switch. The window handles that input normally. Press Escape to cancel without sending
+the key to the conversation or terminal. Moving the pointer without dragging does not cancel.
+
 During dictation, finish or discard the recording in the current window. Tower waits for Hex
 to finish and adds the transcript once to the original draft before switching versions.
 If you discard the recording, Tower ignores any late transcript. Cancelling the switch or
@@ -47,6 +51,8 @@ On Windows, Tower reopens the visible Preview page. It keeps the tab order, addr
 navigation history for each session. Background tabs load when you use them. If the page reports
 its scroll position, Tower restores it after loading the same address. Save edits inside web pages
 before updating. Reloading a page can discard unsent form data.
+WebView2 handles clicks and some keyboard input inside the page without reporting them to Tower.
+Use a Tower control outside the page to cancel the switch.
 
 A local agent or an incomplete terminal or command history can prevent a live update.
 If the new version cannot start or restore the session, keep using the current window.
