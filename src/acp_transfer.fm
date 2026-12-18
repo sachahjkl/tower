@@ -6,6 +6,7 @@ fmt :: #import "std:format"
 #import "std:encoding/json"
 #import "std:net/http"
 #import "std:strings"
+#import "std:threads"
 
 Acp_Transfer :: struct {
 	entry: string,
@@ -38,9 +39,7 @@ acp_offers_release :: proc(app: ^App, committed: bool) {
 		if committed {
 			c.acp_client.detached.store(true, .Release)
 		} else if offer.thaw_attempted {
-			endpoint := &c.acp_client.service.endpoint
-			delete(endpoint.reader)
-			endpoint.reader = offer.next_reader
+			acp_client_authorize(c, offer.next_reader)
 		}
 		conn_release(app, c)
 		offer = {}
@@ -77,40 +76,73 @@ acp_offers_frozen :: proc(state: ^Live_Update) -> bool {
 }
 
 @(private = "file")
-acp_transfer_read_token :: proc(body: string) -> string {
+acp_transfer_read_token :: proc(endpoint: ^Acp_Service_Endpoint, status: int, body: string) -> string {
+	if status != 200 do return ""
 	value, error := json.parse(transmute([]u8) body, allocator = context.temp_allocator)
 	reader := json.text(value, "reader")
 	if error.kind != .None || len(reader) != ACP_SERVICE_SECRET_LENGTH do return ""
+	if reader == endpoint.reader || reader == endpoint.writer do return ""
 	return strings.clone(reader, context.allocator) or_else ""
 }
 
-acp_offers_thaw :: proc(state: ^Live_Update) -> bool {
-	ok := true
-	for &offer in state.agent_offers[:state.agent_count] {
-		endpoint := &offer.conn.acp_client.service.endpoint
-		offer.thaw_attempted = true
-		status, reply := acp_transfer_control(endpoint, .Post, "/tower-acp/thaw", endpoint.reader)
-		if status != 200 {
-			status, reply = acp_transfer_control(endpoint, .Get, "/tower-acp/reader")
-		}
-		if status == 200 { offer.next_reader = acp_transfer_read_token(reply) }
-		if offer.next_reader == endpoint.reader { delete(offer.next_reader); offer.next_reader = "" }
-		ok = ok && offer.next_reader != ""
-	}
-	return ok
+@(private = "file")
+Acp_Confirmation :: struct {
+	endpoint: ^Acp_Service_Endpoint,
+	next_reader: ^string,
+	thaw: bool,
+	worker: ^threads.Thread,
 }
 
-acp_transfers_claim :: proc(manifest: ^Continuity_Manifest) -> bool {
-	for &record in manifest.agents {
-		status, reply := acp_transfer_control(&record.endpoint, .Post, "/tower-acp/claim")
-		if status != 200 {
-			status, reply = acp_transfer_control(&record.endpoint, .Get, "/tower-acp/reader")
-		}
-		if status != 200 do return false
-		record.next_reader = acp_transfer_read_token(reply)
-		if record.next_reader == "" do return false
+@(private = "file")
+acp_confirm_authority :: proc(data: rawptr) {
+	job := (^Acp_Confirmation)(data)
+	endpoint := job.endpoint
+	path := job.thaw ? "/tower-acp/thaw" : "/tower-acp/claim"
+	body := job.thaw ? endpoint.reader : ""
+	for _ in 0..<3 {
+		/* temp_guard */
+		status, reply := acp_transfer_control(endpoint, .Post, path, body)
+		if status == 401 do return
+		job.next_reader^ = acp_transfer_read_token(endpoint, status, reply)
+		if job.next_reader^ != "" do return
+		// If the reply was lost, only the resulting writer can read the rotated token.
+		status, reply = acp_transfer_control(endpoint, .Get, "/tower-acp/reader")
+		job.next_reader^ = acp_transfer_read_token(endpoint, status, reply)
+		if job.next_reader^ != "" || status == 401 do return
 	}
-	return true
+}
+
+// A stalled service must not consume another service's lease.
+@(private = "file")
+acp_confirm_all :: proc(jobs: []Acp_Confirmation) -> (complete: bool) {
+	for &job, index in jobs {
+		if job.next_reader^ != "" do continue
+		if index + 1 < len(jobs) { job.worker = threads.create_and_start_with_data(&job, acp_confirm_authority) }
+		if job.worker == nil { acp_confirm_authority(&job) }
+	}
+	complete = true
+	for job in jobs {
+		if job.worker != nil { threads.destroy(job.worker) }
+		if job.next_reader^ == "" { complete = false }
+	}
+	return
+}
+
+acp_offers_thaw :: proc(state: ^Live_Update) -> bool {
+	jobs: [LIVE_MAX]Acp_Confirmation
+	for &offer, index in state.agent_offers[:state.agent_count] {
+		offer.thaw_attempted = true
+		jobs[index] = {endpoint = &offer.conn.acp_client.service.endpoint, next_reader = &offer.next_reader, thaw = true}
+	}
+	return acp_confirm_all(jobs[:state.agent_count])
+}
+
+acp_transfers_claim :: proc(manifest: ^Continuity_Manifest) {
+	jobs: [LIVE_MAX]Acp_Confirmation
+	for &record, index in manifest.agents {
+		jobs[index] = {endpoint = &record.endpoint, next_reader = &record.next_reader}
+	}
+	_ = acp_confirm_all(jobs[:len(manifest.agents)])
 }
 
 acp_entry_key :: proc(entry: Server) -> string {
@@ -127,7 +159,7 @@ continuity_connection_key :: proc(c: ^Conn) -> string {
 
 acp_transferable :: proc(c: ^Conn) -> bool {
 	a := c.acp_client
-	return a != nil && a.ready.load(.Acquire) && a.writable.load(.Acquire) &&
+	return a != nil && a.ready.load(.Acquire) && a.authority.load(.Acquire) == .Writer &&
 		a.published_generation.load(.Acquire) != 0 && c.stream_epoch.load(.Acquire) % 2 == 1 &&
 		len(a.service.endpoint.reader) == ACP_SERVICE_SECRET_LENGTH
 }

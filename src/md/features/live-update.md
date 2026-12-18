@@ -44,9 +44,8 @@ Only the existing service and peer can restore a live agent. A candidate subscri
 before any mirror reads, receives current capabilities, and never starts or loads an
 agent during restore. The current window retains write authority during preparation.
 Freeze its writes reversibly before the update commits. Give the candidate write
-authority after commit. If the exchange fails, restore the original authority.
-Apply these rules to both visible and parked agents. Keep the existing refusal until
-the replacement can validate each live service and enforce write authority.
+authority after commit. Only a failure before commit can restore the original authority.
+Apply these rules to both visible and parked agents.
 
 Snapshot version 10 records the configured entry key, service identity, certificate,
 observer credential and peer generation. The private service listens only on loopback.
@@ -61,8 +60,20 @@ permissions and forms that arrive before the subscription. The event journal sup
 changes after the subscription. A persistent stream wakes on new events and renews the
 writer's lease every two seconds. A reconnect uses the current mirror and then the new
 stream. It never retries an action. Refuse an overrun or a peer change during replacement.
-Before publishing Seen, promote each observer using the commit marker. Rollback rotates
-the observer credential so that a refused candidate cannot claim a later transfer.
+Commit is irreversible. Resolve every service before publishing Seen. Retry only the
+authority exchange. If a reply is lost, the writer-only reader lookup proves promotion
+without rotating the credential twice. On rollback, thaw names the previous reader so
+a late request cannot undo a later freeze. Require a different reader in both cases.
+Only the interface installs the new credential and grants writes. A stream greeting
+cannot grant authority. A disconnected observer waits for that decision, then resumes
+the same service from its mirror. Never launch another agent to recover a stream.
+
+After bounded attempts, keep the window and every confirmed connection. Mark each
+unconfirmed connection unavailable. Refuse further requests, including close and
+another transfer, even if its stream survived or reconnects after a failed thaw.
+Stop renewing its lease. Show recovery instructions when the user returns to a
+parked session. Only an explicit retry can start a replacement. The service holds
+the entry lock until shutdown, so an early retry cannot start a second agent.
 
 The single local worker preserves submission order. Send a marker through its queue
 and back through the UI queue. A marker behind a save must also follow its result.
