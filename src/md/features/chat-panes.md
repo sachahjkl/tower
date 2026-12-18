@@ -287,6 +287,11 @@ read must confirm that the original item still waits. Neither editor submits its
 Restore each Swarm selection by node identity in the main window or the session window that owns it.
 Wait for the owning session's tree before accepting its selection or detail pane. A hidden Swarm stays hidden.
 Do not open a detail pane for a hidden Swarm that had none. Keep the old window if an identity cannot be restored.
+Save each Swarm's displayed zoom and pan for its owning window and tree, even without a selection.
+Keep manual positions by node identity, including positions of nodes hidden by a filter.
+Restore the manual positions before laying out the new tree. Place new nodes with the normal manual layout.
+Recompute automatic positions from the new tree and its room. Keep the saved framing until the next fit.
+Do not copy an active graph gesture or resume a zoom animation in the replacement.
 
 Restore each open command output view in its saved presentation. Rebuild its read-only grid from the captured
 output bytes and grid sizes. Restore the viewport, zoom and selection in that grid. The replacement does not run

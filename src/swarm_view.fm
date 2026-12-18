@@ -209,6 +209,7 @@ Swarm_View :: struct {
 	fit_due:      bool, // fit the view to the nodes at its next build
 	fit:       Swarm_Fit_At, // the view the last fit left (fitted: there was one)
 	fitted:    bool,
+	framed:    bool, // The camera belongs to this tree, even if the graph is hidden.
 	fit_w:     f32, // the graph box's width at the last build while a fit waits (frame px)
 	focus_due: bool, // give the graph the keyboard at its next build (it became the main view)
 	transfer_pending: bool,
@@ -341,18 +342,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look {}) -> ^Swarm_Kept {
 		return k
 	}
 	if !k.made || root != k.root {
-		// (another tree: its places start over, and the view fits it)
-		delete(k.root)
-		k.root = (strings.clone(root, context.allocator) or_else "")
-
-		for _me in k.ids.entries { if _me.state != .Occupied do continue; key := _me.key; delete(key) }
-
-		clear(&k.ids)
-		clear(&k.pos)
-		swarm_manual_clear(k)
-		sv.fit_due, sv.fitted = true, false
-		clear(&sv.selected)
-		swarm_left(app)
+		swarm_tree_reset(app, root)
 	}
 	if k.made && sv.drawn_state == st && sv.drawn_build == st.build_index { k.renewed_drawn += 1 }
 	a := arena_renew(&k.arena)
@@ -372,6 +362,23 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look {}) -> ^Swarm_Kept {
 	// (a view the person has not moved since the last fit is fitted to the new layout; theirs stays; Manual keeps the camera)
 	if k.layout != .Manual && sv.fitted && !sv.fit_due && (sv.view.offset == sv.fit.offset && sv.view.zoom == sv.fit.zoom || k.layout != before) { sv.fit_due = true }
 	return k
+}
+
+// Local node IDs, positions and framing belong to one tree.
+swarm_tree_reset :: proc(app: ^App, root: string) {
+	swarm := swarm_state(app)
+	kept  := &swarm.kept
+	delete(kept.root)
+	kept.root = strings.clone(root, context.allocator) or_else ""
+
+	for entry in kept.ids.entries { if entry.state == .Occupied { delete(entry.key) } }
+
+	clear(&kept.ids)
+	clear(&kept.pos)
+	swarm_manual_clear(kept)
+	swarm.fit_due, swarm.fitted, swarm.framed = true, false, false
+	clear(&swarm.selected)
+	swarm_left(app)
 }
 
 swarm_free :: proc(app: ^App) {
@@ -416,6 +423,13 @@ swarm_manual_put :: proc(k: ^Swarm_Kept, id: string, pos: [2]f32) {
 	} else {
 		_ = collections.set(&k.manual_pos, (strings.clone(id, context.allocator) or_else ""), pos)
 	}
+}
+
+swarm_seed_manual :: proc(kept: ^Swarm_Kept, positions: []Swarm_Node_Move, direction: ui.Graph_Direction, up: bool) {
+	swarm_manual_clear(kept)
+	kept.layout, kept.manual_dir, kept.manual_up = .Manual, direction, up
+
+	for position in positions { swarm_manual_put(kept, position.id, position.pos) }
 }
 
 // Transitions into .Manual from the current displayed positions: seeds manual_pos, keeps port direction, stops layout
@@ -1092,6 +1106,7 @@ swarm_area :: proc(app: ^App, em: f32) {
 				minimap = {show = sv.minimap, corner = sv.corner}, direction = k.direction, link_looks = to_slice(k.looks),
 				can_link = proc(_: rawptr, _: ui.Graph_Link) -> bool { return false }, // (a view of what runs: no link is drawn by hand)
 			})
+		sv.framed = true
 		if sv.focus_due && sv.view.key != 0 { ui.set_focus(sv.view.key); sv.focus_due = false }
 
 		for e in events {

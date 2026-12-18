@@ -1,0 +1,146 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+#import "std:os"
+#import "std:testing"
+#import "trame:ui"
+
+@(test)
+swarm_framing_restores_each_hidden_graph_before_layout :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source := swarm_framing_fixture()
+	session_window_detach(source, "detached", nil)
+	window := session_window_for(source, "detached")
+	if !testing.expect(t, window != nil) do return
+	source.panes[window.slot].chat.loaded = true
+
+	swarm_open(source)
+	_ = swarm_sync(source, 16)
+	source.prefs.swarm_layout = .Manual
+	_ = swarm_move_nodes(source, {{id = "main", pos = {123, -55}}, {id = "filtered", pos = {600, 200}}})
+	source.swarm.framed = true
+	source.swarm.view.offset, source.swarm.view.zoom = {-175, 67}, 1.5
+	source.swarm.view.zoom_to = 1.8
+	source.media.open         = true
+	ui.view_open(&source.program_views, MEDIA_VIEW, source, owner = &source.state)
+	info, _ := ui.view_info(&source.program_views, SWARM_VIEW)
+	if !testing.expect(t, !info.active) do return
+
+	source.session_windows.building = window
+	_ = swarm_sync(source, 16)
+	_ = swarm_move_nodes(source, {{id = "detached", pos = {-230, 25}}})
+	window.swarm.framed = true
+	window.swarm.view.offset, window.swarm.view.zoom = {300, -19}, 0.6
+	source.session_windows.building = nil
+
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target := swarm_framing_fixture()
+	defer transfer_state_destroy(target)
+	target.prefs.swarm_layout = .Manual
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+
+	restored := session_window_for(target, "detached")
+	if !testing.expect(t, restored != nil) do return
+	main_pane(target).chat.loaded = true
+	target.panes[restored.slot].chat.loaded = true
+	data, _ := json.parse_string(`{"data":[{"id":"main"},{"id":"detached"},{"id":"new-child","parentID":"main","time":{"created":1000}}]}`)
+	sessions_load(target, data)
+	ready, failed := transfer_swarm_ready(target)
+	if !testing.expect(t, ready && !failed) do return
+
+	restored_info, open := ui.view_info(&target.program_views, SWARM_VIEW)
+	testing.expect(t, open && !restored_info.active && restored.body == "")
+	testing.expect(t, target.swarm.selected.count == 0 && restored.swarm.selected.count == 0)
+	testing.expect_value(t, target.swarm.view.offset, [2]f32 {-175, 67})
+	testing.expect_value(t, target.swarm.view.zoom, f32(1.5))
+	testing.expect_value(t, target.swarm.view.zoom_to, f32(0))
+	testing.expect_value(t, restored.swarm.view.offset, [2]f32 {300, -19})
+	testing.expect_value(t, restored.swarm.view.zoom, f32(0.6))
+	testing.expect(t, !target.swarm.fit_due && !restored.swarm.fit_due)
+
+	kept := swarm_sync(target, 18)
+	testing.expect(t, !target.swarm.fit_due, "a rebuild does not refit a restored camera")
+	testing.expect(t, kept.manual_up && kept.direction == .Down)
+	positions := &kept.manual_pos
+	testing.expect_value(t, collections.get(positions, "main") or_else {}, [2]f32 {123, -55})
+	testing.expect_value(t, collections.get(positions, "filtered") or_else {}, [2]f32 {600, 200})
+	new_position, placed := collections.get(positions, "new-child")
+	testing.expect(t, placed && new_position.y < -55, "the new node follows the saved Up orientation")
+	testing.expect_value(t, collections.get(&restored.swarm.kept.manual_pos, "detached") or_else {}, [2]f32 {-230, 25})
+
+	again, second_reason := transfer_state_capture(target, context.allocator)
+	defer delete(again)
+	testing.expect(t, second_reason == "", second_reason)
+	layout, _ := transfer_layout_capture(target)
+	items, capture_reason := transfer_swarm_capture(target, layout.views)
+	testing.expect(t, capture_reason == "" && len(items) == 2, "hidden cameras survive a second capture")
+}
+
+@(test)
+swarm_framing_keeps_the_camera_when_automatic_positions_change :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source := swarm_framing_fixture()
+	source.prefs.swarm_layout = .Right
+	_ = swarm_sync(source, 16)
+	source.swarm.framed = true
+	source.swarm.view.offset, source.swarm.view.zoom = {-40, 109}, 0.75
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+
+	target := swarm_framing_fixture()
+	defer transfer_state_destroy(target)
+	target.prefs.swarm_layout = .Down
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	main_pane(target).chat.loaded = true
+	data, _ := json.parse_string(`{"data":[{"id":"main"},{"id":"child","parentID":"main","time":{"created":1000}}]}`)
+	sessions_load(target, data)
+	ready, failed := transfer_swarm_ready(target)
+	if !testing.expect(t, ready && !failed) do return
+	kept := &target.swarm.kept
+	if !testing.expect(t, kept.nodes.count == 2 && kept.layout == .Down) do return
+	graph := to_slice(kept.nodes)
+	testing.expect(t, graph[1].pos.y > graph[0].pos.y)
+	testing.expect_value(t, target.swarm.view.offset, [2]f32 {-40, 109})
+	testing.expect_value(t, target.swarm.view.zoom, f32(0.75))
+	testing.expect(t, !target.swarm.fit_due && !ui.view_is_open(&target.program_views, SWARM_VIEW))
+}
+
+@(test)
+swarm_framing_rejects_a_graph_drag_and_invalid_zoom :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := swarm_framing_fixture()
+	swarm_open(app)
+	_ = swarm_sync(app, 16)
+	app.swarm.view.gesture = ui.Graph_Gesture_Pan {}
+	drag, reason := transfer_state_capture(app, context.allocator)
+	defer delete(drag)
+	testing.expect(t, drag == nil && reason != "")
+	app.swarm.view.gesture = nil
+	app.swarm.framed       = true
+	app.swarm.view.zoom    = ui.GRAPH_ZOOM_MAX + 1
+	bytes, write_reason   := transfer_state_capture(app, context.allocator)
+	defer delete(bytes)
+	if !testing.expect(t, write_reason == "", write_reason) do return
+	target := swarm_framing_fixture()
+	testing.expect(t, transfer_state_restore(target, bytes) != "")
+}
+
+@(private = "file")
+swarm_framing_fixture :: proc() -> ^App {
+	app := bench_new()
+	bench_clear(app)
+	app.conn = nil
+	_        = collections.append(&app.servers, Server {name = "This computer", local = true})
+	data, _ := json.parse_string(`{"data":[{"id":"main"},{"id":"detached"}]}`)
+	sessions_load(app, data)
+	open_chat(app, "main")
+	main_pane(app).chat.loaded = true
+	app.prefs.swarm_layout     = .Up
+	return app
+}

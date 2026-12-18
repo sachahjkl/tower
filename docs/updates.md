@@ -19,8 +19,9 @@ Tower restores command output views in the main window. For a running command wi
 it reads the remaining output from the saved position. If the event stream drops, Tower checks
 the conversation again after reconnection. It does not send the command again.
 
-Tower keeps each Swarm selection with its session window. A hidden graph stays hidden.
-When you reopen it, Tower selects the same nodes.
+Tower keeps the Swarm selection, zoom and pan for each window. A hidden graph stays hidden.
+In Manual mode, known nodes keep their positions. Tower places new nodes using the current layout.
+If you are dragging the graph, finish the drag before restarting.
 
 On Windows, Tower reopens the visible Preview page. It keeps the tab order, address edits and
 navigation history for each session. Background tabs load when you use them. If the page reports

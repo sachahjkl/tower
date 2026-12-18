@@ -6,13 +6,17 @@
 i18n :: #import "trame:i18n"
 
 Transfer_Swarm :: struct {
-	owner:   string, // A detached session ID, or empty for the main window.
-	root:    string,
-	nodes:   []string,
+	owner:  string, // A detached session ID, or empty for the main window.
+	root:   string,
+	nodes:  []string,
+	camera: Swarm_Fit_At, // Zero zoom means that the graph has no saved camera.
+	manual: []Swarm_Node_Move,
+	manual_direction: ui.Graph_Direction,
+	manual_up:        bool,
 	focused: bool,
 	view:    Transfer_View, // From the layout, when the main Swarm is open.
 	pane:    Maybe(int), // Resolved from the decoded world.
-	visible, seeded: bool,
+	visible, seeded, restored: bool,
 }
 
 transfer_detached_swarm_owner :: proc(panes: ^[PANES_MAX]Chat_Pane, windows: ^Session_Windows, slot: int) -> string {
@@ -34,13 +38,17 @@ transfer_swarm_capture :: proc(app: ^App, views: []Transfer_View) -> ([]Transfer
 		if view.id == SWARM_VIEW { visible = view.active; break }
 	}
 
-	if reason := transfer_swarm_capture_one(&items, &app.swarm, main_state, "", visible); reason != "" do return nil, reason
+	manual := app.prefs.swarm_layout == .Manual
+	root   := swarm_root_for(app, main_pane(app))
+	if reason := transfer_swarm_capture_one(&items, &app.swarm, main_state, "", root, visible, manual); reason != "" do return nil, reason
 
 	for &window in app.session_windows.slots {
 		if window.app == nil do continue
-		owner := app.panes[window.slot].chat.id
+		pane  := &app.panes[window.slot]
+		owner := pane.chat.id
 		state := view_state(app, SESSION_WINDOW_VIEW, owner)
-		if reason := transfer_swarm_capture_one(&items, &window.swarm, state, owner, window.body == SWARM_VIEW); reason != "" do return nil, reason
+		if reason := transfer_swarm_capture_one(&items, &window.swarm, state, owner, swarm_root_for(app, pane),
+			window.body == SWARM_VIEW, manual); reason != "" do return nil, reason
 	}
 
 	return to_slice(items), ""
@@ -48,18 +56,39 @@ transfer_swarm_capture :: proc(app: ^App, views: []Transfer_View) -> ([]Transfer
 
 @(private = "file")
 transfer_swarm_capture_one :: proc(items: ^collections.Array(Transfer_Swarm), swarm: ^Swarm_View, state: ^ui.State,
-	owner: string, visible: bool) -> string {
-	if swarm.selected.count == 0 do return ""
-	if swarm.kept.root == "" { return i18n.later("A selected Swarm node is no longer available.") }
+	owner, root: string, visible, manual: bool) -> string {
+	if visible && swarm.view.gesture != nil { return i18n.later("A view is still being dragged.") }
+	kept    := &swarm.kept
+	focused := visible && (swarm.focus_due || (swarm.view.key != 0 && state.focus_key == swarm.view.key))
+	saved   := Transfer_Swarm {.owner, root = kept.root, .focused}
+	if root != "" && kept.root == root {
+		if swarm.framed { saved.camera = { swarm.view.offset, ui.graph_zoom(&swarm.view) } }
+		if manual && kept.layout == .Manual && kept.manual_pos.count != 0 {
+			positions := collections.array_make(Swarm_Node_Move, kept.manual_pos.count, context.temp_allocator)
+
+			for entry in kept.manual_pos.entries {
+				if entry.state != .Occupied do continue
+				if collections.append(&positions, Swarm_Node_Move { entry.key, entry.value }) != .None {
+					return i18n.later("Tower's interface state does not fit in the update snapshot.")
+				}
+			}
+
+			saved.manual, saved.manual_direction, saved.manual_up = to_slice(positions), kept.manual_dir, kept.manual_up
+		}
+	}
+	if swarm.selected.count == 0 && saved.camera.zoom == 0 && len(saved.manual) == 0 do return ""
+	if kept.root == "" { return i18n.later("A selected Swarm node is no longer available.") }
 	nodes := collections.array_make(string, swarm.selected.count, context.temp_allocator)
 
 	for id in to_slice(swarm.selected) {
-		index := collections.get(&swarm.kept.index, id) or { return i18n.later("A selected Swarm node is no longer available.") }
-		_      = collections.append(&nodes, to_slice(swarm.kept.model.nodes)[index].id)
+		index := collections.get(&kept.index, id) or { return i18n.later("A selected Swarm node is no longer available.") }
+		if collections.append(&nodes, to_slice(kept.model.nodes)[index].id) != .None {
+			return i18n.later("Tower's interface state does not fit in the update snapshot.")
+		}
 	}
 
-	focused := visible && (swarm.focus_due || (swarm.view.key != 0 && state.focus_key == swarm.view.key))
-	if collections.append(items, Transfer_Swarm { .owner, root = swarm.kept.root, nodes = to_slice(nodes), .focused }) != .None {
+	saved.nodes = to_slice(nodes)
+	if collections.append(items, saved) != .None {
 		return i18n.later("Tower's interface state does not fit in the update snapshot.")
 	}
 	return ""
@@ -72,6 +101,22 @@ transfer_swarm_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Swarm) 
 		transfer_text(codec, &swarm.owner)
 		transfer_text(codec, &swarm.root)
 		transfer_texts(codec, &swarm.nodes)
+		transfer_f32(codec, &swarm.camera.zoom)
+
+		for &axis in swarm.camera.offset { transfer_f32(codec, &axis) }
+
+		transfer_array(codec, &swarm.manual, TRANSFER_RECORD_LIMIT)
+
+		for &position in swarm.manual {
+			transfer_text(codec, &position.id)
+
+			for &axis in position.pos { transfer_f32(codec, &axis) }
+		}
+
+		down := swarm.manual_direction == .Down
+		transfer_bool(codec, &down)
+		if codec.reading && down { swarm.manual_direction = .Down }
+		transfer_bool(codec, &swarm.manual_up)
 		transfer_bool(codec, &swarm.focused)
 	}
 }
@@ -80,12 +125,21 @@ transfer_swarm_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 	panes := saved.worlds[0].panes
 
 	for &swarm, index in saved.swarm {
-		if swarm.root == "" || len(swarm.nodes) == 0 do return false
+		if swarm.root == "" || (len(swarm.nodes) == 0 && swarm.camera.zoom == 0 && len(swarm.manual) == 0) do return false
+		if swarm.camera.zoom != 0 && !(swarm.camera.zoom >= ui.GRAPH_ZOOM_MIN && swarm.camera.zoom <= ui.GRAPH_ZOOM_MAX) do return false
+		if swarm.manual_up && swarm.manual_direction != .Down do return false
 		names := collections.map_make(string, bool, len(swarm.nodes), context.temp_allocator)
 
 		for name in swarm.nodes {
 			if name == "" || collections.has(&names, name) do return false
 			_ = collections.set(&names, name, true)
+		}
+
+		clear(&names)
+
+		for position in swarm.manual {
+			if position.id == "" || collections.has(&names, position.id) do return false
+			_ = collections.set(&names, position.id, true)
 		}
 
 		for previous in saved.swarm[:index] {
@@ -178,7 +232,7 @@ transfer_swarm_ready :: proc(app: ^App) -> (bool, bool) {
 	ready := true
 
 	for &saved in app.transfer_parked.swarm {
-		if len(saved.nodes) == 0 do continue
+		if saved.restored do continue
 		window: ^Session_Window
 		if saved.owner != "" {
 			window = session_window_for(app, saved.owner)
@@ -209,19 +263,23 @@ transfer_swarm_ready_one :: proc(app: ^App, saved: ^Transfer_Swarm, window: ^Ses
 		if swarm_root(app) != saved.root do return false, true
 		// Seed identities before the visibility filter runs so old selected nodes are kept.
 		kept := &swarm.kept
-		if kept.root != saved.root {
-			delete(kept.root)
-			kept.root = transfer_copy(saved.root)
-		}
+		if !kept.made || kept.root != saved.root { swarm_tree_reset(app, saved.root) }
 		kept.made = true
 		clear(&swarm.selected)
 
 		for name in saved.nodes { _ = collections.append(&swarm.selected, swarm_node_key(kept, name)) }
 
+		if len(saved.manual) != 0 && app.prefs.swarm_layout == .Manual {
+			swarm_seed_manual(kept, saved.manual, saved.manual_direction, saved.manual_up)
+		}
 		swarm.sel_ver += 1
 		swarm.fit_due  = true
 		_ = swarm_sync(app, swarm_default_em(app))
 		if !transfer_swarm_matches(swarm, saved.nodes) do return false, true
+		if saved.camera.zoom != 0 {
+			swarm.view.offset, swarm.view.zoom, swarm.view.zoom_to = saved.camera.offset, saved.camera.zoom, 0
+			swarm.fit_due, swarm.fitted, swarm.framed = false, false, true
+		}
 		if slot, ok := saved.pane.?; ok {
 			if app.panes[slot].chat.id != swarm_pane_session(app) do return false, true
 			swarm.pane = slot
@@ -244,7 +302,7 @@ transfer_swarm_ready_one :: proc(app: ^App, saved: ^Transfer_Swarm, window: ^Ses
 	if slot, ok := saved.pane.?; ok {
 		if (swarm.pane.? or_else -1) != slot do return false, true
 	}
-	saved.nodes = nil
+	saved.restored = true
 	return true, false
 }
 
