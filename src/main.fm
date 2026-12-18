@@ -342,17 +342,24 @@ build_params :: proc(app: ^App, win: ^platform.Window, size: draw.Vec2, events: 
 main_input :: proc(h: ^host.Host, read: []platform.Event) -> []platform.Event {
 	wall_time_sample()
 	app := (^App)(h.user)
-	if live_update_input_blocked(app) {
-		if !app.live_update.receiving {
-			for event in read {
-				if event.kind == .Key_Press && event.key == .Escape { app.live_update.cancel.store(true, .Release) }
-			}
+	if h.owner != nil && h.after_build == nil {
+		// Detached views use the toolkit's build and close hooks instead of build_params.
+		h.params = proc(h: ^host.Host, p: ^ui.Build_Params) {
+			p.inactive = !h.win.active
+			p.disable_a11y_actions = live_update_input_blocked((^App)(h.user))
 		}
-		return nil
+		h.after_build = proc(h: ^host.Host) { live_update_accessibility((^App)(h.user), &h.state) }
+		h.close_asked = proc(h: ^host.Host) {
+			app := (^App)(h.user)
+			if live_update_input_blocked(app) do return
+			_ = live_update_cancel_pending(app)
+			ui.view_window_close_asked(&h.state)
+		}
 	}
-	if h.owner != nil do return term_events(app, &h.state, read) // (a view's window: its grids' keys, nothing of the main window's)
+	events := live_update_filter_input(app, read)
+	if live_update_input_blocked(app) do return nil
+	if h.owner != nil do return term_events(app, &h.state, events) // (a view's window: its grids' keys, nothing of the main window's)
 	theme_follow_system(app) // (the system went light or dark: an integer compared)
-	events := read
 	app.cx.shared_moved = false
 
 	for e in events { if e.kind != .Mouse_Move && e.kind != .Scroll { app.cx.shared_moved = true } } // (a pointer that passes over this window changes nothing in another)
@@ -426,6 +433,7 @@ Main_Build :: struct { app: ^App, again: bool }
 @(private = "file", requires_active)
 build_content :: proc(pass: Main_Build) {
 	app, again := pass.app, pass.again
+	live_update_accessibility(app, &app.state)
 	missed_sync(app) // (after the events, before their effects: a notification finds its entry)
 	if !again { themes_poll(app) } // (the user's themes.txt changed: shown at once)
 	effects_apply(app) // (what the events begin_build ran asked for: shown in this very build)
@@ -542,12 +550,13 @@ due_run :: proc(app: ^App, k: Due) {
 	case .Context: if app.stats.open { context_ask(app) }
 	case .Term_Size: terms_size_due(app)
 	case .Side_Wake: host.host_settle(&app.window) // (the build sees the pointer has rested)
-	case .Drafts: if !app.live_update.receiving { drafts_save(app) }
+	case .Drafts: drafts_save(app)
 	case .Downloads: downloads_look(app)
 	}
 }
 
 due_tick :: proc(app: ^App, k: Due) {
+	if k == .Drafts && live_update_input_blocked(app) do return
 	if !ui.deferred_take(&app.cx.due[k]) do return
 	due_run(app, k)
 	app.cx.shared_moved = true
@@ -905,7 +914,7 @@ main :: proc() {
 	// (the windows of the views are the main window's: host_frame makes their frames after its own, hosts_wait counts them)
 	hosts := [1]^host.Host {&app.window}
 
-	for !platform.is_closed(app.win) && !app.quit {
+	for !app.quit && (!platform.is_closed(app.win) || app.window.close_asked != nil) {
 		if due, _ := host.hosts_due(hosts); !due {
 			film_slow_tick(app)
 			host.hosts_wait(hosts)
@@ -918,7 +927,7 @@ main :: proc() {
 			app.announcer.mode = prefs_page.announce_mode(&app.cfg_prefs)
 			main_start_services(app)
 		}
-		if !live_update_input_blocked(app) && !app.live_update.transferred { placement_track(app) }
+		if !live_update_input_blocked(app) { placement_track(app) }
 	}
 
 	// (the name let go before the long end: a start from now on owns it; Restart's copy starts last, below)

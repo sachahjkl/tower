@@ -1,0 +1,142 @@
+#module tower
+
+#import "std:os"
+#import "std:testing"
+#import "std:threads"
+#import "trame:platform"
+#import "trame:testkit"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+live_input_cancels_only_for_actions :: proc(t: ^testing.T) {
+	app := bench_new()
+	worker: threads.Thread
+	app.live_update.thread = &worker
+	passive := []platform.Event {
+		{kind = .Mouse_Move}, {kind = .Pointer_Move, pointer = {kind = .Pen}},
+		{kind = .Activate}, {kind = .Key_Release, key = .Shift}, {kind = .Mouse_Release, lost = true},
+		{kind = .Notification_Closed}, {kind = .Accessibility},
+	}
+	testing.expect_value(t, len(live_update_filter_input(app, passive)), len(passive))
+	testing.expect(t, !app.live_update.cancel.load(.Acquire))
+
+	actions := []platform.Event {
+		{kind = .Text, text = 'é'}, {kind = .Key_Press, key = .Home}, {kind = .Clipboard_Data},
+		{kind = .Mouse_Press}, {kind = .Mouse_Release}, {kind = .Mouse_Move, buttons = {.Left}},
+		{kind = .Pointer_Down}, {kind = .Pointer_Move, pointer = {kind = .Touch}}, {kind = .Pointer_Up},
+		{kind = .Scroll, delta = {0, 1}}, {kind = .Drop}, {kind = .Notification_Action}, {kind = .Hotkey},
+	}
+
+	for action in actions {
+		app.live_update.cancel.store(false, .Relaxed)
+		events := []platform.Event {action}
+		testing.expect_value(t, len(live_update_filter_input(app, events)), 1)
+		testing.expect(t, app.live_update.cancel.load(.Acquire))
+	}
+
+	app.live_update.cancel.store(false, .Relaxed)
+	mixed := []platform.Event {
+		{kind = .Key_Press, key = .Escape}, {kind = .Text, text = 'x'},
+		{kind = .Key_Press, key = .Escape, repeat = true}, {kind = .Key_Release, key = .Escape},
+	}
+	kept := live_update_filter_input(app, mixed)
+	if testing.expect_value(t, len(kept), 1) { testing.expect_value(t, kept[0].text, 'x') }
+	testing.expect(t, app.live_update.cancel.load(.Acquire))
+}
+
+@(test)
+live_input_and_worker_verification_have_one_cut :: proc(t: ^testing.T) {
+	app    := bench_new()
+	app.win = platform.open_window_offscreen("live update verification", {128, 128})
+	if !testing.expect(t, app.win != nil) do return
+	defer platform.destroy_window(app.win)
+
+	outcomes := []bool {true, false}
+
+	for cancel_first in outcomes {
+		app.live_update.final.store(.Working, .Relaxed)
+		app.live_update.cancel.store(false, .Relaxed)
+		live_services_resume(app)
+		Check :: struct { app: ^App, allowed: bool }
+		check := Check {app, false}
+		worker := threads.create_and_start_with_data(&check, proc(data: rawptr) {
+				check        := (^Check)(data)
+				check.allowed = live_update_verify(check.app)
+			})
+		if !testing.expect(t, worker != nil) do return
+		app.live_update.thread = worker
+		defer {
+			threads.destroy(worker)
+			app.live_update.thread = nil
+		}
+		ready := testkit.await(&app.live_update, proc(state: ^Live_Update) -> bool { return state.final.load(.Acquire) == .Verify })
+		if !testing.expect(t, ready) do return
+		events := []platform.Event {{kind = .Text, text = 'x'}}
+		if cancel_first { testing.expect_value(t, len(live_update_filter_input(app, events)), 1) }
+		live_update_verify_frame(app)
+		if !cancel_first { testing.expect_value(t, len(live_update_filter_input(app, events)), 0) }
+		threads.join(worker)
+		testing.expect_value(t, check.allowed, !cancel_first)
+		testing.expect_value(t, app.continuity.quiesced, !cancel_first)
+		testing.expect_value(t, app.live_update.cancel.load(.Acquire), cancel_first)
+	}
+}
+
+@(test)
+live_input_reaches_the_main_and_detached_composers_once :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, main := bench_app(t, draw_frames = false, turns = 2)
+			pane      := main_pane(app)
+			session.click(main, "composer")
+			ui.text_edit_set(&pane.composer.area, "")
+			worker: threads.Thread
+			app.live_update.thread = &worker
+			defer app.live_update.thread = nil
+
+			session.type_text(main, "é")
+			testing.expect(t, app.live_update.cancel.load(.Acquire))
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "é")
+			app.live_update.cancel.store(false, .Relaxed)
+			session.set_clipboard(main, " pasted")
+			session.key(main, .V, {.Ctrl})
+			session.wait_until(main, pane, proc(_: ^session.Session, pane: ^Chat_Pane) -> bool {
+					return ui.text_edit_string(&pane.composer.area) == "é pasted"
+				}, "the paste reaches the old draft")
+			testing.expect(t, app.live_update.cancel.load(.Acquire))
+
+			app.live_update.thread = nil
+			session_window_detach(app, BENCH_CHAT_ID, nil)
+			session.wait_until(main, proc(s: ^session.Session) -> bool {
+					app    := (^App)(s.user)
+					window := session.view_window(s, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+					return window != nil && window.win.active && session.find(window, "composer") != nil
+				}, "the detached composer")
+			window := session.view_window(main, &app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID)
+			if !testing.expect(t, window != nil) do return
+			session.click(window, "composer")
+			ui.text_edit_set(&pane.composer.area, "")
+			app.live_update.thread = &worker
+			app.live_update.cancel.store(false, .Relaxed)
+			session.type_text(window, "detached")
+			testing.expect(t, app.live_update.cancel.load(.Acquire))
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "detached")
+			testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "")
+
+			app.live_update.cancel.store(false, .Relaxed)
+			session.click(window, "media")
+			testing.expect(t, app.live_update.cancel.load(.Acquire))
+			detached := session_window_for(app, BENCH_CHAT_ID)
+			if !testing.expect(t, detached != nil) do return
+			testing.expect_value(t, detached.body, MEDIA_VIEW)
+
+			app.live_update.receiving = true
+			app.live_update.cancel.store(false, .Relaxed)
+			session.type_text(window, "candidate")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "detached")
+			testing.expect(t, !app.live_update.cancel.load(.Acquire))
+			app.live_update.receiving = false
+		})
+}

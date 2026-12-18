@@ -28,6 +28,7 @@ Live_Progress :: enum { Working, Verify, Allow, Reject, Complete, Failed }
 
 Live_Update :: struct {
 	receiving, requested, mapped, transferred: bool,
+	escape_held: bool,
 	recheck_ms, wait_until_ms: f64,
 	chores_dirty, marker_pending, wait_announced: bool,
 	thread:   ^threads.Thread,
@@ -83,7 +84,61 @@ live_update_recover :: proc(owner: ^instance.Owner) {
 }
 
 live_update_input_blocked :: proc(app: ^App) -> bool {
-	return app.live_update.receiving || app.live_update.thread != nil
+	return app.live_update.receiving || app.continuity.quiesced || app.live_update.transferred
+}
+
+live_update_cancel_pending :: proc(app: ^App) -> bool {
+	if app.live_update.thread == nil || live_update_input_blocked(app) do return false
+	app.live_update.cancel.store(true, .Release)
+	return true
+}
+
+@(private = "file")
+live_update_user_action :: proc(event: platform.Event) -> bool {
+	#partial switch event.kind {
+	case .Key_Press, .Text, .Mouse_Press, .Frame_Press, .Pointer_Down, .Pointer_Up,
+		.Drop_Enter, .Drop, .Hotkey, .Notification_Click, .Notification_Action, .Clipboard_Data:
+		return true
+	case .Mouse_Move: return event.buttons != {}
+	case .Mouse_Release: return !event.lost
+	case .Pointer_Move: return event.pointer.kind == .Touch || event.pointer.pressure > 0 || event.pointer.barrel
+	case .Scroll: return event.delta != {}
+	}
+	// A focus loss synthesizes key releases. Tower takes key actions on press.
+	return false
+}
+
+live_update_filter_input :: proc(app: ^App, events: []platform.Event) -> []platform.Event {
+	if live_update_input_blocked(app) do return nil
+	state   := &app.live_update
+	pending := state.thread != nil
+	if !pending && !state.escape_held do return events
+	kept := 0
+
+	for event, index in events {
+		if event.key == .Escape {
+			if event.kind == .Key_Press && (pending || (state.escape_held && event.repeat)) {
+				_ = live_update_cancel_pending(app)
+				state.escape_held = true
+				continue
+			}
+			if event.kind == .Key_Release && state.escape_held {
+				state.escape_held = false
+				continue
+			}
+			if event.kind == .Key_Press { state.escape_held = false }
+		}
+		if pending && live_update_user_action(event) { _ = live_update_cancel_pending(app) }
+		if kept != index { events[kept] = event }
+		kept += 1
+	}
+
+	return events[:kept]
+}
+
+// The platform also wakes for accessibility tree queries. Only routed actions invalidate the snapshot.
+live_update_accessibility :: proc(app: ^App, state: ^ui.State) {
+	if state.a11y.values.count != 0 { _ = live_update_cancel_pending(app) }
 }
 
 // Interpret the private argument before adoption, ordinary forwarding or shared-store setup.
@@ -311,7 +366,7 @@ live_update_finish :: proc(data: rawptr, committed: bool) -> (clean: bool) {
 	return
 }
 
-@(private = "file")
+@(private)
 live_update_verify :: proc(app: ^App) -> bool {
 	state := &app.live_update
 	state.final.store(.Verify, .Release)
@@ -319,7 +374,10 @@ live_update_verify :: proc(app: ^App) -> bool {
 	started := time.monotonic_now()
 
 	for state.final.load(.Acquire) == .Verify {
-		if state.cancel.load(.Acquire) || time.monotonic_since(started) >= 3 * time.Second do return false
+		if state.cancel.load(.Acquire) || time.monotonic_since(started) >= 3 * time.Second {
+			_, _ = state.final.compare_exchange(.Verify, .Reject, .Acq_Rel, .Acquire)
+			break
+		}
 		threads.sleep(20 * time.Millisecond)
 	}
 
@@ -377,11 +435,14 @@ live_update_verify_frame :: proc(app: ^App) {
 		}
 		allowed = ready && !failed
 	} else {
-		allowed = live_services_check(app) == ""
-		if allowed { live_services_quiesce(app) }
+		allowed = !state.cancel.load(.Acquire) && !app.quit && !platform.is_closed(app.win) && live_services_check(app) == ""
 	}
-	// The worker can time out while the interface verifies the last frame.
-	_, _ = state.final.compare_exchange(.Verify, allowed ? .Allow: .Reject, .Acq_Rel, .Acquire)
+	// Only the interface can permit cession. It stops dispatching input at this point.
+	_, accepted := state.final.compare_exchange(.Verify, allowed ? .Allow: .Reject, .Acq_Rel, .Acquire)
+	if accepted && allowed && !state.receiving {
+		live_services_quiesce(app)
+		app.window.close_asked = proc(_: ^host.Host) {}
+	}
 }
 
 // The last frame counts only if it was presented after the application reached service readiness.
@@ -418,6 +479,8 @@ live_update_tick :: proc(app: ^App) {
 				app.quit = true
 			} else {
 				live_services_resume(app)
+				app.window.close_asked = nil
+				host.host_settle(&app.window)
 				live_update_failure(app, live_update_result_words(state.result))
 			}
 		}
@@ -474,7 +537,7 @@ live_update_stop :: proc(app: ^App) {
 		os.exit(1)
 	}
 	if state.thread != nil {
-		state.cancel.store(true, .Release)
+		_ = live_update_cancel_pending(app)
 		threads.join(state.thread)
 		threads.destroy(state.thread)
 		delete(state.snapshot, os.heap_allocator())
