@@ -252,3 +252,23 @@ builds and draws): nothing to measure here; menus are denser and scroll (0.69.0)
 - **Find** built every message while its bar was open (the toolkit's find read the text the layout placed): 45 to 60 ms a
   frame on 150 turns, two thirds of it building. It counts the messages from their text now (the toolkit's find over the lazy
   column's rows, `FIND_BYTES_PER_FRAME` a frame), and builds the match's message alone (src/md/features/find.md).
+
+## Dialog backdrop at 125%
+
+The dialog uses a 7.5 pixel blur at this scale. The standard threshold of 8 pixels selected two full-size Gaussian passes.
+Tower now defaults to 6 pixels for the switch to Dual Kawase. The blur radius stays the same.
+
+The Nix release build of Tower `6ee2ec5` used Trame `1dbd493f` and an isolated profile for each run.
+Sway ran a virtual 1920 × 1030 output at 60 Hz with 16 lavapipe workers. Tower opened Rendering settings over
+a disconnected window. The table uses 40 consecutive intervals from Wayland presentation feedback after five presentations.
+
+| Blur limit (px), in run order | Median (ms) | p95 (ms) |
+| ---: | ---: | ---: |
+| 8 | 128.56 | 152.76 |
+| 6 | 55.94 | 80.33 |
+| 6 | 51.79 | 71.77 |
+| 8 | 151.33 | 219.38 |
+
+On the exposed sidebar (230 × 790 at 20, 90), each pair differed by 0.10 channel levels on average and at most 4 of 255.
+Repeated captures at each limit matched. The reduced blur still exceeded 16.67 ms on this software renderer.
+These intervals include the compositor. They do not measure Radeon performance.

@@ -91,3 +91,8 @@ names for search, direct links and restoration. Use compact rows so related
 decisions fit together without hiding their controls.
 Give controls a common radius above the renderer's three-pixel cutoff at
 normal size. Let the user's rounding preference flatten all of them together.
+
+Dialog backdrops blur six logical pixels. Start the reduced blur at six
+physical pixels so that a full window at 100% or 125% avoids two full-size
+Gaussian passes. Keep the radius in logical pixels. Respect an explicit
+`rendering.blur_sigma_limit` when the user prefers a different threshold.
