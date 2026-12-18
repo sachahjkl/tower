@@ -12,7 +12,7 @@
     # (trame docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
     # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
     trame = {
-      url = "github:sachahjkl/trame/42a481d27bf5be005a5f82ca2a6a1abd1487dddf";
+      url = "github:sachahjkl/trame/3d8f2000d0c3315031b4529d386e8a4ef9933da8";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
