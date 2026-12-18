@@ -15,11 +15,29 @@ If a command awaits confirmation or a local task is running, Tower waits up to 3
 You can keep working. To cancel the switch, select Restart again. Tower keeps the task running.
 If the wait expires, select Restart after the task finishes.
 
+During dictation, finish or discard the recording in the current window. Tower waits for Hex
+to finish and adds the transcript once to the original draft before switching versions.
+If you discard the recording, Tower ignores any late transcript. Cancelling the switch or
+reaching the 30-second limit leaves dictation running.
+If you leave a queued message before dictation finishes, Tower recovers the transcript
+in the original conversation draft. It does not change another queued message.
+
+If you opened a draft in an external editor, save and close it. Tower processes the reply
+before switching. An active local ACP agent prevents the switch. Tower never stops it for
+an update. If the agent is already closing, Tower waits for cleanup. The same 30-second
+limit and Restart cancellation apply to both waits.
+
 Tower restores command output in the main window or the detached session window that owned it.
 If Tower cannot identify that window, it cancels the update. For a running command with a server ID,
 it reads the remaining output from the saved position. If the event stream drops, Tower checks
 the conversation again after reconnection. It does not send the command again.
 Swarm keeps embedded output under the graph. It does not open a separate panel.
+
+Copy uses the last 8 MiB of output. For live updates, Tower keeps up to 16 MiB per command
+and 64 KiB of resize history (5,461 changes). The whole snapshot must fit in 32 MiB.
+Tower rebuilds the terminal grids on a worker. Large grids or long scrollback can exhaust
+the shared replay budget before the resize log fills. If output is missing or a limit is
+exceeded, Tower keeps the current window open. Close the affected output before trying again.
 
 Tower keeps the Swarm selection, zoom and pan for each window. A hidden graph stays hidden.
 In Manual mode, known nodes keep their positions. Tower places new nodes using the current layout.

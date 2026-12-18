@@ -16,6 +16,7 @@ Hex :: struct {
 	phase:     Hex_Phase,
 	conn:      ^Conn,
 	chat:      string,
+	inbox_id:  string,
 	slot:      int,
 	preview:   string,
 	wave:      [36]f32,
@@ -27,20 +28,27 @@ hex_can_dictate :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 }
 
 hex_tool :: proc(app: ^App, pane: ^Chat_Pane) {
-	h := &app.hex
 	if ui.toolbar_tool("hex_mic", { label = i18n.tr("Dictate with Hex"), tip = i18n.tr("Dictate with Hex"), icon = lucide.MIC, priority = 3 }) {
-		h.conn, h.slot = app.conn, pane_index(app, pane)
-		if h.conn != nil { conn_hold(h.conn) }
-		h.chat  = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
-		h.phase = .Starting
+		hex_begin(app, pane)
 		hex_queue(app, hex_start_work)
 	}
+}
+
+hex_begin :: proc(app: ^App, pane: ^Chat_Pane) {
+	h := &app.hex
+	h.conn, h.slot = app.conn, pane_index(app, pane)
+	if h.conn != nil { conn_hold(h.conn) }
+	h.chat     = strings.clone(pane.chat.id, os.heap_allocator()) or_else ""
+	h.inbox_id = strings.clone(pane.queue.edit.id, os.heap_allocator()) or_else ""
+	h.phase    = .Starting
 }
 
 hex_reset :: proc(app: ^App) {
 	h := &app.hex
 	conn_release(app, h.conn)
 	delete(h.chat, os.heap_allocator())
+	delete(h.inbox_id, os.heap_allocator())
+	h.inbox_id = ""
 	delete(h.preview, os.heap_allocator())
 	h.chat, h.preview, h.conn, h.phase, h.wave = "", "", nil, .Idle, {}
 }
@@ -49,6 +57,9 @@ hex_receive :: proc(app: ^App, event: Hex_Event, text := "", level: f32 = 0) {
 	h := &app.hex
 	if event == .Available || event == .Offline { h.available = event == .Available; return }
 	if h.phase == .Idle do return
+	// The serial worker acknowledges cancellation after all earlier results.
+	if h.phase == .Cancelling && event != .Cancelled do return
+	if event == .Result && h.phase != .Finishing do return
 	#partial switch event {
 	case .Recording: if h.phase == .Starting { h.phase = .Recording }
 	case .Preview:
@@ -61,12 +72,31 @@ hex_receive :: proc(app: ^App, event: Hex_Event, text := "", level: f32 = 0) {
 		h.wave[len(h.wave) - 1] = level
 	case .Result, .Failed, .Cancelled:
 		defer hex_reset(app)
-		if event == .Cancelled || h.phase == .Cancelling do return
+		if event == .Cancelled do return
 		if event == .Failed { ui.announce(&app.announcer, .Bad, i18n.tr("Hex could not complete the dictation")); return }
 		if strings.trim_space(text) == "" { ui.announce(&app.announcer, .Bad, i18n.tr("No speech detected")); return }
 		if !world_enter(app, h.conn) { ui.announce(&app.announcer, .Bad, i18n.tr("The dictation session disconnected")); return }
 		defer world_leave(app, h.conn)
-		composer_take(app, &app.panes[h.slot], h.chat, nil, text, hex = true)
+		origin  := &app.panes[h.slot]
+		pane    := composer_destination(app, origin, h.chat)
+		recover := h.inbox_id != "" && (pane == nil || pane.queue.edit.id != h.inbox_id)
+		if pane != nil && queue_editing(app, pane) && pane.queue.edit.id != h.inbox_id {
+			// A later inbox edit borrows the composer and parks the original draft.
+			edit   := &pane.queue.edit
+			joined := drafts_join(edit.draft, text)
+			delete(edit.draft)
+			edit.draft, edit.draft_hex = joined, true
+			drafts_save_soon(app)
+		} else if recover && pane != nil {
+			history_leave(app, pane, true)
+			prompt_restore(app, pane, text, true)
+			drafts_save_soon(app)
+		} else {
+			composer_take(app, origin, h.chat, nil, text, hex = true)
+		}
+		if recover {
+			ui.announce(&app.announcer, .Warn, i18n.tr("Recovered the dictation in the original conversation draft"))
+		}
 	}
 }
 

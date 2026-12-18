@@ -33,7 +33,7 @@ Output_View :: struct {
 	command:  string, // (owned)
 	dir:      string, // the folder the server has that command in (owned)
 	fallback: string, // what the call handed back, if the server no longer has the command (owned)
-	raw:      collections.Array(u8), // what came, for Copy: its end, past OUTPUT_KEEP_BYTES
+	raw:      collections.Array(u8), // VT replay needs the prefix that Copy hides.
 	last:     u8, // the last byte that came: a line's end may fall between two reads
 	cursor:   int, // of the output read so far
 	status:   Job_Status,
@@ -54,9 +54,12 @@ Output_View :: struct {
 	embedded, restore_focus: bool,
 }
 
-OUTPUT_RESIZE_LIMIT :: 512
+OUTPUT_HISTORY_BYTES :: 16 * 1024 * 1024
+OUTPUT_RESIZE_BYTES :: 64 * 1024
+OUTPUT_RESIZE_LIMIT :: OUTPUT_RESIZE_BYTES / size_of(Output_Resize)
 OUTPUT_CURSOR_MAX :: 9_007_199_254_740_991
-Output_Resize :: struct { offset, columns, rows: int, cell: [2]int }
+Output_Resize :: struct { offset: u32, columns, rows: u16, cell: [2]u16 }
+#assert(size_of(Output_Resize) == 12)
 Output_Resume :: enum { None, Waiting, Reading, Failed }
 
 Output_Views :: struct {
@@ -106,23 +109,31 @@ output_view_body :: proc(app: ^App, v: ^Output_View, em: f32, shown := true, foc
 	output_view_bar(app, v, em)
 }
 
-output_view_new :: proc(app: ^App, shell, tool, command, dir: string, serial := u32(0)) -> ^Output_View {
-	o := &app.cx.outputs
-	v := (memory.new(Output_View, context.allocator) or_else nil)
-	if serial == 0 { o.next += 1 }
-	v.serial = serial == 0 ?o.next: serial
+output_view_new :: proc(app: ^App, shell, tool, command, dir: string) -> ^Output_View {
+	app.cx.outputs.next += 1
+	v := output_view_create(shell, tool, command, dir, app.cx.outputs.next)
+	output_view_echo(v)
+	output_view_register(app, v)
+	return v
+}
+
+output_view_create :: proc(shell, tool, command, dir: string, serial: u32) -> ^Output_View {
+	v       := (memory.new(Output_View, context.allocator) or_else nil)
+	v.serial = serial
 	v.name   = fmt.to_string("{}", v.serial, allocator = context.allocator)
 	v.shell, v.tool, v.command, v.dir = (strings.clone(shell, context.allocator) or_else ""), (strings.clone(tool, context.allocator) or_else ""), (strings.clone(command, context.allocator) or_else ""), (strings.clone(dir, context.allocator) or_else "")
-	v.status   = .Running
-	v.term     = term_new(shell != "" ?shell: tool, command, dir)
+	v.status = .Running
+	v.term   = term_new(shell != "" ?shell: tool, command, dir)
+	v.term.view.read_only = true
+	term_feed(v.term, "\x1b[?25l") // (nothing is typed here: no cursor)
+	return v
+}
+
+output_view_register :: proc(app: ^App, v: ^Output_View) {
 	v.term.app = app
-	v.term.view.read_only     = true
 	v.term.view.source.resize = output_view_resize
 	if v.term.emulation != nil { term.group_add(term_group(app), &v.term.view) }
-	term_feed(v.term, "\x1b[?25l") // (nothing is typed here: no cursor)
-	output_view_echo(v)
-	_ = collections.append(&o.list, v)
-	return v
+	_ = collections.append(&app.cx.outputs.list, v)
 }
 
 @(private = "file")
@@ -133,8 +144,10 @@ output_view_resize :: proc(data: rawptr, columns, rows: int, cell: [2]int, chang
 	view     := output_view_of_term(terminal.app, terminal)
 	if view != nil && !view.history_incomplete {
 		// VT reflow depends on the size at which bytes first reach the grid.
-		change := Output_Resize {offset = view.raw.count, .columns, .rows, .cell}
-		if view.resizes.count == OUTPUT_RESIZE_LIMIT || collections.append(&view.resizes, change) != .None {
+		change := Output_Resize {u32(view.raw.count), u16(columns), u16(rows), {u16(cell.x), u16(cell.y)}}
+		if columns < 2 || columns > 1000 || rows < 2 || rows > 1000 ||
+		cell.x < 0 || cell.x > 1000 || cell.y < 0 || cell.y > 1000 ||
+		view.resizes.count == OUTPUT_RESIZE_LIMIT || collections.append(&view.resizes, change) != .None {
 			view.history_incomplete = true
 		}
 	}
@@ -212,7 +225,6 @@ output_view_part_changed :: proc(app: ^App, p: ^Part) {
 
 // The command at the head of the grid, as it was typed after a prompt: whole, in the scrollback with what it printed, not cut in
 // the bar. (Not in what is copied of the output: it is the terminal's, not the command's.)
-@(private = "file")
 output_view_echo :: proc(v: ^Output_View) {
 	if strings.trim_space(v.command) == "" do return
 	b := strings.builder_make(allocator = context.temp_allocator)
@@ -230,11 +242,23 @@ output_view_echo :: proc(v: ^Output_View) {
 // Bytes as the terminal wants them.
 output_view_feed :: proc(v: ^Output_View, s: string) {
 	if s == "" do return
-	if collections.append_slice(&v.raw, transmute([]u8)(s)) != .None { v.history_incomplete = true }
-	if over := v.raw.count - OUTPUT_KEEP_BYTES; over > 0 {
+	kept := s
+	if len(s) > OUTPUT_HISTORY_BYTES - v.raw.count {
 		v.history_incomplete = true
-		collections.remove_range(&v.raw, 0, over)
+		// Trim in batches. Moving the entire Copy buffer for every new chunk stalls the window.
+		kept = s[max(0, len(s) - OUTPUT_KEEP_BYTES):]
+		collections.remove_range(&v.raw, 0, max(0, v.raw.count + len(kept) - OUTPUT_KEEP_BYTES))
 	}
+	if collections.append_slice(&v.raw, transmute([]u8) kept) != .None { v.history_incomplete = true }
+	output_view_write(v, s)
+}
+
+output_view_copy_bytes :: proc(v: ^Output_View) -> string {
+	return string(to_slice(v.raw)[max(0, v.raw.count - OUTPUT_KEEP_BYTES):])
+}
+
+output_view_write :: proc(v: ^Output_View, s: string) {
+	if s == "" do return
 	b := strings.builder_make(len(s) + len(s) / 16, context.temp_allocator)
 
 	for c in transmute([]u8) s {
@@ -352,6 +376,10 @@ output_view_free :: proc(app: ^App, v: ^Output_View) {
 		if x == v { collections.ordered_remove(&o.list, i); break }
 	}
 
+	output_view_destroy(v)
+}
+
+output_view_destroy :: proc(v: ^Output_View) {
 	term_free(v.term)
 	delete(v.shell); delete(v.tool); delete(v.command); delete(v.dir); delete(v.fallback); delete(v.raw); delete(v.name); delete(v.resizes)
 	memory.free(v, context.allocator)
@@ -437,7 +465,7 @@ output_view_bar :: proc(app: ^App, v: ^Output_View, em: f32) {
 		ui.space(ui.SPACE_3)
 		h := math.round(em * BUTTON_SMALL_H_EM)
 		if ui.button("out_copy", i18n.tr("Copy"), lucide.COPY, { face = .Ghost, height = h, quiet = true, disabled = v.raw.count == 0 }).clicked {
-			clip_set(plain_output(string(to_slice(v.raw))))
+			clip_set(plain_output(output_view_copy_bytes(v)))
 			ui.announce(&app.announcer, .Good, i18n.tr("Output copied"))
 		}
 		ui.space(ui.SPACE_1)

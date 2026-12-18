@@ -58,7 +58,12 @@ Continuity_Connection :: struct {
 }
 
 live_pending_work :: proc(app: ^App) -> string {
+	if app.hex.phase != .Idle { return i18n.later("Finish dictation before updating.") }
+
 	for c in to_slice(app.cx.conns) {
+		if c.acp != nil && (conn_stopped(c) || c.acp.stop_requested.load(.Acquire)) {
+			return i18n.later("Work is still in progress. Try again when it finishes.")
+		}
 		if client_mcp_replies_pending(c) { return i18n.later("Wait for the client tool response to be sent.") }
 	}
 
@@ -112,6 +117,7 @@ live_pending_world :: proc(panes: ^[PANES_MAX]Chat_Pane, permissions: []Permissi
 	}
 
 	for &pane in panes^ {
+		if pane.composer.slash_editor_pending != nil { return i18n.later("Close the draft editor before updating.") }
 		if pane.composer.attaching.count != 0 { return i18n.later("An attachment is still being read.") }
 		if pane_forking(&pane) { return i18n.later("A conversation fork is still in flight.") }
 		if live_queue_pending(&pane.queue) { return i18n.later("An inbox operation is still in flight.") }
@@ -133,22 +139,13 @@ live_services_check :: proc(app: ^App) -> string {
 	if app.live_update.chores_dirty || app.live_update.marker_pending || app.cx.chores_pending.count != 0 {
 		return i18n.later("Work is still in progress. Try again when it finishes.")
 	}
-	if app.hex.phase != .Idle { return i18n.later("Finish dictation before updating.") }
 
 	for c in to_slice(app.cx.conns) {
 		if c.acp != nil { return i18n.later("A local agent cannot move to the replacement window.") }
 	}
 
 	for c in to_slice(app.live) {
-		panes := &app.panes
-		if c.world != nil { panes = &c.world.panes }
 		if c.http.base == "" { return i18n.later("The server address is not known.") }
-
-		for &pane in panes^ {
-			if pane.composer.slash_editor_pending != nil {
-				return i18n.later("Close the draft editor before updating.")
-			}
-		}
 	}
 
 	if reason := transfer_previews_check(app); reason != "" { return reason }

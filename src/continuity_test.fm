@@ -9,6 +9,36 @@
 #import "trame:notices"
 
 @(test)
+continuity_waits_only_for_closing_agents :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	bench_clear(app)
+	app.conn.http.base = "http://localhost:4096"
+	_ = collections.append(&app.live, app.conn)
+	defer clear(&app.live)
+
+	for signal in 0..<2 {
+		agent    := Acp {}
+		local    := conn_make(app, {}, {}, 0)
+		local.acp = &agent
+		conn_hold(local)
+		live_update_request(app)
+		testing.expect_value(t, live_update_wait(app, 100), Live_Wait.Ready)
+		testing.expect(t, live_services_check(app) != "")
+		testing.expect(t, !conn_stopped(local) && !agent.stop_requested.load(.Acquire))
+		if signal == 0 { local.stop.asked.store(true, .Release) }
+		else { agent.stop_requested.store(true, .Release) }
+		testing.expect_value(t, live_update_wait(app, 350), Live_Wait.Started)
+		conn_release(app, local)
+		testing.expect_value(t, live_update_wait(app, 600), Live_Wait.Waiting)
+		conn_release(app, local)
+		testing.expect_value(t, live_update_wait(app, 850), Live_Wait.Ready)
+		testing.expect_value(t, live_services_check(app), "")
+		live_update_request(app)
+	}
+}
+
+@(test)
 continuity_requires_session_identity_and_transcript :: proc(t: ^testing.T) {
 	app := memory.new(App, context.allocator) or_else nil
 	defer memory.free(app, context.allocator)

@@ -66,6 +66,7 @@ slash_drafts_cd_checks_the_server_location_before_changing_home :: proc(t: ^test
 
 @(test)
 slash_drafts_editor_replaces_only_the_text_after_a_worker_reply :: proc(t: ^testing.T) {
+	_ = ui.chores()
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app  := bench_new()
 	pane := main_pane(app)
@@ -87,15 +88,72 @@ slash_drafts_editor_replaces_only_the_text_after_a_worker_reply :: proc(t: ^test
 	for !ui.posts_pending(&app.state) && time.monotonic_since(start) < 5 * time.Second { thread.yield() }
 
 	if !testing.expect(t, ui.posts_pending(&app.state), "The editor posts its result") do return
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 100), Live_Wait.Started)
+	live_update_request(app)
+	testing.expect(t, !app.live_update.requested && pane.composer.slash_editor_pending != nil)
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 200), Live_Wait.Started)
+	testing.expect_value(t, live_update_wait(app, 200 + LIVE_WAIT_MS), Live_Wait.Expired)
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 31_000), Live_Wait.Started)
 	bench_drain(app)
 	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Revised draft")
+	testing.expect_value(t, live_update_wait(app, 31_250), Live_Wait.Ready)
 	testing.expect_value(t, pane.composer.attachments.count, 1)
 	testing.expect_value(t, bench_count(.Prompt), 0)
 	testing.expect_value(t, bench_count(.Session_Shell), 0)
 }
 
 @(test)
+slash_drafts_editor_stale_reply_releases_only_its_own_wait :: proc(t: ^testing.T) {
+	_ = ui.chores()
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	bench_clear(app)
+	slash_editor_run_hook = proc(_: string, _: string) -> (string, string) { return "Stale", "" }
+	defer slash_editor_run_hook = nil
+
+	for attempt in 0..<3 {
+		composer_set(&pane.composer, "/editor Original")
+		slash_editor(app, pane)
+		start := time.monotonic_now()
+
+		for !ui.posts_pending(&app.state) && time.monotonic_since(start) < 5 * time.Second { thread.yield() }
+
+		if !testing.expect(t, ui.posts_pending(&app.state)) do return
+		if attempt == 1 {
+			original := app.conn
+			_         = collections.append(&app.live, original)
+			world_new(app, bench_conn(app))
+			composer_set(&main_pane(app).composer, "Other server")
+			testing.expect(t, live_pending_work(app) != "")
+			bench_drain(app)
+			testing.expect(t, live_pending_work(app) == "")
+			testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "Other server")
+			world_show(app, original)
+			testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "/editor Original")
+			continue
+		}
+		app.shown_seq += 1
+		composer_set(&pane.composer, "New view")
+		newer := [2]u64 {pane.chat.gen, app.shown_seq}
+		if attempt == 2 { pane.composer.slash_editor_pending = newer }
+		bench_drain(app)
+		testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "New view")
+		if attempt == 0 {
+			testing.expect(t, live_pending_work(app) == "")
+		} else {
+			pending, ok := pane.composer.slash_editor_pending.?
+			testing.expect(t, ok && pending == newer && live_pending_work(app) != "")
+		}
+	}
+}
+
+@(test)
 slash_drafts_editor_does_not_replace_text_typed_while_it_runs :: proc(t: ^testing.T) {
+	_ = ui.chores()
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app  := bench_new()
 	pane := main_pane(app)

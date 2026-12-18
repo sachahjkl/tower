@@ -5,9 +5,147 @@
 #import "std:os"
 #import "std:strings"
 #import "std:testing"
+#import "std:threads"
+time :: #import "std:temporal"
 #import "trame:term"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
+
+@(private = "file")
+transfer_output_wait :: proc(t: ^testing.T, app: ^App) -> bool {
+	start := time.monotonic_now()
+
+	for app.transfer_parked.replay != nil {
+		if time.monotonic_since(start) > 10 * time.Second do return testing.expect(t, false, "VT replay timed out")
+		ui.drain_posts(&app.state, max(int))
+		threads.yield()
+	}
+
+	return testing.expect(t, !app.transfer_parked.failed, "VT replay failed")
+}
+
+@(test)
+transfer_output_replays_long_resize_history :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_       = ui.chores()
+	source := bench_new()
+	_       = collections.append(&source.servers, Server {name = transfer_copy("This computer"), local = true})
+	output := output_view_embed(source, "sh_reflow", "echo wrapped", "")
+	output.over, output.status = true, .Exited
+	grid := &output.term.view
+
+	for index in 0..<600 {
+		output_view_feed(output, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!")
+		output_view_feed(output, index % 3 == 2 ?"\n": ".")
+		term.size_set(grid, 79 + index % 2, 24, {8, 16})
+	}
+
+	term.size_set(grid, 47, 28, {9, 17})
+	term.size_set(grid, 78, 24, {8, 16})
+	if !testing.expect_value(t, output.resizes.count, 602) do return
+	term.scroll(grid, -50)
+	term.select_begin(grid, {2, 3})
+	term.select_to(grid, {12, 4})
+	grid.press = .Select
+	term.press_end(grid)
+	selection := term.selection_text(grid)
+	if !testing.expect(t, selection != "") do return
+	before, _ := term.scrollbar(grid)
+	text      := term_text(output.term)
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target     := bench_new()
+	target.conn = nil
+	_ = collections.append(&target.servers, Server {name = transfer_copy("This computer"), local = true})
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	ready, failed := transfer_outputs_ready(target)
+	testing.expect(t, !ready && !failed && output_view_find(target, output.shell) == nil)
+	if !transfer_output_wait(t, target) do return
+	view := output_view_find(target, output.shell)
+	if !testing.expect(t, view != nil && !view.history_incomplete) do return
+	after, _ := term.scrollbar(&view.term.view)
+	testing.expect_value(t, after, before)
+	testing.expect_value(t, term.selection_text(&view.term.view), selection)
+	testing.expect(t, term_text(view.term) == text)
+	testing.expect_value(t, view.resizes.count, output.resizes.count)
+
+	for change, index in to_slice(view.resizes) {
+		if !testing.expect_value(t, change, to_slice(output.resizes)[index]) do return
+	}
+
+	testing.expect_value(t, bench_count(.Session_Shell) + bench_count(.Output_Read) + bench_count(.Output_State), 0)
+
+	item    := target.transfer_parked.outputs[0]
+	saved   := Transfer_Snapshot {outputs = []Transfer_Output {item}, output_next = item.serial}
+	changes := saved.outputs[0].resizes
+	change  := changes[1]
+	changes[1].offset = 0
+	testing.expect(t, !transfer_outputs_validate(&saved), "an offset goes backwards")
+	changes[1]         = change
+	changes[1].columns = 0
+	testing.expect(t, !transfer_outputs_validate(&saved), "zero columns")
+	changes[1]        = change
+	changes[1].cell.y = 1001
+	testing.expect(t, !transfer_outputs_validate(&saved), "invalid cell height")
+	changes[1] = change
+	changes[len(changes) - 1].offset = u32(len(item.raw) + 1)
+	testing.expect(t, !transfer_outputs_validate(&saved), "a resize follows missing bytes")
+
+	for index in 0..<200 { term.size_set(grid, 79 + index % 2, 24, { 8, 16 }) }
+
+	testing.expect(t, !output.history_incomplete)
+	refused, why := transfer_state_capture(source, context.allocator)
+	testing.expect(t, why != "" && len(refused) == 0, "the reflow budget runs out before the journal fills")
+
+	small := output_view_embed(source, "sh_small", "", "")
+	small.over, small.status = true, .Exited
+
+	for index in 0..<OUTPUT_RESIZE_LIMIT { term.size_set(&small.term.view, 4 + index % 2, 3, { 8, 16 }) }
+
+	testing.expect(t, !small.history_incomplete && small.resizes.count == OUTPUT_RESIZE_LIMIT)
+	term.size_set(&small.term.view, 6, 3, {8, 16})
+	testing.expect(t, small.history_incomplete && small.resizes.count == OUTPUT_RESIZE_LIMIT)
+	testing.expect(t, transfer_outputs_check(source) != "", "the byte limit never discards just one resize")
+}
+
+@(test)
+transfer_output_preserves_bytes_before_copy_tail :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_       = ui.chores()
+	source := bench_new()
+	_       = collections.append(&source.servers, Server {name = transfer_copy("This computer"), local = true})
+	output := output_view_embed(source, "sh_long", "echo long", "")
+	output.over, output.status = true, .Exited
+	// NUL padding leaves the first visible line on screen after Copy loses its bytes.
+	padding := strings.repeat("\x00", OUTPUT_KEEP_BYTES) or_else ""
+	defer delete(padding)
+	output_view_feed(output, "prefix\r")
+	output_view_feed(output, "\n")
+	output_view_feed(output, padding)
+	output_view_feed(output, "suffix")
+	testing.expect(t, !strings.contains(output_view_copy_bytes(output), "prefix"))
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target     := bench_new()
+	target.conn = nil
+	_ = collections.append(&target.servers, Server {name = transfer_copy("This computer"), local = true})
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	if !transfer_output_wait(t, target) do return
+	view := output_view_find(target, output.shell)
+	if !testing.expect(t, view != nil) do return
+	testing.expect(t, term_text(view.term) == term_text(output.term) && strings.contains(term_text(view.term), "prefix"))
+	testing.expect(t, output_view_copy_bytes(view) == output_view_copy_bytes(output))
+	testing.expect_value(t, view.raw.count, output.raw.count)
+	output_view_feed(output, padding)
+	testing.expect(t, output.history_incomplete && transfer_outputs_check(source) != "")
+	testing.expect_value(t, len(output_view_copy_bytes(output)), OUTPUT_KEEP_BYTES)
+}
 
 @(test)
 transfer_output_restores_grid_selection_and_view :: proc(t: ^testing.T) {
@@ -50,6 +188,7 @@ transfer_output_restores_grid_selection_and_view :: proc(t: ^testing.T) {
 	defer transfer_state_destroy(target)
 	error = transfer_state_restore(target, snapshot)
 	if !testing.expect(t, error == "", error) do return
+	if !transfer_output_wait(t, target) do return
 	view := transfer_output_find(target, output.name)
 	if !testing.expect(t, view != nil && view != output, "the output got its own grid") do return
 	tgt        := &view.term.view
@@ -74,6 +213,7 @@ transfer_output_restores_grid_selection_and_view :: proc(t: ^testing.T) {
 
 @(test)
 transfer_output_reads_only_the_server_tail_and_rejects_gaps :: proc(t: ^testing.T) {
+	_ = ui.chores()
 	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
 	source := bench_new()
 	source.conn.http.base = "http://127.0.0.1:8000"
@@ -99,6 +239,7 @@ transfer_output_reads_only_the_server_tail_and_rejects_gaps :: proc(t: ^testing.
 		error = transfer_state_restore(target, snapshot)
 		if !testing.expect(t, error == "", error) do return
 		defer transfer_state_destroy(target)
+		if !transfer_output_wait(t, target) do return
 		restored := transfer_output_find(target, view.name)
 		if !testing.expect(t, restored != nil) do return
 		testing.expect_value(t, restored.cursor, 9)
@@ -155,6 +296,9 @@ transfer_output_refuses_unsafe_capture :: proc(t: ^testing.T) {
 	view.history_incomplete = true
 	testing.expect(t, transfer_outputs_check(app) != "", "an incomplete byte or resize history cannot be rebuilt")
 	view.history_incomplete = false
+	view.dropped = true
+	testing.expect(t, transfer_outputs_check(app) != "", "the server lost the prefix")
+	view.dropped = false
 	ui.view_close(&app.program_views, OUTPUT_VIEW, view.name)
 	testing.expect(t, transfer_outputs_check(app) != "", "a missing standalone view is not an embedded grid")
 }
@@ -239,6 +383,7 @@ transfer_output_waits_for_detached_session :: proc(t: ^testing.T) {
 
 @(test)
 transfer_output_keeps_embedded_cache_without_a_panel :: proc(t: ^testing.T) {
+	_ = ui.chores()
 	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
 	source := bench_new()
 	_       = collections.append(&source.servers, Server {name = transfer_copy("This computer"), local = true})
@@ -255,6 +400,7 @@ transfer_output_keeps_embedded_cache_without_a_panel :: proc(t: ^testing.T) {
 	defer transfer_state_destroy(target)
 	reason = transfer_state_restore(target, snapshot)
 	if !testing.expect(t, reason == "", reason) do return
+	if !transfer_output_wait(t, target) do return
 	view := output_view_find(target, "sh_cache")
 	if !testing.expect(t, view != nil && view.embedded) do return
 	testing.expect(t, view == output_view_embed(target, "sh_cache", "", ""))

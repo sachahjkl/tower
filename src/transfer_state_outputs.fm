@@ -1,6 +1,8 @@
 #module tower
 
+#import "std:bytes"
 #import "std:collections"
+#import "std:memory"
 fmt :: #import "std:format"
 #import "std:hash"
 #import "trame:host"
@@ -10,6 +12,7 @@ i18n :: #import "trame:i18n"
 vt :: #import "trame:vt"
 
 TRANSFER_OUTPUT_LIMIT :: 128
+TRANSFER_REFLOW_CELLS :: 512 * 1024 * 1024
 
 Transfer_Output :: struct {
 	serial:       int,
@@ -54,7 +57,7 @@ transfer_outputs_check :: proc(app: ^App) -> string {
 
 	for view in to_slice(app.cx.outputs.list) {
 		if view.gone do continue
-		if view.term.emulation == nil || view.history_incomplete ||
+		if view.term.emulation == nil || view.history_incomplete || view.dropped ||
 		(!ui.view_is_open(&app.program_views, OUTPUT_VIEW, view.name) && (!view.embedded || view.shell == "")) ||
 		(!view.over && (view.shell == "" || server_base(app) == "")) ||
 		view.term.view.press != .None {
@@ -85,7 +88,7 @@ transfer_outputs_capture :: proc(app: ^App) -> ([]Transfer_Output, string) {
 			total = bar.total, top = bar.offset, zoom = ui.zoom_zone_value(&grid.zone),
 			focused = app.cx.terms.group.focused == grid && grid.group_shown, active = info.active,
 		}
-		if !transfer_output_selection_capture(view, &saved) || !transfer_output_valid(saved) {
+		if !transfer_output_selection_capture(view, &saved) {
 			return nil, i18n.later("Close command output views before updating.")
 		}
 		if collections.append(&items, saved) != .None {
@@ -161,11 +164,26 @@ transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Outpu
 		transfer_array(codec, &item.resizes, OUTPUT_RESIZE_LIMIT)
 
 		for &change in item.resizes {
-			transfer_int(codec, &change.offset)
-			transfer_int(codec, &change.columns)
-			transfer_int(codec, &change.rows)
-			transfer_int(codec, &change.cell.x)
-			transfer_int(codec, &change.cell.y)
+			if !codec.valid do return
+			if codec.reading {
+				record, ok := bytes.read_bytes(&codec.input, size_of(Output_Resize))
+				if !ok { codec.valid = false; return }
+				reader := bytes.reader_make(record)
+				change.offset, _  = bytes.read_u32_le(&reader)
+				change.columns, _ = bytes.read_u16_le(&reader)
+				change.rows, _    = bytes.read_u16_le(&reader)
+				change.cell.x, _  = bytes.read_u16_le(&reader)
+				change.cell.y, _  = bytes.read_u16_le(&reader)
+			} else {
+				record: [size_of(Output_Resize)]u8
+				writer := bytes.writer_make(record)
+				_       = bytes.write_u32_le(&writer, change.offset)
+				_       = bytes.write_u16_le(&writer, change.columns)
+				_       = bytes.write_u16_le(&writer, change.rows)
+				_       = bytes.write_u16_le(&writer, change.cell.x)
+				_       = bytes.write_u16_le(&writer, change.cell.y)
+				transfer_write(codec, record)
+			}
 		}
 
 		transfer_int(codec, &item.cursor)
@@ -204,10 +222,11 @@ transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Outpu
 
 transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 	if saved.output_next < 0 || saved.output_next >= int(~u32(0)) do return false
-	views   := collections.map_make(string, Transfer_View, 0, context.temp_allocator)
-	serials := collections.map_make(int, bool, 0, context.temp_allocator)
-	shells  := collections.map_make(string, bool, 0, context.temp_allocator)
-	focused := false
+	views     := collections.map_make(string, Transfer_View, 0, context.temp_allocator)
+	serials   := collections.map_make(int, bool, 0, context.temp_allocator)
+	shells    := collections.map_make(string, bool, 0, context.temp_allocator)
+	focused   := false
+	remaining := int(TRANSFER_REFLOW_CELLS)
 
 	for view in saved.layout.views {
 		if view.id != OUTPUT_VIEW do continue
@@ -219,7 +238,7 @@ transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 	}
 
 	for &item in saved.outputs {
-		if item.serial <= 0 || item.serial > saved.output_next || !transfer_output_valid(item) do return false
+		if item.serial <= 0 || item.serial > saved.output_next || !transfer_output_valid(item, &remaining) do return false
 		if collections.has(&serials, item.serial) || (item.focused && focused) do return false
 		_     = collections.set(&serials, item.serial, true)
 		name := fmt.temp("{}", item.serial)
@@ -255,8 +274,9 @@ transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 }
 
 @(private = "file")
-transfer_output_valid :: proc(item: Transfer_Output) -> bool {
-	if len(item.raw) > OUTPUT_KEEP_BYTES || item.cursor < 0 || item.cursor > OUTPUT_CURSOR_MAX do return false
+transfer_output_valid :: proc(item: Transfer_Output, remaining: ^int) -> bool {
+	if item.dropped || len(item.raw) > OUTPUT_HISTORY_BYTES || len(item.resizes) > OUTPUT_RESIZE_LIMIT do return false
+	if item.cursor < 0 || item.cursor > OUTPUT_CURSOR_MAX do return false
 	if !(item.started >= 0 && item.started <= 1e15 && item.ended >= 0 && item.ended <= 1e15) do return false
 	if item.zoom < term.ZOOM_MIN || item.zoom > term.ZOOM_MAX do return false
 	if item.over && (item.draining || item.status == .Running) do return false
@@ -264,11 +284,16 @@ transfer_output_valid :: proc(item: Transfer_Output) -> bool {
 	columns, rows, offset := int(TERM_COLS), int(TERM_ROWS), 0
 
 	for change in item.resizes {
-		if change.offset < offset || change.offset > len(item.raw) do return false
+		if int(change.offset) < offset || int(change.offset) > len(item.raw) do return false
 		if change.columns < 2 || change.columns > 1000 || change.rows < 2 || change.rows > 1000 do return false
-		if change.cell.x < 0 || change.cell.x > 1000 || change.cell.y < 0 || change.cell.y > 1000 do return false
-		if change.columns == columns && change.rows == rows do return false
-		columns, rows, offset = change.columns, change.rows, change.offset
+		if change.cell.x > 1000 || change.cell.y > 1000 do return false
+		width, height := int(change.columns), int(change.rows)
+		if width == columns && height == rows do return false
+		// A resize can rewrap the scrollback, even without intervening output.
+		history    := min(TERM_SCROLLBACK_LINES, int(change.offset) + len(item.command))
+		remaining^ -= max(32 * 1024, max(width, columns) * (max(height, rows) + history))
+		if remaining^ < 0 do return false
+		columns, rows, offset = width, height, int(change.offset)
 	}
 
 	if item.total < rows || item.total > TERM_SCROLLBACK_LINES + 1000 ||
@@ -285,36 +310,100 @@ transfer_output_find :: proc(app: ^App, instance: string) -> ^Output_View {
 	return nil
 }
 
-transfer_outputs_restore :: proc(app: ^App, items: []Transfer_Output, next: int) -> bool {
-	if app.cx.outputs.list.count != 0 do return false
+Output_Replay :: struct {
+	app:   ^App,
+	grids: []Output_Replay_Grid,
+	ok:    bool,
+}
 
-	for item in items {
-		view := output_view_new(app, item.shell, item.tool, item.command, item.directory, u32(item.serial))
-		if !transfer_output_replay(view, item) {
-			output_views_forget(app)
-			output_views_tick(app)
+Output_Replay_Grid :: struct { view: ^Output_View, item: Transfer_Output }
+
+transfer_outputs_restore :: proc(app: ^App, items: []Transfer_Output, next: int) -> bool {
+	app.cx.outputs.next = u32(next)
+	if len(items) == 0 do return true
+	job    := memory.new(Output_Replay, context.allocator) or { return false }
+	job.app = app
+	job.grids = memory.make_slice(Output_Replay_Grid, len(items), context.allocator) or {
+		memory.free(job, context.allocator)
+		return false
+	}
+
+	// A worker can outlive the snapshot. Give it only private grids and their own history.
+	for item, index in items {
+		view := output_view_create(item.shell, item.tool, item.command, item.directory, u32(item.serial))
+		job.grids[index] = {view, item}
+		view.fallback    = transfer_copy(item.fallback)
+		if collections.append_slice(&view.raw, transmute([]u8) item.raw) != .None ||
+		collections.append_slice(&view.resizes, item.resizes) != .None {
+			transfer_output_discard(job)
 			return false
 		}
 	}
 
-	app.cx.outputs.next = u32(next)
+	if !ui.task(&app.state, transfer_output_work, transfer_output_done, job, transfer_output_discard) do return false
+	app.transfer_parked.replay = job
 	return true
+}
+
+@(private = "file")
+transfer_output_work :: proc(data: rawptr) {
+	job := (^Output_Replay)(data)
+
+	for grid in job.grids {
+		if !transfer_output_replay(grid.view, grid.item) do return
+	}
+
+	job.ok = true
+}
+
+@(private = "file")
+transfer_output_discard :: proc(data: rawptr) {
+	job := (^Output_Replay)(data)
+
+	for grid in job.grids { if grid.view != nil { output_view_destroy(grid.view) } }
+
+	delete(job.grids)
+	memory.free(job, context.allocator)
+}
+
+@(private = "file")
+transfer_output_done :: proc(data: rawptr, _: u64) {
+	job := (^Output_Replay)(data)
+	defer transfer_output_discard(job)
+	app := job.app
+	if app.transfer_parked.replay != job do return
+	app.transfer_parked.replay = nil
+	if !job.ok || app.cx.outputs.list.count != 0 { app.transfer_parked.failed = true; return }
+	views      := &app.program_views
+	persistent := views.memory.persistent
+	views.memory.persistent = false
+	defer views.memory.persistent = persistent
+
+	for &grid in job.grids {
+		output_view_register(app, grid.view)
+		grid.view = nil
+		if !grid.item.embedded && grid.item.view.output_owner == "" { transfer_layout_view(app, grid.item.view) }
+	}
+
+	host.host_settle(&app.window)
 }
 
 @(private = "file")
 transfer_output_replay :: proc(view: ^Output_View, item: Transfer_Output) -> bool {
 	grid := &view.term.view
 	if view.term.emulation == nil do return false
+	output_view_echo(view)
 	offset := 0
 
-	for change in item.resizes {
-		output_view_feed(view, item.raw[offset:change.offset])
-		term.size_set(grid, change.columns, change.rows, change.cell)
-		offset = change.offset
+	raw := string(to_slice(view.raw))
+
+	for change in to_slice(view.resizes) {
+		output_view_write(view, raw[offset:int(change.offset)])
+		term.size_set(grid, int(change.columns), int(change.rows), {int(change.cell.x), int(change.cell.y)})
+		offset = int(change.offset)
 	}
 
-	output_view_feed(view, item.raw[offset:])
-	if view.history_incomplete do return false
+	output_view_write(view, raw[offset:])
 	bar, ok := term.scrollbar(grid)
 	if !ok || bar.total != item.total do return false
 	term.scroll(grid, item.top - bar.offset)
@@ -322,7 +411,6 @@ transfer_output_replay :: proc(view: ^Output_View, item: Transfer_Output) -> boo
 	if bar.offset != item.top do return false
 	if item.selected && !transfer_output_selection_restore(view, item) do return false
 	ui.zoom_zone_set(&grid.zone, item.zoom)
-	view.fallback = transfer_copy(item.fallback)
 	view.cursor, view.exit, view.status = item.cursor, item.exit, item.status
 	view.started, view.ended = item.started, item.ended
 	view.has_exit, view.watched, view.over = item.has_exit, item.watched, item.over
@@ -348,6 +436,8 @@ transfer_output_selection_restore :: proc(view: ^Output_View, item: Transfer_Out
 }
 
 transfer_outputs_ready :: proc(app: ^App) -> (ready, failed: bool) {
+	if app.transfer_parked.failed do return false, true
+	if app.transfer_parked.replay != nil do return false, false
 	pending := &app.transfer_parked.outputs
 	ready    = true
 

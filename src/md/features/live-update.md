@@ -22,6 +22,21 @@ Recheck at most four times per second while waiting. A second request cancels th
 Capture only after all such work settles. Check again before ceding authority. Never copy
 a worker, restart a download or resend a command. A timeout cancels only the switch.
 
+Keep the Hex lease and heartbeat in the recording process. Only the user ends a recording.
+The interface owns the wait condition: a finished HTTP request can still have a transcript
+in the post queue. Release the barrier after applying it to the original draft, including
+a draft parked behind an inbox edit. If the user discards the recording, ignore a racing
+result and wait for the serial worker to acknowledge cancellation, even after lease release.
+The replacement receives only the resulting draft and its dictation flag. Dictation
+started inside an inbox edit belongs to that item. If the edit ends, recover the text
+as an unsent draft in the same conversation. Never alter a different inbox item.
+
+An external editor owns a possible draft change until the interface processes its reply.
+Clear only the matching pane generation and server selection in the originating connection.
+If the view changed, discard the reply without touching any newer edit.
+An active ACP agent cannot transfer. Never ask it to stop for an update. Once shutdown
+has started, wait for the last connection holder and the queued cleanup before capture.
+
 The single local worker preserves submission order. Send a marker through its queue
 and back through the UI queue. A marker behind a save must also follow its result.
 If applying that result starts more work, require another marker. Never inspect the
@@ -40,7 +55,7 @@ instance name during the exchange. If the exchange fails, the old window resumes
 A brief disconnect during the final grant keeps verification pending within the worker's
 three-second bound. A late frame cannot overwrite the worker's timeout result.
 
-Snapshot version 7 associates command output with the main window or a detached session ID.
+Snapshot version 8 associates command output with the main window or a detached session ID.
 Only one external session view and one detached pane can identify that owner. Refuse an
 ambiguous or missing owner. A pane slot or window pointer cannot survive replacement.
 Wait for the new window before opening its output. Restore placement and keyboard focus
@@ -49,6 +64,15 @@ there before takeover. Resume a running shell by ID and cursor without sending i
 Swarm embeds the grid for a selected shell. Keep its serial and history without creating
 a separate view. Keep unselected grids available by shell ID. Only a unique visible
 selection can restore keyboard focus to an embedded grid.
+
+Copy exposes the last 8 MiB. Keep up to 16 MiB of original bytes for VT replay, including
+the prefix that Copy hides. Keep each resize in order, even at the same byte offset.
+An intermediate width can change wrapping or evict scrollback. A final size alone loses that history.
+Use 12 bytes per resize and at most 64 KiB per grid. Bound total replay work separately:
+charge the larger dimensions and an allowance for scrollback at each step. Charge at least
+32,768 cells per resize to limit small grids to 16,384 calls across the snapshot.
+The 536,870,912-cell budget estimates work, not time. Reject missing bytes, invalid sizes and excess work before replay.
+Rebuild private grids on a worker. Publish them together before opening views or resuming reads.
 
 Keep preview tabs and Swarm selections for each owner.
 A candidate with an earlier layout must refuse before it changes the session.

@@ -219,10 +219,26 @@ slash_editor_work :: proc(j: ^Slash_Editor_Job) {
 slash_editor_done :: proc(data: rawptr, _: u64) {
 	j := (^Slash_Editor_Job)(data)
 	defer slash_editor_free(j)
-	app  := j.app
-	pane := &app.panes[j.slot]
-	if file_pick_origin(app) != j.origin || !pane_is_shown(app, j.slot) || pane.chat.gen != j.gen do return
+	app     := j.app
+	current := file_pick_origin(app)
+	pane    := &app.panes[j.slot]
+	if current.connection != j.origin.connection {
+		pane = nil
+
+		for c in to_slice(app.live) {
+			if c.number == j.origin.connection && c.world != nil {
+				pane = &c.world.panes[j.slot]
+				break
+			}
+		}
+
+		if pane == nil do return
+	}
+	// A stale reply releases only its own wait, even when its server is parked.
+	key := [2]u64 {j.gen, j.origin.shown}
+	if pending, ok := pane.composer.slash_editor_pending.?; !ok || pending != key do return
 	pane.composer.slash_editor_pending = nil
+	if current != j.origin || !pane_is_shown(app, j.slot) || pane.chat.gen != j.gen do return
 	if j.problem != "" { slash_blocked(app, "editor", j.problem); return }
 	if queue_editing(app, pane) || history_browsing(app, pane) do return
 	composer := &pane.composer

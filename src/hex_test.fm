@@ -59,6 +59,7 @@ hex_dictation_follows_draft :: proc(t: ^testing.T) {
 			session.frames(s, 3)
 			session.click(s, "hex_cancel")
 			hex_receive(app, .Result, "Late")
+			hex_receive(app, .Cancelled)
 			testing.expect(t, !strings.contains(ui.text_edit_string(&main_pane(app).composer.area), "Late"), "cancel rejects a late result")
 			pref_set(app, "composer.hex", "false")
 			session.frames(s, 3)
@@ -68,10 +69,8 @@ hex_dictation_follows_draft :: proc(t: ^testing.T) {
 
 @(private = "file")
 hex_test_finish :: proc(app: ^App, pane: ^Chat_Pane) {
-	h := &app.hex
-	h.conn, h.slot, h.phase = app.conn, pane_index(app, pane), .Finishing
-	if h.conn != nil { conn_hold(h.conn) }
-	h.chat = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
+	hex_begin(app, pane)
+	app.hex.phase = .Finishing
 }
 
 @(private = "file")
@@ -84,6 +83,95 @@ hex_test_result :: proc(app: ^App, pane: ^Chat_Pane, text: string) {
 hex_test_open :: proc(app: ^App, id: string) {
 	open_chat(app, id)
 	bench_clear(app)
+}
+
+@(test)
+hex_handoff_waits_for_delivery_to_the_original_draft :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	hex_test_open(app, "original")
+	composer_set(&pane.composer, "Typed")
+	hex_begin(app, pane)
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 100), Live_Wait.Started)
+	hex_receive(app, .Recording)
+	testing.expect_value(t, live_update_wait(app, 350), Live_Wait.Waiting)
+	testing.expect(t, !live_update_input_blocked(app) && app.hex.phase == .Recording)
+	live_update_request(app)
+	testing.expect(t, !app.live_update.requested && app.hex.phase == .Recording)
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 500), Live_Wait.Started)
+	app.hex.phase = .Finishing
+	testing.expect_value(t, live_update_wait(app, 500 + LIVE_WAIT_MS), Live_Wait.Expired)
+	testing.expect(t, app.hex.phase == .Finishing && !app.live_update.requested)
+	hex_test_open(app, "other")
+	live_update_request(app)
+	service := Hex_Service {.app}
+	hex_post(&service, .Result, "Spoken")
+	hex_post(&service, .Result, "Duplicate")
+	testing.expect_value(t, live_update_wait(app, 31_000), Live_Wait.Started)
+	ui.drain_posts(&app.state)
+	testing.expect_value(t, live_update_wait(app, 31_250), Live_Wait.Ready)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	_ = collections.append(&app.servers, Server {name = "This computer", local = true})
+	bytes, reason := transfer_state_capture(app, context.allocator)
+	defer delete(bytes)
+	if !testing.expect(t, reason == "", reason) do return
+	target     := bench_new()
+	target.conn = nil
+	_      = collections.append(&target.servers, Server {name = "This computer", local = true})
+	reason = transfer_state_restore(target, bytes)
+	if !testing.expect(t, reason == "", reason) do return
+	hex_test_open(target, "original")
+	testing.expect_value(t, ui.text_edit_string(&main_pane(target).composer.area), "Typed\n\nSpoken")
+	testing.expect(t, composer_has_hex(&main_pane(target).composer))
+}
+
+@(test)
+hex_handoff_discard_waits_for_the_serial_acknowledgement :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	hex_test_finish(app, main_pane(app))
+	hex_cancel(app)
+	hex_receive(app, .Result, "Discarded")
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 100), Live_Wait.Started)
+	service := Hex_Service {.app}
+	hex_cancel_work(&service)
+	ui.drain_posts(&app.state)
+	testing.expect_value(t, live_update_wait(app, 350), Live_Wait.Ready)
+	testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "")
+}
+
+@(test)
+hex_handoff_keeps_an_inbox_edit_separate :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	hex_test_open(app, "s")
+	composer_set(&pane.composer, "Draft")
+	hex_test_finish(app, pane)
+	bench_event(app, `{"type":"session.inbox.enqueued","created":5,"data":{"sessionID":"s","inboxID":"i","item":{"type":"user","delivery":"queue","payload":{"text":"Item"}}}}`)
+	queue_edit(app, pane, "i")
+	hex_receive(app, .Result, "Spoken")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Item")
+	testing.expect_value(t, pane.queue.edit.draft, "Draft\n\nSpoken")
+	testing.expect(t, pane.queue.edit.draft_hex)
+	hex_test_result(app, pane, "Edit only")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Item\n\nEdit only")
+	hex_test_finish(app, pane)
+	bench_event(app, `{"type":"session.inbox.enqueued","created":6,"data":{"sessionID":"s","inboxID":"j","item":{"type":"user","delivery":"queue","payload":{"text":"Other"}}}}`)
+	queue_edit(app, pane, "j")
+	hex_receive(app, .Result, "Recovered")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Other")
+	testing.expect_value(t, pane.queue.edit.draft, "Draft\n\nSpoken\n\nRecovered")
+	hex_test_finish(app, pane)
+	queue_edit_end(app, pane, .Cancel)
+	hex_receive(app, .Result, "Closed edit")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Closed edit\nDraft\n\nSpoken\n\nRecovered")
+	testing.expect(t, composer_has_hex(&pane.composer))
+	testing.expect_value(t, bench_count(.Prompt), 0)
 }
 
 @(test)
