@@ -1,0 +1,173 @@
+#module tower
+
+sha256 :: #import "std:crypto/sha256"
+encoding :: #import "std:encoding/base"
+fmt :: #import "std:format"
+#import "std:encoding/json"
+#import "std:net/http"
+#import "std:strings"
+
+Acp_Transfer :: struct {
+	entry: string,
+	endpoint: Acp_Service_Endpoint, // Uses the observer credential until commit.
+	generation: u64,
+	next_reader: string, // Acknowledged by the service after commit, before Seen.
+}
+
+Acp_Offer :: struct {
+	conn: ^Conn,
+	generation: u64,
+	next_reader: string,
+	thaw_attempted: bool,
+}
+
+acp_offers_capture :: proc(app: ^App) {
+	state := &app.live_update
+	for c in to_slice(app.live) {
+		if c.acp_client == nil do continue
+		conn_hold(c)
+		state.agent_offers[state.agent_count] = {conn = c, generation = c.acp_client.published_generation.load(.Acquire)}
+		state.agent_count += 1
+	}
+}
+
+acp_offers_release :: proc(app: ^App, committed: bool) {
+	state := &app.live_update
+	for &offer in state.agent_offers[:state.agent_count] {
+		c := offer.conn
+		if committed {
+			c.acp_client.detached.store(true, .Release)
+		} else if offer.thaw_attempted {
+			endpoint := &c.acp_client.service.endpoint
+			delete(endpoint.reader)
+			endpoint.reader = offer.next_reader
+		}
+		conn_release(app, c)
+		offer = {}
+	}
+	state.agent_count = 0
+}
+
+@(private = "file")
+acp_transfer_control :: proc(endpoint: ^Acp_Service_Endpoint, method: http.Method, path, body: string = "") -> (status: int, reply: string) {
+	return acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, method, path, body, allocator = context.temp_allocator)
+}
+
+acp_offers_freeze :: proc(state: ^Live_Update) -> bool {
+	for offer in state.agent_offers[:state.agent_count] {
+		endpoint := &offer.conn.acp_client.service.endpoint
+		body := acp_transfer_freeze_body(offer.generation, state.agent_decision, endpoint.reader)
+		status, _ := acp_transfer_control(endpoint, .Post, "/tower-acp/freeze", body)
+		if status != 200 do return false
+	}
+	return true
+}
+
+acp_transfer_freeze_body :: proc(generation: u64, decision, reader: string) -> string {
+	return fmt.temp(`{{"generation":{},"decision":{},"reader":{}}}`, generation,
+		json.quote(decision, context.temp_allocator) or_else `""`, json.quote(reader, context.temp_allocator) or_else `""`)
+}
+
+acp_offers_frozen :: proc(state: ^Live_Update) -> bool {
+	for offer in state.agent_offers[:state.agent_count] {
+		status, _ := acp_transfer_control(&offer.conn.acp_client.service.endpoint, .Get, "/tower-acp/frozen")
+		if status != 200 do return false
+	}
+	return true
+}
+
+@(private = "file")
+acp_transfer_read_token :: proc(body: string) -> string {
+	value, error := json.parse(transmute([]u8) body, allocator = context.temp_allocator)
+	reader := json.text(value, "reader")
+	if error.kind != .None || len(reader) != ACP_SERVICE_SECRET_LENGTH do return ""
+	return strings.clone(reader, context.allocator) or_else ""
+}
+
+acp_offers_thaw :: proc(state: ^Live_Update) -> bool {
+	ok := true
+	for &offer in state.agent_offers[:state.agent_count] {
+		endpoint := &offer.conn.acp_client.service.endpoint
+		offer.thaw_attempted = true
+		status, reply := acp_transfer_control(endpoint, .Post, "/tower-acp/thaw", endpoint.reader)
+		if status != 200 {
+			status, reply = acp_transfer_control(endpoint, .Get, "/tower-acp/reader")
+		}
+		if status == 200 { offer.next_reader = acp_transfer_read_token(reply) }
+		if offer.next_reader == endpoint.reader { delete(offer.next_reader); offer.next_reader = "" }
+		ok = ok && offer.next_reader != ""
+	}
+	return ok
+}
+
+acp_transfers_claim :: proc(manifest: ^Continuity_Manifest) -> bool {
+	for &record in manifest.agents {
+		status, reply := acp_transfer_control(&record.endpoint, .Post, "/tower-acp/claim")
+		if status != 200 {
+			status, reply = acp_transfer_control(&record.endpoint, .Get, "/tower-acp/reader")
+		}
+		if status != 200 do return false
+		record.next_reader = acp_transfer_read_token(reply)
+		if record.next_reader == "" do return false
+	}
+	return true
+}
+
+acp_entry_key :: proc(entry: Server) -> string {
+	key := fmt.temp("{}:{}{}:{}{}", len(entry.name), entry.name, len(entry.command), entry.command, entry.folder)
+	digest := sha256.hash_string(key)
+	return fmt.temp("acp:{}", encoding.hex_encode(digest, allocator = context.temp_allocator) or_else "")
+}
+
+continuity_connection_key :: proc(c: ^Conn) -> string {
+	if c == nil do return ""
+	if c.acp_client != nil do return acp_entry_key(c.acp_client.entry)
+	return c.http.base
+}
+
+acp_transferable :: proc(c: ^Conn) -> bool {
+	a := c.acp_client
+	return a != nil && a.ready.load(.Acquire) && a.writable.load(.Acquire) &&
+		a.published_generation.load(.Acquire) != 0 && c.stream_epoch.load(.Acquire) % 2 == 1 &&
+		len(a.service.endpoint.reader) == ACP_SERVICE_SECRET_LENGTH
+}
+
+acp_transfer_capture :: proc(c: ^Conn, entry: string, allocator: Allocator) -> Acp_Transfer {
+	a := c.acp_client
+	if !acp_transferable(c) do return {}
+	endpoint := &a.service.endpoint
+	return {
+		entry = transfer_copy(entry, allocator), generation = a.published_generation.load(.Acquire),
+		endpoint = {
+			instance = transfer_copy(endpoint.instance, allocator), port = endpoint.port,
+			certificate = transmute([]u8) transfer_copy(string(endpoint.certificate), allocator),
+			writer = transfer_copy(endpoint.reader, allocator),
+		},
+	}
+}
+
+acp_transfer_find :: proc(manifest: ^Continuity_Manifest, entry: string) -> ^Acp_Transfer {
+	for &record in manifest.agents { if record.entry == entry do return &record }
+	return nil
+}
+
+acp_transfer_validate :: proc(manifest: ^Continuity_Manifest) -> bool {
+	for record, index in manifest.agents {
+		endpoint := record.endpoint
+		if !strings.has_prefix(record.entry, "acp:") || record.generation == 0 || endpoint.port == 0 ||
+			len(endpoint.instance) != 32 || len(endpoint.writer) != ACP_SERVICE_SECRET_LENGTH ||
+			len(endpoint.certificate) == 0 || len(endpoint.certificate) > 1024 do return false
+		for previous in manifest.agents[:index] {
+			if previous.entry == record.entry || previous.endpoint.instance == endpoint.instance do return false
+		}
+		matches := 0
+		if record.entry == manifest.server_url { matches += 1 }
+		for server in manifest.parked { if server.url == record.entry { matches += 1 } }
+		if matches != 1 do return false
+	}
+	if strings.has_prefix(manifest.server_url, "acp:") && acp_transfer_find(manifest, manifest.server_url) == nil do return false
+	for server in manifest.parked {
+		if strings.has_prefix(server.url, "acp:") && acp_transfer_find(manifest, server.url) == nil do return false
+	}
+	return true
+}

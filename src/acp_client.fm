@@ -1,0 +1,284 @@
+#module tower
+
+#import "std:encoding/json"
+#import "std:memory"
+#import "std:net/http"
+#import "std:strings"
+#import "std:sync"
+time :: #import "std:temporal"
+#import "std:threads"
+#import "trame:i18n"
+#import "trame:process"
+#import "trame:ui"
+
+ACP_CLIENT_RETRY :: 500 * time.Millisecond
+
+Acp_Client :: struct {
+	service: Acp_Service_Process,
+	entry: Server,
+	login, end_text: string,
+	suspended, want_v2: bool,
+	expected_generation: u64,
+	published_generation: Atomic(u64),
+	ready: Atomic(bool),
+	writable: Atomic(bool),
+	detached: Atomic(bool),
+	close_sent: Atomic(bool),
+}
+
+ACP_CLIENT_TRANSPORT := Transport {call = acp_client_request, fetch = acp_client_fetch, close = acp_client_close}
+
+acp_client_make :: proc(app: ^App, entry: Server, endpoint: Acp_Service_Endpoint = {}, generation: u64 = 0) -> ^Conn {
+	c := conn_make(app, {}, ACP_CLIENT_TRANSPORT, CONN_WORKERS, caps = AGENT_CAPS)
+	a := (memory.new(Acp_Client, context.allocator) or_else nil)
+	a.entry = {
+		name = (strings.clone(entry.name, context.allocator) or_else ""),
+		command = (strings.clone(entry.command, context.allocator) or_else ""),
+		folder = (strings.clone(entry.folder, context.allocator) or_else ""),
+	}
+	a.login = acp_login_command(entry.command)
+	a.want_v2 = app.prefs.acp_v2
+	a.expected_generation = generation
+	if generation != 0 {
+		a.service.endpoint = {
+			instance = (strings.clone(endpoint.instance, context.allocator) or_else ""), port = endpoint.port,
+			certificate = transmute([]u8) (strings.clone(string(endpoint.certificate), context.allocator) or_else ""),
+			writer = (strings.clone(endpoint.writer, context.allocator) or_else ""),
+		}
+	}
+	c.acp_client = a
+	return c
+}
+
+acp_client_start :: proc(c: ^Conn) {
+	conn_hold(c)
+	app_chore(c.app, proc(data: rawptr) {
+		c := (^Conn)(data)
+		if !conn_stopped(c) { c.event_thread = threads.create_and_start_with_data(c, acp_client_events) }
+		if c.event_thread == nil { conn_release_post(c) }
+	}, c)
+}
+
+acp_client_stop :: proc(c: ^Conn) {
+	if c.acp_client.detached.load(.Acquire) do return
+	conn_hold(c)
+	app_chore(c.app, proc(data: rawptr) {
+		c := (^Conn)(data)
+		acp_client_stop_service(c.acp_client)
+		conn_release_post(c)
+	}, c)
+}
+
+@(private = "file")
+acp_client_stop_service :: proc(a: ^Acp_Client) {
+	if !a.writable.load(.Acquire) || a.detached.load(.Acquire) || a.close_sent.exchange(true, .Acq_Rel) do return
+	endpoint := &a.service.endpoint
+	_, _ = acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, .Post, "/tower-acp/close", allocator = context.temp_allocator)
+}
+
+@(private = "file")
+acp_client_fetch :: proc(c: ^Conn, method, path, body: string, allocator: Allocator) -> (status: int, reply: string, ok: bool) {
+	a := c.acp_client
+	if !a.ready.load(.Acquire) do return
+	verb: http.Method
+	switch method {
+	case "GET": verb = .Get
+	case "POST": verb = .Post
+	case "DELETE": verb = .Delete
+	case: return 501, "", true
+	}
+	if verb != .Get && !a.writable.load(.Acquire) do return 403, "", true
+	endpoint := &a.service.endpoint
+	status, reply = acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, verb, path, body,
+		timeout = i32(REQUEST_TIMEOUT / time.Millisecond), allocator = allocator)
+	return status, reply, status != 0
+}
+
+@(private = "file")
+acp_client_request :: proc(c: ^Conn, r: ^Request) -> bool {
+	r.status, r.resp, r.ok = acp_client_fetch(c, r.method, r.path, r.body, context.allocator)
+	return true
+}
+
+@(private = "file")
+acp_client_close :: proc(c: ^Conn) {
+	a := c.acp_client
+	if a == nil do return
+	if a.service.directory != "" {
+		acp_service_process_close(&a.service, detach = a.detached.load(.Acquire))
+	} else {
+		if !a.detached.load(.Acquire) && a.close_sent.load(.Acquire) {
+			acp_service_reap(acp_service_root(), a.service.endpoint.instance)
+		}
+		acp_service_endpoint_destroy(&a.service.endpoint)
+	}
+	delete(a.entry.name); delete(a.entry.command); delete(a.entry.folder)
+	delete(a.login); delete(a.end_text)
+	memory.free(a, context.allocator)
+	c.acp_client = nil
+}
+
+@(private = "file")
+acp_client_online :: proc(c: ^Conn) {
+	if c.stream_epoch.load(.Acquire) % 2 == 1 do return
+	epoch := c.stream_epoch.add(1, .Acq_Rel) + 1
+	_ = ui.post(&c.app.state, proc(data: rawptr, epoch: u64) { conn_stream_up((^Conn)(data), epoch) }, c, epoch)
+}
+
+@(private = "file")
+acp_client_offline :: proc(c: ^Conn) {
+	if c.stream_epoch.load(.Acquire) % 2 == 1 { _ = c.stream_epoch.add(1, .Acq_Rel) }
+}
+
+@(private = "file")
+acp_client_event :: proc(c: ^Conn, text: string) -> bool {
+	event := event_read(c, text)
+	if event.unreadable { event_free(event); return false }
+	message := json.path(event.value, "towerAcp") or_else nil
+	if message == nil {
+		event.serial = c.event_posts.add(1, .Acq_Rel) + 1
+		if !ui.post(&c.app.state, on_event, event, EVENT_WORD) { event_free(event); return false }
+		return true
+	}
+	defer event_free(event)
+	tag := json.integer(message, "kind")
+	if tag < 0 || tag > i64(Acp_Notice_Kind.Response) do return false
+	kind := Acp_Notice_Kind(tag)
+	switch kind {
+	case .Online:
+		if c.acp_client.expected_generation != 0 && !c.acp_client.writable.load(.Acquire) do return false
+		c.acp_client.published_generation.store(u64(json.integer(message, "generation")), .Release)
+		acp_client_online(c)
+	case .Sign_In, .Down, .Retrying:
+		if c.acp_client.expected_generation != 0 && !c.acp_client.writable.load(.Acquire) do return false
+		acp_client_offline(c)
+		c.acp_client.published_generation.store(0, .Release)
+		acp_window_notice(c, { .kind, text = json.text(message, "text"), suspended = json.boolean(message, "suspended") })
+	case .Caps:
+		acp_window_notice(c, {kind = .Caps, caps = transmute(Backend_Caps) u64(json.integer(message, "caps"))})
+	case .Ended:
+	case .Event, .Response: return false
+	}
+	return true
+}
+
+@(private = "file")
+acp_client_subscribe :: proc(c: ^Conn) -> (hello: json.Value, status: int) {
+	a := c.acp_client
+	endpoint := &a.service.endpoint
+	found, reply := acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, .Get, "/tower-acp/subscribe", allocator = context.temp_allocator)
+	if found != 200 do return nil, found
+	hello, error := json.parse(transmute([]u8) reply, allocator = context.temp_allocator)
+	generation := u64(json.integer(hello, "generation"))
+	online := json.boolean(hello, "online")
+	observer := a.expected_generation != 0 && !a.writable.load(.Acquire)
+	if error.kind != .None || json.integer(hello, "protocol") != ACP_SERVICE_PROTOCOL ||
+		json.text(hello, "instance") != endpoint.instance ||
+		(observer && (generation != a.expected_generation || !online)) do return nil, 409
+	return hello, found
+}
+
+@(private = "file")
+Acp_Wait_Sessions :: struct { conn: ^Conn, sessions: []string }
+
+@(private = "file")
+acp_client_wake_waits :: proc(c: ^Conn, hello: json.Value) {
+	waits := to_slice(json.array(hello, "waits"))
+	if len(waits) == 0 do return
+	post := (memory.new(Acp_Wait_Sessions, context.allocator) or_else nil)
+	if post == nil do return
+	post.conn = c
+	post.sessions = (memory.make_slice(string, len(waits), context.allocator) or_else nil)
+	for id, index in waits { post.sessions[index] = (strings.clone(json.text(id), context.allocator) or_else "") }
+	if !ui.post(&c.app.state, proc(data: rawptr, _: u64) {
+		post := (^Acp_Wait_Sessions)(data)
+		defer acp_client_waits_free(post)
+		c := post.conn
+		if !world_enter(c.app, c) do return
+		defer world_leave(c.app, c)
+		for session in post.sessions {
+			if session != "" && !pane_shows(c.app, session) { session_waits_load(c.app, session) }
+		}
+	}, post) { acp_client_waits_free(post) }
+}
+
+@(private = "file")
+acp_client_waits_free :: proc(post: ^Acp_Wait_Sessions) {
+	for id in post.sessions { delete(id) }
+	delete(post.sessions)
+	memory.free(post, context.allocator)
+}
+
+@(private = "file")
+acp_client_stream :: proc(c: ^Conn) -> int {
+	/* temp_guard */
+	a := c.acp_client
+	hello, status := acp_client_subscribe(c)
+	if status != 200 do return status
+	cursor := u64(json.integer(hello, "cursor"))
+	if cursor == 0 do return 409
+	stream, error := acp_service_open_events(&a.service.endpoint, cursor)
+	if error != .None do return 0
+	defer http.http_stream_close(&stream)
+	if stream.status != .Ok do return int(stream.status)
+	acp_window_notice(c, {kind = .Caps, caps = transmute(Backend_Caps) u64(json.integer(hello, "caps"))})
+	a.writable.store(json.boolean(hello, "writer"), .Release)
+	a.ready.store(true, .Release)
+	if a.expected_generation != 0 { acp_service_test_mark("TOWER_APP20_ACP_SUBSCRIBED") }
+	if json.boolean(hello, "online") {
+		a.published_generation.store(u64(json.integer(hello, "generation")), .Release)
+		acp_client_online(c)
+		acp_client_wake_waits(c, hello)
+	}
+	parser: http.Sse_Parser
+	http.sse_parser_init(&parser, context.allocator)
+	defer http.sse_parser_destroy(&parser)
+	defer {
+		a.ready.store(false, .Release)
+		acp_client_offline(c)
+	}
+	buffer: [8192]u8
+	for !conn_stopped(c) {
+		count, done, read_error := http.http_stream_read(&stream, buffer)
+		if read_error != .None do return 0
+		if count > 0 {
+			if http.sse_parser_feed(&parser, buffer[:count]) != .None do return 409
+			for {
+				event := http.sse_parser_next_event(&parser) or_break
+				applied := acp_client_event(c, event.data)
+				http.sse_event_destroy(&event, context.allocator)
+				if !applied do return 409
+			}
+		}
+		if done do return 0
+	}
+	return 200
+}
+
+@(private = "file")
+acp_client_events :: proc(data: rawptr) {
+	c := (^Conn)(data)
+	a := c.acp_client
+	defer conn_release_post(c)
+	if a.expected_generation == 0 {
+		service, launched := acp_service_launch(acp_service_root(), process.executable_path(context.temp_allocator), a.entry, a.want_v2)
+		if !launched {
+			acp_window_notice(c, {kind = .Down, text = i18n.tr("Could not start the private agent service.")})
+			return
+		}
+		a.service = service
+		a.writable.store(true, .Release)
+	}
+	defer if conn_stopped(c) { acp_client_stop_service(a) }
+	for !conn_stopped(c) {
+		/* temp_guard */
+		status := acp_client_stream(c)
+		if conn_stopped(c) do break
+		if status == 401 || (a.expected_generation != 0 && !a.writable.load(.Acquire)) do break
+		acp_window_notice(c, {kind = .Retrying})
+		wake := c.stop_wake.load(.Acquire)
+		if !conn_stopped(c) { _ = sync.futex_wait_with_timeout(&c.stop_wake, wake, ACP_CLIENT_RETRY) }
+	}
+	a.ready.store(false, .Release)
+	if !conn_stopped(c) { acp_window_notice(c, {kind = .Down, text = i18n.tr("The private agent service is no longer available.")}) }
+}

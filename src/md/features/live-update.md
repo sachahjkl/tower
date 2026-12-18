@@ -34,8 +34,35 @@ as an unsent draft in the same conversation. Never alter a different inbox item.
 An external editor owns a possible draft change until the interface processes its reply.
 Clear only the matching pane generation and server selection in the originating connection.
 If the view changed, discard the reply without touching any newer edit.
-An active ACP agent cannot transfer. Never ask it to stop for an update. Once shutdown
-has started, wait for the last connection holder and the queued cleanup before capture.
+Never ask an active ACP agent to stop for an update. Once shutdown has started, wait
+for the last connection holder and the queued cleanup before capture.
+
+The ACP service boundary keeps one engine and RPC peer per running agent. The engine
+serves the synthetic request routes and publishes translated JSON without a window.
+The configured entry, service instance and peer generation are separate identities.
+Only the existing service and peer can restore a live agent. A candidate subscribes
+before any mirror reads, receives current capabilities, and never starts or loads an
+agent during restore. The current window retains write authority during preparation.
+Freeze its writes reversibly before the update commits. Give the candidate write
+authority after commit. If the exchange fails, restore the original authority.
+Apply these rules to both visible and parked agents. Keep the existing refusal until
+the replacement can validate each live service and enforce write authority.
+
+Snapshot version 10 records the configured entry key, service identity, certificate,
+observer credential and peer generation. The private service listens only on loopback.
+Its certificate prevents another listener from receiving a credential after port reuse.
+The installed executable can change while its service runs. Start a private copy for
+mutable installations. Start a Nix store executable in place. A lease bounds service
+life if neither window can renew it. Each service starts its agent in a separate process tree.
+
+The observer subscribes before it reads the mirror. Its cursor applies only to its
+service instance. The snapshot can precede a new permission, so the mirror supplies
+permissions and forms that arrive before the subscription. The event journal supplies
+changes after the subscription. A persistent stream wakes on new events and renews the
+writer's lease every two seconds. A reconnect uses the current mirror and then the new
+stream. It never retries an action. Refuse an overrun or a peer change during replacement.
+Before publishing Seen, promote each observer using the commit marker. Rollback rotates
+the observer credential so that a refused candidate cannot claim a later transfer.
 
 The single local worker preserves submission order. Send a marker through its queue
 and back through the UI queue. A marker behind a save must also follow its result.

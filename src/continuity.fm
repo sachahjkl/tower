@@ -30,6 +30,7 @@ Continuity_Manifest :: struct {
 	server_url:     string,
 	parked:         []Continuity_Server,
 	tool_links:     []Continuity_Tool_Link,
+	agents:         []Acp_Transfer,
 }
 
 Continuity :: struct {
@@ -61,7 +62,7 @@ live_pending_work :: proc(app: ^App) -> string {
 	if app.hex.phase != .Idle { return i18n.later("Finish dictation before updating.") }
 
 	for c in to_slice(app.cx.conns) {
-		if c.acp != nil && (conn_stopped(c) || c.acp.stop_requested.load(.Acquire)) {
+		if conn_is_agent(c) && (conn_stopped(c) || (c.acp != nil && c.acp.stop_requested.load(.Acquire))) {
 			return i18n.later("Work is still in progress. Try again when it finishes.")
 		}
 		if client_mcp_replies_pending(c) { return i18n.later("Wait for the client tool response to be sent.") }
@@ -141,11 +142,13 @@ live_services_check :: proc(app: ^App) -> string {
 	}
 
 	for c in to_slice(app.cx.conns) {
-		if c.acp != nil { return i18n.later("A local agent cannot move to the replacement window.") }
+		if c.acp != nil || (c.acp_client != nil && !acp_transferable(c)) {
+			return i18n.later("A local agent cannot move to the replacement window.")
+		}
 	}
 
 	for c in to_slice(app.live) {
-		if c.http.base == "" { return i18n.later("The server address is not known.") }
+		if c.http.base == "" && c.acp_client == nil { return i18n.later("The server address is not known.") }
 	}
 
 	if reason := transfer_previews_check(app); reason != "" { return reason }
@@ -164,7 +167,7 @@ live_services_check :: proc(app: ^App) -> string {
 live_services_capture :: proc(app: ^App, allocator: Allocator) -> Continuity_Manifest {
 	terms := &app.cx.terms
 	out := Continuity_Manifest {
-		server_url     = strings.clone(server_base(app), allocator) or_else "",
+		server_url     = strings.clone(continuity_connection_key(app.conn), allocator) or_else "",
 		terminals_open = terms.open,
 	}
 	if term_alive(app, terms.last) { out.terminal_last = strings.clone(terms.last.id, allocator) or_else "" }
@@ -182,19 +185,22 @@ live_services_capture :: proc(app: ^App, allocator: Allocator) -> Continuity_Man
 
 	parked := collections.array_make(Continuity_Server, allocator = allocator)
 	links  := collections.array_make(Continuity_Tool_Link, allocator = allocator)
+	agents := collections.array_make(Acp_Transfer, allocator = allocator)
 
 	for c in to_slice(app.live) {
 		entry := to_slice(app.servers)[c.server]
 		server := Continuity_Server {
 			strings.clone(entry.name, allocator) or_else "",
-			strings.clone(c.http.base, allocator) or_else "",
+			strings.clone(continuity_connection_key(c), allocator) or_else "",
 		}
 		if c != app.conn { _ = collections.append(&parked, server) }
+		if c.acp_client != nil { _ = collections.append(&agents, acp_transfer_capture(c, server.url, allocator)) }
 		client_mcp_capture(c, server, &links, allocator)
 	}
 
 	out.parked     = to_slice(parked)
 	out.tool_links = to_slice(links)
+	out.agents     = to_slice(agents)
 	return out
 }
 
@@ -204,6 +210,7 @@ live_services_prepare :: proc(app: ^App) -> bool {
 	manifest := &handoff.manifest
 	if len(manifest.parked) >= LIVE_MAX do return false
 	if manifest.server_url == "" && (len(manifest.terminals) > 0 || len(manifest.parked) > 0) do return false
+	if !acp_transfer_validate(manifest) do return false
 
 	for record, i in manifest.terminals {
 		if record.id == "" || record.cursor < 0 || record.columns == 0 || record.rows == 0 do return false
@@ -221,7 +228,7 @@ live_services_ready :: proc(app: ^App) -> (ready, failed: bool) {
 	manifest := &handoff.manifest
 	if manifest.server_url == "" do return app.conn == nil, app.conn != nil
 	if app.conn == nil do return false, false
-	if app.conn.http.base != manifest.server_url do return false, true
+	if continuity_connection_key(app.conn) != manifest.server_url do return false, true
 	if !continuity_attach_parked(app, manifest.parked) do return false, true
 	if app.live.count != 1 + len(manifest.parked) do return false, true
 
@@ -296,6 +303,14 @@ continuity_refresh_cut :: proc(app: ^App, conn: ^Conn) -> (requested: bool) {
 }
 
 live_services_commit :: proc(app: ^App) {
+	for c in to_slice(app.live) {
+		if c.acp_client == nil do continue
+		transfer := acp_transfer_find(&app.continuity.manifest, continuity_connection_key(c))
+		if transfer == nil do continue
+		c.acp_client.service.endpoint.reader = transfer.next_reader
+		transfer.next_reader = ""
+		c.acp_client.writable.store(true, .Release)
+	}
 	app.continuity.preparing = false
 	client_mcp_restore(app, app.continuity.manifest.tool_links)
 	client_mcp_tick(app)
@@ -308,7 +323,10 @@ live_services_quiesce :: proc(app: ^App) { app.continuity.quiesced = true }
 live_services_resume :: proc(app: ^App) { app.continuity.quiesced = false }
 
 live_services_release :: proc(app: ^App) {
-	for c in to_slice(app.cx.conns) { conn_stop(c) }
+	for c in to_slice(app.cx.conns) {
+		if c.acp_client != nil { c.acp_client.detached.store(true, .Release) }
+		conn_stop(c)
+	}
 
 	terminals_stop(app)
 	browser_stop(app)

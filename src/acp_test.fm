@@ -25,6 +25,8 @@ FAKE_AGENT_ENV :: "TOWER_FAKE_ACP"
 // The fake agent: one script per name.
 //   chat    a turn: thinking, text, a shell call and its output, a plan, then a permission; after its answer the text
 //           says the option chosen and the turn ends (cancelled if the permission was)
+//   waits  the chat turn with a second session and an Always option
+//   continuity  two waits in one turn; a fixture marker releases the second wait
 //   auth    session/new asks for a sign-in (ACP's auth_required)
 //   crash   a prompt makes it say why on its standard error and exit
 //   pro     what Antigravity announces: images and embedded files, its modes and models (the objects) and a level of
@@ -37,6 +39,7 @@ FAKE_AGENT_ENV :: "TOWER_FAKE_ACP"
 @(init, private = "file")
 fake_agent_init :: proc "contextless" () {
 	context = Context {allocator = os.heap_allocator(), temp_allocator = os.heap_allocator()}
+	acp_service_entrypoint()
 	script, is_agent := os.lookup_env(FAKE_AGENT_ENV, context.temp_allocator)
 	if !is_agent do return
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
@@ -59,6 +62,7 @@ fake_agent_serve :: proc(script: string) -> int {
 	buf: collections.Array(u8)
 	chunk: [4096]u8
 	prompt_id := "" // the turn waiting for its permission's answer (the JSON text of its id)
+	initializes, sessions, loads, prompts, replies := 0, 0, 0, 0, 0
 	mode, model, effort := "default", "gemini-pro", "medium" // (pro: what its session is set to)
 	speed, model_cfg    := "normal", "standard"
 	web_search := false
@@ -78,6 +82,7 @@ fake_agent_serve :: proc(script: string) -> int {
 		id   := (json.marshal_string((json.path(v, "id") or_else nil), {sort_keys = true}, context.temp_allocator) or_else "")
 		switch json.text(v, "method") {
 		case "initialize":
+			initializes += 1
 			caps     := (json.path(v, "params", "clientCapabilities") or_else nil)
 			subagents = json.has(caps, "subagents")
 			questions = json.has(caps, "elicitation", "form")
@@ -97,6 +102,7 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_reply(id, `{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake","version":"1.0"},"authMethods":[{"id":"login","name":"Log in"}]}`)
 			}
 		case "session/new":
+			sessions += 1
 			if script == "claude" {
 				fake_reply(id, fmt.temp(`{{"sessionId":"ses_fake","modes":{{"currentModeId":"auto","availableModes":[{{"id":"default","name":"Manual"}},{{"id":"auto","name":"Auto"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"default","options":[{{"value":"default","name":"Default (recommended)"}},{{"value":"opus","name":"Opus 5.5"}}]}},{}]}}`, fake_claude_effort(effort)))
 			} else if script == "pro" {
@@ -110,6 +116,7 @@ fake_agent_serve :: proc(script: string) -> int {
 				fake_reply(id, `{"sessionId":"ses_fake"}`)
 			}
 		case "session/load":
+			loads += 1
 			sid := json.text(v, "params", "sessionId")
 			fake_update(sid, `{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"replayed prompt"}}`)
 			fake_update(sid, `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replayed answer"}}`)
@@ -139,6 +146,7 @@ fake_agent_serve :: proc(script: string) -> int {
 				}
 			}
 		case "session/prompt":
+			prompts += 1
 			if script == "claude" {
 				sid := json.text(v, "params", "sessionId")
 				if terminals {
@@ -250,10 +258,42 @@ fake_agent_serve :: proc(script: string) -> int {
 			fake_update(sid, `{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List the files","kind":"execute","status":"pending","rawInput":{"command":"ls"}}`)
 			fake_update(sid, `{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a.txt"}}]}`)
 			fake_update(sid, `{"sessionUpdate":"plan","entries":[{"content":"Read a.txt","priority":"high","status":"completed"},{"content":"Write b.txt","priority":"medium","status":"pending"}]}`)
-			fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{{"sessionId":{},"toolCall":{{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{{"path":"/tmp/b.txt"}}]}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}]}}}}`, (json.quote(sid, context.temp_allocator) or_else `""`)))
+			always := ""
+			if script == "waits" || script == "continuity" {
+				fake_update(sid, `{"sessionUpdate":"subagent_update","sessionId":"ses_child","title":"Other session","state":{"state":"running"}}`)
+				always = `,{"optionId":"all","name":"Always allow","kind":"allow_always"}`
+			}
+			if script == "continuity" {
+				fake_update(sid, fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"start PID {} ; "}}}}`, os.pid()))
+			}
+			fake_send(fmt.temp(`{{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{{"sessionId":{},"toolCall":{{"toolCallId":"t2","title":"Write b.txt","kind":"edit","locations":[{{"path":"/tmp/b.txt"}}]}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"no","name":"Reject","kind":"reject_once"}}{}]}}}}`, (json.quote(sid, context.temp_allocator) or_else `""`), always))
 			prompt_id = (strings.clone(id, context.allocator) or_else "")
+			if script == "continuity" {
+				marker := os.get_env("TOWER_FAKE_ACP_MARKER", context.temp_allocator)
+				start := time.monotonic_now()
+				for !os.exists(marker) {
+					if time.monotonic_since(start) >= 10 * time.Second do return 4
+					threads.sleep(2 * time.Millisecond)
+				}
+				for _ in 0..=ACP_SERVICE_EVENTS {
+					fake_update(sid, `{"sessionUpdate":"notice","level":"info","message":"journal fixture"}`)
+				}
+				fake_send(`{"jsonrpc":"2.0","id":902,"method":"session/request_permission","params":{"sessionId":"ses_fake","toolCall":{"toolCallId":"t3","title":"Run checks","kind":"execute","rawInput":{"command":"check"}},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}`)
+			}
 		case "":
 			// an answer: the question's (claude), the permission's (chat)
+			if script == "continuity" && (json.integer(v, "id") == 900 || json.integer(v, "id") == 902) {
+				replies += 1
+				option := json.text(v, "result", "outcome", "optionId")
+				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"reply {}; "}}}}`, option))
+				if replies == 2 {
+					fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"PID {} initialize {} prompt {} replies {} new {} load {}"}}}}`,
+						os.pid(), initializes, prompts, replies, sessions, loads))
+					fake_reply(prompt_id, `{"stopReason":"end_turn"}`)
+					prompt_id = ""
+				}
+				continue
+			}
 			if json.integer(v, "id") == 901 && prompt_id != "" {
 				text := fmt.temp("answer: {} {}", json.text(v, "result", "action"), (json.marshal_string((json.path(v, "result", "content") or_else nil), {sort_keys = true}, context.temp_allocator) or_else ""))
 				fake_update("ses_fake", fmt.temp(`{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}`, (json.quote(text, context.temp_allocator) or_else `""`)))
@@ -415,6 +455,53 @@ an_agent_answers_a_prompt_with_its_calls_and_a_permission :: proc(t: ^testing.T)
 	// (it announced no modes, models, commands or files: their controls are absent)
 	testing.expect(t, app.conn.caps & {.Agents, .Models, .Commands, .Attachments} == {}, "nothing it did not announce")
 	fake_agent_end(t, app)
+}
+
+@(private = "file")
+fake_agent_route :: proc(t: ^testing.T, app: ^App, method, path: string, status: int, body := "") -> json.Value {
+	r := Request {.method, .path, .body}
+	answered := ACP_TRANSPORT.call(app.conn, &r)
+	testing.expect(t, answered, "the route answers immediately")
+	testing.expect_value(t, r.status, status)
+	defer delete(r.resp)
+	value, _ := json.parse(transmute([]u8)((strings.clone(r.resp, context.temp_allocator) or_else "")), allocator = context.temp_allocator)
+	return value
+}
+
+@(test)
+acp_permission_mirror_keeps_details_and_requires_the_owning_session :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := fake_agent_app("waits")
+	defer fake_agent_end(t, app)
+	if !settle(t, app, proc(app: ^App) -> bool { return online(app) }, "initialize") do return
+	outgoing_composer(app, main_pane(app), "write", "")
+	if !settle(t, app, proc(app: ^App) -> bool { return app.permissions.count == 1 }, "the permission") do return
+	permission := to_slice(app.permissions)[0]
+	own_path := fmt.temp("/api/session/{}/permission", permission.session)
+	wrong_path := "/api/session/ses_child/permission"
+	wrong_page := fake_agent_route(t, app, "GET", wrong_path, 200)
+	testing.expect_value(t, len(to_slice(json.array(wrong_page, "data"))), 0)
+	wrong_reply := fmt.temp("{}/{}/reply", wrong_path, permission.id)
+	_ = fake_agent_route(t, app, "POST", wrong_reply, 404, `{"decision":"reject"}`)
+	page := fake_agent_route(t, app, "GET", own_path, 200)
+	waits := to_slice(json.array(page, "data"))
+	testing.expect_value(t, len(waits), 1)
+	if len(waits) != 1 do return
+	wait := waits[0]
+	testing.expect_value(t, json.text(wait, "id"), permission.id)
+	testing.expect_value(t, json.text(wait, "sessionID"), permission.session)
+	testing.expect_value(t, json.text(wait, "action"), "edit")
+	testing.expect_value(t, json.text(wait, "message"), permission.message)
+	resources := to_slice(json.array(wait, "resources"))
+	save := to_slice(json.array(wait, "save"))
+	testing.expect_value(t, len(resources), 1)
+	testing.expect_value(t, len(save), 1)
+	if len(resources) == 1 { testing.expect_value(t, json.text(resources[0]), "/tmp/b.txt") }
+	if len(save) == 1 { testing.expect_value(t, json.text(save[0]), "all") }
+	reply := fmt.temp("{}/{}/reply", own_path, permission.id)
+	_ = fake_agent_route(t, app, "POST", reply, 200, `{"decision":"always"}`)
+	_ = fake_agent_route(t, app, "POST", reply, 404, `{"decision":"reject"}`)
+	settle(t, app, proc(app: ^App) -> bool { return app.permissions.count == 0 && strings.contains(shown_text(app), "done: all") }, "the original wait receives the correct reply")
 }
 
 // The text of the last answer shown (temp).
@@ -618,6 +705,11 @@ claude_code_s_questions_are_forms :: proc(t: ^testing.T) {
 	settle(t, app, proc(app: ^App) -> bool { return app.cx.forms.count == 1 }, "the question")
 	testing.expect(t, caps_has(app, .Questions), "forms are offered")
 	f := to_slice(app.cx.forms)[0]
+	wrong_path := fmt.temp("/api/session/ses_child/form/{}", f.id)
+	_ = fake_agent_route(t, app, "DELETE", wrong_path, 404)
+	_ = fake_agent_route(t, app, "POST", fmt.temp("{}/reply", wrong_path), 404, `{"answer":{}}`)
+	page := fake_agent_route(t, app, "GET", fmt.temp("/api/session/{}/form", f.session), 200)
+	testing.expect_value(t, len(to_slice(json.array(page, "data"))), 1)
 	testing.expect_value(t, f.title, "Which framework?")
 	testing.expect_value(t, f.session, "ses_fake")
 	testing.expect_value(t, len(f.fields), 2)

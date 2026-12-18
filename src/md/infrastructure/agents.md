@@ -113,6 +113,9 @@ of "Order of work" are built, and the parts of step 4 that Antigravity and Claud
   session loaded, its messages in opencode's JSON shape, built from the same updates it posts. A page asked
   (`.Messages`, `.Older`) is answered from it; a session not loaded is loaded first. The mirror is the agent's history
   as Tower saw it in this run. It is not written to disk: the agent owns its history.
+- **Pending waits survive a mirror read.** A permission or form keeps the JSON sent in its creation event.
+  The read returns that same JSON, including the resources and the Always choice. A reply is valid only for
+  the session that owns the pending ID. A reply sent to another session leaves the wait pending.
 - **What maps** (v1 to opencode events):
 
   | ACP | Tower |
