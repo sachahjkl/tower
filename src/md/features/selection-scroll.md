@@ -13,6 +13,10 @@ While the view follows the bottom, `chat_scroll_place` puts the target at the bo
 lets go of it (`Moved_Up`), but the drag's steps are a pixel or two a frame, under `BOTTOM_SLACK_PX`: each one was put
 back. A selecting drag is therefore read as the middle-click autoscroll is read: a hand, with `AUTOSCROLL_SLACK_PX`.
 
+When the composer grows, the conversation gets less room. If the view follows the bottom, keep the end
+at the bottom in the first frame, even when the transcript height is unchanged. If the reader has scrolled
+up, preserve their reading position.
+
 The toolkit says nothing of its selecting drag. `chat_selecting` reads it from the window's state: the left button held
 (its presses and releases, kept in the pane's view), no clickable box that holds the press (`active_key`), and text
 selected. A press on a scroll bar or a column handle has a box, and keeps the old slack.

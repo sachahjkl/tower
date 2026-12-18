@@ -2301,10 +2301,12 @@ read_stays :: proc(t: ^testing.T, app: ^App, s: ^session.Session, name: string, 
 what_is_read_stays_while_the_answer_streams :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-			app, s := bench_app(t, draw_frames = false)
-			pane   := main_pane(app)
-			c      := &pane.chat
-			c.busy  = true
+			app, s   := bench_app(t, draw_frames = false)
+			app.scale = 1.25
+			session.resize(s, {1920, 1030})
+			pane  := main_pane(app)
+			c     := &pane.chat
+			c.busy = true
 			set_busy(app, c.id, true)
 			started := BENCH_EPOCH_MS + f64(BENCH_TURNS) * BENCH_STEP_MS
 			bench_event(app, fmt.temp(`{{"type":"session.step.started","data":{{"sessionID":"{}","assistantMessageID":"live_a","agent":"build","model":{{"id":"m","providerID":"p"}},"started":{:f}}}}}`, c.id, started))
@@ -2327,9 +2329,36 @@ what_is_read_stays_while_the_answer_streams :: proc(t: ^testing.T) {
 				if !testing.expectf(t, live != nil && live.rect.max.y == bottom, "following, delta {}: its end stays at {} (now {})", i, bottom, live != nil ?live.rect.max.y: -1) { return }
 			}
 
-			// gone up, to the middle of the conversation
-			sb := session.get(s, "chat")
-			chat_scroll_event(pane, Scroll_Signal.Moved_Up)
+			wrap_draft :: proc(s: ^session.Session, composer: ^Composer) -> bool {
+				composer_set(composer, "First line.\n")
+				session.click(s, "composer")
+				session.key(s, .End)
+				height := session.get(s, "composer").size.y
+
+				for index in 0..<140 {
+					session.event(s, {kind = .Text, text = index % 5 == 4 ?' ': 'W'})
+					session.frame(s)
+					if session.get(s, "composer").size.y > height do return true
+				}
+
+				return false
+			}
+
+			// A soft wrap reduces the view height without changing the transcript.
+			sb       := session.get(s, "chat")
+			tail_gap := sb.rect.max.y - live.rect.max.y
+			if !testing.expect(t, wrap_draft(s, &pane.composer), "typing wraps the draft while following") do return
+			sb   = session.get(s, "chat")
+			live = session.get(s, "msg_live_a")
+			testing.expect(t, chat_following(pane), "wrapping keeps following the bottom")
+			testing.expect_value(t, sb.view_off.y, ui.view_limit(sb))
+			testing.expect_value(t, sb.rect.max.y - live.rect.max.y, tail_gap)
+
+			// The wheel lets go of the bottom before the test places the view in the middle.
+			composer_set(&pane.composer, "")
+			session.wheel(s, session.center(sb), {0, -3})
+			if !testing.expect(t, !chat_following(pane), "scrolling up releases the bottom") do return
+			sb = session.get(s, "chat")
 			ui.view_jump(sb, math.round(ui.view_limit(sb) * 0.5))
 			session.frames(s, 6)
 			sb = session.get(s, "chat")
@@ -2393,15 +2422,9 @@ what_is_read_stays_while_the_answer_streams :: proc(t: ^testing.T) {
 				if !read_stays(t, app, s, name, y, "above", i) do return
 			}
 
-			// the composer grows a few lines
-			ui.text_edit_set(&pane.composer.area, "one\ntwo\nthree\nfour\nfive")
-
-			for i in 0..<3 {
-				session.frames(s, 1)
-				if !read_stays(t, app, s, name, y, "composer", i) do return
-			}
-
-			ui.text_edit_set(&pane.composer.area, "")
+			if !testing.expect(t, wrap_draft(s, &pane.composer), "typing wraps the draft after scrolling up") do return
+			if !read_stays(t, app, s, name, y, "composer wrap", 0) do return
+			composer_set(&pane.composer, "")
 
 			// and the answer goes on
 			for i in 100..<140 {
