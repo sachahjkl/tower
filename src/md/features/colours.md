@@ -50,6 +50,8 @@ ground. The servers' tabs are not rows: they are the toolkit's tabs (`ui.tabs_ex
 ## Reading a session
 
 Use the selected ground and a bold name to distinguish the active session.
+Navigation rows share the controls' radius. Keep the accent tint low so the
+selected label and icon retain the normal text colour on a dark surface.
 Do not add vertical accent bars to headings, navigation or list selections.
 Keep the session lamps for work and permissions. Only a streaming reply
 needs a live indicator beside the speaker's name.
