@@ -78,3 +78,13 @@ inset and corners scale with the interface font, independently of the palette.
   `CARD_PAD` on its four sides.
 - **Session lamps stay raw.** `LAMP_*` are signals (works, at rest, waits), the same in every theme, drawn with
   `draw.hex`.
+
+## Settings
+
+Start with the conversation. Separate how the agent's work appears from
+navigation and sending. Keep server controls in a distinct group: they act
+on the connected service, not on this copy of Tower. Keep the same setting
+names for search, direct links and restoration. Use compact rows so related
+decisions fit together without hiding their controls.
+Give controls a common radius above the renderer's three-pixel cutoff at
+normal size. Let the user's rounding preference flatten all of them together.
