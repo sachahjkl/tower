@@ -30,6 +30,7 @@ ACP_SERVICE_LEASE :: 45 * time.Second
 ACP_SERVICE_POLL :: 20 * time.Millisecond
 ACP_SERVICE_HEARTBEAT :: 2 * time.Second
 ACP_SERVICE_STREAM_TIMEOUT :: 3000
+ACP_SERVICE_CONTROL_TIMEOUT :: 4000
 
 Acp_Service :: struct {
 	http: http.Http_Server,
@@ -102,7 +103,8 @@ acp_service_listen :: proc(service: ^Acp_Service, server: Server, env: []string,
 // Trust only the certificate published for this instance. Never send a credential
 // or request body to a different process that has reused the port.
 acp_service_call :: proc(port: u16, certificate: []u8, secret: string, method: http.Method, path: string, body := "",
-	timeout: i32 = 2000, allocator: Allocator = context.allocator) -> (status: int, reply: string) {
+	timeout: i32 = ACP_SERVICE_CONTROL_TIMEOUT, allocator: Allocator = context.allocator,
+	failure: ^http.Client_Error = nil) -> (status: int, reply: string) {
 	if port == 0 || !strings.has_prefix(path, "/") do return
 	trust := tls.trust_store_init(context.allocator)
 	defer tls.trust_store_destroy(&trust)
@@ -114,6 +116,7 @@ acp_service_call :: proc(port: u16, certificate: []u8, secret: string, method: h
 	}
 	response, error := http.http_request(method, fmt.temp("https://127.0.0.1:{}{}", port, path),
 		transmute([]u8) body, options, context.allocator)
+	if failure != nil { failure^ = error }
 	if error != .None do return
 	defer http.response_destroy(&response)
 	return int(response.status), strings.clone(string(response.body), allocator) or_else ""
@@ -199,6 +202,11 @@ acp_service_notice :: proc(user: rawptr, notice: Acp_Notice) {
 	service.events[slot] = len(event) <= ACP_SERVICE_EVENT_LIMIT ? (strings.clone(event, context.allocator) or_else ""): ""
 	service.event_bytes += len(service.events[slot]) + 1
 	service.next += 1
+	acp_service_wake_subscribers(service)
+}
+
+@(private = "file")
+acp_service_wake_subscribers :: proc(service: ^Acp_Service) {
 	for &wake in service.subscribers {
 		if !wake.used || wake.pending do continue
 		count, _ := socket.udp_send_to(wake.socket, {1}, wake.address)
@@ -406,6 +414,10 @@ acp_service_rotate_reader :: proc(service: ^Acp_Service, response: ^http.Respons
 	reader := encoding.hex_encode(random, allocator = context.allocator) or_else ""
 	delete(service.reader)
 	service.reader = reader
+	// A retired stream gives back its slot without waiting for its next heartbeat.
+	sync.lock(&service.event_lock)
+	acp_service_wake_subscribers(service)
+	sync.unlock(&service.event_lock)
 	if reader == "" { http.response_write_status(response, .Service_Unavailable); return }
 	_ = http.response_write_json(response, .Ok, fmt.temp(`{{"reader":"{}"}}`, reader))
 }

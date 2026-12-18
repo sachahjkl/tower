@@ -210,6 +210,20 @@ acp_client_waits_free :: proc(post: ^Acp_Wait_Sessions) {
 }
 
 @(private = "file")
+acp_client_stream_started :: proc(c: ^Conn, hello: json.Value) {
+	a := c.acp_client
+	acp_window_notice(c, {kind = .Caps, caps = transmute(Backend_Caps) u64(json.integer(hello, "caps"))})
+	a.writable.store(json.boolean(hello, "writer"), .Release)
+	a.ready.store(true, .Release)
+	if a.expected_generation != 0 { acp_service_test_mark("TOWER_APP20_ACP_SUBSCRIBED") }
+	if json.boolean(hello, "online") {
+		a.published_generation.store(u64(json.integer(hello, "generation")), .Release)
+		acp_client_online(c)
+		acp_client_wake_waits(c, hello)
+	}
+}
+
+@(private = "file")
 acp_client_stream :: proc(c: ^Conn) -> int {
 	/* temp_guard */
 	a := c.acp_client
@@ -221,15 +235,6 @@ acp_client_stream :: proc(c: ^Conn) -> int {
 	if error != .None do return 0
 	defer http.http_stream_close(&stream)
 	if stream.status != .Ok do return int(stream.status)
-	acp_window_notice(c, {kind = .Caps, caps = transmute(Backend_Caps) u64(json.integer(hello, "caps"))})
-	a.writable.store(json.boolean(hello, "writer"), .Release)
-	a.ready.store(true, .Release)
-	if a.expected_generation != 0 { acp_service_test_mark("TOWER_APP20_ACP_SUBSCRIBED") }
-	if json.boolean(hello, "online") {
-		a.published_generation.store(u64(json.integer(hello, "generation")), .Release)
-		acp_client_online(c)
-		acp_client_wake_waits(c, hello)
-	}
 	parser: http.Sse_Parser
 	http.sse_parser_init(&parser, context.allocator)
 	defer http.sse_parser_destroy(&parser)
@@ -238,10 +243,14 @@ acp_client_stream :: proc(c: ^Conn) -> int {
 		acp_client_offline(c)
 	}
 	buffer: [8192]u8
+	started := false
 	for !conn_stopped(c) {
 		count, done, read_error := http.http_stream_read(&stream, buffer)
 		if read_error != .None do return 0
 		if count > 0 {
+			// A header can arrive before the first chunk. Wait for the stream to start
+			// before allowing mirror reads on a different connection.
+			if !started { acp_client_stream_started(c, hello); started = true }
 			if http.sse_parser_feed(&parser, buffer[:count]) != .None do return 409
 			for {
 				event := http.sse_parser_next_event(&parser) or_break
