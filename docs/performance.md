@@ -272,3 +272,28 @@ a disconnected window. The table uses 40 consecutive intervals from Wayland pres
 On the exposed sidebar (230 × 790 at 20, 90), each pair differed by 0.10 channel levels on average and at most 4 of 255.
 Repeated captures at each limit matched. The reduced blur still exceeded 16.67 ms on this software renderer.
 These intervals include the compositor. They do not measure Radeon performance.
+
+### Connection lamps behind a dialog
+
+A second test kept the blur limit at 6. The disconnected server made two halos pulse behind the dialog.
+Each halo changed the cache key for the whole window. The sidebar and status lamps were the only two
+changing spans among 67 before the blur. With Settings alone, 19 cache requests produced 19 keys and no hits.
+Keeping the lamps steady produced two keys during startup, one store and 16 consecutive hits.
+The connection state still controls both colors. The test in `src/jitter_test.fm` checks the cache miss
+and changed lamp pixel when the server connects.
+
+Compare Tower `eee00d3` with the lamp change on Trame `15b79292`. Use the same virtual output and renderer as above.
+Type ten repeating letters in the Rendering search field with wtype at 7 ms per character.
+Measure 40 intervals after the first five presentations during input. Keep the probes out of the optimized binaries.
+
+| Run order | Median (ms) | p95 (ms) | Over 16.67 ms |
+| --- | ---: | ---: | ---: |
+| Before | 35.16 | 36.11 | 40/40 |
+| After | 16.01 | 16.04 | 0/40 |
+| After | 16.04 | 16.05 | 0/40 |
+| Before | 35.26 | 35.99 | 40/40 |
+
+These intervals count displayed frames. During each corrected sample, Wayland discarded 17 additional submissions
+before display, compared with zero before the change. The input rate exceeded the output rate.
+With no input, the search caret blinked about every 530 ms. Those idle intervals are not animation frames.
+The first blur and a change behind the dialog still require work. This test covers a reconnecting server, not a streaming conversation.

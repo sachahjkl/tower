@@ -96,3 +96,8 @@ Dialog backdrops blur six logical pixels. Start the reduced blur at six
 physical pixels so that a full window at 100% or 125% avoids two full-size
 Gaussian passes. Keep the radius in logical pixels. Respect an explicit
 `rendering.blur_sigma_limit` when the user prefers a different threshold.
+
+While a dialog covers the window, keep the two connection lamps steady.
+Pulsing either halo changes the input of the full-window blur on every frame.
+Keep reading the connection state so a real change still invalidates the backdrop.
+Resume the pulse when the last dialog closes.
