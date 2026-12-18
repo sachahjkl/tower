@@ -85,6 +85,9 @@ prose faces and the user's colour scheme independent of the controls. Use the up
 action's pointer position as the wave origin. A keyboard action can have no pointer,
 so the reveal must work from an edge too. The host samples only the old window:
 drawing the live transcript below it keeps incoming tokens visible during the wave.
+The two builds can be visually identical. Use Nova for the committed handoff only:
+a brief contraction, then a wide illuminated front. Input and generation stay live.
+Keep the reduced-motion fade and immediate replacement independent of the full duration.
 
 The Restart action on an installed update takes a bounded snapshot and launches the
 candidate with a private rendezvous ID. The old process continues to draw and handle input
