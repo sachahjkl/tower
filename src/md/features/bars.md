@@ -1,5 +1,15 @@
 # Sidebar, composer and header actions
 
+## Workspace
+
+Use the caption for the project and command palette. The conversation owns its title and path.
+Keep the middle of the caption draggable. On narrow windows the palette shortcut and menu remain available.
+Keep the terminal and settings outside the scrolling session list so they do not move as work arrives.
+The selection follows the row radius, but the row still takes a click across the full width.
+
+Show the requested operation and its resource above the permission choices. A narrow
+agent pane needs the full line for the operation. Let translated choices wrap together.
+
 ## Sidebar
 
 The sidebar uses the palette's commands. Keep New session first and fold Refresh list first.

@@ -58,6 +58,10 @@ live graph (`src/swarm.fm`, `src/swarm_view.fm`): what runs, what waits, what en
 
 ## The layouts
 
+Keep the graph controls on one line. When the pane narrows, replace the level selector
+with a list and show the layout and filter as icons. Keep the hidden count in the filter tip.
+Wrap the requested operation in the inspector so the action remains visible before approval.
+
 The person had to scroll a lot: one layout, left to right, set once, kept its places, and a wide tree ran out of any
 panel. A layout now is a function of the tree shown, the place's size and the person's choice, made on a change.
 
@@ -161,9 +165,8 @@ graph and the keys read: the arrows walk what shows.
   the widget's header holding one line; trame 0.365's header has two.
 - **One lamp**: the body's (`swarm_lamp`: running breathes yellow, waiting breathes in the accent, an end its sign).
   The widget draws no state of its own but a failure's red and a stop's fade (`swarm_graph_state`).
-- **The session shown has the accent** on its header: it says where the main view is. The others' headers are quiet
-  (the faint text's colour): the toolkit tints every header with the accent by default, which would mark none. A
-  waiting one's header is yellow.
+- **The session shown has the accent** on its header. A waiting node uses yellow.
+  Other nodes use the faint text colour. Mix each tint with the panel first so the model stays readable.
 - **Links by kind** (`Graph_Options.link_looks`, `SWARM_LINK_LOOKS`): parent to child solid in the primary hue, a
   session to its job dashed in the success hue, a session to what waits dotted in the warning hue. The hues are the
   theme's intents: they follow the theme.
