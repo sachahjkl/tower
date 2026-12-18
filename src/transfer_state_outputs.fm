@@ -3,6 +3,7 @@
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:hash"
+#import "trame:host"
 #import "trame:term"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
@@ -11,7 +12,11 @@ vt :: #import "trame:vt"
 TRANSFER_OUTPUT_LIMIT :: 128
 
 Transfer_Output :: struct {
-	serial: int,
+	serial:       int,
+	embedded:     bool,
+	view:         Transfer_View, // Resolved from the layout during validation.
+	presentation: ui.View_Presentation,
+	opened:       bool,
 	shell, tool, command, directory, fallback, raw: string,
 	resizes:        []Output_Resize,
 	cursor, exit:   int,
@@ -26,6 +31,22 @@ Transfer_Output :: struct {
 	selection_checksum: u64,
 }
 
+transfer_output_owner :: proc(app: ^App, output: ^ui.View_Record) -> (string, bool) {
+	if output.owner == nil || output.data == nil || output.data != rawptr(transfer_output_find(app, output.instance)) do return "", false
+	if output.owner == &app.state do return "", true
+	owner := ""
+
+	for record in to_slice(app.program_views.records) {
+		if record.w_state != output.owner do continue
+		if owner != "" || record.kind.id != SESSION_WINDOW_VIEW || record.machine.state != .Shown ||
+		record.machine.as != .External || record.owner != &app.state || record.instance == "" ||
+		record.data == nil || record.data != rawptr(session_window_for(app, record.instance)) do return "", false
+		owner = record.instance
+	}
+
+	return owner, owner != ""
+}
+
 transfer_outputs_check :: proc(app: ^App) -> string {
 	if app.cx.outputs.list.count > TRANSFER_OUTPUT_LIMIT {
 		return i18n.later("Tower's interface state does not fit in the update snapshot.")
@@ -34,7 +55,7 @@ transfer_outputs_check :: proc(app: ^App) -> string {
 	for view in to_slice(app.cx.outputs.list) {
 		if view.gone do continue
 		if view.term.emulation == nil || view.history_incomplete ||
-		!ui.view_is_open(&app.program_views, OUTPUT_VIEW, view.name) ||
+		(!ui.view_is_open(&app.program_views, OUTPUT_VIEW, view.name) && (!view.embedded || view.shell == "")) ||
 		(!view.over && (view.shell == "" || server_base(app) == "")) ||
 		view.term.view.press != .None {
 			return i18n.later("Close command output views before updating.")
@@ -53,8 +74,9 @@ transfer_outputs_capture :: proc(app: ^App) -> ([]Transfer_Output, string) {
 		grid    := &view.term.view
 		bar, ok := term.scrollbar(grid)
 		if !ok do return nil, i18n.later("Close command output views before updating.")
-		info, _ := ui.view_info(&app.program_views, OUTPUT_VIEW, view.name)
+		info, open := ui.view_info(&app.program_views, OUTPUT_VIEW, view.name)
 		saved := Transfer_Output {
+			embedded = !open,
 			serial = int(view.serial), shell = view.shell, tool = view.tool, command = view.command, directory = view.dir,
 			fallback = view.fallback, raw = string(to_slice(view.raw)), resizes = to_slice(view.resizes),
 			cursor = view.cursor, exit = view.exit, status = view.status, started = view.started, ended = view.ended,
@@ -129,6 +151,7 @@ transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Outpu
 
 	for &item in items^ {
 		transfer_int(codec, &item.serial)
+		transfer_bool(codec, &item.embedded)
 		transfer_text(codec, &item.shell)
 		transfer_text(codec, &item.tool)
 		transfer_text(codec, &item.command)
@@ -181,24 +204,46 @@ transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Outpu
 
 transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 	if saved.output_next < 0 || saved.output_next >= int(~u32(0)) do return false
-	views   := collections.map_make(string, bool, 0, context.temp_allocator)
+	views   := collections.map_make(string, Transfer_View, 0, context.temp_allocator)
+	serials := collections.map_make(int, bool, 0, context.temp_allocator)
 	shells  := collections.map_make(string, bool, 0, context.temp_allocator)
 	focused := false
 
 	for view in saved.layout.views {
 		if view.id != OUTPUT_VIEW do continue
-		if collections.has(&views, view.instance) do return false
-		_ = collections.set(&views, view.instance, view.active)
+		if views.count >= len(saved.outputs) || collections.has(&views, view.instance) do return false
+		if view.output_owner != "" {
+			if _, ok := transfer_detached_owner(saved, view.output_owner); !ok do return false
+		}
+		_ = collections.set(&views, view.instance, view)
 	}
 
-	if views.count != len(saved.outputs) do return false
-
-	for item in saved.outputs {
+	for &item in saved.outputs {
 		if item.serial <= 0 || item.serial > saved.output_next || !transfer_output_valid(item) do return false
-		name   := fmt.temp("{}", item.serial)
-		active := collections.get(&views, name) or { return false }
-		if active != item.active || (item.focused && (!active || focused)) do return false
-		collections.remove(&views, name)
+		if collections.has(&serials, item.serial) || (item.focused && focused) do return false
+		_     = collections.set(&serials, item.serial, true)
+		name := fmt.temp("{}", item.serial)
+		if item.embedded {
+			if item.shell == "" || item.active || collections.has(&views, name) do return false
+			if item.focused {
+				matches := 0
+
+				for swarm in saved.swarm {
+					if !swarm.visible || len(swarm.nodes) != 1 || swarm.nodes[0] != item.shell do continue
+					if swarm.focused do return false
+					matches += 1
+				}
+
+				if matches != 1 do return false
+			}
+		} else {
+			item.view = collections.get(&views, name) or { return false }
+			layout   := ui.views_parse(item.view.layout) or { return false }
+			item.presentation = layout.as.? or { return false }
+			if item.presentation != .Panel && !item.active do return false
+			if item.view.active != item.active || (item.focused && !item.active) do return false
+			collections.remove(&views, name)
+		}
 		focused ||= item.focused
 		if !item.over && (item.shell == "" || saved.services.server_url == "") do return false
 		if item.shell == "" do continue
@@ -206,7 +251,7 @@ transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 		_ = collections.set(&shells, item.shell, true)
 	}
 
-	return true
+	return views.count == 0
 }
 
 @(private = "file")
@@ -283,6 +328,7 @@ transfer_output_replay :: proc(view: ^Output_View, item: Transfer_Output) -> boo
 	view.has_exit, view.watched, view.over = item.has_exit, item.watched, item.over
 	view.seen_end, view.draining, view.lost, view.dropped = item.seen_end, item.draining, item.lost, item.dropped
 	view.focused_once = !item.focused
+	view.embedded, view.restore_focus = item.embedded, item.embedded && item.focused
 	if !item.over { view.resume = .Waiting }
 	return true
 }
@@ -305,15 +351,37 @@ transfer_outputs_ready :: proc(app: ^App) -> (ready, failed: bool) {
 	pending := &app.transfer_parked.outputs
 	ready    = true
 
-	for item in pending^ {
+	for &item in pending^ {
 		view := transfer_output_find(app, fmt.temp("{}", item.serial))
 		if view == nil || view.resume == .Failed do return false, true
+		if owner := item.view.output_owner; owner != "" {
+			views := &app.program_views
+			if !ui.view_is_open(views, SESSION_WINDOW_VIEW, owner) ||
+			ui.view_presentation(views, SESSION_WINDOW_VIEW, owner) != .External do return false, true
+			state := ui.view_window_state(views, SESSION_WINDOW_VIEW, owner)
+			if state == nil { ready = false; continue }
+			if !item.opened {
+				if ui.view_is_open(views, OUTPUT_VIEW, view.name) do return false, true
+				persistent := views.memory.persistent
+				views.memory.persistent = false
+				transfer_layout_view(app, item.view, state)
+				views.memory.persistent = persistent
+				item.opened = true
+				host.host_settle(&app.window)
+			}
+			info := ui.view_info(views, OUTPUT_VIEW, view.name) or { return false, true }
+			if info.presentation != item.presentation do return false, true
+			if info.active != item.active { ready = false; continue }
+			if item.active && view.term.view.group_shown && item.presentation != .External &&
+			view.term.view.group_built_in != state do return false, true
+		}
 		if view.resume == .Waiting && app.conn != nil {
 			if server_base(app) != app.continuity.manifest.server_url do return false, true
 			view.resume = .Reading
 			output_view_read(app, view)
 		}
-		if view.resume != .None || (item.active && !view.term.view.group_shown) {
+		if view.resume != .None || (item.active && !view.term.view.group_shown) ||
+		(item.focused && (!view.term.view.group_shown || app.cx.terms.group.focused != &view.term.view)) {
 			ready = false
 			continue
 		}

@@ -10,6 +10,7 @@ i18n :: #import "trame:i18n"
 
 Transfer_View :: struct {
 	id, instance, layout: string,
+	output_owner:         string,
 	order: u64,
 	active, maximised: bool,
 }
@@ -49,8 +50,9 @@ transfer_layout_capture :: proc(app: ^App) -> (Transfer_Layout, string) {
 		if machine.state == .Dragged { return {}, i18n.later("A view is still being dragged.") }
 		id := record.kind.id
 		if !transfer_view_known(id) { return {}, i18n.later("An open view cannot be transferred safely.") }
-		if id == OUTPUT_VIEW && record.owner != &app.state {
-			return {}, i18n.later("Close command output views before updating.")
+		owner := ""
+		if id == OUTPUT_VIEW {
+			owner = transfer_output_owner(app, record) or { return {}, i18n.later("Close command output views before updating.") }
 		}
 		memory     := ui.views_memory_read(views, id, record.instance) or_else ui.View_Memory {}
 		memory.as   = machine.as
@@ -77,7 +79,7 @@ transfer_layout_capture :: proc(app: ^App) -> (Transfer_Layout, string) {
 		}
 		info, _ := ui.view_info(views, id, record.instance)
 		_ = collections.append(&saved, Transfer_View {.id, instance = record.instance, layout = ui.views_format(memory),
-				order = record.dock_order, active = info.active, maximised = record.maximised})
+				output_owner = owner, order = record.dock_order, active = info.active, maximised = record.maximised})
 	}
 
 	layout.views = to_slice(saved)
@@ -192,13 +194,14 @@ transfer_layout_restore :: proc(app: ^App, layout: Transfer_Layout, defer_swarm:
 	}
 
 	for saved in layout.views {
+		if saved.output_owner != "" do continue
 		if !defer_swarm || saved.id != SWARM_VIEW { transfer_layout_view(app, saved) }
 	}
 
 	app.state.focus_key = ui.Key(layout.focus)
 }
 
-transfer_layout_view :: proc(app: ^App, saved: Transfer_View) {
+transfer_layout_view :: proc(app: ^App, saved: Transfer_View, output_owner: ^ui.State = nil) {
 	views := &app.program_views
 	mem   := ui.views_parse(saved.layout) or_else {}
 	ui.views_memory_write(views, saved.id, mem, saved.instance)
@@ -211,7 +214,7 @@ transfer_layout_view :: proc(app: ^App, saved: Transfer_View) {
 	} else if saved.id == OUTPUT_VIEW {
 		output := transfer_output_find(app, saved.instance)
 		if output == nil do return
-		ui.view_open(views, saved.id, output, saved.instance, &app.state)
+		ui.view_open(views, saved.id, output, saved.instance, output_owner != nil ?output_owner: &app.state)
 	} else if saved.id == PREVIEW_PAGE_VIEW {
 		tab := preview_tab_of(&app.preview, saved.instance)
 		if tab == nil do return
@@ -228,6 +231,24 @@ transfer_layout_view :: proc(app: ^App, saved: Transfer_View) {
 	for record in to_slice(views.records) {
 		if record.kind.id != saved.id || record.instance != saved.instance do continue
 		record.dock_order, record.maximised = saved.order, saved.maximised
+		// Trame's default geometry belongs to the view kind. Each instance has its own saved rectangle.
+		if saved.id == OUTPUT_VIEW || saved.id == SESSION_WINDOW_VIEW {
+			switch record.machine.as {
+			case .External:
+				record.workspace_size = {int(mem.window.x), int(mem.window.y)}
+				record.w_at = mem.at
+			case .Internal:
+				g := mem.internal
+				if g[2] > 0 && g[3] > 0 {
+					scale := record.owner.scale
+					record.irect = {{f32(g[0]) * scale, f32(g[1]) * scale},
+						{(f32(g[0]) + f32(g[2])) * scale, (f32(g[1]) + f32(g[3])) * scale}}
+					record.irect_kept = record.irect
+				}
+			case .Dialog: record.size, record.size_kept = mem.dialog, mem.dialog
+			case .Panel:
+			}
+		}
 		record.workspace_tab = true
 		views.dock_next      = max(views.dock_next, saved.order)
 		if saved.active && record.machine.as == .Panel {
@@ -261,6 +282,7 @@ transfer_layout_fields :: proc(codec: ^Transfer_Codec, layout: ^Transfer_Layout)
 	for &view in layout.views {
 		transfer_text(codec, &view.id)
 		transfer_text(codec, &view.instance)
+		if view.id == OUTPUT_VIEW { transfer_text(codec, &view.output_owner) }
 		transfer_text(codec, &view.layout)
 		transfer_u64(codec, &view.order)
 		transfer_bool(codec, &view.active)

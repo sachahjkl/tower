@@ -40,6 +40,16 @@ instance name during the exchange. If the exchange fails, the old window resumes
 A brief disconnect during the final grant keeps verification pending within the worker's
 three-second bound. A late frame cannot overwrite the worker's timeout result.
 
-Snapshot version 5 carries preview tabs and Swarm selections for each owner.
+Snapshot version 7 associates command output with the main window or a detached session ID.
+Only one external session view and one detached pane can identify that owner. Refuse an
+ambiguous or missing owner. A pane slot or window pointer cannot survive replacement.
+Wait for the new window before opening its output. Restore placement and keyboard focus
+there before takeover. Resume a running shell by ID and cursor without sending its command.
+
+Swarm embeds the grid for a selected shell. Keep its serial and history without creating
+a separate view. Keep unselected grids available by shell ID. Only a unique visible
+selection can restore keyboard focus to an embedded grid.
+
+Keep preview tabs and Swarm selections for each owner.
 A candidate with an earlier layout must refuse before it changes the session.
 Restore a hidden selection without opening the graph or moving keyboard focus.

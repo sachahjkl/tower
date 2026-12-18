@@ -60,7 +60,7 @@ transfer_swarm_capture_one :: proc(items: ^collections.Array(Transfer_Swarm), sw
 	if visible && swarm.view.gesture != nil { return i18n.later("A view is still being dragged.") }
 	kept    := &swarm.kept
 	focused := visible && (swarm.focus_due || (swarm.view.key != 0 && state.focus_key == swarm.view.key))
-	saved   := Transfer_Swarm {.owner, root = kept.root, .focused}
+	saved   := Transfer_Swarm {.owner, root = kept.root, .focused, .visible}
 	if root != "" && kept.root == root {
 		if swarm.framed { saved.camera = { swarm.view.offset, ui.graph_zoom(&swarm.view) } }
 		if manual && kept.layout == .Manual && kept.manual_pos.count != 0 {
@@ -121,6 +121,29 @@ transfer_swarm_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Swarm) 
 	}
 }
 
+transfer_detached_owner :: proc(saved: ^Transfer_Snapshot, owner: string) -> (Transfer_Pane, bool) {
+	if owner == "" || len(saved.worlds) == 0 do return {}, false
+	result: Transfer_Pane
+
+	for pane in saved.worlds[0].panes {
+		if pane.kind != .Detached || pane.draft.id != owner do continue
+		if result.kind == .Detached do return {}, false
+		result = pane
+	}
+
+	if result.kind != .Detached do return {}, false
+	external := false
+
+	for view in saved.layout.views {
+		if view.id != SESSION_WINDOW_VIEW || view.instance != owner do continue
+		layout := ui.views_parse(view.layout) or_else {}
+		if external || (layout.as.? or_else .Panel) != .External do return {}, false
+		external = true
+	}
+
+	return result, external
+}
+
 transfer_swarm_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 	panes := saved.worlds[0].panes
 
@@ -153,25 +176,8 @@ transfer_swarm_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 				if view.id == SWARM_VIEW && view.instance == "" { swarm.view, swarm.visible = view, view.active; break }
 			}
 		} else {
-			found := false
-
-			for pane in panes {
-				if pane.kind != .Detached || pane.draft.id != swarm.owner do continue
-				if found do return false
-				found, swarm.visible = true, pane.window_body == SWARM_VIEW
-			}
-
-			if !found do return false
-			external := false
-
-			for view in saved.layout.views {
-				if view.id != SESSION_WINDOW_VIEW || view.instance != swarm.owner do continue
-				layout := ui.views_parse(view.layout) or_else {}
-				if external || (layout.as.? or_else .Panel) != .External do return false
-				external = true
-			}
-
-			if !external do return false
+			pane         := transfer_detached_owner(saved, swarm.owner) or { return false }
+			swarm.visible = pane.window_body == SWARM_VIEW
 		}
 		if swarm.focused && !swarm.visible do return false
 	}
@@ -253,11 +259,18 @@ transfer_swarm_ready_one :: proc(app: ^App, saved: ^Transfer_Swarm, window: ^Ses
 	defer app.session_windows.building = previous
 	swarm := swarm_state(app)
 
+	selected_output: ^Output_View
+	if len(saved.nodes) == 1 { selected_output = output_view_find(app, saved.nodes[0]) }
 	if !saved.seeded {
 		if !swarm_source(app).chat.loaded || !app.sessions_loaded do return false, false
+		// The shell list can arrive after the transcript that owns the selected job.
+		if selected_output != nil && !selected_output.over && app.activity.poll_ms == 0 {
+			return false, false
+		}
 
 		for flight in to_slice(app.cx.flights) {
-			if !flight.superseded && flight.conn == app.conn && (flight.kind == .Children || flight.kind == .Self) do return false, false
+			if flight.superseded || flight.conn != app.conn do continue
+			if flight.kind == .Children || flight.kind == .Self || (selected_output != nil && flight.kind == .Shell_List) do return false, false
 		}
 
 		if swarm_root(app) != saved.root do return false, true
@@ -276,6 +289,10 @@ transfer_swarm_ready_one :: proc(app: ^App, saved: ^Transfer_Swarm, window: ^Ses
 		swarm.fit_due  = true
 		_ = swarm_sync(app, swarm_default_em(app))
 		if !transfer_swarm_matches(swarm, saved.nodes) do return false, true
+		if selected_output != nil {
+			node := swarm_selected(app)
+			if node == nil || node.kind != .Shell do return false, true
+		}
 		if saved.camera.zoom != 0 {
 			swarm.view.offset, swarm.view.zoom, swarm.view.zoom_to = saved.camera.offset, saved.camera.zoom, 0
 			swarm.fit_due, swarm.fitted, swarm.framed = false, false, true
@@ -298,6 +315,7 @@ transfer_swarm_ready_one :: proc(app: ^App, saved: ^Transfer_Swarm, window: ^Ses
 		}
 	}
 	if saved.visible && (swarm.view.key == 0 || swarm.focus_due) do return false, false
+	if saved.visible && selected_output != nil && swarm.output != selected_output.shell do return false, false
 	if !transfer_swarm_matches(swarm, saved.nodes) do return false, true
 	if slot, ok := saved.pane.?; ok {
 		if (swarm.pane.? or_else -1) != slot do return false, true

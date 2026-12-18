@@ -1,6 +1,7 @@
 #module tower
 
 #import "std:collections"
+#import "std:encoding/json"
 #import "std:os"
 #import "std:strings"
 #import "std:testing"
@@ -155,5 +156,128 @@ transfer_output_refuses_unsafe_capture :: proc(t: ^testing.T) {
 	testing.expect(t, transfer_outputs_check(app) != "", "an incomplete byte or resize history cannot be rebuilt")
 	view.history_incomplete = false
 	ui.view_close(&app.program_views, OUTPUT_VIEW, view.name)
-	testing.expect(t, transfer_outputs_check(app) != "", "an embedded output has no layout record")
+	testing.expect(t, transfer_outputs_check(app) != "", "a missing standalone view is not an embedded grid")
+}
+
+@(test)
+transfer_output_waits_for_detached_session :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, frames := bench_app(t, false, 3)
+	if source == nil || frames == nil do return
+	page, _ := json.parse_string(bench_page(3))
+	session_window_detach(source, "ses_2", nil)
+	window := session_window_for(source, "ses_2")
+	if !testing.expect(t, window != nil) do return
+	chat_load(source, &source.panes[window.slot], page, false)
+	session.wait_until(frames, source, proc(_: ^session.Session, app: ^App) -> bool {
+			for record in to_slice(app.program_views.records) {
+				if record.kind.id == SESSION_WINDOW_VIEW && record.machine.state == .Shown do return true
+			}
+
+			return false
+		}, "the detached session opens")
+	owner  := view_state(source, SESSION_WINDOW_VIEW, "ses_2")
+	output := output_view_new(source, "sh_done", "", "echo done", "")
+	output.over, output.status = true, .Exited
+	output_view_feed(output, "done\n")
+	ui.view_open(&source.program_views, OUTPUT_VIEW, output, output.name, owner)
+	ui.view_present(&source.program_views, OUTPUT_VIEW, .Internal, {}, output.name)
+	session.wait_until(frames, output, proc(_: ^session.Session, view: ^Output_View) -> bool {
+			return view.term.view.group_shown && view.term.view.focused
+		}, "the detached grid takes focus")
+	original: ui.Rect
+
+	for record in to_slice(source.program_views.records) {
+		if record.kind.id != OUTPUT_VIEW do continue
+		record.irect.min = {40, 50}
+		record.irect.max = {660, 430}
+		original         = record.irect
+	}
+
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target, restored_frames := bench_app(t, false, 3)
+	if target == nil || restored_frames == nil do return
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	testing.expect(t, !ui.view_is_open(&target.program_views, OUTPUT_VIEW, output.name))
+	item   := target.transfer_parked.outputs[0]
+	parent := Transfer_View {id = SESSION_WINDOW_VIEW, instance = "ses_2", layout = ui.views_format({as = .External})}
+	saved := Transfer_Snapshot {outputs = []Transfer_Output {item}, output_next = item.serial,
+		worlds = []Transfer_World {target.transfer_parked.active}}
+	saved.layout.views = []Transfer_View {item.view, parent}
+	testing.expect(t, transfer_outputs_validate(&saved))
+	saved.layout.views = []Transfer_View {item.view, parent, parent}
+	testing.expect(t, !transfer_outputs_validate(&saved), "two windows claim one owner")
+	saved.layout.views = []Transfer_View {item.view}
+	testing.expect(t, !transfer_outputs_validate(&saved), "the owner is missing")
+	parent.layout      = ui.views_format({as = .Internal})
+	saved.layout.views = []Transfer_View {item.view, parent}
+	testing.expect(t, !transfer_outputs_validate(&saved), "a panel cannot own a window")
+	session.wait_until(restored_frames, target, proc(_: ^session.Session, app: ^App) -> bool {
+			ready, failed := transfer_outputs_ready(app)
+			return ready || failed
+		}, "the restored output opens in its session")
+	ready, failed := transfer_outputs_ready(target)
+	if !testing.expect(t, ready && !failed) do return
+	state := ui.view_window_state(&target.program_views, SESSION_WINDOW_VIEW, "ses_2")
+	view  := output_view_find(target, "sh_done")
+	if !testing.expect(t, view != nil && state != nil && state != owner) do return
+	testing.expect(t, view.term.view.group_built_in == state && view.term.view.focused)
+	testing.expect_value(t, string(to_slice(view.raw)), "done\n")
+
+	for record in to_slice(target.program_views.records) {
+		if record.kind.id != OUTPUT_VIEW do continue
+		testing.expect(t, record.owner == state && record.machine.as == .Internal)
+		testing.expect_value(t, record.irect, original)
+	}
+
+	testing.expect_value(t, bench_count(.Session_Shell) + bench_count(.Output_Read) + bench_count(.Output_State), 0)
+}
+
+@(test)
+transfer_output_keeps_embedded_cache_without_a_panel :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source := bench_new()
+	_       = collections.append(&source.servers, Server {name = transfer_copy("This computer"), local = true})
+	output := output_view_embed(source, "sh_cache", "echo cached", "")
+	output.over, output.status = true, .Exited
+	output_view_feed(output, "cached\n")
+	bench_clear(source)
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target     := bench_new()
+	target.conn = nil
+	_ = collections.append(&target.servers, Server {name = transfer_copy("This computer"), local = true})
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	view := output_view_find(target, "sh_cache")
+	if !testing.expect(t, view != nil && view.embedded) do return
+	testing.expect(t, view == output_view_embed(target, "sh_cache", "", ""))
+	testing.expect(t, !ui.view_is_open(&target.program_views, OUTPUT_VIEW, view.name))
+	testing.expect_value(t, view.serial, output.serial)
+	testing.expect_value(t, string(to_slice(view.raw)), "cached\n")
+	item  := target.transfer_parked.outputs[0]
+	saved := Transfer_Snapshot {outputs = []Transfer_Output {item}, output_next = item.serial}
+	testing.expect(t, transfer_outputs_validate(&saved))
+	saved.outputs[0].embedded = false
+	testing.expect(t, !transfer_outputs_validate(&saved), "a standalone view needs a layout record")
+	saved.outputs[0]         = item
+	saved.outputs[0].focused = true
+	testing.expect(t, !transfer_outputs_validate(&saved), "no selection owns the keyboard")
+	saved.outputs      = []Transfer_Output {item, item}
+	saved.output_next += 1
+	saved.outputs[1].shell = "other"
+	testing.expect(t, !transfer_outputs_validate(&saved), "two outputs share a serial")
+	saved.outputs[1].serial += 1
+	testing.expect(t, transfer_outputs_validate(&saved))
+	saved.outputs[1].shell = item.shell
+	testing.expect(t, !transfer_outputs_validate(&saved), "two outputs share a shell")
+	ready, failed := transfer_outputs_ready(target)
+	testing.expect(t, ready && !failed)
+	testing.expect_value(t, bench_count(.Session_Shell) + bench_count(.Output_Read) + bench_count(.Output_State), 0)
 }

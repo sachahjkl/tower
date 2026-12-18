@@ -8,6 +8,50 @@
 session :: #import "trame:testkit/session"
 
 @(test)
+transfer_output_restores_focused_swarm_shell :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, frames := bench_app(t, false, 3)
+	if source == nil || frames == nil do return
+	pref_set(source, "swarm.level", "jobs")
+	job := Shell_Job {id = "sh_selected", command = "echo example", session = BENCH_CHAT_ID, status = .Running}
+	_    = collections.append(&source.activity.jobs, job)
+	source.activity.jobs_ver += 1
+	swarm_main_on(source)
+	if !transfer_test_swarm_choose(t, source, frames, nil, job.id) do return
+	session.wait_until(frames, source, proc(_: ^session.Session, app: ^App) -> bool {
+			view := output_view_find(app, "sh_selected")
+			return view != nil && view.term.view.group_shown
+		}, "the selected shell has an embedded grid")
+	output := output_view_find(source, job.id)
+	if !testing.expect(t, output != nil) do return
+	output.over, output.status = true, .Exited
+	output_view_feed(output, "example\n")
+	source.state.focus_key        = output.term.view.box
+	source.cx.terms.group.focused = &output.term.view
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target, restored := bench_app(t, false, 3)
+	if target == nil || restored == nil do return
+	pref_set(target, "swarm.level", "jobs")
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	page, _ := json.parse_string(bench_page(3))
+	chat_load(target, main_pane(target), page, false)
+	_ = collections.append(&target.activity.jobs, job)
+	target.activity.jobs_ver += 1
+	if !transfer_test_swarm_wait(t, target, restored) do return
+	view := output_view_find(target, job.id)
+	if !testing.expect(t, view != nil) do return
+	testing.expect_value(t, target.swarm.output, job.id)
+	testing.expect(t, target.cx.terms.group.focused == &view.term.view)
+	testing.expect_value(t, string(to_slice(view.raw)), "example\n")
+	testing.expect(t, !ui.view_is_open(&target.program_views, OUTPUT_VIEW, view.name))
+	testing.expect_value(t, bench_count(.Session_Shell) + bench_count(.Output_Read) + bench_count(.Output_State), 0)
+}
+
+@(test)
 transfer_swarm_keeps_hidden_main_and_visible_detached_selections :: proc(t: ^testing.T) {
 	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
 	source, source_frames := bench_app(t, false, 3)

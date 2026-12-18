@@ -15,9 +15,11 @@ If a command awaits confirmation or a local task is running, Tower waits up to 3
 You can keep working. To cancel the switch, select Restart again. Tower keeps the task running.
 If the wait expires, select Restart after the task finishes.
 
-Tower restores command output views in the main window. For a running command with a server ID,
+Tower restores command output in the main window or the detached session window that owned it.
+If Tower cannot identify that window, it cancels the update. For a running command with a server ID,
 it reads the remaining output from the saved position. If the event stream drops, Tower checks
 the conversation again after reconnection. It does not send the command again.
+Swarm keeps embedded output under the graph. It does not open a separate panel.
 
 Tower keeps the Swarm selection, zoom and pan for each window. A hidden graph stays hidden.
 In Manual mode, known nodes keep their positions. Tower places new nodes using the current layout.
