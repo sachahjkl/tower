@@ -2,101 +2,261 @@
 
 #import "std:collections"
 #import "trame:host"
+#import "trame:ui"
 i18n :: #import "trame:i18n"
 
 Transfer_Swarm :: struct {
-	root, pane_session: string,
+	owner:   string, // A detached session ID, or empty for the main window.
+	root:    string,
 	nodes:   []string,
-	view:    Transfer_View, // The matching layout record, found after decoding.
 	focused: bool,
-	opened:  bool,
+	view:    Transfer_View, // From the layout, when the main Swarm is open.
+	pane:    Maybe(int), // Resolved from the decoded world.
+	visible, seeded: bool,
 }
 
-transfer_swarm_capture :: proc(app: ^App, views: []Transfer_View) -> (Transfer_Swarm, string) {
-	for &window in app.session_windows.slots {
-		if window.app != nil && window.swarm.selected.count != 0 { return {}, i18n.later("A detached Swarm selection cannot be transferred safely.") }
+transfer_detached_swarm_owner :: proc(panes: ^[PANES_MAX]Chat_Pane, windows: ^Session_Windows, slot: int) -> string {
+	if windows == nil do return ""
+
+	for &window in windows.slots {
+		if window.app != nil && (window.swarm.pane.? or_else -1) == slot do return panes[window.slot].chat.id
 	}
 
-	swarm := &app.swarm
-	if swarm.selected.count == 0 do return {}, ""
-	result := Transfer_Swarm {root = swarm.kept.root}
+	return ""
+}
+
+transfer_swarm_capture :: proc(app: ^App, views: []Transfer_View) -> ([]Transfer_Swarm, string) {
+	items      := collections.array_make(Transfer_Swarm, 1 + app.session_windows.count, context.temp_allocator)
+	main_state := view_state(app, SWARM_VIEW)
+	visible    := false
 
 	for view in views {
-		if view.id == SWARM_VIEW { result.view = view; break }
+		if view.id == SWARM_VIEW { visible = view.active; break }
 	}
 
-	if result.root == "" || result.view.id == "" || !result.view.active {
-		return {}, i18n.later("A hidden Swarm selection cannot be transferred safely.")
+	if reason := transfer_swarm_capture_one(&items, &app.swarm, main_state, "", visible); reason != "" do return nil, reason
+
+	for &window in app.session_windows.slots {
+		if window.app == nil do continue
+		owner := app.panes[window.slot].chat.id
+		state := view_state(app, SESSION_WINDOW_VIEW, owner)
+		if reason := transfer_swarm_capture_one(&items, &window.swarm, state, owner, window.body == SWARM_VIEW); reason != "" do return nil, reason
 	}
+
+	return to_slice(items), ""
+}
+
+@(private = "file")
+transfer_swarm_capture_one :: proc(items: ^collections.Array(Transfer_Swarm), swarm: ^Swarm_View, state: ^ui.State,
+	owner: string, visible: bool) -> string {
+	if swarm.selected.count == 0 do return ""
+	if swarm.kept.root == "" { return i18n.later("A selected Swarm node is no longer available.") }
 	nodes := collections.array_make(string, swarm.selected.count, context.temp_allocator)
 
 	for id in to_slice(swarm.selected) {
-		index := collections.get(&swarm.kept.index, id) or { return {}, i18n.later("A selected Swarm node is no longer available.") }
+		index := collections.get(&swarm.kept.index, id) or { return i18n.later("A selected Swarm node is no longer available.") }
 		_      = collections.append(&nodes, to_slice(swarm.kept.model.nodes)[index].id)
 	}
 
-	result.nodes   = to_slice(nodes)
-	state         := view_state(app, SWARM_VIEW)
-	result.focused = swarm.focus_due || (swarm.view.key != 0 && state.focus_key == swarm.view.key)
-	if slot, ok := swarm.pane.?; ok { result.pane_session = app.panes[slot].chat.id }
-	return result, ""
+	focused := visible && (swarm.focus_due || (swarm.view.key != 0 && state.focus_key == swarm.view.key))
+	if collections.append(items, Transfer_Swarm { .owner, root = swarm.kept.root, nodes = to_slice(nodes), .focused }) != .None {
+		return i18n.later("Tower's interface state does not fit in the update snapshot.")
+	}
+	return ""
 }
 
-transfer_swarm_fields :: proc(codec: ^Transfer_Codec, swarm: ^Transfer_Swarm) {
-	transfer_text(codec, &swarm.root)
-	transfer_text(codec, &swarm.pane_session)
-	transfer_texts(codec, &swarm.nodes)
-	transfer_bool(codec, &swarm.focused)
+transfer_swarm_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Swarm) {
+	transfer_array(codec, items, SESSION_WINDOWS_MAX + 1)
+
+	for &swarm in items^ {
+		transfer_text(codec, &swarm.owner)
+		transfer_text(codec, &swarm.root)
+		transfer_texts(codec, &swarm.nodes)
+		transfer_bool(codec, &swarm.focused)
+	}
+}
+
+transfer_swarm_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
+	panes := saved.worlds[0].panes
+
+	for &swarm, index in saved.swarm {
+		if swarm.root == "" || len(swarm.nodes) == 0 do return false
+		names := collections.map_make(string, bool, len(swarm.nodes), context.temp_allocator)
+
+		for name in swarm.nodes {
+			if name == "" || collections.has(&names, name) do return false
+			_ = collections.set(&names, name, true)
+		}
+
+		for previous in saved.swarm[:index] {
+			if previous.owner == swarm.owner do return false
+		}
+
+		if swarm.owner == "" {
+			if panes[0].draft.id == "" do return false
+
+			for view in saved.layout.views {
+				if view.id == SWARM_VIEW && view.instance == "" { swarm.view, swarm.visible = view, view.active; break }
+			}
+		} else {
+			found := false
+
+			for pane in panes {
+				if pane.kind != .Detached || pane.draft.id != swarm.owner do continue
+				if found do return false
+				found, swarm.visible = true, pane.window_body == SWARM_VIEW
+			}
+
+			if !found do return false
+			external := false
+
+			for view in saved.layout.views {
+				if view.id != SESSION_WINDOW_VIEW || view.instance != swarm.owner do continue
+				layout := ui.views_parse(view.layout) or_else {}
+				if external || (layout.as.? or_else .Panel) != .External do return false
+				external = true
+			}
+
+			if !external do return false
+		}
+		if swarm.focused && !swarm.visible do return false
+	}
+
+	for pane, slot in panes {
+		if pane.kind != .Swarm {
+			if pane.swarm_owner != "" do return false
+			continue
+		}
+		found := false
+
+		for &swarm in saved.swarm {
+			if swarm.owner != pane.swarm_owner do continue
+			if swarm.pane != nil || len(swarm.nodes) != 1 do return false
+			if swarm.owner == "" && swarm.view.id == "" do return false
+			if swarm.owner != "" && !swarm.visible do return false
+			swarm.pane, found = slot, true
+			break
+		}
+
+		if !found do return false
+	}
+
+	return true
+}
+
+transfer_swarm_defers_view :: proc(items: []Transfer_Swarm) -> bool {
+	for saved in items {
+		if saved.owner == "" do return saved.visible
+	}
+
+	return false
+}
+
+transfer_swarm_prepare :: proc(app: ^App, items: []Transfer_Swarm) {
+	for saved in items {
+		if saved.owner == "" {
+			app.swarm.transfer_pending = true
+			app.swarm.current = swarm_session_key(app)
+		} else if window := session_window_for(app, saved.owner); window != nil {
+			window.swarm.transfer_pending = true
+			window.swarm.open = saved.visible
+		}
+	}
+}
+
+// Swarm detail panes share their graph's window, including when the graph has its own native window.
+transfer_swarm_pane_window :: proc(app: ^App, pane: ^Chat_Pane) -> ^ui.State {
+	slot := pane_index(app, pane)
+	if (app.swarm.pane.? or_else -1) == slot do return view_state(app, SWARM_VIEW)
+	if owner := transfer_detached_swarm_owner(&app.panes, &app.session_windows, slot); owner != "" {
+		return view_state(app, SESSION_WINDOW_VIEW, owner)
+	}
+	return pane_window(app, pane)
 }
 
 transfer_swarm_ready :: proc(app: ^App) -> (bool, bool) {
-	saved := &app.transfer_parked.swarm
-	if len(saved.nodes) == 0 do return true, false
-	swarm := &app.swarm
-	if !saved.opened {
-		if !main_pane(app).chat.loaded || !app.sessions_loaded do return false, false
+	ready := true
+
+	for &saved in app.transfer_parked.swarm {
+		if len(saved.nodes) == 0 do continue
+		window: ^Session_Window
+		if saved.owner != "" {
+			window = session_window_for(app, saved.owner)
+			if window == nil do return false, true
+		}
+		settled, failed := transfer_swarm_ready_one(app, &saved, window)
+		if failed do return false, true
+		ready = ready && settled
+	}
+
+	return ready, false
+}
+
+@(private = "file")
+transfer_swarm_ready_one :: proc(app: ^App, saved: ^Transfer_Swarm, window: ^Session_Window) -> (bool, bool) {
+	previous := app.session_windows.building
+	app.session_windows.building = window
+	defer app.session_windows.building = previous
+	swarm := swarm_state(app)
+
+	if !saved.seeded {
+		if !swarm_source(app).chat.loaded || !app.sessions_loaded do return false, false
 
 		for flight in to_slice(app.cx.flights) {
-			if flight.conn == app.conn && (flight.kind == .Children || flight.kind == .Self) do return false, false
+			if !flight.superseded && flight.conn == app.conn && (flight.kind == .Children || flight.kind == .Self) do return false, false
 		}
 
-		if swarm_root(app) != saved.root || saved.view.id != SWARM_VIEW do return false, true
-		// Seed only stable identities. Let the usual graph builder recreate its nodes and their local IDs.
-		swarm.kept.made = true
-		swarm.kept.root = transfer_copy(saved.root)
-		swarm.fit_due   = true
-
-		for name, index in saved.nodes {
-			id := u64(index + 1)
-			_   = collections.set(&swarm.kept.ids, transfer_copy(name), id)
-			_   = collections.append(&swarm.selected, id)
-			swarm.kept.next_id = id
+		if swarm_root(app) != saved.root do return false, true
+		// Seed identities before the visibility filter runs so old selected nodes are kept.
+		kept := &swarm.kept
+		if kept.root != saved.root {
+			delete(kept.root)
+			kept.root = transfer_copy(saved.root)
 		}
+		kept.made = true
+		clear(&swarm.selected)
 
-		swarm.current   = swarm_session_key(app)
-		swarm.focus_due = saved.focused
-		swarm.sel_ver  += 1
-		persistent     := app.program_views.memory.persistent
-		app.program_views.memory.persistent = false
-		transfer_layout_view(app, saved.view)
-		app.program_views.memory.persistent = persistent
-		host.host_settle(&app.window)
-		saved.opened = true
-		return false, false
-	}
-	if swarm.kept.computed == 0 do return false, false
-	if swarm.selected.count != len(saved.nodes) do return false, true
+		for name in saved.nodes { _ = collections.append(&swarm.selected, swarm_node_key(kept, name)) }
 
-	for name, index in saved.nodes {
-		id   := to_slice(swarm.selected)[index]
-		node := collections.get(&swarm.kept.index, id) or { return false, true }
-		if to_slice(swarm.kept.model.nodes)[node].id != name do return false, true
+		swarm.sel_ver += 1
+		swarm.fit_due  = true
+		_ = swarm_sync(app, swarm_default_em(app))
+		if !transfer_swarm_matches(swarm, saved.nodes) do return false, true
+		if slot, ok := saved.pane.?; ok {
+			if app.panes[slot].chat.id != swarm_pane_session(app) do return false, true
+			swarm.pane = slot
+		}
+		swarm.transfer_pending, swarm.focus_due = false, saved.focused
+		saved.seeded = true
+		if saved.visible {
+			if window == nil {
+				persistent := app.program_views.memory.persistent
+				app.program_views.memory.persistent = false
+				transfer_layout_view(app, saved.view)
+				app.program_views.memory.persistent = persistent
+			}
+			host.host_settle(&app.window)
+			return false, false
+		}
 	}
-
-	if saved.pane_session != "" {
-		pane := swarm_pane(app)
-		if pane == nil || pane.chat.id != saved.pane_session do return false, true
+	if saved.visible && (swarm.view.key == 0 || swarm.focus_due) do return false, false
+	if !transfer_swarm_matches(swarm, saved.nodes) do return false, true
+	if slot, ok := saved.pane.?; ok {
+		if (swarm.pane.? or_else -1) != slot do return false, true
 	}
-	saved^ = {}
+	saved.nodes = nil
 	return true, false
+}
+
+@(private = "file")
+transfer_swarm_matches :: proc(swarm: ^Swarm_View, names: []string) -> bool {
+	if swarm.selected.count != len(names) do return false
+
+	for name, index in names {
+		id   := to_slice(swarm.selected)[index]
+		node := collections.get(&swarm.kept.index, id) or { return false }
+		if to_slice(swarm.kept.model.nodes)[node].id != name do return false
+	}
+
+	return true
 }

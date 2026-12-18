@@ -63,9 +63,13 @@ Preview_Tab :: struct {
 	title:  string, // (owned)
 	navs:   collections.Array(u64), // the navigations under way: one can begin before the last ends
 	file_fallback: Preview_File_Fallback,
-	web:        Web_State,
-	view:       ^Web_View, // its web view (nil: none, not asked for, or the limit took it: preview_trim)
-	asked:      bool, // it was given an address, which may not have come yet
+	history:       Preview_History,
+	resume:        Preview_Resume,
+	position:      Preview_Position,
+	web:   Web_State,
+	view:  ^Web_View, // its web view (nil: none, not asked for, or the limit took it: preview_trim)
+	asked: bool, // it was given an address, which may not have come yet
+	awaiting_navigation: bool,
 	focus_page: bool, // the page takes the keyboard when its view comes
 	used:       u64, // when it was last shown or driven (Previews.clock)
 	focus_address: bool, // the address takes the focus at its next build
@@ -254,6 +258,8 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 			t.placed = {}
 		}
 	case .Failed:
+		t.awaiting_navigation, t.history.target = false, nil
+		if t.resume == .Loading || t.resume == .Scrolling { t.resume = .Failed }
 		web_state_set(t, Web_Failed {(strings.clone(s, context.allocator) or_else "")})
 		clear(&t.navs)
 		browser_calls_fail(app, v, s)
@@ -262,7 +268,9 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 	case .Title: preview_set_title(t, s)
 	case .Nav_Start: preview_nav_started(app, t, e.id)
 	case .Loaded: preview_nav_ended(app, t, e.id, len(e.data) > 0 && e.data[0] != 0)
-	case .Script: browser_script_done(app, v, e.id, s)
+	case .Script:
+		if e.id >= PREVIEW_POSITION_SCRIPT { preview_position_reply(t, e.id, s) }
+		else { browser_script_done(app, v, e.id, s) }
 	case .Capture: browser_capture_done(app, v, e.id, e.data)
 	case .Key:
 		// (the page has the keyboard: what the program answers to must still reach it)
@@ -276,7 +284,11 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 // (A redirection is the same navigation, started again.)
 @(private = "file")
 preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
+	t.awaiting_navigation = false
+
 	for n in to_slice(t.navs) { if n == nav do return }
+
+	preview_position_reset(t)
 
 	if t.file_fallback.url != "" {
 		if _, tracking := t.file_fallback.nav.?; tracking {
@@ -291,9 +303,12 @@ preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
 
 @(private = "file")
 preview_nav_ended :: proc(app: ^App, t: ^Preview_Tab, nav: u64, ok: bool) {
+	t.awaiting_navigation = false
+
 	for n, i in to_slice(t.navs) { if n == nav { collections.ordered_remove(&t.navs, i); break } }
 
 	if tracked, tracking := t.file_fallback.nav.?; tracking && tracked == nav { preview_file_fallback_finish(app, t, ok) }
+	preview_navigation_end(t, ok)
 	preview_page_focus(app, t)
 	browser_page_loaded(app, t, nav, ok)
 }
@@ -321,11 +336,18 @@ preview_state :: proc(app: ^App) -> ^ui.State { return view_state(app, PREVIEW_V
 
 // The web view's news (on the interface's thread, between two frames).
 preview_set_url :: proc(app: ^App, t: ^Preview_Tab, url: string) {
+	t.awaiting_navigation = false
+	editing := t.resume == .Loading && ui.line_edit_string(&t.field) != t.url
+	if url != t.url {
+		preview_position_reset(t)
+		t.position.restore = nil
+	}
+	if t.navs.count == 0 { preview_history_source(t, url) }
 	delete(t.url)
 	t.url       = (strings.clone(url, context.allocator) or_else "")
 	state, key := preview_state(app), app.preview.addr_key
 	if t.window.open { state, key = view_state(app, PREVIEW_PAGE_VIEW, t.id), t.window.addr_key }
-	if !preview_tab_shown(app, t) || ui.focus_key_of(state) != key { ui.line_edit_set(&t.field, url) }
+	if !editing && (!preview_tab_shown(app, t) || ui.focus_key_of(state) != key) { ui.line_edit_set(&t.field, url) }
 }
 
 preview_set_title :: proc(t: ^Preview_Tab, title: string) {

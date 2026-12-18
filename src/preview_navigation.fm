@@ -1,0 +1,152 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "trame:ui"
+
+PREVIEW_HISTORY_LIMIT :: 64
+PREVIEW_POSITION_SCRIPT :: u64(1) << 63
+PREVIEW_POSITION_WAIT_MS :: 1000
+
+Preview_Resume :: enum { None, Waiting, Loading, Scrolling, Failed }
+
+Preview_History :: struct {
+	addresses: collections.Array(string),
+	current:   int,
+	target:    Maybe(int),
+	restored:  bool,
+}
+
+Preview_Position :: struct {
+	sample, restore:     Maybe([2]f32),
+	sample_id, apply_id: u64,
+	sample_until, apply_until: f64,
+	sampled: bool,
+}
+
+preview_address_reopenable :: proc(address: string) -> bool {
+	return address == "about:blank" || strings.has_prefix(address, "http://") ||
+	strings.has_prefix(address, "https://") || strings.has_prefix(address, "file://") ||
+	strings.has_prefix(address, "data:")
+}
+
+preview_history_source :: proc(tab: ^Preview_Tab, address: string) {
+	history        := &tab.history
+	target, moving := history.target.?
+	history.target  = nil
+	if !preview_address_reopenable(address) do return
+	entries := to_slice(history.addresses)
+	if moving {
+		if entries[target] == address {
+			history.current = target
+			return
+		}
+		if history.restored {
+			delete(entries[target])
+			entries[target] = transfer_copy(address)
+			history.current = target
+			return
+		}
+	}
+	if len(entries) > 0 && entries[history.current] == address do return
+
+	if len(entries) > 0 {
+		for index := len(entries) - 1; index > history.current; index -= 1 {
+			delete(entries[index])
+			collections.ordered_remove(&history.addresses, index)
+		}
+	}
+	if history.addresses.count == PREVIEW_HISTORY_LIMIT {
+		delete(entries[0])
+		collections.ordered_remove(&history.addresses, 0)
+	}
+	_ = collections.append(&history.addresses, transfer_copy(address))
+	history.current = max(0, history.addresses.count - 1)
+}
+
+preview_history_target :: proc(tab: ^Preview_Tab, action: Web_Act) -> int {
+	if tab.awaiting_navigation || preview_loading(tab) || tab.history.target != nil || tab.resume == .Loading || tab.resume == .Scrolling do return -1
+	next := tab.history.current + (action == .Back ? - 1: 1)
+	return next >= 0 && next < tab.history.addresses.count ?next: -1
+}
+
+// Keep native navigation in the original WebView. A new WebView can only revisit observed addresses.
+preview_history_step :: proc(tab: ^Preview_Tab, action: Web_Act) -> (native: bool) {
+	next := preview_history_target(tab, action)
+	if !tab.history.restored {
+		if next >= 0 && web_can(tab, action) { tab.history.target = next }
+		return true
+	}
+	if next >= 0 && tab.view != nil {
+		tab.history.target = next
+		web_navigate_address(tab, to_slice(tab.history.addresses)[next])
+	}
+	return false
+}
+
+preview_position_reset :: proc(tab: ^Preview_Tab) {
+	tab.position.sample, tab.position.sampled, tab.position.sample_id = nil, false, 0
+}
+
+preview_position_script :: proc(tab: ^Preview_Tab, script: string) -> u64 {
+	tab.app.previews.position_scripts += 1
+	id := PREVIEW_POSITION_SCRIPT | tab.app.previews.position_scripts
+	web_script(tab, script, id)
+	return id
+}
+
+preview_position_sample :: proc(tab: ^Preview_Tab, now: f64) -> bool {
+	position := &tab.position
+	if tab.awaiting_navigation || preview_loading(tab) do return false
+	if position.sampled || tab.view == nil || tab.url == "" || tab.app.previews.host.script == nil do return true
+	if _, creating := tab.web.(Web_Creating); creating do return false
+	if _, ready := tab.web.(Web_Ready); !ready do return true
+	if position.sample_id == 0 {
+		position.sample_id    = preview_position_script(tab, "[window.scrollX, window.scrollY]")
+		position.sample_until = now + PREVIEW_POSITION_WAIT_MS
+	}
+	if now < position.sample_until do return false
+	position.sample_id, position.sampled = 0, true
+	return true
+}
+
+preview_position_reply :: proc(tab: ^Preview_Tab, id: u64, result: string) {
+	position := &tab.position
+	if id == position.apply_id {
+		position.apply_id = 0
+		if tab.resume == .Scrolling { tab.resume = .None }
+	}
+	if id != position.sample_id do return
+	position.sample_id, position.sampled = 0, true
+	if len(result) > 128 do return
+	data, error := json.parse(result, allocator = context.temp_allocator)
+	if error != nil do return
+	values, ok := json.as_array(data)
+	if !ok || len(values) != 2 do return
+	x, has_x := json.as_f64(values[0])
+	y, has_y := json.as_f64(values[1])
+	if has_x && has_y && x >= -1_000_000 && x <= 1_000_000 && y >= -1_000_000 && y <= 1_000_000 {
+		position.sample = [2]f32 {f32(x), f32(y)}
+	}
+}
+
+preview_navigation_end :: proc(tab: ^Preview_Tab, ok: bool) {
+	if preview_loading(tab) do return
+	if ok { preview_history_source(tab, tab.url) }
+	tab.history.target = nil
+	if tab.resume != .Loading do return
+	if !ok {
+		tab.resume = .Failed
+		return
+	}
+	tab.resume = .None
+	position  := &tab.position
+	if scroll, saved := position.restore.?; saved && tab.app.previews.host.script != nil {
+		position.apply_id    = preview_position_script(tab, fmt.temp("window.scrollTo({:f}, {:f}); true", scroll.x, scroll.y))
+		position.apply_until = ui.now_ms() + PREVIEW_POSITION_WAIT_MS
+		tab.resume = .Scrolling
+	}
+	position.restore = nil
+}

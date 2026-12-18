@@ -1,0 +1,178 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+#import "std:os"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+
+@(test)
+transfer_swarm_keeps_hidden_main_and_visible_detached_selections :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, source_frames := bench_app(t, false, 3)
+	if source == nil || source_frames == nil do return
+	swarm_main_on(source)
+	if !transfer_test_swarm_choose(t, source, source_frames, nil, BENCH_CHAT_ID) do return
+	swarm_main_off(source)
+	// Closing the main graph releases its pane. Its draft rejoins the same session's main composer.
+	if !testing.expect(t, source.swarm.selected.count == 1 && source.swarm.pane == nil) do return
+
+	page, _ := json.parse_string(bench_page(3))
+	session_window_detach(source, "ses_2", nil)
+	window := session_window_for(source, "ses_2")
+	if !testing.expect(t, window != nil) do return
+	chat_load(source, &source.panes[window.slot], page, false)
+	session_window_body(window, SWARM_VIEW)
+	if !transfer_test_swarm_choose(t, source, source_frames, window, "ses_2") do return
+	slot := window.swarm.pane.? or { testing.expect(t, false, "the detached detail pane exists"); return }
+	composer_set(&source.panes[slot].composer, "detached Swarm draft")
+
+	session_window_detach(source, "ses_3", nil)
+	hidden := session_window_for(source, "ses_3")
+	if !testing.expect(t, hidden != nil) do return
+	chat_load(source, &source.panes[hidden.slot], page, false)
+	session_window_body(hidden, SWARM_VIEW)
+	if !transfer_test_swarm_choose(t, source, source_frames, hidden, "ses_3") do return
+	source.session_windows.building = hidden
+	session_window_body(hidden, SWARM_VIEW)
+	source.session_windows.building = nil
+	window.swarm.focus_due = true
+
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target, target_frames := bench_app(t, false, 3)
+	if target == nil || target_frames == nil do return
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	restored        := session_window_for(target, "ses_2")
+	restored_hidden := session_window_for(target, "ses_3")
+	if !testing.expect(t, restored != nil && restored_hidden != nil) do return
+	chat_load(target, main_pane(target), page, false)
+	chat_load(target, &target.panes[restored.slot], page, false)
+	chat_load(target, &target.panes[restored_hidden.slot], page, false)
+	if !transfer_test_swarm_wait(t, target, target_frames) do return
+
+	transfer_test_swarm_selected(t, target, nil, BENCH_CHAT_ID)
+	transfer_test_swarm_selected(t, target, restored, "ses_2")
+	transfer_test_swarm_selected(t, target, restored_hidden, "ses_3")
+	testing.expect(t, restored_hidden.body == "" && restored_hidden.swarm.pane == nil)
+	restored_slot := restored.swarm.pane.? or { testing.expect(t, false, "the restored detached detail pane exists"); return }
+	detail        := &target.panes[restored_slot]
+	t_state       := view_state(target, SESSION_WINDOW_VIEW, "ses_2")
+	testing.expect_value(t, detail.chat.id, "ses_2")
+	testing.expect_value(t, ui.text_edit_string(&detail.composer.area), "detached Swarm draft")
+	testing.expect(t, restored.swarm.view.key != 0 && t_state.focus_key == restored.swarm.view.key)
+	testing.expect(t, !ui.view_is_open(&target.program_views, SWARM_VIEW) && target.swarm.pane == nil)
+	swarm_main_on(target)
+	session.wait_until(target_frames, proc(s: ^session.Session) -> bool {
+			app := (^App)(s.user)
+			return swarm_pane(app) != nil && app.swarm.view.key != 0
+		}, "the main graph reopens with its retained selection")
+	transfer_test_swarm_selected(t, target, nil, BENCH_CHAT_ID)
+	testing.expect(t, swarm_pane(target) != detail)
+}
+
+@(test)
+transfer_swarm_keeps_an_inactive_tab_and_its_detail_pane :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, source_frames := bench_app(t, false, 3)
+	if source == nil || source_frames == nil do return
+	swarm_open(source)
+	if !transfer_test_swarm_choose(t, source, source_frames, nil, BENCH_CHAT_ID) do return
+	detail := swarm_pane(source)
+	if !testing.expect(t, detail != nil) do return
+	composer_set(&detail.composer, "draft on inactive tab")
+	source.media.open = true
+	ui.view_open(&source.program_views, MEDIA_VIEW, source, owner = &source.state)
+	session.wait_until(source_frames, proc(s: ^session.Session) -> bool {
+			info, open := ui.view_info(&(^App)(s.user).program_views, SWARM_VIEW)
+			return open && !info.active
+		}, "the media tab covers the source Swarm")
+
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	target, target_frames := bench_app(t, false, 3)
+	if target == nil || target_frames == nil do return
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	page, _ := json.parse_string(bench_page(3))
+	chat_load(target, main_pane(target), page, false)
+	if !transfer_test_swarm_wait(t, target, target_frames) do return
+	info, open := ui.view_info(&target.program_views, SWARM_VIEW)
+	testing.expect(t, open && !info.active, "the restored Swarm tab stays inactive")
+	media, media_open := ui.view_info(&target.program_views, MEDIA_VIEW)
+	testing.expect(t, media_open && media.active)
+	transfer_test_swarm_selected(t, target, nil, BENCH_CHAT_ID)
+	restored := swarm_pane(target)
+	if testing.expect(t, restored != nil) {
+		testing.expect_value(t, ui.text_edit_string(&restored.composer.area), "draft on inactive tab")
+	}
+}
+
+@(test)
+transfer_swarm_refuses_a_selected_node_missing_from_the_tree :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, source_frames := bench_app(t, false, 3)
+	if source == nil || source_frames == nil do return
+	child   := `{"data":[{"id":"swarm-child","title":"Child","parentID":"ses_bench","time":{"created":1000}}]}`
+	data, _ := json.parse_string(child)
+	root    := main_pane(source).chat.id
+	children_load(source, main_pane(source), data)
+	swarm_open(source)
+	if !transfer_test_swarm_choose(t, source, source_frames, nil, "swarm-child") do return
+	swarm_close(source)
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+
+	target, target_frames := bench_app(t, false, 3)
+	if target == nil || target_frames == nil do return
+	defer transfer_state_destroy(target)
+	reason = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, reason == "", reason) do return
+	testing.expect_value(t, main_pane(target).chat.id, root)
+	ready, failed := transfer_state_view_ready(target)
+	testing.expect(t, !ready && !failed, "wait for the transcript")
+	page, _ := json.parse_string(bench_page(3))
+	chat_load(target, main_pane(target), page, false)
+	ready, failed = transfer_state_view_ready(target)
+	testing.expect(t, !ready && failed, "refuse the handoff when the selected node is gone")
+	testing.expect(t, !ui.view_is_open(&target.program_views, SWARM_VIEW))
+}
+
+@(private = "file")
+transfer_test_swarm_choose :: proc(t: ^testing.T, app: ^App, frames: ^session.Session, window: ^Session_Window, id: string) -> bool {
+	swarm := window == nil ? & app.swarm: &window.swarm
+	session.wait_until(frames, swarm, proc(_: ^session.Session, view: ^Swarm_View) -> bool {
+			return view.view.key != 0
+		}, "the source graph draws")
+	node, found := collections.get(&swarm.kept.ids, id)
+	if !testing.expect(t, found, id) do return false
+	app.session_windows.building = window
+	defer app.session_windows.building = nil
+	swarm_select(app, node)
+	return true
+}
+
+@(private = "file")
+transfer_test_swarm_selected :: proc(t: ^testing.T, app: ^App, window: ^Session_Window, id: string) {
+	app.session_windows.building = window
+	defer app.session_windows.building = nil
+	node := swarm_selected(app)
+	if testing.expect(t, node != nil, id) { testing.expect_value(t, node.id, id) }
+}
+
+@(private = "file")
+transfer_test_swarm_wait :: proc(t: ^testing.T, app: ^App, frames: ^session.Session) -> bool {
+	session.wait_until(frames, proc(s: ^session.Session) -> bool {
+			ready, failed := transfer_state_view_ready((^App)(s.user))
+			return ready || failed
+		}, "all Swarm selections are ready")
+	ready, failed := transfer_state_view_ready(app)
+	return testing.expect(t, ready && !failed)
+}

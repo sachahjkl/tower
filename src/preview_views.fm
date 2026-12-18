@@ -49,7 +49,8 @@ Previews :: struct {
 	by_session: collections.Map(string, ^Preview), // the browsers of the sessions not shown (keys: their own)
 	clock:      u64, // what Preview_Tab.used counts in
 	tabs_made:  u64, // what the tabs' ids count
-	win:        ^platform.Window, // the window the panel is in (nil: the main one)
+	position_scripts: u64,
+	win: ^platform.Window, // the window the panel is in (nil: the main one)
 }
 
 // The view exists, or is on its way. One that failed is made anew: a failure holds for this attempt, not for ever.
@@ -86,6 +87,8 @@ web_start :: proc(app: ^App, t: ^Preview_Tab) {
 // The view is destroyed, and what it would still say is dropped with it. (A view on its way closes itself when it comes: native.)
 web_close :: proc(app: ^App, t: ^Preview_Tab) {
 	preview_file_fallback_clear(t)
+	preview_position_reset(t)
+	t.awaiting_navigation, t.history.target = false, nil
 	if v := t.view; v != nil {
 		browser_calls_end(app, v, "The page was closed before it answered.")
 		app.previews.host.close(v.native)
@@ -113,6 +116,8 @@ web_parent :: proc(t: ^Preview_Tab, w: ^platform.Window) {
 // Every navigation of a tab comes here, whatever asked for it: a remote server's loopback address is translated to its
 // host (preview_reach). Returns the address the page goes to (temp memory).
 web_navigate :: proc(app: ^App, t: ^Preview_Tab, url: string) -> (reached: string) {
+	t.history.target, t.resume = nil, .None
+	t.position.restore         = nil
 	preview_file_fallback_clear(t)
 	from: string
 	reached, from = preview_reach(app, url)
@@ -121,8 +126,16 @@ web_navigate :: proc(app: ^App, t: ^Preview_Tab, url: string) -> (reached: strin
 	t.asked  = true
 	if t.url == "" { t.url = (strings.clone(reached, context.allocator) or_else "") }
 	if t.view == nil { web_start(app, t) }
-	if v := t.view; v != nil { app.previews.host.navigate(v.native, reached) }
+	web_navigate_address(t, reached)
 	return
+}
+
+web_navigate_address :: proc(t: ^Preview_Tab, address: string) {
+	if v := t.view; v != nil {
+		preview_position_reset(t)
+		t.awaiting_navigation = true
+		v.app.previews.host.navigate(v.native, address)
+	}
 }
 
 // Where `url` is reached from here (src/md/features/remote-localhost.md): for a remote server, a loopback host is that
@@ -149,12 +162,18 @@ preview_mapped_shown :: proc(app: ^App, t: ^Preview_Tab) -> string {
 }
 
 web_act :: proc(t: ^Preview_Tab, what: Web_Act) {
+	if what == .Back || what == .Forward {
+		if !preview_history_step(t, what) do return
+	}
 	if v := t.view; v != nil { v.app.previews.host.act(v.native, what) }
 }
 
 // Whether the page has a place to go Back or Forward to.
 web_can :: proc(t: ^Preview_Tab, what: Web_Act) -> bool {
 	v := t.view
+	if t.history.restored && (what == .Back || what == .Forward) {
+		return v != nil && preview_history_target(t, what) >= 0
+	}
 	return v != nil && v.app.previews.host.can(v.native, what)
 }
 
@@ -195,10 +214,18 @@ preview_front :: proc(p: ^Preview) -> ^Preview_Tab {
 @(private = "file")
 preview_tab_make :: proc(app: ^App) -> ^Preview_Tab {
 	app.previews.tabs_made += 1
+	return preview_tab_with_serial(app, app.previews.tabs_made)
+}
+
+preview_tab_with_serial :: proc(app: ^App, serial: u64) -> ^Preview_Tab {
 	t := (memory.new(Preview_Tab, context.allocator) or_else nil)
-	t.app, t.serial = app, app.previews.tabs_made
-	t.id = fmt.to_string("tab_00000000-0000-4000-8000-{:012x}", app.previews.tabs_made, allocator = context.allocator)
+	t.app, t.serial = app, serial
+	t.id = preview_tab_identifier(serial, context.allocator)
 	return t
+}
+
+preview_tab_identifier :: proc(serial: u64, allocator: Allocator) -> string {
+	return fmt.to_string("tab_00000000-0000-4000-8000-{:012x}", serial, allocator = allocator)
 }
 
 // The tab in front, one made if the session has none: an address bar has to have something to write in. It costs no view.
@@ -269,6 +296,10 @@ preview_tab_front :: proc(app: ^App, p: ^Preview, t: ^Preview_Tab) {
 tab_free :: proc(app: ^App, t: ^Preview_Tab) {
 	web_close(app, t)
 	delete(t.navs)
+
+	for address in to_slice(t.history.addresses) { delete(address) }
+
+	delete(t.history.addresses)
 	delete(t.url); delete(t.title); delete(t.id); delete(t.mapped)
 	ui.line_edit_destroy(&t.field)
 	memory.free(t, context.allocator)
@@ -439,7 +470,7 @@ preview_switch :: proc(app: ^App, key: string) {
 	p.shown = false
 	if t := preview_front(p); t != nil {
 		t.focus_address = false
-		tab_bring(app, t)
+		if p.open { tab_bring(app, t) }
 	}
 
 	// (the panel opens or closes with the session's browser; its place is the views' memory, which this does not change. One
@@ -474,9 +505,13 @@ preview_park :: proc(app: ^App) {
 
 // A tab with a view, its page loaded again from its address if the limit took the last one.
 preview_revive :: proc(app: ^App, t: ^Preview_Tab) {
-	lost := t.view == nil && t.url != ""
+	reload := t.view == nil && t.url != ""
+	if reload && (t.resume == .Waiting || t.resume == .Failed) { t.resume = .Loading }
 	web_start(app, t)
-	if lost { web_navigate(app, t, t.url) }
+	if reload {
+		if t.view != nil { web_navigate_address(t, t.url) }
+		else if t.resume == .Loading { t.resume = .Failed }
+	}
 }
 
 @(private = "file")

@@ -159,6 +159,23 @@ the new-tab button aside. Measure gaps from layout positions so the moving tabs 
 While the system owns the drag loop, repaint the source and panel through their window callbacks.
 For a returning page, the slot replaces the floating card. Show its title there until the drop.
 
+### Updating with previews open
+
+Transfer the selected server's current browser and its parked session browsers. Keep the session keys, tab
+identities and order, selected tabs, and address edits. Keep the current panel and detached tabs in their
+view layouts. Keep tab identities reserved even after all their pages close.
+
+Open the saved address in a new WebView in the same profile. Require open pages that had live content to
+finish loading before granting the update. Keep parked and background tabs lazy. Preserve the observed
+address trail for Back and Forward. Follow those addresses on demand so the update never replays requests
+to earlier pages. Sample the document scroll position asynchronously before transfer and restore it after
+the matching address loads. An unavailable scroll sample does not block the update.
+Discard old samples once per update request. Idle frames need no scan of browser views.
+
+Do not copy the WebView, script state, page inputs, active requests or POST bodies. An address that cannot
+be reopened in a fresh WebView keeps the old process in charge. A failed reload of an open page also keeps
+the old process in charge.
+
 ## A dialog opens with its answer
 
 A dialog whose content comes from the server or a worker calls `ui.view_not_ready` while that answer is on its way. Its

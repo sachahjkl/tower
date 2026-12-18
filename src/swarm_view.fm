@@ -211,6 +211,7 @@ Swarm_View :: struct {
 	fitted:    bool,
 	fit_w:     f32, // the graph box's width at the last build while a fit waits (frame px)
 	focus_due: bool, // give the graph the keyboard at its next build (it became the main view)
+	transfer_pending: bool,
 	pane:      Maybe(int), // the slot of the pane under the graph
 	split:     ui.Pane, // the pane's height (the toolkit's split)
 	output:    string, // the shell whose output shows under the graph (owned; "": none)
@@ -321,7 +322,7 @@ swarm_sync :: proc(app: ^App, em: f32, look := Swarm_Look {}) -> ^Swarm_Kept {
 	room := sv.room.x > 0 && sv.room.y > 0 ?sv.room: SWARM_ROOM_DEFAULT
 	room  = {math.round(room.x / 8) * 8, math.round(room.y / 8) * 8}
 	// (in Manual mode, resizing the panel never changes node coordinates or triggers a rebuild)
-	if app.prefs.swarm_layout == .Manual && k.made { room = k.at.room }
+	if app.prefs.swarm_layout == .Manual && k.computed != 0 { room = k.at.room }
 	at := Swarm_At {
 		root = hash.fnv64a(transmute([]u8) root), sessions = app.cx.sessions_ver, marks = app.cx.marks_ver, children = c.children_ver,
 		subs = c.subs_seq, live = c.live_ver, jobs = app.activity.jobs_ver, gen = c.gen, .em, .look,
@@ -439,7 +440,6 @@ swarm_enter_manual :: proc(app: ^App) {
 }
 
 // Safe fallback em when called outside a UI build (e.g. MCP tool or unit test).
-@(private = "file")
 swarm_default_em :: proc(app: ^App) -> f32 {
 	if swarm_state(app).kept.em > 0 do return swarm_state(app).kept.em
 	if app.prefs.font_size > 0 do return app.prefs.font_size
@@ -632,13 +632,8 @@ swarm_graph :: proc(k: ^Swarm_Kept, em: f32, room: [2]f32, choice: Swarm_Layout,
 	for e in to_slice(sw.edges) { has_kids[e.from] = true }
 
 	for &sn, i in to_slice(sw.nodes) {
-		id, known := collections.get(&k.ids, sn.id)
-		if !known {
-			k.next_id += 1
-			id         = k.next_id
-			_ = collections.set(&k.ids, (strings.clone(sn.id, context.allocator) or_else ""), id)
-		}
-		gid[i]       = id
+		id    := swarm_node_key(k, sn.id)
+		gid[i] = id
 		k.heights[i] = swarm_node_h(em) // (one in port, one out port: every node the same size; swarm.md)
 		if swarm_live(sn.state) { _ = collections.append(&k.live, i) }
 	}
@@ -1053,6 +1048,7 @@ swarm_view :: proc(_: ^ui.View, app: ^App) {
 // toolkit's split, the pane of the node selected.
 swarm_area :: proc(app: ^App, em: f32) {
 	sv := swarm_state(app)
+	if sv.transfer_pending do return
 	sc := max(ui.scale(), 0.01)
 	// (the place the layout fills: the graph's box as last laid out)
 	if sv.view.size.x > 0 && sv.view.size.y > 0 { sv.room = sv.view.size / sc }
@@ -1565,6 +1561,13 @@ swarm_selected :: proc(app: ^App) -> ^Swarm_Node {
 	return ok ? & to_slice(k.model.nodes)[i]: nil
 }
 
+swarm_node_key :: proc(kept: ^Swarm_Kept, name: string) -> u64 {
+	if id, known := collections.get(&kept.ids, name); known do return id
+	kept.next_id += 1
+	_ = collections.set(&kept.ids, (strings.clone(name, context.allocator) or_else ""), kept.next_id)
+	return kept.next_id
+}
+
 // The one door of a selection made by Tower (the arrows, a row of the list): the graph shows it, the pane follows.
 swarm_select :: proc(app: ^App, node: u64) {
 	sv := swarm_state(app)
@@ -1581,7 +1584,6 @@ swarm_pane :: proc(app: ^App) -> ^Chat_Pane {
 }
 
 // The session whose conversation the pane shows for the selection ("": none): a session's own, a wait's session's.
-@(private = "file")
 swarm_pane_session :: proc(app: ^App) -> string {
 	n := swarm_selected(app)
 	if n == nil do return ""

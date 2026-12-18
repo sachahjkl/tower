@@ -284,8 +284,9 @@ Keep pending forms by request identity, including their page, unsent answers and
 form disappears during reconciliation, refuse the handoff. A completed response belongs to the server.
 Keep an open shell editor as text. Keep an inbox edit separate from the composer draft it replaced. The inbox
 read must confirm that the original item still waits. Neither editor submits its contents during restoration.
-Restore the main Swarm selection by node identity after the replacement has read the tree. If the tree cannot
-reconstruct the selection and its pane, keep the old window. Selection in a detached or hidden Swarm stays a refusal.
+Restore each Swarm selection by node identity in the main window or the session window that owns it.
+Wait for the owning session's tree before accepting its selection or detail pane. A hidden Swarm stays hidden.
+Do not open a detail pane for a hidden Swarm that had none. Keep the old window if an identity cannot be restored.
 
 Restore each open command output view in its saved presentation. Rebuild its read-only grid from the captured
 output bytes and grid sizes. Restore the viewport, zoom and selection in that grid. The replacement does not run

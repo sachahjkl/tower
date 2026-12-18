@@ -33,6 +33,7 @@ Transfer_Pane :: struct {
 	scroll:       [2]f32,
 	upstream, focused: bool,
 	selection:         Transfer_Selection,
+	swarm_owner:       string,
 	editors:      Transfer_Editors,
 	window_body:  string,
 	window_share: f32,
@@ -56,7 +57,7 @@ Transfer_Parked :: struct {
 	arena:     memory.Growing_Arena,
 	worlds:    []Transfer_World,
 	active:    Transfer_World,
-	swarm:     Transfer_Swarm,
+	swarm:     []Transfer_Swarm,
 	outputs:   []Transfer_Output,
 	selection: [PANES_MAX]Transfer_Selection,
 	anchor:    [PANES_MAX]string,
@@ -68,9 +69,10 @@ Transfer_Snapshot :: struct {
 	drafts:      []Transfer_Draft,
 	services:    Continuity_Manifest,
 	layout:      Transfer_Layout,
-	swarm:       Transfer_Swarm,
+	swarm:       []Transfer_Swarm,
 	outputs:     []Transfer_Output,
 	output_next: int,
+	previews:    Transfer_Previews,
 	notices:     []notices.Entry,
 	notice_next: u64,
 	notice_history: bool,
@@ -125,7 +127,9 @@ transfer_state_capture :: proc(app: ^App, allocator: Allocator) -> ([]u8, string
 	if why != "" do return nil, why
 	snapshot.outputs, why = transfer_outputs_capture(app)
 	if why != "" do return nil, why
-	snapshot.output_next = int(app.cx.outputs.next)
+	snapshot.output_next   = int(app.cx.outputs.next)
+	snapshot.previews, why = transfer_previews_capture(app)
+	if why != "" do return nil, why
 	notice_log := missed_log(app)
 	entries    := memory.make_slice(notices.Entry, notice_log.entries.count, context.temp_allocator) or_else nil
 
@@ -216,7 +220,9 @@ transfer_capture_world :: proc(server: Transfer_Server, panes: ^[PANES_MAX]Chat_
 		case slot == (swarm.? or_else -1):
 			item.kind = .Swarm
 		case:
-			return {}, i18n.later("An open conversation pane has no transferable view.")
+			owner := transfer_detached_swarm_owner(panes, windows, slot)
+			if owner == "" { return {}, i18n.later("An open conversation pane has no transferable view.") }
+			item.kind, item.swarm_owner = .Swarm, owner
 		}
 		_ = collections.append(&items, item)
 	}
@@ -256,8 +262,11 @@ transfer_state_restore :: proc(app: ^App, snapshot: []u8) -> string {
 
 	app.server = transfer_server_index(app, saved.worlds[0].server)
 	transfer_restore_world(app, &saved.worlds[0])
-	transfer_layout_restore(app, saved.layout, len(saved.swarm.nodes) != 0)
+	transfer_previews_restore(app, saved.previews)
+	transfer_swarm_prepare(app, saved.swarm)
+	transfer_layout_restore(app, saved.layout, transfer_swarm_defers_view(saved.swarm))
 	transfer_notices_restore(app, &saved)
+	transfer_previews_start(app)
 	drafts_save_soon(app)
 	transfer_state_destroy(app)
 	app.transfer_parked.arena   = arena
@@ -265,10 +274,6 @@ transfer_state_restore :: proc(app: ^App, snapshot: []u8) -> string {
 	app.transfer_parked.active  = saved.worlds[0]
 	app.transfer_parked.swarm   = saved.swarm
 	app.transfer_parked.outputs = saved.outputs
-
-	for view in saved.layout.views {
-		if view.id == SWARM_VIEW { app.transfer_parked.swarm.view = view; break }
-	}
 
 	for &world in app.transfer_parked.worlds { world.server_index = transfer_server_index(app, world.server) }
 
@@ -363,7 +368,7 @@ transfer_restore_world :: proc(app: ^App, world: ^Transfer_World) {
 		switch saved.kind {
 		case .Main:
 		case .Aside: app.btw = slot
-		case .Swarm: app.swarm.pane = slot
+		case .Swarm: // Bound to its own graph after the tree is ready.
 		case .Detached:
 			window := &app.session_windows.slots[slot]
 			window^ = {.app, .slot, body = transfer_window_body(saved.window_body), share = saved.window_share}
@@ -395,6 +400,7 @@ transfer_restore_world :: proc(app: ^App, world: ^Transfer_World) {
 transfer_validate :: proc(app: ^App, saved: ^Transfer_Snapshot) -> bool {
 	if len(saved.worlds) == 0 || !transfer_layout_validate(app, saved.layout) || !transfer_outputs_validate(saved) { return false }
 	servers := collections.map_make(int, bool, 0, context.temp_allocator)
+	if !transfer_previews_validate(app, saved.previews, saved.layout.views) do return false
 
 	for world, index in saved.worlds {
 		server := transfer_server_index(app, world.server)
@@ -411,12 +417,13 @@ transfer_validate :: proc(app: ^App, saved: ^Transfer_Snapshot) -> bool {
 			if !transfer_caret_valid(pane.draft.text, pane.cursor) || !transfer_caret_valid(pane.draft.text, pane.mark) { return false }
 		}
 
-		if kinds[.Main] != 1 || kinds[.Aside] > 1 || kinds[.Swarm] > 1 || kinds[.Detached] > SESSION_WINDOWS_MAX { return false }
+		if kinds[.Main] != 1 || kinds[.Aside] > 1 || kinds[.Detached] > SESSION_WINDOWS_MAX { return false }
+		if index != 0 && kinds[.Swarm] != 0 do return false
 
 		for p in world.permissions { if p.id == "" || p.session == "" do return false }
 	}
 
-	return true
+	return transfer_swarm_validate(saved)
 }
 
 transfer_caret_valid :: proc(text: string, position: int) -> bool {

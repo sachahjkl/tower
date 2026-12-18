@@ -1,0 +1,126 @@
+#module tower
+
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+
+@(test)
+transfer_preview_restores_open_detached_and_parked_pages :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, frames := bench_app(t, false, 3)
+	if source == nil || frames == nil do return
+	source.previews.host = bench_web_host(true)
+	defer preview_forget(source)
+	source.preview.key = transfer_copy(BENCH_CHAT_ID)
+	first, page       := "http://127.0.0.1:8089/first", "http://127.0.0.1:8089/current"
+	preview_open(source, first, .Agent)
+	front := preview_front(&source.preview)
+	transfer_preview_test_load(front, first)
+	preview_go(source, front, page)
+	transfer_preview_test_load(front, page)
+	preview_set_title(front, "Current page")
+	ui.line_edit_set(&front.field, "http://draft")
+	front.field.cursor, front.field.mark = 7, 9
+
+	background := preview_tab_add(source, &source.preview, front = false)
+	preview_go(source, background, "http://127.0.0.1:8089/background")
+	transfer_preview_test_load(background, "http://127.0.0.1:8089/background")
+	detached     := preview_tab_add(source, &source.preview, front = false)
+	detached_url := "data:text/html,%3Ch1%3EDetached%3C%2Fh1%3E"
+	preview_go(source, detached, detached_url)
+	transfer_preview_test_load(detached, detached_url)
+	source.preview.detached, detached.window.open = 1, true
+	ui.view_open(&source.program_views, PREVIEW_PAGE_VIEW, detached, detached.id, &source.state)
+	ui.view_present(&source.program_views, PREVIEW_PAGE_VIEW, .External, instance = detached.id)
+	parked     := preview_entry(source, "parked-session")
+	parked.open = true
+	parked_tab := preview_tab_add(source, parked, front = false)
+	parked_url := "http://127.0.0.1:8089/parked"
+	preview_go(source, parked_tab, parked_url)
+	transfer_preview_test_load(parked_tab, parked_url)
+	tombstone := preview_tab_add(source, parked, front = false)
+	preview_tab_close(source, parked, tombstone)
+
+	// Complete the sample outside the frame that requested it.
+	ready := transfer_previews_sample(source)
+	testing.expect(t, !ready && front.position.sample_id != 0)
+
+	for view in to_slice(source.previews.views) {
+		tab    := view.tab
+		result := tab == front ?"[3, 780]": "[0, 0]"
+		web_event_add(view, .Script, tab.position.sample_id, transmute([]u8) result)
+	}
+
+	web_events_drain(source)
+	testing.expect(t, transfer_previews_sample(source))
+	snapshot, why := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, why == "", why) do return
+	defer delete(snapshot)
+
+	target, target_frames := bench_app(t, false, 3)
+	if target == nil || target_frames == nil do return
+	target.previews.host = bench_web_host(true)
+	defer { preview_forget(target); transfer_state_destroy(target) }
+	why = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, why == "", why) do return
+	ready, failed := transfer_previews_ready(target)
+	testing.expect(t, !ready && !failed, "wait for the restored pages")
+	restored := preview_front(&target.preview)
+	if !testing.expect(t, restored != nil && restored.view != nil) do return
+	testing.expect_value(t, target.previews.tabs_made, source.previews.tabs_made)
+	testing.expect_value(t, restored.id, front.id)
+	testing.expect_value(t, restored.title, "Current page")
+	testing.expect_value(t, ui.line_edit_string(&restored.field), "http://draft")
+	testing.expect_value(t, restored.field.mark, 9)
+	testing.expect_value(t, to_slice((^Bench_View)(restored.view.native).urls)[0], page)
+	restored_background := preview_tab_of(&target.preview, background.id)
+	testing.expect(t, restored_background != nil && restored_background.view == nil)
+	restored_detached := preview_tab_of(&target.preview, detached.id)
+	if !testing.expect(t, restored_detached != nil && restored_detached.window.open && restored_detached.view != nil) do return
+	testing.expect(t, ui.view_presentation(&target.program_views, PREVIEW_PAGE_VIEW, detached.id) == .External)
+	testing.expect_value(t, to_slice((^Bench_View)(restored_detached.view.native).urls)[0], detached_url)
+
+	transfer_preview_test_load(restored, page)
+	transfer_preview_test_load(restored_detached, detached_url)
+	ready, failed = transfer_previews_ready(target)
+	testing.expect(t, !ready && !failed, "wait for the page position")
+	testing.expect(t, strings.contains((^Bench_View)(restored.view.native).position_script, "780"))
+
+	for tab in ([]^Preview_Tab { restored, restored_detached }) {
+		web_event_add(tab.view, .Script, tab.position.apply_id, transmute([]u8) "true")
+	}
+
+	web_events_drain(target)
+	ready, failed = transfer_previews_ready(target)
+	testing.expect(t, ready && !failed)
+	testing.expect_value(t, ui.line_edit_string(&restored.field), "http://draft")
+	testing.expect(t, web_can(restored, .Back))
+	web_act(restored, .Back)
+	testing.expect_value(t, to_slice((^Bench_View)(restored.view.native).urls)[1], first)
+	transfer_preview_test_load(restored, first)
+	testing.expect(t, web_can(restored, .Forward))
+
+	saved_parked := preview_entry(target, "parked-session")
+	saved_tab    := preview_tab_of(saved_parked, parked_tab.id)
+	if !testing.expect(t, saved_parked.open && saved_tab != nil && saved_tab.view == nil) do return
+	preview_revive(target, saved_tab)
+	testing.expect_value(t, to_slice((^Bench_View)(saved_tab.view.native).urls)[0], parked_url)
+
+	// A load failure prevents handoff even if the native controller is ready.
+	restored_detached.resume = .Loading
+	web_event_add(restored_detached.view, .Loaded, 2, []u8 {0})
+	web_events_drain(target)
+	ready, failed = transfer_previews_ready(target)
+	testing.expect(t, !ready && failed)
+}
+
+@(private = "file")
+transfer_preview_test_load :: proc(tab: ^Preview_Tab, address: string) {
+	view := tab.view
+	web_event_add(view, .Ready, 0, nil)
+	web_event_add(view, .Nav_Start, 1, nil)
+	web_event_add(view, .Source, 0, transmute([]u8) address)
+	web_event_add(view, .Loaded, 1, []u8 {1})
+	web_events_drain(tab.app)
+}

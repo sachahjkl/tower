@@ -39,3 +39,7 @@ candidate restores without input. A claim lock keeps ordinary starts from taking
 instance name during the exchange. If the exchange fails, the old window resumes input.
 A brief disconnect during the final grant keeps verification pending within the worker's
 three-second bound. A late frame cannot overwrite the worker's timeout result.
+
+Snapshot version 5 carries preview tabs and Swarm selections for each owner.
+A candidate with an earlier layout must refuse before it changes the session.
+Restore a hidden selection without opening the graph or moving keyboard focus.

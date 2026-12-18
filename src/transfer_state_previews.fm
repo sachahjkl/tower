@@ -1,0 +1,257 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+i18n :: #import "trame:i18n"
+#import "trame:ui"
+
+Transfer_Preview_Tab :: struct {
+	serial: u64,
+	url, mapped, title, address: string,
+	cursor, mark:   int,
+	address_scroll: f32,
+	history:        []string,
+	current:        int,
+	scroll:         [2]f32,
+	has_scroll:     bool,
+	asked: bool,
+}
+
+Transfer_Preview :: struct {
+	key:  string,
+	open: bool,
+	front, detached: int,
+	tabs: []Transfer_Preview_Tab,
+}
+
+Transfer_Previews :: struct {
+	active:    Transfer_Preview,
+	parked:    []Transfer_Preview,
+	tabs_made: u64,
+}
+
+transfer_previews_sample :: proc(app: ^App) -> (ready: bool) {
+	ready = true
+	now  := ui.now_ms()
+
+	for view in to_slice(app.previews.views) {
+		if !preview_position_sample(view.tab, now) { ready = false }
+	}
+
+	return
+}
+
+transfer_previews_check :: proc(app: ^App) -> string {
+	for view in to_slice(app.previews.views) {
+		tab := view.tab
+		if tab.awaiting_navigation || preview_loading(tab) || tab.history.target != nil {
+			return i18n.later("Wait for the preview to finish navigating before updating.")
+		}
+	}
+
+	return ""
+}
+
+transfer_previews_capture :: proc(app: ^App) -> (result: Transfer_Previews, why: string) {
+	parked := collections.array_make(Transfer_Preview, app.previews.by_session.count, context.temp_allocator)
+	result.tabs_made   = app.previews.tabs_made
+	result.active, why = transfer_preview_capture(&app.preview)
+	if why != "" do return
+
+	for entry in app.previews.by_session.entries {
+		if entry.state != .Occupied do continue
+		saved, error := transfer_preview_capture(entry.value)
+		if error != "" do return {}, error
+		_ = collections.append(&parked, saved)
+	}
+
+	result.parked = to_slice(parked)
+	return
+}
+
+transfer_preview_capture :: proc(preview: ^Preview) -> (saved: Transfer_Preview, why: string) {
+	tabs, error := memory.make_slice(Transfer_Preview_Tab, preview.tabs.count, context.temp_allocator)
+	if error != .None { return {}, i18n.later("Tower could not allocate the update snapshot.") }
+	saved = {key = preview.key, open = preview.open, front = preview.front, detached = preview.detached, .tabs}
+
+	for tab, index in to_slice(preview.tabs) {
+		if tab.url != "" && !preview_address_reopenable(tab.url) {
+			return {}, i18n.later("A preview address cannot be reopened in the new version.")
+		}
+		field := &tab.field
+		tabs[index] = {
+			serial = tab.serial, url = tab.url, mapped = tab.mapped, title = tab.title, address = ui.line_edit_string(field),
+			cursor = field.cursor, mark = field.mark, address_scroll = field.scroll_x, asked = tab.asked,
+			history = to_slice(tab.history.addresses), current = tab.history.current,
+		}
+		scroll, known := tab.position.sample.?
+		if !known { scroll, known = tab.position.restore.? }
+		tabs[index].scroll, tabs[index].has_scroll = scroll, known
+	}
+
+	return
+}
+
+transfer_previews_fields :: proc(codec: ^Transfer_Codec, previews: ^Transfer_Previews) {
+	transfer_u64(codec, &previews.tabs_made)
+	transfer_preview_fields(codec, &previews.active)
+	transfer_array(codec, &previews.parked, TRANSFER_RECORD_LIMIT)
+
+	for &preview in previews.parked { transfer_preview_fields(codec, &preview) }
+}
+
+transfer_preview_fields :: proc(codec: ^Transfer_Codec, preview: ^Transfer_Preview) {
+	transfer_text(codec, &preview.key)
+	transfer_bool(codec, &preview.open)
+	transfer_int(codec, &preview.front)
+	transfer_int(codec, &preview.detached)
+	transfer_array(codec, &preview.tabs, TRANSFER_RECORD_LIMIT)
+
+	for &tab in preview.tabs {
+		transfer_u64(codec, &tab.serial)
+		transfer_text(codec, &tab.url)
+		transfer_text(codec, &tab.mapped)
+		transfer_text(codec, &tab.title)
+		transfer_text(codec, &tab.address)
+		transfer_int(codec, &tab.cursor)
+		transfer_int(codec, &tab.mark)
+		transfer_f32(codec, &tab.address_scroll)
+		transfer_bool(codec, &tab.asked)
+		transfer_array(codec, &tab.history, PREVIEW_HISTORY_LIMIT)
+
+		for &address in tab.history { transfer_text(codec, &address) }
+
+		transfer_int(codec, &tab.current)
+		transfer_bool(codec, &tab.has_scroll)
+		transfer_f32(codec, &tab.scroll.x)
+		transfer_f32(codec, &tab.scroll.y)
+	}
+}
+
+transfer_previews_validate :: proc(app: ^App, previews: Transfer_Previews, views: []Transfer_View) -> bool {
+	if previews.tabs_made == ~u64(0) do return false
+	serials := collections.map_make(u64, bool, 0, context.temp_allocator)
+	keys    := collections.map_make(string, bool, 0, context.temp_allocator)
+	if !transfer_preview_validate(previews.active, previews.tabs_made, &serials) do return false
+	_ = collections.set(&keys, previews.active.key, true)
+
+	for preview in previews.parked {
+		if preview.detached != 0 || collections.has(&keys, preview.key) do return false
+		if !transfer_preview_validate(preview, previews.tabs_made, &serials) do return false
+		_ = collections.set(&keys, preview.key, true)
+	}
+
+	if serials.count > 0 && !preview_available(app) do return false
+	active := previews.active
+	pages  := collections.map_make(string, bool, active.detached, context.temp_allocator)
+
+	for tab in active.tabs[len(active.tabs) - active.detached:] {
+		id := preview_tab_identifier(tab.serial, context.temp_allocator)
+		_   = collections.set(&pages, id, true)
+	}
+
+	panel := false
+
+	for view in views {
+		switch view.id {
+		case PREVIEW_VIEW:
+			if panel || view.instance != "" do return false
+			mem := ui.views_parse(view.layout) or_else {}
+			if !active.open && mem.as != .External do return false
+			panel = true
+		case PREVIEW_PAGE_VIEW:
+			mem := ui.views_parse(view.layout) or_else {}
+			if mem.as != .External || !collections.has(&pages, view.instance) do return false
+			collections.remove(&pages, view.instance)
+		}
+	}
+
+	return pages.count == 0 && (!active.open || panel)
+}
+
+transfer_preview_validate :: proc(preview: Transfer_Preview, latest: u64, serials: ^collections.Map(u64, bool)) -> bool {
+	count := len(preview.tabs)
+	if preview.detached < 0 || preview.detached > count || (preview.detached > 0 && !preview.open) do return false
+	if preview.front < 0 || preview.front >= max(1, count - preview.detached) do return false
+	if preview.open && count == 0 do return false
+
+	for tab in preview.tabs {
+		if tab.serial == 0 || tab.serial > latest || collections.has(serials, tab.serial) do return false
+		_ = collections.set(serials, tab.serial, true)
+		if tab.url != "" && !preview_address_reopenable(tab.url) do return false
+		if tab.current < 0 || tab.current >= max(1, len(tab.history)) do return false
+		if !transfer_caret_valid(tab.address, tab.cursor) || !transfer_caret_valid(tab.address, tab.mark) do return false
+
+		for address in tab.history { if !preview_address_reopenable(address) do return false }
+	}
+
+	return true
+}
+
+transfer_previews_restore :: proc(app: ^App, saved: Transfer_Previews) {
+	preview_forget(app)
+	preview_free(app, &app.preview)
+	app.preview = transfer_preview_restore(app, saved.active)
+	app.previews.tabs_made = saved.tabs_made
+
+	for item in saved.parked {
+		preview := memory.new(Preview, context.allocator) or_else nil
+		preview^ = transfer_preview_restore(app, item)
+		_        = collections.set(&app.previews.by_session, preview.key, preview)
+	}
+}
+
+transfer_preview_restore :: proc(app: ^App, saved: Transfer_Preview) -> Preview {
+	preview := Preview {key = transfer_copy(saved.key), open = saved.open, front = saved.front, detached = saved.detached}
+
+	for item, index in saved.tabs {
+		tab := preview_tab_with_serial(app, item.serial)
+		tab.url, tab.mapped, tab.title = transfer_copy(item.url), transfer_copy(item.mapped), transfer_copy(item.title)
+		tab.asked       = item.asked
+		tab.window.open = index >= len(saved.tabs) - saved.detached
+		tab.history.restored, tab.history.current = true, item.current
+
+		for address in item.history { _ = collections.append(&tab.history.addresses, transfer_copy(address)) }
+
+		if tab.url != "" && tab.history.addresses.count == 0 { preview_history_source(tab, tab.url) }
+		ui.line_edit_set(&tab.field, item.address)
+		tab.field.cursor, tab.field.mark, tab.field.scroll_x = item.cursor, item.mark, item.address_scroll
+		if item.has_scroll { tab.position.restore = item.scroll }
+		if tab.url != "" { tab.resume = .Waiting }
+		_ = collections.append(&preview.tabs, tab)
+	}
+
+	return preview
+}
+
+transfer_previews_start :: proc(app: ^App) {
+	preview := &app.preview
+	if !preview.open do return
+
+	for tab, index in to_slice(preview.tabs) {
+		if tab.resume == .Waiting && (index == preview.front || tab.window.open) { preview_revive(app, tab) }
+	}
+}
+
+transfer_previews_ready :: proc(app: ^App) -> (ready, failed: bool) {
+	preview := &app.preview
+	if !preview.open do return true, false
+	ready = true
+
+	for tab, index in to_slice(preview.tabs) {
+		if index != preview.front && !tab.window.open do continue
+		switch tab.resume {
+		case .Failed: return false, true
+		case .Waiting, .Loading: ready = false
+		case .Scrolling:
+			if ui.now_ms() < tab.position.apply_until {
+				ready = false
+			} else {
+				tab.position.apply_id, tab.resume = 0, .None
+			}
+		case .None:
+		}
+	}
+
+	return
+}
