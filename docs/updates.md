@@ -34,6 +34,16 @@ agent and restores pending permissions and forms. Tower keeps the active prompt 
 without sending it again. If the new window cannot verify the agent or its session history,
 Tower keeps the current window open. If the agent is closing, Tower waits for cleanup.
 
+Once Tower commits the update, the new window stays open. Tower tries up to three
+times to confirm control of each service. Only confirmed services accept new actions.
+If a service does not confirm, Tower marks that agent unavailable. You can still use
+the other sessions. The same restriction applies if the old window cannot regain
+control after cancellation. Tower never starts another agent or repeats an action
+to recover the connection. When you select an affected tab, Tower explains how to
+continue. Wait one minute for the old service lease to expire. On the agent home
+page, select **Try again** to start a new agent. If the previous service still
+holds the entry lock, Tower refuses to start a second agent.
+
 Tower restores command output in the main window or the detached session window that owned it.
 If Tower cannot identify that window, it cancels the update. For a running command with a server ID,
 it reads the remaining output from the saved position. If the event stream drops, Tower checks

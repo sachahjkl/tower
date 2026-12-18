@@ -13,16 +13,18 @@ time :: #import "std:temporal"
 
 ACP_CLIENT_RETRY :: 500 * time.Millisecond
 
+Acp_Authority :: enum { Observer, Writer, Degraded }
+
 Acp_Client :: struct {
 	service: Acp_Service_Process,
-	entry: Server,
-	login, end_text: string,
-	suspended, want_v2: bool,
-	expected_generation: u64,
+	entry:   Server,
+	login, end_text:      string,
+	suspended, want_v2:   bool,
+	expected_generation:  u64,
 	published_generation: Atomic(u64),
-	ready: Atomic(bool),
-	writable: Atomic(bool),
-	detached: Atomic(bool),
+	ready:      Atomic(bool),
+	authority:  Atomic(Acp_Authority),
+	detached:   Atomic(bool),
 	close_sent: Atomic(bool),
 }
 
@@ -32,48 +34,66 @@ acp_client_make :: proc(app: ^App, entry: Server, endpoint: Acp_Service_Endpoint
 	c := conn_make(app, {}, ACP_CLIENT_TRANSPORT, CONN_WORKERS, caps = AGENT_CAPS)
 	a := (memory.new(Acp_Client, context.allocator) or_else nil)
 	a.entry = {
-		name = (strings.clone(entry.name, context.allocator) or_else ""),
+		name    = (strings.clone(entry.name, context.allocator) or_else ""),
 		command = (strings.clone(entry.command, context.allocator) or_else ""),
-		folder = (strings.clone(entry.folder, context.allocator) or_else ""),
+		folder  = (strings.clone(entry.folder, context.allocator) or_else ""),
 	}
-	a.login = acp_login_command(entry.command)
+	a.login   = acp_login_command(entry.command)
 	a.want_v2 = app.prefs.acp_v2
 	a.expected_generation = generation
 	if generation != 0 {
 		a.service.endpoint = {
 			instance = (strings.clone(endpoint.instance, context.allocator) or_else ""), port = endpoint.port,
-			certificate = transmute([]u8) (strings.clone(string(endpoint.certificate), context.allocator) or_else ""),
-			writer = (strings.clone(endpoint.writer, context.allocator) or_else ""),
+			certificate = transmute([]u8)(strings.clone(string(endpoint.certificate), context.allocator) or_else ""),
+			writer      = (strings.clone(endpoint.writer, context.allocator) or_else ""),
 		}
 	}
 	c.acp_client = a
 	return c
 }
 
+// The interface takes ownership of the worker's token. A stream greeting
+// cannot grant writes, even if the service has already promoted the reader.
+acp_client_authorize :: proc(c: ^Conn, reader: string) {
+	a := c.acp_client
+	delete(a.service.endpoint.reader)
+	a.service.endpoint.reader = reader
+	// The lease, not local process cleanup, ends an unconfirmed service.
+	if reader == "" { a.detached.store(true, .Release) }
+	a.authority.store(reader == "" ? .Degraded: .Writer, .Release)
+	_ = c.stop_wake.add(1, .Seq_Cst)
+	sync.futex_broadcast(&c.stop_wake)
+	if reader == "" && world_enter(c.app, c) {
+		c.app.link = .Agent_Ended
+		if c.app.visiting == nil { acp_show_recovery(c.app, c) }
+		world_leave(c.app, c)
+	}
+}
+
 acp_client_start :: proc(c: ^Conn) {
 	conn_hold(c)
 	app_chore(c.app, proc(data: rawptr) {
-		c := (^Conn)(data)
-		if !conn_stopped(c) { c.event_thread = threads.create_and_start_with_data(c, acp_client_events) }
-		if c.event_thread == nil { conn_release_post(c) }
-	}, c)
+			c := (^Conn)(data)
+			if !conn_stopped(c) { c.event_thread = threads.create_and_start_with_data(c, acp_client_events) }
+			if c.event_thread == nil { conn_release_post(c) }
+		}, c)
 }
 
 acp_client_stop :: proc(c: ^Conn) {
 	if c.acp_client.detached.load(.Acquire) do return
 	conn_hold(c)
 	app_chore(c.app, proc(data: rawptr) {
-		c := (^Conn)(data)
-		acp_client_stop_service(c.acp_client)
-		conn_release_post(c)
-	}, c)
+			c := (^Conn)(data)
+			acp_client_stop_service(c.acp_client)
+			conn_release_post(c)
+		}, c)
 }
 
 @(private = "file")
 acp_client_stop_service :: proc(a: ^Acp_Client) {
-	if !a.writable.load(.Acquire) || a.detached.load(.Acquire) || a.close_sent.exchange(true, .Acq_Rel) do return
+	if a.authority.load(.Acquire) != .Writer || a.detached.load(.Acquire) || a.close_sent.exchange(true, .Acq_Rel) do return
 	endpoint := &a.service.endpoint
-	_, _ = acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, .Post, "/tower-acp/close", allocator = context.temp_allocator)
+	_, _      = acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, .Post, "/tower-acp/close", allocator = context.temp_allocator)
 }
 
 @(private = "file")
@@ -87,7 +107,8 @@ acp_client_fetch :: proc(c: ^Conn, method, path, body: string, allocator: Alloca
 	case "DELETE": verb = .Delete
 	case: return 501, "", true
 	}
-	if verb != .Get && !a.writable.load(.Acquire) do return 403, "", true
+	authority := a.authority.load(.Acquire)
+	if authority == .Degraded || (verb != .Get && authority != .Writer) do return 403, "", true
 	endpoint := &a.service.endpoint
 	status, reply = acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, verb, path, body,
 		timeout = i32(REQUEST_TIMEOUT / time.Millisecond), allocator = allocator)
@@ -122,7 +143,10 @@ acp_client_close :: proc(c: ^Conn) {
 acp_client_online :: proc(c: ^Conn) {
 	if c.stream_epoch.load(.Acquire) % 2 == 1 do return
 	epoch := c.stream_epoch.add(1, .Acq_Rel) + 1
-	_ = ui.post(&c.app.state, proc(data: rawptr, epoch: u64) { conn_stream_up((^Conn)(data), epoch) }, c, epoch)
+	_ = ui.post(&c.app.state, proc(data: rawptr, epoch: u64) {
+			conn := (^Conn)(data)
+			if !acp_degraded(conn) { conn_stream_up(conn, epoch) }
+		}, c, epoch)
 }
 
 @(private = "file")
@@ -146,14 +170,14 @@ acp_client_event :: proc(c: ^Conn, text: string) -> bool {
 	kind := Acp_Notice_Kind(tag)
 	switch kind {
 	case .Online:
-		if c.acp_client.expected_generation != 0 && !c.acp_client.writable.load(.Acquire) do return false
+		if c.acp_client.authority.load(.Acquire) != .Writer do return false
 		c.acp_client.published_generation.store(u64(json.integer(message, "generation")), .Release)
 		acp_client_online(c)
 	case .Sign_In, .Down, .Retrying:
-		if c.acp_client.expected_generation != 0 && !c.acp_client.writable.load(.Acquire) do return false
+		if c.acp_client.authority.load(.Acquire) != .Writer do return false
 		acp_client_offline(c)
 		c.acp_client.published_generation.store(0, .Release)
-		acp_window_notice(c, { .kind, text = json.text(message, "text"), suspended = json.boolean(message, "suspended") })
+		acp_window_notice(c, {.kind, text = json.text(message, "text"), suspended = json.boolean(message, "suspended")})
 	case .Caps:
 		acp_window_notice(c, {kind = .Caps, caps = transmute(Backend_Caps) u64(json.integer(message, "caps"))})
 	case .Ended:
@@ -164,17 +188,17 @@ acp_client_event :: proc(c: ^Conn, text: string) -> bool {
 
 @(private = "file")
 acp_client_subscribe :: proc(c: ^Conn) -> (hello: json.Value, status: int) {
-	a := c.acp_client
+	a        := c.acp_client
 	endpoint := &a.service.endpoint
 	found, reply := acp_service_call(endpoint.port, endpoint.certificate, endpoint.writer, .Get, "/tower-acp/subscribe", allocator = context.temp_allocator)
 	if found != 200 do return nil, found
 	hello, error := json.parse(transmute([]u8) reply, allocator = context.temp_allocator)
-	generation := u64(json.integer(hello, "generation"))
-	online := json.boolean(hello, "online")
-	observer := a.expected_generation != 0 && !a.writable.load(.Acquire)
+	generation   := u64(json.integer(hello, "generation"))
+	online       := json.boolean(hello, "online")
+	observer     := a.authority.load(.Acquire) == .Observer
 	if error.kind != .None || json.integer(hello, "protocol") != ACP_SERVICE_PROTOCOL ||
-		json.text(hello, "instance") != endpoint.instance ||
-		(observer && (generation != a.expected_generation || !online)) do return nil, 409
+	json.text(hello, "instance") != endpoint.instance || json.boolean(hello, "writer") == observer ||
+	(observer && (generation != a.expected_generation || !online)) do return nil, 409
 	return hello, found
 }
 
@@ -187,24 +211,28 @@ acp_client_wake_waits :: proc(c: ^Conn, hello: json.Value) {
 	if len(waits) == 0 do return
 	post := (memory.new(Acp_Wait_Sessions, context.allocator) or_else nil)
 	if post == nil do return
-	post.conn = c
+	post.conn     = c
 	post.sessions = (memory.make_slice(string, len(waits), context.allocator) or_else nil)
+
 	for id, index in waits { post.sessions[index] = (strings.clone(json.text(id), context.allocator) or_else "") }
+
 	if !ui.post(&c.app.state, proc(data: rawptr, _: u64) {
-		post := (^Acp_Wait_Sessions)(data)
-		defer acp_client_waits_free(post)
-		c := post.conn
-		if !world_enter(c.app, c) do return
-		defer world_leave(c.app, c)
-		for session in post.sessions {
-			if session != "" && !pane_shows(c.app, session) { session_waits_load(c.app, session) }
-		}
-	}, post) { acp_client_waits_free(post) }
+			post := (^Acp_Wait_Sessions)(data)
+			defer acp_client_waits_free(post)
+			c := post.conn
+			if !world_enter(c.app, c) do return
+			defer world_leave(c.app, c)
+
+			for session in post.sessions {
+				if session != "" && !pane_shows(c.app, session) { session_waits_load(c.app, session) }
+			}
+		}, post) {acp_client_waits_free(post)}
 }
 
 @(private = "file")
 acp_client_waits_free :: proc(post: ^Acp_Wait_Sessions) {
 	for id in post.sessions { delete(id) }
+
 	delete(post.sessions)
 	memory.free(post, context.allocator)
 }
@@ -213,7 +241,6 @@ acp_client_waits_free :: proc(post: ^Acp_Wait_Sessions) {
 acp_client_stream_started :: proc(c: ^Conn, hello: json.Value) {
 	a := c.acp_client
 	acp_window_notice(c, {kind = .Caps, caps = transmute(Backend_Caps) u64(json.integer(hello, "caps"))})
-	a.writable.store(json.boolean(hello, "writer"), .Release)
 	a.ready.store(true, .Release)
 	if a.expected_generation != 0 { acp_service_test_mark("TOWER_APP20_ACP_SUBSCRIBED") }
 	if json.boolean(hello, "online") {
@@ -244,16 +271,18 @@ acp_client_stream :: proc(c: ^Conn) -> int {
 	}
 	buffer: [8192]u8
 	started := false
+
 	for !conn_stopped(c) {
 		count, done, read_error := http.http_stream_read(&stream, buffer)
-		if read_error != .None do return 0
+		if read_error != .None || a.authority.load(.Acquire) == .Degraded do return 0
 		if count > 0 {
 			// A header can arrive before the first chunk. Wait for the stream to start
 			// before allowing mirror reads on a different connection.
 			if !started { acp_client_stream_started(c, hello); started = true }
 			if http.sse_parser_feed(&parser, buffer[:count]) != .None do return 409
+
 			for {
-				event := http.sse_parser_next_event(&parser) or_break
+				event   := http.sse_parser_next_event(&parser) or_break
 				applied := acp_client_event(c, event.data)
 				http.sse_event_destroy(&event, context.allocator)
 				if !applied do return 409
@@ -261,6 +290,7 @@ acp_client_stream :: proc(c: ^Conn) -> int {
 		}
 		if done do return 0
 	}
+
 	return 200
 }
 
@@ -276,18 +306,27 @@ acp_client_events :: proc(data: rawptr) {
 			return
 		}
 		a.service = service
-		a.writable.store(true, .Release)
+		a.authority.store(.Writer, .Release)
 	}
 	defer if conn_stopped(c) { acp_client_stop_service(a) }
-	for !conn_stopped(c) {
+
+	for !conn_stopped(c) && a.authority.load(.Acquire) != .Degraded {
 		/* temp_guard */
 		status := acp_client_stream(c)
-		if conn_stopped(c) do break
-		if status == 401 || (a.expected_generation != 0 && !a.writable.load(.Acquire)) do break
+		if conn_stopped(c) || status == 401 || a.authority.load(.Acquire) == .Degraded do break
 		acp_window_notice(c, {kind = .Retrying})
-		wake := c.stop_wake.load(.Acquire)
-		if !conn_stopped(c) { _ = sync.futex_wait_with_timeout(&c.stop_wake, wake, ACP_CLIENT_RETRY) }
+
+		// Before Grant this notice vetoes the handoff. After Commit the same
+		// thread must survive until the interface publishes the writer token.
+		for {
+			wake := c.stop_wake.load(.Acquire)
+			if conn_stopped(c) || a.authority.load(.Acquire) == .Degraded do break
+			observer := a.authority.load(.Acquire) == .Observer
+			_         = sync.futex_wait_with_timeout(&c.stop_wake, wake, ACP_CLIENT_RETRY)
+			if !observer || a.authority.load(.Acquire) != .Observer do break
+		}
 	}
+
 	a.ready.store(false, .Release)
-	if !conn_stopped(c) { acp_window_notice(c, {kind = .Down, text = i18n.tr("The private agent service is no longer available.")}) }
+	if !conn_stopped(c) { acp_window_notice(c, { kind = .Down, text = i18n.tr("The private agent service is no longer available.") }) }
 }

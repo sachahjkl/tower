@@ -16,7 +16,7 @@ time :: #import "std:temporal"
 
 @(private = "file")
 Acp_Service_Fixture :: struct {
-	endpoint: ^Acp_Service_Endpoint,
+	endpoint:       ^Acp_Service_Endpoint,
 	writer, reader: string,
 }
 
@@ -30,13 +30,145 @@ acp_service_fixture_call :: proc(fixture: ^Acp_Service_Fixture, token: string, m
 @(private = "file")
 acp_service_fixture_wait :: proc(t: ^testing.T, fixture: ^Acp_Service_Fixture, path: string, part: string) -> string {
 	start := time.monotonic_now()
+
 	for time.monotonic_since(start) < 8 * time.Second {
 		status, body := acp_service_fixture_call(fixture, fixture.writer, .Get, path)
 		if status == 200 && strings.contains(body, part) do return body
 		threads.sleep(2 * time.Millisecond)
 	}
+
 	testing.expectf(t, false, "{} did not contain {}", path, part)
 	return ""
+}
+
+@(test)
+acp_service_commit_resolves_each_service_after_a_lost_reply :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	random: [16]u8
+	crypto.rand_bytes(random)
+	suffix := encoding.hex_encode(random, allocator = context.temp_allocator) or_else ""
+	dir    := fsx.path_join(fsx.temp_dir(context.temp_allocator), fmt.temp("tower-claim-test-{}", suffix))
+	if !testing.expect(t, os.make_directory(dir, { .Read_User, .Write_User, .Execute_User }) == .None) do return
+	defer _ = fsx.remove_tree(dir)
+	decision   := fsx.path_join(dir, "commit")
+	executable := process.executable_path(context.temp_allocator)
+	services: [2]Acp_Service_Process
+	streams: [2]http.Http_Stream
+	opened := 0
+	defer for &stream in streams[:opened] { http.http_stream_close(&stream) }
+	records: [3]Acp_Transfer
+	manifest := Continuity_Manifest {agents = records[:]}
+	defer {
+		for &record in records { delete(record.next_reader) }
+
+		for &service in services {
+			if service.directory == "" do continue
+			endpoint := &service.endpoint
+			fixture  := Acp_Service_Fixture {.endpoint}
+			_, _      = acp_service_fixture_call(&fixture, endpoint.writer, .Post, "/tower-acp/thaw", endpoint.reader)
+			_, _      = acp_service_fixture_call(&fixture, endpoint.writer, .Post, "/tower-acp/close")
+			_, _      = acp_service_fixture_call(&fixture, endpoint.reader, .Post, "/tower-acp/close")
+			acp_service_process_close(&service, detach = false)
+		}
+	}
+
+	for &service, index in services {
+		launched: bool
+		service, launched = acp_service_launch(dir, executable, {name = fmt.temp("Fake {}", index), command = executable, folder = dir},
+			false, {FAKE_AGENT_ENV + "=chat"})
+		if !testing.expectf(t, launched, "launch service {}", index) do return
+		endpoint := &service.endpoint
+		fixture  := Acp_Service_Fixture {.endpoint, writer = endpoint.writer}
+		text     := acp_service_fixture_wait(t, &fixture, "/tower-acp/subscribe", `"online":true`)
+		if text == "" do return
+		hello, _ := json.parse(transmute([]u8) text, allocator = context.temp_allocator)
+		// The middle service disappeared. It must not block either live service.
+		record         := &records[index * 2]
+		record.endpoint = endpoint^
+		record.endpoint.writer, record.endpoint.reader = endpoint.reader, ""
+		stream, error := acp_service_open_events(&record.endpoint, u64(json.integer(hello, "cursor")))
+		if !testing.expect(t, error == .None && stream.status == .Ok) do return
+		streams[index] = stream
+		opened        += 1
+		body      := acp_transfer_freeze_body(1, decision, endpoint.reader)
+		status, _ := acp_service_fixture_call(&fixture, endpoint.writer, .Post, "/tower-acp/freeze", body)
+		if !testing.expect_value(t, status, 200) do return
+	}
+
+	if !testing.expect(t, fsx.write_atomic(decision, transmute([]u8) string(handoff.DECISION), { private = true })) do return
+
+	for &stream in streams { http.http_stream_close(&stream) }
+
+	opened = 0
+	first := &records[0].endpoint
+	// Drop the first promotion reply. The service now accepts this credential only as writer.
+	promoted, _ := acp_service_call(first.port, first.certificate, first.writer, .Post, "/tower-acp/claim", allocator = context.temp_allocator)
+	if !testing.expect_value(t, promoted, 200) do return
+	acp_transfers_claim(&manifest)
+	original := records[0].next_reader
+	acp_transfers_claim(&manifest)
+	testing.expect(t, original != "" && records[0].next_reader == original, "preserve a confirmed promotion")
+	testing.expect(t, records[1].next_reader == "", "no authority for the missing service")
+
+	for &service, index in services {
+		record        := &records[index * 2]
+		fixture       := Acp_Service_Fixture {endpoint = &service.endpoint}
+		status, reply := acp_service_fixture_call(&fixture, record.endpoint.writer, .Get, "/tower-acp/reader")
+		testing.expect_value(t, status, 200)
+		value, _ := json.parse(transmute([]u8) reply, allocator = context.temp_allocator)
+		testing.expect(t, record.next_reader != "" && record.next_reader == json.text(value, "reader"), "recover the current reader")
+		status, greeting := acp_service_fixture_call(&fixture, record.endpoint.writer, .Get, "/tower-acp/subscribe")
+		if !testing.expect_value(t, status, 200) do return
+		hello, _ := json.parse(transmute([]u8) greeting, allocator = context.temp_allocator)
+		testing.expect(t, json.boolean(hello, "writer") && json.integer(hello, "generation") == 1, "same peer after stream loss")
+		resumed, error := acp_service_open_events(&record.endpoint, u64(json.integer(hello, "cursor")))
+		testing.expect(t, error == .None && resumed.status == .Ok, "reopen the promoted stream")
+		if error == .None { http.http_stream_close(&resumed) }
+		status, _ = acp_service_fixture_call(&fixture, service.endpoint.writer, .Get, "/tower-acp/subscribe")
+		testing.expect_value(t, status, 401)
+	}
+
+	entry := Server {name = "Fake 0", command = executable, folder = dir}
+	duplicate, started := acp_service_launch(dir, executable, entry, false, {FAKE_AGENT_ENV + "=chat"})
+	if !testing.expect(t, !started, "an early retry cannot duplicate the agent") {
+		acp_service_process_close(&duplicate, detach = false)
+		return
+	}
+	closed, _ := acp_service_call(first.port, first.certificate, first.writer, .Post, "/tower-acp/close", allocator = context.temp_allocator)
+	if !testing.expect_value(t, closed, 200) do return
+	acp_service_process_close(&services[0], detach = false)
+	services[0], started = acp_service_launch(dir, executable, entry, false, {FAKE_AGENT_ENV + "=chat"})
+	testing.expect(t, started, "an explicit retry can replace a stopped service")
+}
+
+@(test)
+acp_service_failed_thaw_blocks_new_actions_and_transfers :: proc(t: ^testing.T) {
+	app := bench_new()
+	client: Acp_Client
+	conn      := Conn {.app, acp_client = &client, holders = 2}
+	parked    := World {conn = &conn}
+	conn.world = &parked
+	client.ready.store(true, .Release)
+	client.authority.store(.Writer, .Release)
+	client.service.endpoint.reader = (strings.clone("retired", context.allocator) or_else "")
+	state := &app.live_update
+	state.agent_count     = 1
+	state.agent_offers[0] = {conn = &conn}
+	testing.expect(t, !acp_offers_thaw(state), "the service is gone")
+	acp_offers_release(app, false)
+	testing.expect(t, app.link == .Online, "leave the visible connection online")
+	if !testing.expect(t, world_enter(app, &conn)) do return
+	testing.expect(t, app.link == .Agent_Ended, "the parked agent offers an explicit retry")
+	world_leave(app, &conn)
+	testing.expect_value(t, client.authority.load(.Acquire), Acp_Authority.Degraded)
+	testing.expect(t, client.detached.load(.Acquire), "leave shutdown to the service lease")
+	testing.expect(t, !acp_transferable(&conn) && client.service.endpoint.reader == "", "discard the stale reader")
+	methods := []string {"GET", "POST", "DELETE"}
+
+	for method in methods {
+		status, _, _ := ACP_CLIENT_TRANSPORT.fetch(&conn, method, "/api/session", "", context.temp_allocator)
+		testing.expect_value(t, status, 403)
+	}
 }
 
 @(test)
@@ -45,17 +177,17 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	random: [64]u8
 	crypto.rand_bytes(random)
 	suffix := encoding.hex_encode(random[:16], allocator = context.temp_allocator) or_else ""
-	dir := fsx.path_join(fsx.temp_dir(context.temp_allocator), fmt.temp("tower-acp-test-{}", suffix))
-	if !testing.expect(t, os.make_directory(dir, {.Read_User, .Write_User, .Execute_User}) == .None, "create the private fixture directory") do return
+	dir    := fsx.path_join(fsx.temp_dir(context.temp_allocator), fmt.temp("tower-acp-test-{}", suffix))
+	if !testing.expect(t, os.make_directory(dir, { .Read_User, .Write_User, .Execute_User }) == .None, "create the private fixture directory") do return
 	defer _ = fsx.remove_tree(dir)
-	decision := fsx.path_join(dir, "commit")
-	marker := fsx.path_join(dir, "agent-marker")
-	env := []string{FAKE_AGENT_ENV + "=continuity", fmt.temp("TOWER_FAKE_ACP_MARKER={}", marker)}
+	decision   := fsx.path_join(dir, "commit")
+	marker     := fsx.path_join(dir, "agent-marker")
+	env        := []string {FAKE_AGENT_ENV + "=continuity", fmt.temp("TOWER_FAKE_ACP_MARKER={}", marker)}
 	executable := process.executable_path(context.temp_allocator)
 	service, listening := acp_service_launch(dir, executable, {name = "Fake", command = executable, folder = dir}, false, env)
 	if !testing.expect(t, listening, "start the private service process") do return
 	writer, reader := service.endpoint.writer, service.endpoint.reader
-	fixture := Acp_Service_Fixture {endpoint = &service.endpoint, .writer, .reader}
+	fixture        := Acp_Service_Fixture {endpoint = &service.endpoint, .writer, .reader}
 	rotated_reader := ""
 	defer {
 		_, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/thaw", reader)
@@ -67,8 +199,8 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	original := acp_service_fixture_wait(t, &fixture, "/tower-acp/subscribe", `"online":true`)
 	if original == "" do return
 	original_hello, _ := json.parse(transmute([]u8) original, allocator = context.temp_allocator)
-	old_cursor := u64(json.integer(original_hello, "cursor"))
-	status, _ := acp_service_fixture_call(&fixture, "wrong", .Get, "/api/session")
+	old_cursor        := u64(json.integer(original_hello, "cursor"))
+	status, _         := acp_service_fixture_call(&fixture, "wrong", .Get, "/api/session")
 	testing.expect_value(t, status, 401)
 	status, _ = acp_service_fixture_call(&fixture, reader, .Get, "/api/session")
 	testing.expect_value(t, status, 403)
@@ -77,13 +209,13 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	status, _ = acp_service_fixture_call(&fixture, writer, .Post, "/api/session/ses_fake/prompt", `{"text":"check"}`)
 	testing.expect_value(t, status, 200)
 	permission_path := "/api/session/ses_fake/permission"
-	capture := acp_service_fixture_wait(t, &fixture, permission_path, "Write b.txt")
+	capture         := acp_service_fixture_wait(t, &fixture, permission_path, "Write b.txt")
 	testing.expect(t, !strings.contains(capture, "Run checks"), "capture precedes the second wait")
-	initial := acp_service_fixture_wait(t, &fixture, "/api/session/ses_fake/message", "start PID ")
+	initial        := acp_service_fixture_wait(t, &fixture, "/api/session/ses_fake/message", "start PID ")
 	_, _, pid_text := strings.partition(initial, "start PID ")
-	pid, _, _ := strings.partition(pid_text, " ; ")
+	pid, _, _      := strings.partition(pid_text, " ; ")
 	if !testing.expect(t, pid != "", "record the original agent PID") do return
-	if !testing.expect(t, fsx.write_atomic(marker, {1}, {private = true}), "release the second wait") do return
+	if !testing.expect(t, fsx.write_atomic(marker, { 1 }, { private = true }), "release the second wait") do return
 	if acp_service_fixture_wait(t, &fixture, permission_path, "Run checks") == "" do return
 	old_stream, old_error := acp_service_open_events(&service.endpoint, old_cursor)
 	testing.expect_value(t, old_error, http.Client_Error.None)
@@ -96,7 +228,7 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	testing.expect(t, json.integer(hello, "caps") != 0, "send initial capabilities")
 	status, _ = acp_service_fixture_call(&fixture, reader, .Get, permission_path)
 	testing.expect_value(t, status, 403)
-	refused_observer := service.endpoint
+	refused_observer       := service.endpoint
 	refused_observer.writer = reader
 	refused_stream, refused_error := acp_service_open_events(&refused_observer, u64(json.integer(hello, "cursor")))
 	if !testing.expect(t, refused_error == .None && refused_stream.status == .Ok, "open the observer stream before reading the mirror") do return
@@ -104,12 +236,12 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	status, page := acp_service_fixture_call(&fixture, reader, .Get, permission_path)
 	testing.expect_value(t, status, 200)
 	mirror, _ := json.parse(transmute([]u8) page, allocator = context.temp_allocator)
-	waits := to_slice(json.array(mirror, "data"))
+	waits     := to_slice(json.array(mirror, "data"))
 	if !testing.expect(t, len(waits) == 2, "read both pending waits after subscribing") do return
 	testing.expect_value(t, json.text(waits[0], "message"), "Write b.txt")
 	testing.expect_value(t, json.text(waits[1], "message"), "Run checks")
-	first := fmt.temp("{}/{}/reply", permission_path, json.text(waits[0], "id"))
-	second := fmt.temp("{}/{}/reply", permission_path, json.text(waits[1], "id"))
+	first    := fmt.temp("{}/{}/reply", permission_path, json.text(waits[0], "id"))
+	second   := fmt.temp("{}/{}/reply", permission_path, json.text(waits[1], "id"))
 	status, _ = acp_service_fixture_call(&fixture, reader, .Post, first, `{"decision":"always"}`)
 	testing.expect_value(t, status, 403)
 	freeze := (strings.clone(acp_transfer_freeze_body(1, decision, reader), context.allocator) or_else "")
@@ -126,16 +258,16 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	testing.expect_value(t, status, 401)
 	http.http_stream_close(&refused_stream)
 	next_reader, _ := json.parse(transmute([]u8) rotated, allocator = context.temp_allocator)
-	rotated_reader = (strings.clone(json.text(next_reader, "reader"), context.allocator) or_else "")
-	reader = rotated_reader
+	rotated_reader  = (strings.clone(json.text(next_reader, "reader"), context.allocator) or_else "")
+	reader         = rotated_reader
 	fixture.reader = reader
-	status, _ = acp_service_fixture_call(&fixture, writer, .Post, first, `{"decision":"reject"}`)
+	status, _      = acp_service_fixture_call(&fixture, writer, .Post, first, `{"decision":"reject"}`)
 	testing.expect_value(t, status, 200)
 	status, resumed := acp_service_fixture_call(&fixture, reader, .Get, "/tower-acp/subscribe")
 	testing.expect_value(t, status, 200)
 	resumed_hello, _ := json.parse(transmute([]u8) resumed, allocator = context.temp_allocator)
-	observer := service.endpoint
-	observer.writer = reader
+	observer         := service.endpoint
+	observer.writer   = reader
 	stream, stream_error := acp_service_open_events(&observer, u64(json.integer(resumed_hello, "cursor")))
 	if !testing.expect(t, stream_error == .None && stream.status == .Ok, "open a persistent observer stream after overflow") do return
 	defer http.http_stream_close(&stream)
@@ -147,7 +279,7 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	testing.expectf(t, status == 409, "the retired credential must give HTTP 409, got {} (HTTP client: {})", status, failure)
 	status, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/freeze", acp_transfer_freeze_body(1, decision, reader))
 	testing.expect_value(t, status, 200)
-	if !testing.expect(t, fsx.write_atomic(decision, transmute([]u8) string(handoff.DECISION), {private = true}), "record commit") do return
+	if !testing.expect(t, fsx.write_atomic(decision, transmute([]u8) string(handoff.DECISION), { private = true }), "record commit") do return
 	status, _ = acp_service_fixture_call(&fixture, reader, .Post, "/tower-acp/claim")
 	testing.expect_value(t, status, 200)
 	status, _ = acp_service_fixture_call(&fixture, writer, .Post, second, `{"decision":"once"}`)
@@ -157,20 +289,22 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	status, _ = acp_service_fixture_call(&fixture, reader, .Post, second, `{"decision":"once"}`)
 	testing.expect_value(t, status, 404)
 	fixture.writer = reader
-	result := acp_service_fixture_wait(t, &fixture, "/api/session/ses_fake/message", "initialize 1 prompt 1 replies 2 new 1 load 0")
+	result        := acp_service_fixture_wait(t, &fixture, "/api/session/ses_fake/message", "initialize 1 prompt 1 replies 2 new 1 load 0")
 	testing.expect(t, strings.contains(result, fmt.temp("reply no; reply yes; PID {} initialize", pid)), "the same agent answered both requests")
 	renewed, delivered := false, false
 	deadline := time.monotonic_advance(time.monotonic_now(), 4 * time.Second)
-	pending := strings.builder_make(allocator = context.temp_allocator)
+	pending  := strings.builder_make(allocator = context.temp_allocator)
 	buffer: [4096]u8
+
 	for (!renewed || !delivered) && time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
 		count, done, read_error := http.http_stream_read(&stream, buffer)
 		if read_error != .None || done do break
-		_, _ = strings.builder_write_string(&pending, string(buffer[:count]))
-		text := strings.to_string(&pending)
-		renewed = strings.contains(text, ": owner lease")
+		_, _      = strings.builder_write_string(&pending, string(buffer[:count]))
+		text     := strings.to_string(&pending)
+		renewed   = strings.contains(text, ": owner lease")
 		delivered = strings.contains(text, "reply yes")
 	}
+
 	testing.expect(t, renewed, "the promoted stream renews the writer lease")
 	testing.expect(t, delivered, "the same subscription receives events after commit")
 	status, _ = acp_service_fixture_call(&fixture, reader, .Post, "/tower-acp/close")

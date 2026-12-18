@@ -33,30 +33,30 @@ ACP_SERVICE_STREAM_TIMEOUT :: 3000
 ACP_SERVICE_CONTROL_TIMEOUT :: 4000
 
 Acp_Service :: struct {
-	http: http.Http_Server,
+	http:   http.Http_Server,
 	engine: ^Acp,
 	certificate_buffer: [1024]u8,
-	certificate: []u8,
+	certificate:        []u8,
 	instance: string,
 	// The HTTP scheduler owns the credentials and lease.
 	writer, reader: string,
-	deadline: time.Monotonic_Instant,
-	decision: string,
-	generation: u64,
-	observers: int,
+	deadline:       time.Monotonic_Instant,
+	decision:       string,
+	generation:     u64,
+	observers:      int,
 	// The ACP worker appends events. An observer can read a consistent cursor with the
 	// capabilities by taking the engine lock before this lock.
-	event_lock: sync.Mutex,
+	event_lock:  sync.Mutex,
 	first, next: u64,
 	event_bytes: int,
-	events: [ACP_SERVICE_EVENTS]string,
+	events:      [ACP_SERVICE_EVENTS]string,
 	subscribers: [4]Acp_Event_Wake,
 }
 
 @(private = "file")
 Acp_Event_Wake :: struct {
-	socket: socket.Udp_Socket,
-	address: net.Socket_Address,
+	socket:        socket.Udp_Socket,
+	address:       net.Socket_Address,
 	used, pending: bool,
 }
 
@@ -66,17 +66,17 @@ Acp_Service_Request_State :: enum u8 { Waiting, Answered, Detached }
 @(private = "file")
 Acp_Service_Request :: struct {
 	request: Request,
-	state: Atomic(Acp_Service_Request_State),
+	state:   Atomic(Acp_Service_Request_State),
 }
 
 acp_service_listen :: proc(service: ^Acp_Service, server: Server, env: []string, want_v2: bool, writer, reader: string) -> (port: u16, ok: bool) {
 	if len(writer) != ACP_SERVICE_SECRET_LENGTH || len(reader) != ACP_SERVICE_SECRET_LENGTH || writer == reader do return
-	service.writer = (strings.clone(writer, context.allocator) or_else "")
-	service.reader = (strings.clone(reader, context.allocator) or_else "")
-	service.engine = acp_make(server, env, want_v2, {user = service, notice = acp_service_notice})
+	service.writer   = (strings.clone(writer, context.allocator) or_else "")
+	service.reader   = (strings.clone(reader, context.allocator) or_else "")
+	service.engine   = acp_make(server, env, want_v2, {user = service, notice = acp_service_notice})
 	service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE)
-	service.next = 1
-	service.first = 1
+	service.next     = 1
+	service.first    = 1
 	seed: ed25519.Seed
 	crypto.rand_bytes(seed)
 	defer crypto.wipe(seed)
@@ -84,12 +84,12 @@ acp_service_listen :: proc(service: ^Acp_Service, server: Server, env: []string,
 	if certificate_error != .None do return
 	service.certificate = certificate
 	options := http.Server_Options {
-		listen_address = {address = net.Ip4{127, 0, 0, 1}},
-		max_connections = 16,
+		listen_address    = {address = net.Ip4 {127, 0, 0, 1}},
+		max_connections   = 16,
 		fiber_stack_bytes = 1024 * 1024,
-		max_header_count = 16,
-		max_header_bytes = 8192,
-		max_body_bytes = ACP_SERVICE_BODY_LIMIT,
+		max_header_count  = 16,
+		max_header_bytes  = 8192,
+		max_body_bytes    = ACP_SERVICE_BODY_LIMIT,
 		read_header_timeout = 2 * time.Second, read_body_timeout = 5 * time.Second,
 		write_timeout = 3 * time.Second, idle_timeout = 2 * time.Second,
 		tls = {enabled = true, certificate_der = certificate, server_seed = seed},
@@ -109,7 +109,7 @@ acp_service_call :: proc(port: u16, certificate: []u8, secret: string, method: h
 	trust := tls.trust_store_init(context.allocator)
 	defer tls.trust_store_destroy(&trust)
 	if tls.trust_store_add_der(&trust, certificate) != .None do return
-	headers := [1]http.Header{{name = "Authorization", value = secret}}
+	headers := [1]http.Header {{name = "Authorization", value = secret}}
 	options := http.Client_Options {
 		headers = headers[:], timeout_milliseconds = timeout, max_response_bytes = ACP_SERVICE_BODY_LIMIT,
 		tls_trust_store = &trust, tls_server_name = "tower-acp", verify_tls_hostname = true,
@@ -126,7 +126,7 @@ acp_service_open_events :: proc(endpoint: ^Acp_Service_Endpoint, cursor: u64) ->
 	trust := tls.trust_store_init(context.allocator)
 	defer tls.trust_store_destroy(&trust)
 	if tls.trust_store_add_der(&trust, endpoint.certificate) != .None do return {}, .Invalid_Argument
-	headers := [1]http.Header{{name = "Authorization", value = endpoint.writer}}
+	headers := [1]http.Header {{name = "Authorization", value = endpoint.writer}}
 	return http.http_stream_open(.Get, fmt.temp("https://127.0.0.1:{}/tower-acp/events?{}", endpoint.port, cursor),
 		options = {headers = headers[:], timeout_milliseconds = ACP_SERVICE_STREAM_TIMEOUT, tls_trust_store = &trust,
 			tls_server_name = "tower-acp", verify_tls_hostname = true})
@@ -141,7 +141,9 @@ acp_service_run :: proc(service: ^Acp_Service) -> bool {
 acp_service_destroy :: proc(service: ^Acp_Service) {
 	acp_destroy(service.engine)
 	http.server_destroy(&service.http)
+
 	for event in service.events { delete(event) }
+
 	delete(service.writer)
 	delete(service.reader)
 	delete(service.decision)
@@ -150,6 +152,7 @@ acp_service_destroy :: proc(service: ^Acp_Service) {
 @(private = "file")
 acp_service_check_lease :: proc(user: rawptr) {
 	service := (^Acp_Service)(user)
+
 	for {
 		if time.monotonic_diff(time.monotonic_now(), service.deadline) <= 0 do break
 		sync.lock(&service.engine.lock)
@@ -158,6 +161,7 @@ acp_service_check_lease :: proc(user: rawptr) {
 		if limit do break
 		fiber.fiber_sleep(time.Second)
 	}
+
 	http.server_shutdown(&service.http)
 }
 
@@ -190,18 +194,20 @@ acp_service_notice :: proc(user: rawptr, notice: Acp_Notice) {
 	}
 	sync.lock(&service.event_lock)
 	defer sync.unlock(&service.event_lock)
+
 	for service.first < service.next &&
-		(service.next - service.first >= ACP_SERVICE_EVENTS || service.event_bytes + len(event) + 1 > ACP_SERVICE_EVENT_BYTES) {
+	(service.next - service.first >= ACP_SERVICE_EVENTS || service.event_bytes + len(event) + 1 > ACP_SERVICE_EVENT_BYTES) {
 		slot := service.first % ACP_SERVICE_EVENTS
 		service.event_bytes -= len(service.events[slot]) + 1
 		delete(service.events[slot])
 		service.events[slot] = ""
-		service.first += 1
+		service.first       += 1
 	}
+
 	slot := service.next % ACP_SERVICE_EVENTS
 	service.events[slot] = len(event) <= ACP_SERVICE_EVENT_LIMIT ? (strings.clone(event, context.allocator) or_else ""): ""
 	service.event_bytes += len(service.events[slot]) + 1
-	service.next += 1
+	service.next        += 1
 	acp_service_wake_subscribers(service)
 }
 
@@ -209,7 +215,7 @@ acp_service_notice :: proc(user: rawptr, notice: Acp_Notice) {
 acp_service_wake_subscribers :: proc(service: ^Acp_Service) {
 	for &wake in service.subscribers {
 		if !wake.used || wake.pending do continue
-		count, _ := socket.udp_send_to(wake.socket, {1}, wake.address)
+		count, _    := socket.udp_send_to(wake.socket, {1}, wake.address)
 		wake.pending = count == 1
 	}
 }
@@ -223,20 +229,25 @@ acp_service_subscribe :: proc(service: ^Acp_Service, response: ^http.Response_Wr
 	generation, caps, up, cursor := a.generation, a.caps_said, a.up, service.next
 	sync.unlock(&service.event_lock)
 	waits := collections.map_make(string, bool, 0, context.temp_allocator)
+
 	for wait in to_slice(a.perms) { _ = collections.set(&waits, wait.session, true) }
+
 	for wait in to_slice(a.forms) { _ = collections.set(&waits, wait.session, true) }
+
 	buffer := strings.builder_make(allocator = context.temp_allocator)
 	_, _ = fmt.write(&buffer, `{{"protocol":{},"instance":"{}","generation":{},"caps":{},"online":{},"cursor":{},"writer":{},"waits":[`,
 		ACP_SERVICE_PROTOCOL, service.instance, generation, transmute(u64) caps, up, cursor, writer)
 	more := false
+
 	for entry in waits.entries {
 		if entry.state != .Occupied do continue
 		if more { _ = strings.builder_write_byte(&buffer, ',') }
 		_, _ = strings.builder_write_string(&buffer, json.quote(entry.key, context.temp_allocator) or_else `""`)
 		more = true
 	}
+
 	_, _ = strings.builder_write_string(&buffer, "]}")
-	_ = http.response_write_json(response, .Ok, strings.to_string(&buffer))
+	_    = http.response_write_json(response, .Ok, strings.to_string(&buffer))
 }
 
 // The socket only wakes the HTTP scheduler. Event data stays under the journal lock.
@@ -244,9 +255,11 @@ acp_service_subscribe :: proc(service: ^Acp_Service, response: ^http.Response_Wr
 acp_service_event_wake :: proc(service: ^Acp_Service) -> ^Acp_Event_Wake {
 	// No other fiber can allocate a slot until this procedure yields.
 	slot: ^Acp_Event_Wake
+
 	for &wake in service.subscribers { if !wake.used { slot = &wake; break } }
+
 	if slot == nil do return nil
-	wake_socket, bind_error := socket.udp_bind({address = net.Ip4{127, 0, 0, 1}})
+	wake_socket, bind_error := socket.udp_bind({address = net.Ip4 {127, 0, 0, 1}})
 	if bind_error != .None do return nil
 	address, address_error := socket.udp_local_address(wake_socket)
 	if address_error != .None || socket.udp_set_timeout(wake_socket, time.Millisecond) != .None {
@@ -263,7 +276,7 @@ acp_service_event_wake :: proc(service: ^Acp_Service) -> ^Acp_Event_Wake {
 acp_service_event_wake_close :: proc(service: ^Acp_Service, wake: ^Acp_Event_Wake) {
 	sync.lock(&service.event_lock)
 	wake_socket := wake.socket
-	wake^ = {}
+	wake^        = {}
 	sync.unlock(&service.event_lock)
 	socket.udp_close(&wake_socket)
 }
@@ -300,17 +313,18 @@ acp_service_events :: proc(service: ^Acp_Service, response: ^http.Response_Write
 	if !http.response_begin_stream(response, .Ok, "text/event-stream") do return
 	defer _ = http.response_end_stream(response)
 	heartbeat := time.monotonic_now()
+
 	for {
 		writer := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
 		reader := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
 		if !writer && !reader do return
 		left := time.monotonic_diff(time.monotonic_now(), heartbeat)
 		if left <= 0 {
-			renew := writer && service.decision == ""
+			renew   := writer && service.decision == ""
 			message := renew ?": owner lease\n\n": ": heartbeat\n\n"
 			if !http.response_write_chunk(response, transmute([]u8) message) do return
 			if renew { service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE) }
-			left = ACP_SERVICE_HEARTBEAT
+			left      = ACP_SERVICE_HEARTBEAT
 			heartbeat = time.monotonic_advance(time.monotonic_now(), left)
 		}
 		if available {
@@ -323,7 +337,7 @@ acp_service_events :: proc(service: ^Acp_Service, response: ^http.Response_Write
 			if result == .Ready {
 				sync.lock(&service.event_lock)
 				blank: [1]u8
-				_, _, _ = socket.udp_recv_from(wake.socket, blank)
+				_, _, _      = socket.udp_recv_from(wake.socket, blank)
 				wake.pending = false
 				sync.unlock(&service.event_lock)
 			}
@@ -357,14 +371,16 @@ acp_service_request :: proc(service: ^Acp_Service, request: ^http.Server_Request
 	if item == nil { http.response_write_status(response, .Service_Unavailable); return }
 	item.request = {
 		method = (strings.clone(method, context.allocator) or_else ""),
-		path = (strings.clone(request.target, context.allocator) or_else ""),
-		body = (strings.clone(string(request.body), context.allocator) or_else ""),
+		path   = (strings.clone(request.target, context.allocator) or_else ""),
+		body   = (strings.clone(string(request.body), context.allocator) or_else ""),
 	}
 	if !acp_route(service.engine, &item.request, mirror_only) {
 		deadline := time.monotonic_advance(time.monotonic_now(), ACP_CALL_TIMEOUT)
+
 		for item.state.load(.Acquire) == .Waiting && time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
 			fiber.fiber_sleep(ACP_SERVICE_POLL)
 		}
+
 		if item.state.exchange(.Detached, .Acq_Rel) == .Waiting {
 			http.response_write_status(response, .Gateway_Timeout)
 			return
@@ -386,14 +402,14 @@ acp_service_freeze :: proc(service: ^Acp_Service, body: []u8) -> bool {
 	if service.observers == 0 || service.decision != "" do return false
 	value, error := json.parse(body, allocator = context.temp_allocator)
 	if error.kind != .None do return false
-	path := json.text(value, "decision")
+	path       := json.text(value, "decision")
 	generation := u64(json.integer(value, "generation"))
-	reader := json.text(value, "reader")
+	reader     := json.text(value, "reader")
 	if path == "" || generation == 0 || !crypto.constant_time_equal(transmute([]u8) reader, transmute([]u8) service.reader) do return false
 	sync.lock(&service.engine.lock)
 	defer sync.unlock(&service.engine.lock)
 	if !service.engine.up || generation != service.engine.generation do return false
-	service.decision = (strings.clone(path, context.allocator) or_else "")
+	service.decision   = (strings.clone(path, context.allocator) or_else "")
 	service.generation = generation
 	return service.decision != ""
 }
@@ -401,9 +417,9 @@ acp_service_freeze :: proc(service: ^Acp_Service, body: []u8) -> bool {
 @(private = "file")
 acp_service_thaw :: proc(service: ^Acp_Service) {
 	delete(service.decision)
-	service.decision = ""
+	service.decision   = ""
 	service.generation = 0
-	service.observers = 0
+	service.observers  = 0
 }
 
 @(private = "file")
@@ -436,8 +452,8 @@ acp_service_handle :: proc(request: ^http.Server_Request, response: ^http.Respon
 @(private = "file")
 acp_service_dispatch :: proc(service: ^Acp_Service, request: ^http.Server_Request, response: ^http.Response_Writer) {
 	secret, _ := http.header_get(request.headers, "authorization")
-	writer := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
-	reader := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
+	writer    := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
+	reader    := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
 	if !writer && !reader { http.response_write_status(response, .Unauthorized); return }
 	if writer && service.decision == "" { service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE) }
 	switch request.path {
