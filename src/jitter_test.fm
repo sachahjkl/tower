@@ -1,6 +1,8 @@
 #module tower
 
+#import "std:collections"
 #import "std:hash"
+#import "std:math"
 #import "std:memory"
 #import "std:os"
 #import "std:testing"
@@ -9,6 +11,43 @@
 test_session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 #import "trame:ui"
+
+@(test)
+settings_text_keeps_its_first_paint_at_fractional_scale :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, session := bench_app(t, turns = 2)
+			ui.set_animations(&app.state, .On)
+			test_session.set_dpi(session, 1.25)
+			test_session.resize(session, {1920, 1030})
+			test_session.wait_idle(session)
+
+			marks := collections.array_make(draw.Text_Mark, 1024, os.heap_allocator())
+			app.dc.text_marks = &marks
+			defer { app.dc.text_marks = nil; collections.destroy(&marks) }
+
+			title_run :: proc(marks: []draw.Text_Mark, box: ^ui.Box) -> draw.Text_Mark {
+				if box == nil do return {}
+				left := math.round(box.rect.min.x + box.text_pad)
+
+				for mark in marks {
+					if mark.size == box.font_size && mark.pos.x == left && draw.rect_contains(box.rect, mark.pos) { return mark }
+				}
+
+				return {}
+			}
+
+			settings_open_on(app, "rendering")
+			title := test_session.wait_text(session, "Frame rate")
+			first := title_run(collections.to_slice(&marks), title)
+			if !testing.expect(t, first.glyphs > 0, "the opening frame paints the title") do return
+
+			test_session.wait_idle(session)
+			collections.clear(&marks)
+			test_session.frame(session)
+			title = test_session.find_text(session, "Frame rate")
+			testing.expect_value(t, title_run(collections.to_slice(&marks), title), first)
+		})
+}
 
 @(test)
 settings_reuse_the_backdrop_while_reconnecting :: proc(t: ^testing.T) {

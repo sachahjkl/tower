@@ -40,6 +40,11 @@ purpose, the decisions, what was refused.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can
   seed a cache for future tags. A successful release check covers the same commit when it reaches master.
   A cold cache still needs a distribution build on master, even when the tests already passed.
+- Use Trame's native text backend for shaping on Windows and Linux. The deferred DirectWrite path returns
+  estimated advances and no glyphs on a cache miss. Each new token can erase the growing word for a frame.
+  Replacing the estimates also moves controls, line breaks and the caret after the input frame.
+  Windows keeps DirectWrite for font discovery and atlas rasterization. Tower links the text crate into
+  its existing Windows Rust library so the executable links only one copy of the Rust standard library.
 - Give each layout pass its own active build callback. A pass that restores a scroll anchor must not
   deliver new replies. Finish terminal updates only after that pass has built its views.
 - Give each Trame builder its own positive block. The menu closes even if the selected server disappears.
