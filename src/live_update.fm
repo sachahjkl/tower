@@ -28,6 +28,8 @@ Live_Progress :: enum { Working, Verify, Allow, Reject, Complete, Failed }
 
 Live_Update :: struct {
 	receiving, requested, mapped, transferred: bool,
+	recheck_ms, wait_until_ms: f64,
+	chores_dirty, marker_pending, wait_announced: bool,
 	thread:   ^threads.Thread,
 	final:    Atomic(Live_Progress),
 	cancel:   Atomic(bool),
@@ -129,7 +131,14 @@ live_update_startup :: proc(app: ^App, ticket: string) -> bool {
 live_update_request :: proc(app: ^App) {
 	state := &app.live_update
 	if state.receiving || state.thread != nil do return
-	state.requested = true
+	if state.requested {
+		state.requested = false
+		state.wait_until_ms, state.recheck_ms = 0, 0
+		ui.announce(&app.announcer, .Info, i18n.tr("The update was cancelled"))
+		return
+	}
+	state.requested      = true
+	state.wait_announced = false
 	host.host_settle(&app.window)
 }
 
@@ -152,6 +161,53 @@ live_update_result_words :: proc(result: handoff.Result) -> string {
 	case .Activation_Failed: return i18n.tr("The new version could not take control")
 	}
 	return ""
+}
+
+// A completion before the marker can schedule more work. It sets chores_dirty again.
+@(private = "file")
+live_update_drain_chores :: proc(app: ^App) -> bool {
+	state := &app.live_update
+	if state.marker_pending || app.cx.chores_pending.count != 0 do return false
+	if !state.chores_dirty do return true
+	if tasks.submit(&app.cx.chores, proc(data: rawptr) {
+			owner := (^App)(data)
+			ui.post(&owner.state, proc(item: rawptr, _: u64) {
+					update_state := &(^App)(item).live_update
+					update_state.marker_pending = false
+					update_state.recheck_ms     = 0
+				}, owner)
+		}, app) {
+		state.chores_dirty   = false
+		state.marker_pending = true
+	}
+	return false
+}
+
+Live_Wait :: enum { Ready, Started, Waiting, Expired }
+LIVE_WAIT_MS :: 30_000
+LIVE_RECHECK_MS :: 250
+
+live_update_wait :: proc(app: ^App, now_ms: f64) -> Live_Wait {
+	state := &app.live_update
+	if state.wait_until_ms != 0 && now_ms >= state.wait_until_ms {
+		state.wait_until_ms, state.recheck_ms = 0, 0
+		state.requested = false
+		return .Expired
+	}
+	if now_ms < state.recheck_ms do return .Waiting
+	if live_pending_work(app) == "" && live_update_drain_chores(app) {
+		state.wait_until_ms, state.recheck_ms = 0, 0
+		return .Ready
+	}
+	state.recheck_ms = now_ms + LIVE_RECHECK_MS
+	if state.wait_until_ms == 0 { state.wait_until_ms = now_ms + LIVE_WAIT_MS }
+	// A marker usually returns in one frame. Avoid flashing a notice for that round trip.
+	elapsed := now_ms - (state.wait_until_ms - LIVE_WAIT_MS)
+	if !state.wait_announced && (!state.marker_pending || elapsed >= LIVE_RECHECK_MS) {
+		state.wait_announced = true
+		return .Started
+	}
+	return .Waiting
 }
 
 @(private = "file")
@@ -307,6 +363,24 @@ live_update_refuse_startup :: proc(app: ^App, reason: string) {
 	os.exit(1)
 }
 
+live_update_verify_frame :: proc(app: ^App) {
+	state   := &app.live_update
+	allowed := false
+	if state.receiving {
+		ready, failed := live_update_candidate_ready(app)
+		if !ready && !failed {
+			ui.wake_within(&app.state, 25)
+			return
+		}
+		allowed = ready && !failed
+	} else {
+		allowed = live_services_check(app) == ""
+		if allowed { live_services_quiesce(app) }
+	}
+	// The worker can time out while the interface verifies the last frame.
+	_, _ = state.final.compare_exchange(.Verify, allowed ? .Allow: .Reject, .Acq_Rel, .Acquire)
+}
+
 // The last frame counts only if it was presented after the application reached service readiness.
 live_update_tick :: proc(app: ^App) {
 	state := &app.live_update
@@ -314,14 +388,7 @@ live_update_tick :: proc(app: ^App) {
 		switch state.final.load(.Acquire) {
 		case .Working:
 		case .Verify:
-			if state.receiving {
-				ready, failed := live_update_candidate_ready(app)
-				state.final.store(ready && !failed ? .Allow: .Reject, .Release)
-			} else {
-				allowed := live_services_check(app) == ""
-				if allowed { live_services_quiesce(app) }
-				state.final.store(allowed ? .Allow: .Reject, .Release)
-			}
+			live_update_verify_frame(app)
 		case .Allow, .Reject:
 		case .Complete, .Failed:
 			if !threads.is_done(state.thread) {
@@ -371,7 +438,17 @@ live_update_tick :: proc(app: ^App) {
 		}
 		if state.thread == nil { ui.wake_within(&app.state, 25) }
 	} else if state.requested {
-		live_update_begin(app)
+		now := app.window.last_ms
+		switch wait := live_update_wait(app, now); wait {
+		case .Ready: live_update_begin(app)
+		case .Started, .Waiting:
+			if wait == .Started {
+				ui.announce(&app.announcer, .Info, i18n.tr("Waiting for work to finish. Select Restart again to cancel."))
+			}
+			ui.wake_within(&app.state, max(1, int(min(state.recheck_ms, state.wait_until_ms) - now)))
+		case .Expired:
+			live_update_failure(app, i18n.tr("Work is still in progress. Try again when it finishes."))
+		}
 	}
 }
 

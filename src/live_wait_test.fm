@@ -1,0 +1,92 @@
+#module tower
+
+#import "std:os"
+#import "std:testing"
+#import "trame:ui"
+#import "trame:tasks"
+time :: #import "std:temporal"
+
+@(test)
+live_wait_local_completion_starts_another_task :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := bench_new()
+	tasks.start(&app.cx.chores, {threads = CHORES_WORKERS, submission_capacity = CHORE_SUBMISSIONS})
+	defer {
+		tasks.stop(&app.cx.chores)
+		app.cx.chores = {}
+	}
+	app_chore(app, proc(data: rawptr) {
+			owner := (^App)(data)
+			ui.post(&owner.state, proc(item: rawptr, _: u64) {
+					current := (^App)(item)
+					app_chore(current, proc(work: rawptr) {
+							target := (^App)(work)
+							ui.post(&target.state, proc(result: rawptr, _: u64) {
+									(^App)(result).connect_seq += 1
+								}, target)
+						}, current)
+				}, owner)
+		}, app)
+	before := app.connect_seq
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 100), Live_Wait.Waiting)
+	testing.expect(t, tasks.wait_rest(&app.cx.chores, time.Second))
+	testing.expect_value(t, live_update_wait(app, 350), Live_Wait.Started)
+	ui.drain_posts(&app.state)
+	testing.expect_value(t, live_update_wait(app, 600), Live_Wait.Waiting)
+	testing.expect(t, tasks.wait_rest(&app.cx.chores, time.Second))
+	ui.drain_posts(&app.state)
+	testing.expect_value(t, live_update_wait(app, 850), Live_Wait.Ready)
+	testing.expect_value(t, app.connect_seq, before + 1)
+}
+
+@(test)
+live_wait_shell_acknowledgement :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "shell-target")
+	bench_clear(app)
+	composer_set(&pane.composer, "!pwd")
+	submit_prompt(app, pane, first = true)
+	live_update_request(app)
+	testing.expect_value(t, live_update_wait(app, 100), Live_Wait.Started)
+	testing.expect(t, !live_update_input_blocked(app))
+	testing.expect_value(t, live_update_wait(app, 350), Live_Wait.Waiting)
+	testing.expect_value(t, bench_count(.Session_Shell), 1)
+	request := bench_take(t, .Session_Shell)
+	testing.expect_value(t, request.body, `{"command":"pwd"}`)
+	bench_answer(app, request, 204, "")
+	testing.expect_value(t, live_update_wait(app, 600), Live_Wait.Ready)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+	testing.expect_value(t, bench_count(.Session_Shell), 0)
+	testing.expect_value(t, bench_count(.Prompt), 0)
+}
+
+@(test)
+live_wait_cancel_and_timeout_keep_the_command :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "shell-target")
+	bench_clear(app)
+	composer_set(&pane.composer, "!pwd")
+	submit_prompt(app, pane, first = true)
+	live_update_request(app)
+	app.window.last_ms = 100
+	live_update_tick(app)
+	testing.expect(t, app.live_update.requested && app.live_update.thread == nil)
+	live_update_request(app)
+	testing.expect(t, !app.live_update.requested && !live_update_input_blocked(app))
+	live_update_request(app)
+	app.window.last_ms = 200
+	live_update_tick(app)
+	testing.expect(t, app.live_update.requested)
+	app.window.last_ms = 30_200
+	live_update_tick(app)
+	testing.expect(t, !app.live_update.requested && !live_update_input_blocked(app))
+	testing.expect_value(t, bench_count(.Session_Shell), 1)
+	bench_answer(app, bench_take(t, .Session_Shell), 409, "{}")
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "!pwd")
+	testing.expect_value(t, bench_count(.Session_Shell), 0)
+}

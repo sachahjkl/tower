@@ -1,0 +1,326 @@
+#module tower
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:hash"
+#import "trame:term"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+vt :: #import "trame:vt"
+
+TRANSFER_OUTPUT_LIMIT :: 128
+
+Transfer_Output :: struct {
+	serial: int,
+	shell, tool, command, directory, fallback, raw: string,
+	resizes:        []Output_Resize,
+	cursor, exit:   int,
+	status:         Job_Status,
+	started, ended: f64,
+	has_exit, watched, over, seen_end, draining, lost, dropped: bool,
+	total, top: int,
+	zoom:       f32,
+	focused, active:     bool,
+	selected, rectangle: bool,
+	ends: [2][2]int,
+	selection_checksum: u64,
+}
+
+transfer_outputs_check :: proc(app: ^App) -> string {
+	if app.cx.outputs.list.count > TRANSFER_OUTPUT_LIMIT {
+		return i18n.later("Tower's interface state does not fit in the update snapshot.")
+	}
+
+	for view in to_slice(app.cx.outputs.list) {
+		if view.gone do continue
+		if view.term.emulation == nil || view.history_incomplete ||
+		!ui.view_is_open(&app.program_views, OUTPUT_VIEW, view.name) ||
+		(!view.over && (view.shell == "" || server_base(app) == "")) ||
+		view.term.view.press != .None {
+			return i18n.later("Close command output views before updating.")
+		}
+	}
+
+	return ""
+}
+
+transfer_outputs_capture :: proc(app: ^App) -> ([]Transfer_Output, string) {
+	if reason := transfer_outputs_check(app); reason != "" do return nil, reason
+	items := collections.array_make(Transfer_Output, app.cx.outputs.list.count, context.temp_allocator)
+
+	for view in to_slice(app.cx.outputs.list) {
+		if view.gone do continue
+		grid    := &view.term.view
+		bar, ok := term.scrollbar(grid)
+		if !ok do return nil, i18n.later("Close command output views before updating.")
+		info, _ := ui.view_info(&app.program_views, OUTPUT_VIEW, view.name)
+		saved := Transfer_Output {
+			serial = int(view.serial), shell = view.shell, tool = view.tool, command = view.command, directory = view.dir,
+			fallback = view.fallback, raw = string(to_slice(view.raw)), resizes = to_slice(view.resizes),
+			cursor = view.cursor, exit = view.exit, status = view.status, started = view.started, ended = view.ended,
+			has_exit = view.has_exit, watched = view.watched, over = view.over, seen_end = view.seen_end,
+			draining = view.draining, lost = view.lost, dropped = view.dropped,
+			total = bar.total, top = bar.offset, zoom = ui.zoom_zone_value(&grid.zone),
+			focused = app.cx.terms.group.focused == grid && grid.group_shown, active = info.active,
+		}
+		if !transfer_output_selection_capture(view, &saved) || !transfer_output_valid(saved) {
+			return nil, i18n.later("Close command output views before updating.")
+		}
+		if collections.append(&items, saved) != .None {
+			return nil, i18n.later("Tower's interface state does not fit in the update snapshot.")
+		}
+	}
+
+	return to_slice(items), ""
+}
+
+@(private = "file")
+transfer_output_grid_ref :: proc(emulation: ^vt.Terminal, column, row: int, cell: ^vt.Vt_Grid_Ref) -> bool {
+	#if vt.AVAILABLE {
+		point := vt.Vt_Point {tag = vt.VT_POINT_SCREEN}
+		point.value.coord = {u16(column), u32(row)}
+		return vt.ghostty_terminal_grid_ref(emulation.vt, point, cell) == vt.VT_OK
+	} else {
+		return false
+	}
+}
+
+@(private = "file")
+transfer_output_selection_capture :: proc(view: ^Output_View, saved: ^Transfer_Output) -> bool {
+	#if vt.AVAILABLE {
+		emulation := view.term.emulation
+		selection: vt.Vt_Selection
+		if vt.ghostty_terminal_get(emulation.vt, vt.VT_DATA_SELECTION, &selection) != vt.VT_OK do return true
+		saved.selected, saved.rectangle = true, selection.rectangle
+		ends := [2]vt.Vt_Grid_Ref {selection.start, selection.end}
+
+		for end, index in ends {
+			saved.ends[index] = {int(end.x), -1}
+		}
+
+		// Ghostty references contain page addresses. Find each row's absolute screen index instead.
+		for row in 0..<saved.total {
+			cell: vt.Vt_Grid_Ref
+			if !transfer_output_grid_ref(emulation, 0, row, &cell) do return false
+
+			for end, index in ends {
+				if end.node == cell.node && end.y == cell.y { saved.ends[index].y = row }
+			}
+
+			if saved.ends[0].y >= 0 && saved.ends[1].y >= 0 {
+				saved.selection_checksum = transfer_output_selection_checksum(view)
+				return true
+			}
+		}
+
+		return false
+	} else {
+		return false
+	}
+}
+
+@(private = "file")
+transfer_output_selection_checksum :: proc(view: ^Output_View) -> u64 {
+	return hash.xxhash64(term.selection_text(&view.term.view, context.temp_allocator))
+}
+
+transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Output) {
+	transfer_array(codec, items, TRANSFER_OUTPUT_LIMIT)
+
+	for &item in items^ {
+		transfer_int(codec, &item.serial)
+		transfer_text(codec, &item.shell)
+		transfer_text(codec, &item.tool)
+		transfer_text(codec, &item.command)
+		transfer_text(codec, &item.directory)
+		transfer_text(codec, &item.fallback)
+		transfer_text(codec, &item.raw)
+		transfer_array(codec, &item.resizes, OUTPUT_RESIZE_LIMIT)
+
+		for &change in item.resizes {
+			transfer_int(codec, &change.offset)
+			transfer_int(codec, &change.columns)
+			transfer_int(codec, &change.rows)
+			transfer_int(codec, &change.cell.x)
+			transfer_int(codec, &change.cell.y)
+		}
+
+		transfer_int(codec, &item.cursor)
+		transfer_int(codec, &item.exit)
+		status := int(item.status)
+		transfer_int(codec, &status)
+		if status < 0 || status > int(Job_Status.Timeout) { codec.valid = false }
+		if codec.reading && codec.valid { item.status = Job_Status(status) }
+		started, ended := transmute(u64) item.started, transmute(u64) item.ended
+		transfer_u64(codec, &started)
+		transfer_u64(codec, &ended)
+		if codec.reading { item.started, item.ended = transmute(f64) started, transmute(f64) ended }
+		transfer_bool(codec, &item.has_exit)
+		transfer_bool(codec, &item.watched)
+		transfer_bool(codec, &item.over)
+		transfer_bool(codec, &item.seen_end)
+		transfer_bool(codec, &item.draining)
+		transfer_bool(codec, &item.lost)
+		transfer_bool(codec, &item.dropped)
+		transfer_int(codec, &item.total)
+		transfer_int(codec, &item.top)
+		transfer_f32(codec, &item.zoom)
+		transfer_bool(codec, &item.focused)
+		transfer_bool(codec, &item.active)
+		transfer_bool(codec, &item.selected)
+		transfer_bool(codec, &item.rectangle)
+
+		for &end in item.ends {
+			transfer_int(codec, &end.x)
+			transfer_int(codec, &end.y)
+		}
+
+		transfer_u64(codec, &item.selection_checksum)
+	}
+}
+
+transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
+	if saved.output_next < 0 || saved.output_next >= int(~u32(0)) do return false
+	views   := collections.map_make(string, bool, 0, context.temp_allocator)
+	shells  := collections.map_make(string, bool, 0, context.temp_allocator)
+	focused := false
+
+	for view in saved.layout.views {
+		if view.id != OUTPUT_VIEW do continue
+		if collections.has(&views, view.instance) do return false
+		_ = collections.set(&views, view.instance, view.active)
+	}
+
+	if views.count != len(saved.outputs) do return false
+
+	for item in saved.outputs {
+		if item.serial <= 0 || item.serial > saved.output_next || !transfer_output_valid(item) do return false
+		name   := fmt.temp("{}", item.serial)
+		active := collections.get(&views, name) or { return false }
+		if active != item.active || (item.focused && (!active || focused)) do return false
+		collections.remove(&views, name)
+		focused ||= item.focused
+		if !item.over && (item.shell == "" || saved.services.server_url == "") do return false
+		if item.shell == "" do continue
+		if collections.has(&shells, item.shell) do return false
+		_ = collections.set(&shells, item.shell, true)
+	}
+
+	return true
+}
+
+@(private = "file")
+transfer_output_valid :: proc(item: Transfer_Output) -> bool {
+	if len(item.raw) > OUTPUT_KEEP_BYTES || item.cursor < 0 || item.cursor > OUTPUT_CURSOR_MAX do return false
+	if !(item.started >= 0 && item.started <= 1e15 && item.ended >= 0 && item.ended <= 1e15) do return false
+	if item.zoom < term.ZOOM_MIN || item.zoom > term.ZOOM_MAX do return false
+	if item.over && (item.draining || item.status == .Running) do return false
+	if !item.over && (item.lost || item.seen_end) do return false
+	columns, rows, offset := int(TERM_COLS), int(TERM_ROWS), 0
+
+	for change in item.resizes {
+		if change.offset < offset || change.offset > len(item.raw) do return false
+		if change.columns < 2 || change.columns > 1000 || change.rows < 2 || change.rows > 1000 do return false
+		if change.cell.x < 0 || change.cell.x > 1000 || change.cell.y < 0 || change.cell.y > 1000 do return false
+		if change.columns == columns && change.rows == rows do return false
+		columns, rows, offset = change.columns, change.rows, change.offset
+	}
+
+	if item.total < rows || item.total > TERM_SCROLLBACK_LINES + 1000 ||
+	item.top < 0 || item.top > item.total - rows do return false
+	if item.selected {
+		for end in item.ends { if end.x < 0 || end.x >= columns || end.y < 0 || end.y >= item.total do return false }
+	}
+	return true
+}
+
+transfer_output_find :: proc(app: ^App, instance: string) -> ^Output_View {
+	for view in to_slice(app.cx.outputs.list) { if !view.gone && view.name == instance do return view }
+
+	return nil
+}
+
+transfer_outputs_restore :: proc(app: ^App, items: []Transfer_Output, next: int) -> bool {
+	if app.cx.outputs.list.count != 0 do return false
+
+	for item in items {
+		view := output_view_new(app, item.shell, item.tool, item.command, item.directory, u32(item.serial))
+		if !transfer_output_replay(view, item) {
+			output_views_forget(app)
+			output_views_tick(app)
+			return false
+		}
+	}
+
+	app.cx.outputs.next = u32(next)
+	return true
+}
+
+@(private = "file")
+transfer_output_replay :: proc(view: ^Output_View, item: Transfer_Output) -> bool {
+	grid := &view.term.view
+	if view.term.emulation == nil do return false
+	offset := 0
+
+	for change in item.resizes {
+		output_view_feed(view, item.raw[offset:change.offset])
+		term.size_set(grid, change.columns, change.rows, change.cell)
+		offset = change.offset
+	}
+
+	output_view_feed(view, item.raw[offset:])
+	if view.history_incomplete do return false
+	bar, ok := term.scrollbar(grid)
+	if !ok || bar.total != item.total do return false
+	term.scroll(grid, item.top - bar.offset)
+	bar, _ = term.scrollbar(grid)
+	if bar.offset != item.top do return false
+	if item.selected && !transfer_output_selection_restore(view, item) do return false
+	ui.zoom_zone_set(&grid.zone, item.zoom)
+	view.fallback = transfer_copy(item.fallback)
+	view.cursor, view.exit, view.status = item.cursor, item.exit, item.status
+	view.started, view.ended = item.started, item.ended
+	view.has_exit, view.watched, view.over = item.has_exit, item.watched, item.over
+	view.seen_end, view.draining, view.lost, view.dropped = item.seen_end, item.draining, item.lost, item.dropped
+	view.focused_once = !item.focused
+	if !item.over { view.resume = .Waiting }
+	return true
+}
+
+@(private = "file")
+transfer_output_selection_restore :: proc(view: ^Output_View, item: Transfer_Output) -> bool {
+	#if vt.AVAILABLE {
+		emulation := view.term.emulation
+		selection := vt.Vt_Selection {rectangle = item.rectangle}
+		if !transfer_output_grid_ref(emulation, item.ends[0].x, item.ends[0].y, &selection.start) ||
+		!transfer_output_grid_ref(emulation, item.ends[1].x, item.ends[1].y, &selection.end) do return false
+		if vt.ghostty_terminal_set(emulation.vt, vt.VT_OPT_SELECTION, &selection) != vt.VT_OK do return false
+		return term.has_selection(&view.term.view) && transfer_output_selection_checksum(view) == item.selection_checksum
+	} else {
+		return false
+	}
+}
+
+transfer_outputs_ready :: proc(app: ^App) -> (ready, failed: bool) {
+	pending := &app.transfer_parked.outputs
+	ready    = true
+
+	for item in pending^ {
+		view := transfer_output_find(app, fmt.temp("{}", item.serial))
+		if view == nil || view.resume == .Failed do return false, true
+		if view.resume == .Waiting && app.conn != nil {
+			if server_base(app) != app.continuity.manifest.server_url do return false, true
+			view.resume = .Reading
+			output_view_read(app, view)
+		}
+		if view.resume != .None || (item.active && !view.term.view.group_shown) {
+			ready = false
+			continue
+		}
+		if item.selected && (!term.has_selection(&view.term.view) ||
+			transfer_output_selection_checksum(view) != item.selection_checksum) do return false, true
+	}
+
+	if ready { pending^ = nil }
+	return ready, false
+}

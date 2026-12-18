@@ -19,11 +19,14 @@ fmt :: #import "std:format"
 #import "trame:draw"
 #import "trame:term"
 #import "trame:ui"
+vt :: #import "trame:vt"
+http :: #import "trame:http"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
 
 Output_View :: struct {
 	term:     ^Term, // (not in the terminal's list: no shell, no socket)
+	serial:   u32,
 	name:     string, // its view's instance (owned)
 	shell:    string, // the server's command ("": what a call handed back, in its text) (owned)
 	tool:     string, // the call it came from, "": none (owned)
@@ -45,7 +48,15 @@ Output_View :: struct {
 	dropped:      bool, // the server kept only the end of what it printed
 	gone:         bool, // closed: it goes after the frame, what was built for it is still to be drawn
 	focused_once: bool, // its grid took the keyboard, as its view showed (output_view_view); again at each showing
+	resizes:      collections.Array(Output_Resize),
+	history_incomplete: bool,
+	resume: Output_Resume,
 }
+
+OUTPUT_RESIZE_LIMIT :: 512
+OUTPUT_CURSOR_MAX :: 9_007_199_254_740_991
+Output_Resize :: struct { offset, columns, rows: int, cell: [2]int }
+Output_Resume :: enum { None, Waiting, Reading, Failed }
 
 Output_Views :: struct {
 	list: collections.Array(^Output_View),
@@ -61,6 +72,8 @@ output_view_of_term :: proc(app: ^App, t: ^Term) -> ^Output_View {
 
 @(private = "file")
 output_view_of_shell :: proc(app: ^App, id: string) -> ^Output_View {
+	if app.visiting != nil do return nil
+
 	for v in to_slice(app.cx.outputs.list) { if v.shell == id && !v.gone do return v }
 
 	return nil
@@ -88,21 +101,39 @@ output_view_body :: proc(app: ^App, v: ^Output_View, em: f32, shown := true, foc
 	output_view_bar(app, v, em)
 }
 
-@(private = "file")
-output_view_new :: proc(app: ^App, shell, tool, command, dir: string) -> ^Output_View {
-	o      := &app.cx.outputs
-	v      := (memory.new(Output_View, context.allocator) or_else nil)
-	o.next += 1
-	v.name  = fmt.to_string("{}", o.next, allocator = context.allocator)
+output_view_new :: proc(app: ^App, shell, tool, command, dir: string, serial := u32(0)) -> ^Output_View {
+	o := &app.cx.outputs
+	v := (memory.new(Output_View, context.allocator) or_else nil)
+	if serial == 0 { o.next += 1 }
+	v.serial = serial == 0 ?o.next: serial
+	v.name   = fmt.to_string("{}", v.serial, allocator = context.allocator)
 	v.shell, v.tool, v.command, v.dir = (strings.clone(shell, context.allocator) or_else ""), (strings.clone(tool, context.allocator) or_else ""), (strings.clone(command, context.allocator) or_else ""), (strings.clone(dir, context.allocator) or_else "")
-	v.status = .Running
-	v.term   = term_new(shell != "" ?shell: tool, command, dir)
-	v.term.view.read_only = true
+	v.status   = .Running
+	v.term     = term_new(shell != "" ?shell: tool, command, dir)
+	v.term.app = app
+	v.term.view.read_only     = true
+	v.term.view.source.resize = output_view_resize
 	if v.term.emulation != nil { term.group_add(term_group(app), &v.term.view) }
 	term_feed(v.term, "\x1b[?25l") // (nothing is typed here: no cursor)
 	output_view_echo(v)
 	_ = collections.append(&o.list, v)
 	return v
+}
+
+@(private = "file")
+output_view_resize :: proc(data: rawptr, columns, rows: int, cell: [2]int, changed: bool) {
+	emulation := (^vt.Terminal)(data)
+	if emulation == nil || !changed do return
+	terminal := (^Term)(emulation.callbacks.user)
+	view     := output_view_of_term(terminal.app, terminal)
+	if view != nil && !view.history_incomplete {
+		// VT reflow depends on the size at which bytes first reach the grid.
+		change := Output_Resize {offset = view.raw.count, .columns, .rows, .cell}
+		if view.resizes.count == OUTPUT_RESIZE_LIMIT || collections.append(&view.resizes, change) != .None {
+			view.history_incomplete = true
+		}
+	}
+	vt.resize(emulation, columns, rows, cell)
 }
 
 // What is on the screen comes forward (its window raised, its tab in front), rather than a second view of the same thing.
@@ -157,6 +188,8 @@ output_view_can :: proc(p: ^Part) -> bool {
 // A call changed (the stream named its command, or it ended): a view opened on it while it was at work follows the server's
 // command from then on, or shows what the call handed back.
 output_view_part_changed :: proc(app: ^App, p: ^Part) {
+	if app.visiting != nil do return
+
 	for v in to_slice(app.cx.outputs.list) {
 		if v.gone || v.over || v.shell != "" || v.tool == "" || v.tool != p.tool_id { continue }
 		if p.shell_id != "" {
@@ -191,8 +224,11 @@ output_view_echo :: proc(v: ^Output_View) {
 // Bytes as the terminal wants them.
 output_view_feed :: proc(v: ^Output_View, s: string) {
 	if s == "" do return
-	_ = collections.append_slice(&v.raw, transmute([]u8)(s))
-	if over := v.raw.count - OUTPUT_KEEP_BYTES; over > 0 { collections.remove_range(&v.raw, 0, over) }
+	if collections.append_slice(&v.raw, transmute([]u8)(s)) != .None { v.history_incomplete = true }
+	if over := v.raw.count - OUTPUT_KEEP_BYTES; over > 0 {
+		v.history_incomplete = true
+		collections.remove_range(&v.raw, 0, over)
+	}
 	b := strings.builder_make(len(s) + len(s) / 16, context.temp_allocator)
 
 	for c in transmute([]u8) s {
@@ -208,16 +244,17 @@ output_view_feed :: proc(v: ^Output_View, s: string) {
 output_view_query :: proc(v: ^Output_View) -> string { return location_query(v.dir) }
 
 // What follows the cursor. (`wait`: a sleeping thread, no frame: a command that prints nothing costs its readings and no more.)
-@(private = "file")
 output_view_read :: proc(app: ^App, v: ^Output_View, wait := 0) {
-	q := output_view_query(v)
-	request_later(app, .Output_Read, fmt.temp("/api/shell/{}/output?cursor={}&limit={}{}{}", v.shell, v.cursor, ACT_OUTPUT_CHUNK, q != "" ?"&": "", q), wait, v.shell)
+	q  := output_view_query(v)
+	id := http.component_encode(v.shell, context.temp_allocator)
+	request_later(app, .Output_Read, fmt.temp("/api/shell/{}/output?cursor={}&limit={}{}{}", id, v.cursor, ACT_OUTPUT_CHUNK, q != "" ?"&": "", q), wait, v.shell)
 }
 
 @(private = "file")
 output_view_ask_state :: proc(app: ^App, v: ^Output_View) {
-	q := output_view_query(v)
-	request(app, .Output_State, "GET", fmt.temp("/api/shell/{}{}{}", v.shell, q != "" ?"?": "", q), tag = v.shell)
+	q  := output_view_query(v)
+	id := http.component_encode(v.shell, context.temp_allocator)
+	request(app, .Output_State, "GET", fmt.temp("/api/shell/{}{}{}", id, q != "" ?"?": "", q), tag = v.shell)
 }
 
 // All it printed is here, and how it ended. Seen as it happened, it is said; a command that had ended before it opened has nothing to announce.
@@ -232,17 +269,34 @@ output_view_ends :: proc(app: ^App, v: ^Output_View, seen: bool) {
 output_view_output_load :: proc(app: ^App, data: json.Value, id: string) {
 	v := output_view_of_shell(app, id)
 	if v == nil do return
+	if v.resume == .Reading {
+		if !output_view_resume_valid(v, data) { v.resume = .Failed; return }
+		if json.integer(data, "data", "cursor") == json.integer(data, "data", "size") { v.resume = .None }
+	}
 	out := json.text(data, "data", "output")
 	if json.boolean(data, "data", "truncated") { v.dropped = true }
-	if c := int(json.number(data, "data", "cursor")); c > v.cursor { v.cursor = c }
+	if c := int(json.integer(data, "data", "cursor")); c > v.cursor { v.cursor = c }
 	output_view_feed(v, out)
 	if out != "" { host.host_settle(&app.window) }
 	switch {
-	case v.cursor < int(json.number(data, "data", "size")): output_view_read(app, v)
+	case v.cursor < int(json.integer(data, "data", "size")): output_view_read(app, v)
 	case v.draining: output_view_ends(app, v, v.watched)
 	case out != "": output_view_read(app, v, OUTPUT_POLL_MS)
 	case: output_view_ask_state(app, v)
 	}
+}
+
+@(private = "file")
+output_view_resume_valid :: proc(v: ^Output_View, data: json.Value) -> bool {
+	cursor := json.integer(data, "data", "cursor", default = -1)
+	size   := json.integer(data, "data", "size", default = -1)
+	output, has_output       := (json.path(data, "data", "output") or_else nil).(string)
+	truncated, has_truncated := (json.path(data, "data", "truncated") or_else nil).(bool)
+	if !has_output || !has_truncated || truncated do return false
+	// A shell whose history rolled over cannot confirm the captured cursor.
+	if cursor < i64(v.cursor) || cursor > size || size > OUTPUT_CURSOR_MAX do return false
+	if output == "" && cursor < size do return false
+	return int(cursor) - v.cursor == len(output)
 }
 
 // GET /api/shell/:id.
@@ -266,6 +320,7 @@ output_view_failed :: proc(app: ^App, r: ^Request) {
 	v := output_view_of_shell(app, r.tag)
 	if v == nil do return
 	if r.ok && r.status >= 400 {
+		if v.resume == .Reading { v.resume = .Failed; return }
 		v.lost   = !v.draining
 		v.status = .Exited
 		output_view_ends(app, v, v.watched)
@@ -292,7 +347,7 @@ output_view_free :: proc(app: ^App, v: ^Output_View) {
 	}
 
 	term_free(v.term)
-	delete(v.shell); delete(v.tool); delete(v.command); delete(v.dir); delete(v.fallback); delete(v.raw); delete(v.name)
+	delete(v.shell); delete(v.tool); delete(v.command); delete(v.dir); delete(v.fallback); delete(v.raw); delete(v.name); delete(v.resizes)
 	memory.free(v, context.allocator)
 }
 

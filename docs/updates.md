@@ -11,8 +11,15 @@ session while the new version restores the draft, selection, layout and connecti
 generating the answer. Tower does not submit the prompt again. The new window takes over only after
 it can display the session. If you disable system animations, Tower skips the reveal.
 
-If Tower reports an action in progress, let the action finish. Try the button again.
-A local agent or a terminal with an incomplete history can prevent a live update.
+If a command awaits confirmation or a local task is running, Tower waits up to 30 seconds.
+You can keep working. To cancel the switch, select Restart again. Tower keeps the task running.
+If the wait expires, select Restart after the task finishes.
+
+Tower restores command output views in the main window. For a running command with a server ID,
+it reads the remaining output from the saved position. If the event stream drops, Tower checks
+the conversation again after reconnection. It does not send the command again.
+
+A local agent or an incomplete terminal or command history can prevent a live update.
 If the new version cannot start or restore the session, keep using the current window.
 Check for updates again to download a fresh copy.
 

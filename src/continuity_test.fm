@@ -13,20 +13,20 @@ continuity_requires_session_identity_and_transcript :: proc(t: ^testing.T) {
 	app := memory.new(App, context.allocator) or_else nil
 	defer memory.free(app, context.allocator)
 	conn := Conn {http = {base = "http://localhost:4096"}}
-	conn.continuity.stream_up, conn.continuity.active_read = true, true
+	conn.continuity.stream_epoch, conn.continuity.active_read = 1, true
+	conn.stream_epoch.store(1, .Release)
 	conn.continuity.panes[0] = {id = "original", left = {.Messages, .Identity}}
 	app.continuity = {manifest = {server_url = conn.http.base}, preparing = true}
 	app.conn       = &conn
 	_ = collections.append(&app.live, &conn)
 	defer delete(app.live)
 
-	read    := Request {conn = &conn, tag = "original", kind = .Messages, continuity_read = true}
+	read    := Request {conn = &conn, tag = "original", kind = .Messages, continuity_read = true, stream_epoch = 1}
 	page, _ := json.parse(transmute([]u8)(`{"data":[]}`), allocator = context.temp_allocator)
 	continuity_answer(app, &read, page, true)
 	ready, failed := live_services_ready(app)
 	testing.expect(t, !ready && !failed)
 
-	conn.stream_connected.store(true, .Release)
 	read.kind = .Self
 	other, _ := json.parse(transmute([]u8)(`{"data":{"id":"other"}}`), allocator = context.temp_allocator)
 	continuity_answer(app, &read, other, true)
@@ -46,9 +46,99 @@ continuity_requires_session_identity_and_transcript :: proc(t: ^testing.T) {
 	ready, failed       = live_services_ready(app)
 	testing.expect(t, ready && !failed, "New events do not move the readiness cut")
 
-	conn.stream_connected.store(false, .Release)
+	conn.stream_epoch.store(2, .Release)
 	ready, failed = live_services_ready(app)
 	testing.expect(t, !ready && !failed)
+}
+
+@(test)
+continuity_reconnect_invalidates_the_candidate_cut :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app  := bench_new()
+	conn := app.conn
+	conn.http.base = "http://localhost:4096"
+	_ = collections.append(&app.live, conn)
+	open_chat(app, "session")
+	bench_clear(app)
+	defer bench_clear(app)
+	app.continuity = {manifest = {server_url = conn.http.base}, preparing = true}
+	pane := main_pane(app)
+	slot := &conn.continuity.panes[app.main_slot]
+	read_facts :: proc(t: ^testing.T, app: ^App, page: string) {
+		bench_answer(app, bench_take(t, .Active), 200, `{"data":{}}`)
+		bench_answer(app, bench_take(t, .Self), 200, `{"data":{"id":"session"}}`)
+		bench_answer(app, bench_take(t, .Permissions), 200, `{"data":[]}`)
+		bench_answer(app, bench_take(t, .Forms), 200, `{"data":[]}`)
+		bench_answer(app, bench_take(t, .Queue_List), 200, `{"data":[]}`)
+		bench_answer(app, bench_take(t, .Messages), 200, page)
+	}
+	old_page :: `{"data":[{"id":"assistant","type":"assistant","content":[{"type":"text","text":"Hello"}]}]}`
+	new_page :: `{"data":[{"id":"assistant","type":"assistant","content":[{"type":"text","text":"Hello world"}]}]}`
+	final_page :: `{"data":[{"id":"assistant","type":"assistant","content":[{"type":"text","text":"Hello world!"}]}]}`
+	conn.stream_epoch.store(1, .Release)
+	app.link = .Connecting
+	continuity_stream_started(app, conn, 1)
+	stream_up(app)
+	read_facts(t, app, old_page)
+	ready, failed := live_services_ready(app)
+	testing.expect(t, ready && !failed)
+	request(app, .Self, "GET", "/api/session/session", tag = "session", pane = pane)
+	stale := bench_take(t, .Self)
+	stale.ok, stale.status = true, 401
+	request_finish(stale)
+	replay :: `{"id":"replayed","type":"session.text.delta","data":{"sessionID":"session","assistantMessageID":"assistant","ordinal":0,"delta":" world"}}`
+	bench_event(app, replay)
+
+	conn.stream_epoch.store(2, .Release)
+	ready, failed = live_services_ready(app)
+	testing.expect(t, !ready && !failed, "The thread invalidates readiness before the interface sees stream_down")
+	stream_down(app, 200)
+	testing.expect(t, !conn.continuity.event_cut_set)
+	app.live_update.receiving = true
+	app.live_update.final.store(.Verify, .Release)
+	live_update_verify_frame(app)
+	testing.expect_value(t, app.live_update.final.load(.Acquire), Live_Progress.Verify)
+
+	conn.stream_epoch.store(3, .Release)
+	continuity_stream_started(app, conn, 3)
+	stream_up(app)
+	bench_drain(app)
+	ready, failed = live_services_ready(app)
+	testing.expect(t, !ready && !failed, "An old failure cannot fail or verify the new stream")
+	read_facts(t, app, new_page)
+	bench_event(app, replay)
+	testing.expect(t, slot.read_due == 0, "A replayed event ID must not schedule another read")
+
+	delta :: `{"id":"last-delta","type":"session.text.delta","data":{"sessionID":"session","assistantMessageID":"assistant","ordinal":0,"delta":"!"}}`
+	conn.event_posts.store(1, .Release)
+	ready, failed = live_services_ready(app)
+	testing.expect(t, !ready && !failed, "The new stream takes a new cut")
+	event       := event_read(conn, delta)
+	event.serial = 1
+	event_take(app, event)
+	bench_event(app, delta)
+	ready, failed = live_services_ready(app)
+	testing.expect(t, !ready && !failed && .Messages in slot.left)
+	cut_read := bench_take(t, .Messages)
+	bench_answer(app, cut_read, 200, final_page)
+	bench_event(app, delta)
+	ready, failed = live_services_ready(app)
+	testing.expect(t, ready && !failed)
+	testing.expect_value(t, bench_count(.Messages), 0)
+	if message := find_message(&pane.chat, "assistant"); testing.expect(t, message != nil && message.parts.count == 1) {
+		testing.expect_value(t, string(to_slice(to_slice(message.parts)[0].text)), "Hello world!")
+	}
+	testing.expect_value(t, pane.chat.messages.count, 1)
+	live_update_verify_frame(app)
+	testing.expect_value(t, app.live_update.final.load(.Acquire), Live_Progress.Allow)
+	app.live_update.final.store(.Failed, .Release)
+	live_update_verify_frame(app)
+	testing.expect_value(t, app.live_update.final.load(.Acquire), Live_Progress.Failed)
+	app.live_update.receiving = false
+
+	for flight in to_slice(app.cx.flights) { testing.expect(t, !flight.writes) }
+
+	testing.expect_value(t, app.cx.effects.count, 0)
 }
 
 @(test)
@@ -151,7 +241,9 @@ continuity_permission_and_form_lists_cannot_resurrect_a_wait :: proc(t: ^testing
 	missed_sync(app)
 	testing.expect(t, notices.find(missed_log(app), missed_key(app, .Permission, "p", "session")) != nil)
 	testing.expect(t, notices.find(missed_log(app), missed_key(app, .Question, "f", "session")) != nil)
-	app.continuity.preparing = true
+	app.continuity.preparing         = true
+	app.conn.continuity.stream_epoch = 1
+	app.conn.stream_epoch.store(1, .Release)
 	effects_apply(app)
 	testing.expect_value(t, app.cx.effects.count, 0)
 	testing.expect(t, notices.find(missed_log(app), missed_key(app, .Permission, "p", "session")) != nil, "The candidate keeps history without re-emitting effects")

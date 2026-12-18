@@ -57,6 +57,7 @@ Transfer_Parked :: struct {
 	worlds:    []Transfer_World,
 	active:    Transfer_World,
 	swarm:     Transfer_Swarm,
+	outputs:   []Transfer_Output,
 	selection: [PANES_MAX]Transfer_Selection,
 	anchor:    [PANES_MAX]string,
 	failed:    bool,
@@ -68,6 +69,8 @@ Transfer_Snapshot :: struct {
 	services:    Continuity_Manifest,
 	layout:      Transfer_Layout,
 	swarm:       Transfer_Swarm,
+	outputs:     []Transfer_Output,
+	output_next: int,
 	notices:     []notices.Entry,
 	notice_next: u64,
 	notice_history: bool,
@@ -120,6 +123,9 @@ transfer_state_capture :: proc(app: ^App, allocator: Allocator) -> ([]u8, string
 	if why != "" do return nil, why
 	snapshot.swarm, why = transfer_swarm_capture(app, snapshot.layout.views)
 	if why != "" do return nil, why
+	snapshot.outputs, why = transfer_outputs_capture(app)
+	if why != "" do return nil, why
+	snapshot.output_next = int(app.cx.outputs.next)
 	notice_log := missed_log(app)
 	entries    := memory.make_slice(notices.Entry, notice_log.entries.count, context.temp_allocator) or_else nil
 
@@ -236,6 +242,10 @@ transfer_state_restore :: proc(app: ^App, snapshot: []u8) -> string {
 		memory.destroy(&arena)
 		return "Tower's update snapshot does not match the current interface or servers."
 	}
+	if !transfer_outputs_restore(app, saved.outputs, saved.output_next) {
+		memory.destroy(&arena)
+		return "Tower could not restore the command output views."
+	}
 	draft_leave(app, main_pane(app))
 	drafts_destroy(app)
 
@@ -250,10 +260,11 @@ transfer_state_restore :: proc(app: ^App, snapshot: []u8) -> string {
 	transfer_notices_restore(app, &saved)
 	drafts_save_soon(app)
 	transfer_state_destroy(app)
-	app.transfer_parked.arena  = arena
-	app.transfer_parked.worlds = saved.worlds[1:]
-	app.transfer_parked.active = saved.worlds[0]
-	app.transfer_parked.swarm  = saved.swarm
+	app.transfer_parked.arena   = arena
+	app.transfer_parked.worlds  = saved.worlds[1:]
+	app.transfer_parked.active  = saved.worlds[0]
+	app.transfer_parked.swarm   = saved.swarm
+	app.transfer_parked.outputs = saved.outputs
 
 	for view in saved.layout.views {
 		if view.id == SWARM_VIEW { app.transfer_parked.swarm.view = view; break }
@@ -382,7 +393,7 @@ transfer_restore_world :: proc(app: ^App, world: ^Transfer_World) {
 }
 
 transfer_validate :: proc(app: ^App, saved: ^Transfer_Snapshot) -> bool {
-	if len(saved.worlds) == 0 || !transfer_layout_validate(app, saved.layout) { return false }
+	if len(saved.worlds) == 0 || !transfer_layout_validate(app, saved.layout) || !transfer_outputs_validate(saved) { return false }
 	servers := collections.map_make(int, bool, 0, context.temp_allocator)
 
 	for world, index in saved.worlds {

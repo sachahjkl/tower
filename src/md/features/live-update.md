@@ -16,6 +16,17 @@ Only one process writes them at a time. Never let a candidate that failed to res
 overwrite them at shutdown. The outgoing window remains the fallback until readiness.
 The visual transition starts only when the incoming frame represents the restored session.
 
+A request can precede the last write acknowledgement or local task completion. Keep the
+owner interactive for up to 30 seconds. Let its normal completion handlers publish results.
+Recheck at most four times per second while waiting. A second request cancels the wait.
+Capture only after all such work settles. Check again before ceding authority. Never copy
+a worker, restart a download or resend a command. A timeout cancels only the switch.
+
+The single local worker preserves submission order. Send a marker through its queue
+and back through the UI queue. A marker behind a save must also follow its result.
+If applying that result starts more work, require another marker. Never inspect the
+worker's locked counters or wait on its thread from a frame.
+
 Tower uses a compact instrument panel around a reading surface. Keep the transcript's
 prose faces and the user's colour scheme independent of the controls. Use the update
 action's pointer position as the wave origin. A keyboard action can have no pointer,
@@ -26,3 +37,5 @@ The Restart action on an installed update takes a bounded snapshot and launches 
 candidate with a private rendezvous ID. The old window keeps its last frame while the
 candidate restores without input. A claim lock keeps ordinary starts from taking the
 instance name during the exchange. If the exchange fails, the old window resumes input.
+A brief disconnect during the final grant keeps verification pending within the worker's
+three-second bound. A late frame cannot overwrite the worker's timeout result.

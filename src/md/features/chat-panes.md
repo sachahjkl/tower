@@ -286,3 +286,10 @@ Keep an open shell editor as text. Keep an inbox edit separate from the composer
 read must confirm that the original item still waits. Neither editor submits its contents during restoration.
 Restore the main Swarm selection by node identity after the replacement has read the tree. If the tree cannot
 reconstruct the selection and its pane, keep the old window. Selection in a detached or hidden Swarm stays a refusal.
+
+Restore each open command output view in its saved presentation. Rebuild its read-only grid from the captured
+output bytes and grid sizes. Restore the viewport, zoom and selection in that grid. The replacement does not run
+the command. A completed output needs no server request. For a live command, read more output from the saved
+cursor on the same server. Confirm that the server still has that cursor before taking over.
+Refuse the handoff if an output is embedded, belongs to another window, or lacks enough history to rebuild its
+grid. A live command needs a server shell ID. A terminal selection drag must finish before capture.

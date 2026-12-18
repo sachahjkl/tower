@@ -258,6 +258,7 @@ Request :: struct {
 	life:      Req_Life, // (REQ_FACTS: read here, for its worker)
 	pane_mark: u64, // its pane's mark when it left: its worker sees that the pane's conversation changed since
 	continuity_read: bool,
+	stream_epoch:    u64,
 	// the answer
 	status:  int,
 	resp:    string,
@@ -284,7 +285,7 @@ Request :: struct {
 
 // (`conn`: a server left, for what must be undone there: answer_left.)
 // A request on its way. Its answer ends it, whatever that answer is and whoever reads it: no flag to lower on each way out.
-Flight :: struct { kind: Req_Kind, tag: string, conn: ^Conn, writes, superseded: bool, number: u64 } // (tag owned)
+Flight :: struct { kind: Req_Kind, tag: string, conn: ^Conn, writes, superseded: bool, number, stream_epoch: u64 } // (tag owned)
 
 // Whether that is on its way to the server of now.
 flying :: proc(app: ^App, kind: Req_Kind, tag: string, conn: ^Conn = nil) -> bool {
@@ -341,8 +342,9 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	p := pane != nil ?pane: main_pane(app)
 	r := (mem.new(Request, context.allocator) or_else nil)
 	r^ = {.kind, method = (strings.clone(method, context.allocator) or_else ""), path = (strings.clone(path, context.allocator) or_else ""), body = (strings.clone(body, context.allocator) or_else ""), tag = (strings.clone(tag, context.allocator) or_else ""), pane = pane_index(app, p), gen = p.chat.gen, conn = to, .app, .delay, .reading, .out, asked_at = app.cx.stream_seq, .prompt}
-	r.life, r.pane_mark    = REQ_FACTS[kind].life, to.marks[r.pane].load(.Acquire)
-	r.continuity_read      = app.continuity.preparing && to.continuity.stream_up && (kind == .Active || continuity_fact(kind) != nil)
+	r.life, r.pane_mark = REQ_FACTS[kind].life, to.marks[r.pane].load(.Acquire)
+	r.continuity_read   = app.continuity.preparing && (kind == .Active || continuity_fact(kind) != nil)
+	if r.continuity_read { r.stream_epoch = to.continuity.stream_epoch }
 	r.artifact_destination = strings.clone(artifact_destination, context.allocator) or_else ""
 	r.slash_draft   = strings.clone(slash_draft, context.allocator) or_else ""
 	r.artifact_view = {strings.clone(artifact_view.entry, context.allocator) or_else "", strings.clone(artifact_view.suffix, context.allocator) or_else ""}
@@ -362,7 +364,7 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	to.request_number += 1
 	r.number = to.request_number
 	supersede_server_read(app, r)
-	_ = collections.append(&app.cx.flights, Flight {.kind, tag = strings.clone(tag, context.allocator) or_else "", conn = to, .writes, number = r.number})
+	_ = collections.append(&app.cx.flights, Flight {.kind, tag = strings.clone(tag, context.allocator) or_else "", conn = to, .writes, number = r.number, stream_epoch = r.stream_epoch})
 	conn_hold(to)
 	if delay > 0 { r.due_ms = request_clock(to) + i64(delay) }
 	#if #config(TEST, false) {
@@ -472,6 +474,7 @@ request_finish :: proc(r: ^Request) {
 // Seen from a worker: the conversation it was asked for was left (what req_outlived says on the interface, from what a worker can read:
 // its pane's chat changed since, by its connection's mark of that pane: pane_marked).
 req_unwanted :: proc(r: ^Request) -> bool {
+	if r.continuity_read && !continuity_stream_current(r.conn, r.stream_epoch) do return true
 	return r.life != .Server && r.conn.marks[r.pane].load(.Acquire) != r.pane_mark
 }
 
@@ -754,6 +757,7 @@ answer :: proc(app: ^App, r: ^Request) {
 // An answer of a live connection, its world in the App.
 @(private = "file")
 answer_live :: proc(app: ^App, r: ^Request) {
+	if r.continuity_read && !continuity_stream_current(r.conn, r.stream_epoch) do return
 	if r.kind == .Sessions {
 		if r.out != app.sessions_request do return
 		app.sessions_load = .Idle
@@ -940,7 +944,7 @@ Stream_Run :: struct { conn: ^Conn, up: bool }
 // Reads the stream until it ends; its status (0: the server was not reached).
 stream_run :: proc(c: ^Conn) -> (status: int, err: tk_http.Error) {
 	run := Stream_Run {conn = c}
-	defer c.stream_connected.store(false, .Release)
+	defer { if run.up { _ = c.stream_epoch.add(1, .Acq_Rel) } }
 	status, err = http_events(&c.http, "/api/event", &c.stop, proc(user: rawptr, ev: tk_http.Event) -> tk_http.Keep_Going {
 			run := (^Stream_Run)(user)
 			c   := run.conn
@@ -956,8 +960,8 @@ stream_run :: proc(c: ^Conn) -> (status: int, err: tk_http.Error) {
 					return .Stop
 				}
 				run.up = true
-				c.stream_connected.store(true, .Release)
-				if !ui.post(&c.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, c) {
+				epoch := c.stream_epoch.add(1, .Acq_Rel) + 1
+				if !ui.post(&c.app.state, proc(data: rawptr, epoch: u64) { conn_stream_up((^Conn)(data), epoch) }, c, epoch) {
 					event_free(e)
 					return .Stop
 				}
@@ -1061,10 +1065,11 @@ Conn_State :: enum u8 {
 online :: proc(app: ^App) -> bool { return app.link == .Online }
 
 // A connection's stream is up, the shown one's or a live one's in the background (on the interface's thread).
-conn_stream_up :: proc(c: ^Conn) {
+conn_stream_up :: proc(c: ^Conn, epoch: u64 = 0) {
 	app := the_app
+	if app.continuity.preparing && !continuity_stream_current(c, epoch) do return
 	if !world_enter(app, c) do return
-	continuity_stream_started(app, c)
+	continuity_stream_started(app, c, epoch)
 	stream_up(app)
 	world_leave(app, c)
 }
@@ -1119,7 +1124,7 @@ dialogs_reread :: proc(app: ^App) {
 // The stream ended, or could not start: `status` is what its response said (0: no response; 200: it was up, and it dropped or
 // stayed silent past STREAM_SILENCE).
 stream_down :: proc(app: ^App, status: int) {
-	if app.continuity.preparing { app.continuity.failed = true }
+	if app.continuity.preparing { continuity_stream_lost(app, app.conn, status) }
 	app.link = status == 401 ? .Auth_Refused: .Retrying
 }
 

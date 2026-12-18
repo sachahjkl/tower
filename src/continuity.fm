@@ -49,36 +49,21 @@ Continuity_Pane :: struct {
 
 Continuity_Connection :: struct {
 	require_connected_event: bool, // Set before the stream thread starts.
-	active_read, stream_up:  bool,
+	stream_epoch:  u64,
+	active_read:   bool,
 	panes:         [PANES_MAX]Continuity_Pane,
 	event_cut:     u64,
 	event_cut_set: bool,
+	cut_refresh_started: bool,
 }
 
-live_services_check :: proc(app: ^App) -> string {
-	if app.hex.phase != .Idle { return i18n.later("Finish dictation before updating.") }
-
+live_pending_work :: proc(app: ^App) -> string {
 	for c in to_slice(app.cx.conns) {
-		if c.acp != nil { return i18n.later("A local agent cannot move to the replacement window.") }
 		if client_mcp_replies_pending(c) { return i18n.later("Wait for the client tool response to be sent.") }
 	}
 
 	for f in to_slice(app.cx.flights) {
 		if f.writes { return i18n.later("Wait for the server to confirm the pending action.") }
-	}
-
-	for c in to_slice(app.live) {
-		outgoing := app.cx.outgoing
-		panes    := &app.panes
-		if c.world != nil { outgoing, panes = c.world.outgoing, &c.world.panes }
-		if outgoing.count > 0 { return i18n.later("A prompt is still owned by this window.") }
-		if c.http.base == "" { return i18n.later("The server address is not known.") }
-
-		for &pane in panes^ {
-			if pane.composer.slash_editor_pending != nil {
-				return i18n.later("Close the draft editor before updating.")
-			}
-		}
 	}
 
 	for download in to_slice(app.downloads.list) {
@@ -88,6 +73,81 @@ live_services_check :: proc(app: ^App) -> string {
 	if app.browser.calls.count > 0 || app.mcp.calls.count > 0 {
 		return i18n.later("Wait for client tools to finish before updating.")
 	}
+
+	terms := &app.cx.terms
+	if terms.make_after || terms.close_due != nil || terms.replaces != nil || terms.read.state == .Loading || terms.made.state == .Loading {
+		return i18n.later("Wait for the terminal action to finish.")
+	}
+
+	for terminal in to_slice(terms.list) {
+		if terminal.conn != nil && terminal.conn.out_bytes.load(.Acquire) != 0 {
+			return i18n.later("Wait for the terminal to connect and send its pending input.")
+		}
+	}
+
+	if reason := live_pending_world(&app.panes, to_slice(app.permissions), to_slice(app.cx.forms), app.cx.outgoing.count); reason != "" do return reason
+
+	for c in to_slice(app.live) {
+		world := c.world
+		if world == nil do continue
+		if reason := live_pending_world(&world.panes, to_slice(world.known.permissions), to_slice(world.forms), world.outgoing.count); reason != "" do return reason
+	}
+
+	return ""
+}
+
+@(private = "file")
+live_pending_world :: proc(panes: ^[PANES_MAX]Chat_Pane, permissions: []Permission, forms: []^Form_Req, outgoing: int) -> string {
+	if outgoing > 0 { return i18n.later("A prompt is still owned by this window.") }
+
+	for permission in permissions {
+		if permission.replying { return i18n.later("A permission answer is still in flight.") }
+	}
+
+	for form in forms {
+		if form.sending { return i18n.later("A form answer or dismissal is still in flight.") }
+	}
+
+	for &pane in panes^ {
+		if pane.composer.attaching.count != 0 { return i18n.later("An attachment is still being read.") }
+		if pane_forking(&pane) { return i18n.later("A conversation fork is still in flight.") }
+		if live_queue_pending(&pane.queue) { return i18n.later("An inbox operation is still in flight.") }
+	}
+
+	return ""
+}
+
+live_queue_pending :: proc(queue: ^Queue) -> bool {
+	if queue.first.phase != .Idle || queue.first.outs.count != 0 || queue.first.waiting.count != 0 || queue.now.phase != .Idle do return true
+
+	for item in to_slice(queue.items) { if item.act != .None do return true }
+
+	return false
+}
+
+live_services_check :: proc(app: ^App) -> string {
+	if reason := live_pending_work(app); reason != "" do return reason
+	if app.live_update.chores_dirty || app.live_update.marker_pending || app.cx.chores_pending.count != 0 {
+		return i18n.later("Work is still in progress. Try again when it finishes.")
+	}
+	if app.hex.phase != .Idle { return i18n.later("Finish dictation before updating.") }
+
+	for c in to_slice(app.cx.conns) {
+		if c.acp != nil { return i18n.later("A local agent cannot move to the replacement window.") }
+	}
+
+	for c in to_slice(app.live) {
+		panes := &app.panes
+		if c.world != nil { panes = &c.world.panes }
+		if c.http.base == "" { return i18n.later("The server address is not known.") }
+
+		for &pane in panes^ {
+			if pane.composer.slash_editor_pending != nil {
+				return i18n.later("Close the draft editor before updating.")
+			}
+		}
+	}
+
 	if app.preview.tabs.count > 0 { return i18n.later("Close the preview before updating.") }
 
 	for parked in app.previews.by_session.entries {
@@ -96,14 +156,9 @@ live_services_check :: proc(app: ^App) -> string {
 		}
 	}
 
-	if app.cx.outputs.list.count > 0 { return i18n.later("Close command output views before updating.") }
+	if reason := transfer_outputs_check(app); reason != "" { return reason }
 
-	terms := &app.cx.terms
-	if terms.make_after || terms.close_due != nil || terms.replaces != nil || terms.read.state == .Loading || terms.made.state == .Loading {
-		return i18n.later("Wait for the terminal action to finish.")
-	}
-
-	for t in to_slice(terms.list) {
+	for t in to_slice(app.cx.terms.list) {
 		if t.server != app.conn || t.link != .Attached || t.replay_failed || t.conn == nil || !t.conn.socket_live.load(.Acquire) || t.conn.out_bytes.load(.Acquire) != 0 {
 			return i18n.later("Wait for the terminal to connect and send its pending input.")
 		}
@@ -177,17 +232,19 @@ live_services_ready :: proc(app: ^App) -> (ready, failed: bool) {
 	if app.live.count != 1 + len(manifest.parked) do return false, true
 
 	for c in to_slice(app.live) {
-		if !c.continuity.stream_up || !c.continuity.active_read || !c.stream_connected.load(.Acquire) { return false, false }
+		if !c.continuity.active_read || !continuity_stream_current(c, c.continuity.stream_epoch) { return false, false }
 
 		for pane in c.continuity.panes { if pane.left != {} do return false, false }
 	}
 
 	for flight in to_slice(app.cx.flights) {
-		if !flight.superseded && (flight.kind == .Permissions || flight.kind == .Forms) do return false, false
+		if !flight.superseded && (flight.kind == .Permissions || flight.kind == .Forms) &&
+		continuity_stream_current(flight.conn, flight.stream_epoch) do return false, false
 	}
 
 	for c in to_slice(app.live) {
 		if !continuity_events_caught_up(c) do return false, false
+		if continuity_refresh_cut(app, c) do return false, false
 	}
 
 	if !handoff.terminals_started {
@@ -206,7 +263,15 @@ live_services_ready :: proc(app: ^App) -> (ready, failed: bool) {
 		if !t.replay_ready || t.link != .Attached || !t.conn.socket_live.load(.Acquire) { return false, false }
 	}
 
+	for c in to_slice(app.live) {
+		if !continuity_stream_current(c, c.continuity.stream_epoch) do return false, false
+	}
+
 	return true, false
+}
+
+continuity_stream_current :: proc(conn: ^Conn, epoch: u64) -> bool {
+	return epoch % 2 == 1 && conn.stream_epoch.load(.Acquire) == epoch
 }
 
 continuity_events_caught_up :: proc(conn: ^Conn) -> bool {
@@ -216,6 +281,24 @@ continuity_events_caught_up :: proc(conn: ^Conn) -> bool {
 		recovery.event_cut_set = true
 	}
 	return conn.events_applied >= recovery.event_cut
+}
+
+@(private = "file")
+continuity_refresh_cut :: proc(app: ^App, conn: ^Conn) -> (requested: bool) {
+	recovery := &conn.continuity
+	if recovery.cut_refresh_started || !world_enter(app, conn) do return false
+	defer world_leave(app, conn)
+	recovery.cut_refresh_started = true
+
+	for &slot, index in recovery.panes {
+		if slot.read_due == 0 do continue
+		slot.read_due = 0
+		slot.left    += {.Messages}
+		load_messages(app, &app.panes[index], slot.id)
+		requested = true
+	}
+
+	return
 }
 
 live_services_commit :: proc(app: ^App) {
@@ -238,9 +321,9 @@ live_services_release :: proc(app: ^App) {
 }
 
 // Only the interface writes barrier state. A worker can neither declare readiness nor transfer ownership.
-continuity_stream_started :: proc(app: ^App, c: ^Conn) {
+continuity_stream_started :: proc(app: ^App, c: ^Conn, epoch: u64 = 0) {
 	if c.acp != nil || (!app.continuity.preparing && app.link != .Retrying) do return
-	if app.continuity.preparing { c.continuity.stream_up = true }
+	if app.continuity.preparing { c.continuity.stream_epoch = epoch }
 
 	for &pane, index in app.panes {
 		slot := &c.continuity.panes[index]
@@ -258,6 +341,17 @@ continuity_stream_started :: proc(app: ^App, c: ^Conn) {
 	}
 }
 
+continuity_stream_lost :: proc(app: ^App, conn: ^Conn, status: int) {
+	if status == 401 { app.continuity.failed = true }
+	if conn == nil do return
+	recovery := &conn.continuity
+	recovery.stream_epoch  = 0
+	recovery.active_read   = false
+	recovery.event_cut     = 0
+	recovery.event_cut_set = false
+	recovery.cut_refresh_started = false
+}
+
 continuity_fact :: proc(kind: Req_Kind) -> Maybe(Continuity_Fact) {
 	#partial switch kind {
 	case .Messages: return .Messages
@@ -270,7 +364,7 @@ continuity_fact :: proc(kind: Req_Kind) -> Maybe(Continuity_Fact) {
 }
 
 continuity_answer :: proc(app: ^App, req: ^Request, value: json.Value, success: bool) {
-	if !app.continuity.preparing || !req.continuity_read do return
+	if !app.continuity.preparing || !req.continuity_read || !continuity_stream_current(req.conn, req.stream_epoch) do return
 	state   := &req.conn.continuity
 	payload := json.path(value, "data") or_else nil
 	if req.kind == .Active {
@@ -330,6 +424,9 @@ continuity_intercept :: proc(app: ^App, conn: ^Conn, event: json.Value) -> bool 
 }
 
 continuity_refresh :: proc(app: ^App, conn: ^Conn) -> (soonest: int) {
+	if app.continuity.preparing &&
+	(!conn.continuity.cut_refresh_started || !continuity_stream_current(conn, conn.continuity.stream_epoch)) do return
+
 	for &slot, index in conn.continuity.panes {
 		if slot.read_due == 0 do continue
 		left := int(slot.read_due - ui.now_ms())

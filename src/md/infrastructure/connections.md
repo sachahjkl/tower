@@ -72,8 +72,12 @@ session or delete a PTY.
 The candidate uses the saved server identity and verifies the resolved endpoint.
 It opens its own event stream and waits for `server.connected`. It then reads the
 active executions and the restored panes' session identities, messages, waits and
-inboxes. Errors in those reads prevent takeover. A parked world synchronizes
-without changing the shown server.
+inboxes. Each read belongs to the event stream that was open when Tower issued it.
+A disconnect invalidates the reads and the event cut. The next `server.connected`
+starts verification again, within the original handoff deadline. A reply from an
+earlier stream cannot change the model or satisfy verification. Errors in current
+verification reads prevent takeover. A parked world synchronizes without changing
+the shown server.
 
 The event stream can deliver deltas that overlap a transcript page. Those deltas
 have no offsets. For a resumed execution, refresh the page on delta activity
@@ -81,8 +85,9 @@ instead of appending ambiguous bytes. Resume ordinary delta handling at a new
 execution boundary. Remember a bounded set of server event IDs per connection
 across reopens. Accept events without an ID without guessing a duplicate.
 After the first successful reads, wait for the interface to apply the events
-already posted. A finite cut lets the update proceed while fresh deltas arrive.
-Until takeover, the candidate sends no mutations.
+already posted. Read a fresh transcript page for each pane with skipped deltas
+at that cut. Later deltas schedule ordinary page refreshes and leave the cut
+unchanged. Until takeover, the candidate sends no mutations.
 
 A permission or form reported by both a list and a stream event is one wait.
 An event can renew the wait's place in the stream order without creating a

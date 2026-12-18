@@ -1,0 +1,159 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:term"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+
+@(test)
+transfer_output_restores_grid_selection_and_view :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source, source_frames := bench_app(t, false, 3)
+	if source == nil || source_frames == nil do return
+	part        := test_tool("shell", `{"command":"printf 'sample'"}`, "\x1b[32mfirst é\x1b[0m\n", .Error)
+	part.tool_id = "call-output"
+	output_view_open_part(source, &part)
+	output := to_slice(source.cx.outputs.list)[0]
+	ui.view_present(&source.program_views, OUTPUT_VIEW, .Internal, {}, output.name)
+	session.wait_until(source_frames, output, proc(_: ^session.Session, view: ^Output_View) -> bool {
+			return view.term.view.group_shown && view.term.view.metrics.cell_w > 0
+		}, "the original output grid opens")
+	grid := &output.term.view
+	ui.zoom_zone_set(&grid.zone, 1.25)
+	session.wait_until(source_frames, grid, proc(_: ^session.Session, view: ^term.View) -> bool {
+			return view.zoom == 1.25 && ui.now_ms() - view.moved_ms >= term.REST_MS
+		}, "the output grid settles at its new zoom")
+
+	for _ in 0..<grid.rows + 5 { output_view_feed(output, "more output\n") }
+
+	term.scroll(grid, -10_000)
+	term.select_begin(grid, {0, 1})
+	term.select_to(grid, {6, 1})
+	grid.press = .Select
+	term.press_end(grid)
+	chosen := term.selection_text(grid)
+	if !testing.expect_value(t, chosen, "first é") do return
+	term.scroll(grid, 1) // The selection can start outside the viewport.
+	bar, _ := term.scrollbar(grid)
+	if !testing.expect_value(t, bar.offset, 1) do return
+	old_text := term_text(output.term)
+
+	snapshot, error := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, error == "", error) do return
+	defer delete(snapshot)
+	target, target_frames := bench_app(t, false, 3)
+	if target == nil || target_frames == nil do return
+	defer transfer_state_destroy(target)
+	error = transfer_state_restore(target, snapshot)
+	if !testing.expect(t, error == "", error) do return
+	view := transfer_output_find(target, output.name)
+	if !testing.expect(t, view != nil && view != output, "the output got its own grid") do return
+	tgt        := &view.term.view
+	tgt_bar, _ := term.scrollbar(tgt)
+	testing.expect_value(t, tgt_bar.offset, bar.offset)
+	testing.expect_value(t, term_text(view.term), old_text)
+	testing.expect_value(t, term.selection_text(tgt), chosen)
+	testing.expect_value(t, string(to_slice(view.raw)), string(to_slice(output.raw)))
+	testing.expect_value(t, ui.zoom_zone_value(&tgt.zone), f32(1.25))
+	testing.expect(t, view.over && view.has_exit && view.exit == 1 && !view.seen_end)
+	testing.expect(t, tgt.read_only && view.term.conn == nil)
+	testing.expect(t, ui.view_presentation(&target.program_views, OUTPUT_VIEW, view.name) == .Internal)
+	session.wait_until(target_frames, view, proc(_: ^session.Session, view: ^Output_View) -> bool {
+			return view.term.view.group_shown
+		}, "the restored output grid opens")
+	ready, failed := transfer_outputs_ready(target)
+	testing.expect(t, ready && !failed)
+	testing.expect_value(t, term.selection_text(tgt), chosen)
+	testing.expect(t, tgt.focused, "the output keeps the keyboard focus")
+	testing.expect_value(t, bench_count(.Output_Read) + bench_count(.Output_State) + bench_count(.Session_Shell), 0)
+}
+
+@(test)
+transfer_output_reads_only_the_server_tail_and_rejects_gaps :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	source := bench_new()
+	source.conn.http.base = "http://127.0.0.1:8000"
+	_     = collections.append(&source.servers, Server {name = transfer_copy("Test"), url = source.conn.http.base})
+	view := output_view_open_shell(source, "sh_test", "printf 'first and second'", "/fixture")
+	bench_answer(source, bench_take(t, .Output_State), 200, `{"data":{"id":"sh_test","status":"running","time":{"started":1000}}}`)
+	bench_answer(source, bench_take(t, .Output_Read), 200, `{"data":{"output":"first é\r","cursor":9,"size":9,"truncated":false}}`)
+	snapshot, error := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, error == "", error) do return
+	defer delete(snapshot)
+	bench_clear(source)
+
+	for invalid_reply in ([]string {
+			"",
+			`{"data":{"output":"second\n","cursor":30,"size":30,"truncated":true}}`,
+			`{"data":{"output":"","cursor":9,"size":17,"truncated":false}}`,
+		}) {
+		target     := bench_new()
+		connection := target.conn
+		connection.http.base = source.conn.http.base
+		target.conn = nil
+		_     = collections.append(&target.servers, Server {name = transfer_copy("Test"), url = connection.http.base})
+		error = transfer_state_restore(target, snapshot)
+		if !testing.expect(t, error == "", error) do return
+		defer transfer_state_destroy(target)
+		restored := transfer_output_find(target, view.name)
+		if !testing.expect(t, restored != nil) do return
+		testing.expect_value(t, restored.cursor, 9)
+		testing.expect_value(t, restored.last, u8('\r'))
+		testing.expect(t, restored.watched && !restored.over)
+		ready, failed := transfer_outputs_ready(target)
+		testing.expect(t, !ready && !failed, "wait for the original server")
+		testing.expect_value(t, bench_count(.Output_Read), 0)
+		target.conn = connection
+		restored.term.view.group_shown = true
+		ready, failed = transfer_outputs_ready(target)
+		testing.expect(t, !ready && !failed, "wait for a read from the original cursor")
+		request := bench_take(t, .Output_Read)
+		testing.expect_value(t, request.method, "GET")
+		testing.expect(t, strings.contains(request.path, "/api/shell/sh_test/output?cursor=9"))
+		if invalid_reply != "" {
+			bench_answer(target, request, 200, invalid_reply)
+			ready, failed = transfer_outputs_ready(target)
+			testing.expect(t, !ready && failed, "a gap or a stalled cursor prevents takeover")
+			testing.expect_value(t, string(to_slice(restored.raw)), "first é\r")
+			testing.expect_value(t, bench_count(.Output_Read), 0)
+		} else {
+			bench_answer(target, request, 200, `{"data":{"output":"\nsecond\n","cursor":17,"size":18,"truncated":false}}`)
+			ready, failed = transfer_outputs_ready(target)
+			testing.expect(t, !ready && !failed, "catch up through the last available chunk")
+			request = bench_take(t, .Output_Read)
+			testing.expect(t, strings.contains(request.path, "cursor=17"))
+			bench_answer(target, request, 200, `{"data":{"output":"!","cursor":18,"size":18,"truncated":false}}`)
+			ready, failed = transfer_outputs_ready(target)
+			testing.expect(t, ready && !failed)
+			testing.expect_value(t, string(to_slice(restored.raw)), "first é\r\nsecond\n!")
+			testing.expect_value(t, restored.cursor, 18)
+		}
+		testing.expect_value(t, bench_count(.Session_Shell), 0)
+		bench_clear(target)
+	}
+}
+
+@(test)
+transfer_output_refuses_unsafe_capture :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app  := bench_new()
+	_     = collections.append(&app.servers, Server {name = transfer_copy("This computer"), local = true})
+	part := test_tool("shell", `{"command":"printf 'sample'"}`, "", .Running)
+	part.tool_id = "unidentified"
+	output_view_open_part(app, &part)
+	view := to_slice(app.cx.outputs.list)[0]
+	testing.expect(t, transfer_outputs_check(app) != "", "a running tool must have a shell ID")
+	view.over, view.status = true, .Exited
+	testing.expect_value(t, transfer_outputs_check(app), "")
+	view.term.view.press = .Select
+	testing.expect(t, transfer_outputs_check(app) != "", "a selection drag cannot be moved")
+	view.term.view.press    = .None
+	view.history_incomplete = true
+	testing.expect(t, transfer_outputs_check(app) != "", "an incomplete byte or resize history cannot be rebuilt")
+	view.history_incomplete = false
+	ui.view_close(&app.program_views, OUTPUT_VIEW, view.name)
+	testing.expect(t, transfer_outputs_check(app) != "", "an embedded output has no layout record")
+}
