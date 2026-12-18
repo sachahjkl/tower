@@ -21,8 +21,10 @@ Acp_Service_Fixture :: struct {
 }
 
 @(private = "file")
-acp_service_fixture_call :: proc(fixture: ^Acp_Service_Fixture, token: string, method: http.Method, path: string, body := "") -> (int, string) {
-	return acp_service_call(fixture.endpoint.port, fixture.endpoint.certificate, token, method, path, body, allocator = context.temp_allocator)
+acp_service_fixture_call :: proc(fixture: ^Acp_Service_Fixture, token: string, method: http.Method, path: string, body := "",
+	failure: ^http.Client_Error = nil) -> (int, string) {
+	return acp_service_call(fixture.endpoint.port, fixture.endpoint.certificate, token, method, path, body,
+		allocator = context.temp_allocator, failure = failure)
 }
 
 @(private = "file")
@@ -54,11 +56,13 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	if !testing.expect(t, listening, "start the private service process") do return
 	writer, reader := service.endpoint.writer, service.endpoint.reader
 	fixture := Acp_Service_Fixture {endpoint = &service.endpoint, .writer, .reader}
+	rotated_reader := ""
 	defer {
 		_, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/thaw", reader)
 		_, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/close")
 		_, _ = acp_service_fixture_call(&fixture, reader, .Post, "/tower-acp/close")
 		acp_service_process_close(&service, detach = false)
+		delete(rotated_reader)
 	}
 	original := acp_service_fixture_wait(t, &fixture, "/tower-acp/subscribe", `"online":true`)
 	if original == "" do return
@@ -108,7 +112,8 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	second := fmt.temp("{}/{}/reply", permission_path, json.text(waits[1], "id"))
 	status, _ = acp_service_fixture_call(&fixture, reader, .Post, first, `{"decision":"always"}`)
 	testing.expect_value(t, status, 403)
-	freeze := acp_transfer_freeze_body(1, decision, reader)
+	freeze := (strings.clone(acp_transfer_freeze_body(1, decision, reader), context.allocator) or_else "")
+	defer delete(freeze)
 	status, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/freeze", freeze)
 	testing.expect_value(t, status, 200)
 	status, _ = acp_service_fixture_call(&fixture, writer, .Post, first, `{"decision":"always"}`)
@@ -117,10 +122,12 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	testing.expect_value(t, status, 403)
 	status, rotated := acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/thaw", reader)
 	testing.expect_value(t, status, 200)
-	next_reader, _ := json.parse(transmute([]u8) rotated, allocator = context.temp_allocator)
 	status, _ = acp_service_fixture_call(&fixture, reader, .Get, "/tower-acp/subscribe")
 	testing.expect_value(t, status, 401)
-	reader = json.text(next_reader, "reader")
+	http.http_stream_close(&refused_stream)
+	next_reader, _ := json.parse(transmute([]u8) rotated, allocator = context.temp_allocator)
+	rotated_reader = (strings.clone(json.text(next_reader, "reader"), context.allocator) or_else "")
+	reader = rotated_reader
 	fixture.reader = reader
 	status, _ = acp_service_fixture_call(&fixture, writer, .Post, first, `{"decision":"reject"}`)
 	testing.expect_value(t, status, 200)
@@ -132,8 +139,12 @@ acp_service_keeps_the_peer_and_transfers_write_authority :: proc(t: ^testing.T) 
 	stream, stream_error := acp_service_open_events(&observer, u64(json.integer(resumed_hello, "cursor")))
 	if !testing.expect(t, stream_error == .None && stream.status == .Ok, "open a persistent observer stream after overflow") do return
 	defer http.http_stream_close(&stream)
-	status, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/freeze", freeze)
-	testing.expect_value(t, status, 409)
+	initial_frame: [256]u8
+	first_count, first_done, first_error := http.http_stream_read(&stream, initial_frame)
+	if !testing.expect(t, first_error == .None && !first_done && first_count > 0, "receive the observer stream's first chunk") do return
+	failure: http.Client_Error
+	status, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/freeze", freeze, failure = &failure)
+	testing.expectf(t, status == 409, "the retired credential must give HTTP 409, got {} (HTTP client: {})", status, failure)
 	status, _ = acp_service_fixture_call(&fixture, writer, .Post, "/tower-acp/freeze", acp_transfer_freeze_body(1, decision, reader))
 	testing.expect_value(t, status, 200)
 	if !testing.expect(t, fsx.write_atomic(decision, transmute([]u8) string(handoff.DECISION), {private = true}), "record commit") do return
