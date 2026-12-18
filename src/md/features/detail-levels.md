@@ -14,8 +14,8 @@ Build each child index when its parent receives the list. The header does not re
 If no title is available, show the ID. Keep the project icon from the sidebar image cache.
 Elide sender titles at the end. Keep the full name on hover and in the accessible name.
 Keep a visible gap between the preview and the timestamp.
-When open, one rail spans the header and body. Round all four corners of the folded mail header.
-When expanded, only the upper right corner stays round. The rail and the header meet at a square top edge.
+Keep the sender's name and the disclosure arrow on the header itself.
+Round all four corners when folded. When expanded, both upper corners stay round.
 Use the same shape for the green fill and keyboard focus.
 Choose the text colours against the actual fill, including on hover.
 Keep the original payload in the message. Find can reveal the body while folded. Selection copies the visible body only.

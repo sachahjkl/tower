@@ -454,8 +454,6 @@ bench_end :: proc(p: rawptr) {
 	ui.destroy(&app.state)
 	ui.keymap_destroy(&app.keymap)
 	ui.family_face_destroy(&app.term_family)
-	ui.font_picker_destroy(&app.term_picker)
-	ui.font_families_destroy(&app.term_families)
 	ui.theme_destroy(&app.theme)
 	draw.destroy(&app.dc)
 	render.destroy(&app.r)
@@ -4386,29 +4384,33 @@ an_edits_inline_diff_is_selectable :: proc(t: ^testing.T) {
 		})
 }
 
-// The font picker of the settings' page (the program's own control) takes its Escape: the picker closes, the settings stay.
+// The terminal font shares the other font controls' alignment in search results and takes Escape before Settings does.
 @(test)
 escape_in_a_font_picker_closes_the_picker_alone :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t, draw_frames = false)
-			settings_open_on(app, "appearance")
-			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "fb_appearance.text.terminal_font") != nil }, "the terminal font's button")
+			settings_open(app)
+			_ = session.wait_box(s, "prefs_query")
 			session.wait_idle(s)
-			// (opened from the keyboard: the button is far down the page, under the dialog's fold; a click at its centre lands
-			// on the scrim, which closes the settings)
-			button := session.find(s, "fb_appearance.text.terminal_font")
-			if !testing.expect(t, button != nil, "the button") do return
+			session.type_text(s, "font")
+			terminal_row := session.wait_box(s, "set_appearance.text.terminal_font")
+			interface_row := session.wait_box(s, "set_appearance.text.ui_font")
+			session.wait_idle(s)
+			button := session.get(s, "font", terminal_row)
+			interface_button := session.get(s, "font", interface_row)
+			// The right edge can match even when a control sits below its label.
+			testing.expect(t, button.parent == session.get(s, "line", terminal_row), "the terminal font is on its label's line")
+			testing.expect_value(t, button.rect.min.x, interface_button.rect.min.x)
+			testing.expect_value(t, button.rect.max.x, interface_button.rect.max.x)
+			testing.expect(t, session.find_text(s, "Fira Mono (default)") != nil, "the default is the bundled terminal font")
 			app.state.focus_key = button.key
-			session.frames(s, 2)
+			session.wait_idle(s)
 			session.key(s, .F4)
-			// (open, its search field has the keyboard: the field is where its Escape is read)
-			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "fp_field") != nil }, "the picker, open")
+			_ = session.wait_box(s, "fp_field")
 			session.wait_idle(s)
-			if !testing.expect(t, app.term_picker.open, "the picker opens") do return
 			session.key(s, .Escape)
-			session.wait_idle(s)
-			testing.expect(t, !app.term_picker.open, "Escape closes it")
+			session.wait_gone(s, "fp_field")
 			testing.expect(t, ui.view_is_open(&app.program_views, SETTINGS_VIEW), "and the settings stay")
 		})
 }

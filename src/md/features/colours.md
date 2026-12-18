@@ -49,9 +49,10 @@ ground. The servers' tabs are not rows: they are the toolkit's tabs (`ui.tabs_ex
 
 ## Reading a session
 
-The active session must remain identifiable beside a busy neighbour. A leading
-edge and a bold name mark selection. Lamps still show work and permissions.
-Keep the edge on the outer row so indentation and hit targets do not move.
+Use the selected ground and a bold name to distinguish the active session.
+Do not add vertical accent bars to headings, navigation or list selections.
+Keep the session lamps for work and permissions. Only a streaming reply
+needs a live indicator beside the speaker's name.
 Use the same heading weight in the main window and a detached conversation.
 Give the draft the same horizontal breathing room as a sent prompt. Its text
 inset and corners scale with the interface font, independently of the palette.
