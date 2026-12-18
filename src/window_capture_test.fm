@@ -1,0 +1,62 @@
+#module tower
+
+// Keep before and after comparable: render the real window with the same demo session, draft and size.
+// The offscreen bench uses Tower's normal appearance and no desktop window.
+
+#import "std:collections"
+#import "std:os"
+#import "std:testing"
+#import "trame:platform"
+#import "trame:png"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+#if #config(TOWER_WINDOW_CAPTURE, false) && #config(TEST, false) {
+	@(test)
+	capture_tower_window :: proc(t: ^testing.T) {
+		unwatched.run(t, proc(t: ^testing.T) {
+				_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+				path := os.get_env("TOWER_WINDOW_PNG", context.allocator)
+				defer delete(path)
+				if !testing.expect(t, path != "", "Set TOWER_WINDOW_PNG to the output file path.") do return
+				app, window := bench_app(t, turns = 1)
+				size        := [1400, 900]
+				platform.set_size(app.win, size)
+				pref_set(app, "appearance.mode", "dark")
+				pref_set(app, "conversation.detail", "compact")
+				chat_home(app)
+				app.conn = conn_make(app, {}, DEMO_TRANSPORT, 0, &bench_pool_ms, caps = DEMO_CAPS)
+				_        = collections.append(&bench_conns, app.conn)
+				app.link = .Connecting
+				stream_up(app)
+				session.wait_until(window, proc(window: ^session.Session) -> bool {
+						app := (^App)(window.user)
+						bench_pump()
+						bench_drain(app)
+						return app.sessions.count == 11 && app.models.count > 0
+					}, "the demo sessions and models")
+
+				for identifier in DEMO_PINNED { session_pin(app, identifier, true) }
+
+				open_chat(app, DEMO_WORK)
+				session.wait_until(window, proc(window: ^session.Session) -> bool {
+						app := (^App)(window.user)
+						bench_pump()
+						bench_drain(app)
+						return main_pane(app).chat.loaded
+					}, "the demo conversation")
+
+				composer_set(&main_pane(app).composer, "Add an example for Seattle to the README.")
+				_ = session.wait_box(window, "msg_msg_demo_017")
+				_ = session.wait_box(window, "search")
+				_ = session.wait_box(window, "composer")
+				session.wait_idle(window)
+
+				image := session.capture(window)
+				if !testing.expect_value(t, [image.width, image.height], size) do return
+				bytes := png.encode(image.rgba, image.width, image.height, .Fast, context.temp_allocator)
+				if !testing.expect(t, len(bytes) > 0, "the encoded window") do return
+				testing.expect_value(t, os.write_entire_file(path, bytes), os.Error.None)
+			})
+	}
+}

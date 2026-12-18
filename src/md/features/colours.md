@@ -47,6 +47,15 @@ keys are on in the activity tray, the `@` and `/` lists, What you missed's list:
 Every theme therefore reads at 4.5:1 on Tower's selected rows, while themes that give no fill (OpenCode) keep Tower's own
 ground. The servers' tabs are not rows: they are the toolkit's tabs (`ui.tabs_ex`, `.Underline`), on the sidebar's ground.
 
+## Reading a session
+
+The active session must remain identifiable beside a busy neighbour. A leading
+edge and a bold name mark selection. Lamps still show work and permissions.
+Keep the edge on the outer row so indentation and hit targets do not move.
+Use the same heading weight in the main window and a detached conversation.
+Give the draft the same horizontal breathing room as a sent prompt. Its text
+inset and corners scale with the interface font, independently of the palette.
+
 ## Decisions
 
 - **No recolouring.** Before, every view drew with opencode's hex constants and `theme_recolor` moved each to the theme
