@@ -1,0 +1,47 @@
+#module tower
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:testing"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+streamed_word_keeps_its_prefix_on_the_first_frame :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, view := bench_app(t, turns = 8)
+			app.scale  = 1.25
+			session.resize(view, {1920, 1030})
+			pane := main_pane(app)
+			pane.chat.busy = true
+			set_busy(app, pane.chat.id, true)
+			bench_event(app, fmt.temp(`{{"type":"session.step.started","data":{{"sessionID":"{}","assistantMessageID":"live_a","agent":"build","model":{{"id":"m","providerID":"p"}},"started":{:f}}}}}`, pane.chat.id, BENCH_EPOCH_MS + 8 * BENCH_STEP_MS))
+			bench_event(app, fmt.temp(`{{"type":"session.text.started","data":{{"sessionID":"{}","assistantMessageID":"live_a","ordinal":0}}}}`, pane.chat.id))
+			delta :: proc(app: ^App, id, text: string) {
+				bench_event(app, fmt.temp(`{{"type":"session.text.delta","data":{{"sessionID":"{}","assistantMessageID":"live_a","ordinal":0,"delta":{}}}}}`, id, json.quote(text, context.temp_allocator) or_else `""`))
+			}
+			delta(app, pane.chat.id, "Stable")
+			chat_scroll_event(pane, Scroll_Signal.Snap)
+			session.wait_idle(view)
+			rect   := session.get(view, "live_a_0_b0").rect
+			before := session.capture(view)
+			delta(app, pane.chat.id, "x")
+			// Waiting for idle here hides a blank frame while the new word is being shaped.
+			session.frame(view)
+			after        := session.capture(view)
+			ink, changed := 0, 0
+
+			for y in int(rect.min.y)..<int(rect.max.y) {
+				background := session.pixel(before, int(rect.min.x) + 180, y)
+
+				for x in int(rect.min.x)..<int(rect.min.x) + 32 {
+					color := session.pixel(before, x, y)
+					if color != background { ink += 1 }
+					if session.pixel(after, x, y) != color { changed += 1 }
+				}
+			}
+
+			testing.expect(t, ink > 0, "the original word is visible")
+			testing.expectf(t, changed == 0, "{} pixels changed at the start of the word", changed)
+		})
+}
