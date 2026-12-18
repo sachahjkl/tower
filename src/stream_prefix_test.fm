@@ -6,26 +6,36 @@ fmt :: #import "std:format"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 
+@(private = "file")
+stream_fixture :: proc(t: ^testing.T, draw_frames: bool) -> (app: ^App, view: ^session.Session) {
+	app, view = bench_app(t, draw_frames = draw_frames, turns = 8)
+	app.scale = 1.25
+	session.resize(view, {1920, 1030})
+	pane := main_pane(app)
+	pane.chat.busy = true
+	set_busy(app, pane.chat.id, true)
+	bench_event(app, fmt.temp(`{{"type":"session.step.started","data":{{"sessionID":"{}","assistantMessageID":"live_a","agent":"build","model":{{"id":"m","providerID":"p"}},"started":{:f}}}}}`, pane.chat.id, BENCH_EPOCH_MS + 8 * BENCH_STEP_MS))
+	bench_event(app, fmt.temp(`{{"type":"session.text.started","data":{{"sessionID":"{}","assistantMessageID":"live_a","ordinal":0}}}}`, pane.chat.id))
+	return
+}
+
+@(private = "file")
+append_stream_text :: proc(app: ^App, text: string) {
+	id     := main_pane(app).chat.id
+	quoted := json.quote(text, context.temp_allocator) or_else `""`
+	bench_event(app, fmt.temp(`{{"type":"session.text.delta","data":{{"sessionID":"{}","assistantMessageID":"live_a","ordinal":0,"delta":{}}}}}`, id, quoted))
+}
+
 @(test)
 streamed_word_keeps_its_prefix_on_the_first_frame :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
-			app, view := bench_app(t, turns = 8)
-			app.scale  = 1.25
-			session.resize(view, {1920, 1030})
-			pane := main_pane(app)
-			pane.chat.busy = true
-			set_busy(app, pane.chat.id, true)
-			bench_event(app, fmt.temp(`{{"type":"session.step.started","data":{{"sessionID":"{}","assistantMessageID":"live_a","agent":"build","model":{{"id":"m","providerID":"p"}},"started":{:f}}}}}`, pane.chat.id, BENCH_EPOCH_MS + 8 * BENCH_STEP_MS))
-			bench_event(app, fmt.temp(`{{"type":"session.text.started","data":{{"sessionID":"{}","assistantMessageID":"live_a","ordinal":0}}}}`, pane.chat.id))
-			delta :: proc(app: ^App, id, text: string) {
-				bench_event(app, fmt.temp(`{{"type":"session.text.delta","data":{{"sessionID":"{}","assistantMessageID":"live_a","ordinal":0,"delta":{}}}}}`, id, json.quote(text, context.temp_allocator) or_else `""`))
-			}
-			delta(app, pane.chat.id, "Stable")
-			chat_scroll_event(pane, Scroll_Signal.Snap)
+			app, view := stream_fixture(t, true)
+			append_stream_text(app, "Stable")
+			chat_scroll_event(main_pane(app), Scroll_Signal.Snap)
 			session.wait_idle(view)
 			rect   := session.get(view, "live_a_0_b0").rect
 			before := session.capture(view)
-			delta(app, pane.chat.id, "x")
+			append_stream_text(app, "x")
 			// Waiting for idle here hides a blank frame while the new word is being shaped.
 			session.frame(view)
 			after        := session.capture(view)
@@ -43,5 +53,41 @@ streamed_word_keeps_its_prefix_on_the_first_frame :: proc(t: ^testing.T) {
 
 			testing.expect(t, ink > 0, "the original word is visible")
 			testing.expectf(t, changed == 0, "{} pixels changed at the start of the word", changed)
+		})
+}
+
+@(test)
+streaming_prose_wraps_once_per_delta :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, view := stream_fixture(t, false)
+			// Wide and narrow words expose a wrap based on estimated advances.
+			append_stream_text(app, "The completed paragraph stays where it belongs.\n\n" +
+				"A stable prefix includes **strong text** and a `code span`. The words on the first line stay stable while this paragraph grows. " +
+				"A second line continues with each small new word at a time, keeping the same prefix in this Markdown answer as written. " +
+				"Very long token with material wrapping repeatedly with plain Latin words and a new clause for the next turn. " +
+				"More words here. **Final** check. WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW")
+			chat_scroll_event(main_pane(app), Scroll_Signal.Snap)
+			session.wait_idle(view)
+			PREVIOUS :: "live_a_0_b0"
+			GROWING :: "live_a_0_b1"
+			initial_height := session.get(view, GROWING).size.y
+
+			for text, index in ([5]string {
+					" WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW",
+					" iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii",
+					" iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii",
+					" iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii",
+					" iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii iiiiiiiiii",
+				}) {
+				append_stream_text(app, text)
+				session.frame(view)
+				growing  := session.get(view, GROWING).rect
+				previous := session.get(view, PREVIOUS).rect
+				session.wait_idle(view)
+				testing.expectf(t, session.get(view, GROWING).rect == growing, "delta {}: the growing paragraph wraps on its first frame", index)
+				testing.expectf(t, session.get(view, PREVIOUS).rect == previous, "delta {}: the previous paragraph does not move after the first frame", index)
+			}
+
+			testing.expect(t, session.get(view, GROWING).size.y > initial_height, "the streamed text wraps to a new line")
 		})
 }
