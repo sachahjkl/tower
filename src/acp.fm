@@ -22,7 +22,6 @@ time :: #import "std:temporal"
 fsx :: #import "trame:fsx"
 rpc :: #import "trame:rpc"
 tasks :: #import "trame:tasks"
-#import "trame:ui"
 i18n :: #import "trame:i18n"
 
 ACP_PROTOCOL :: 1 // v1 default (agents.md, "v1 first")
@@ -41,8 +40,7 @@ ACP_SPEED_SEP :: "::speed=" // separates base model id and ACP speed value in To
 Tag :: enum u64 { Initialize = 1, List, New, Load, Prompt, Set, Set_Option }
 
 Acp :: struct {
-	app:     ^App,
-	conn:    ^Conn,
+	listener: Acp_Listener,
 	command: []string, // (owned)
 	env:     []string, // the child's whole environment (nil: this process's; a test's agent sets it)
 	command_line, folder, name, login: string, // (owned) login: what a person runs to sign in (agents.md, "Authentication")
@@ -58,6 +56,7 @@ Acp :: struct {
 	retry_ms:       int, // restart delay override in ms (0: ACP_RETRY_MS)
 	want_v2:        bool, // request ACP v2 in initialize (advanced.acp_v2)
 	protocol:       int, // negotiated protocolVersion (1 or 2)
+	generation:     u64, // A new child starts a new generation of the peer.
 	arena: mem.Growing_Arena,
 	alloc: Allocator,
 	up:    bool,
@@ -77,6 +76,27 @@ Acp :: struct {
 	// (the interface's thread only: what the home page says of it, set by posts)
 	end_text:  string, // (owned) why it ended: its last words on its standard error
 	suspended: bool, // stopped after ACP_CRASHES_TO_SUSPEND crashes
+}
+
+Acp_Notice_Kind :: enum { Event, Online, Caps, Sign_In, Down, Retrying, Ended, Response }
+
+Acp_Notice :: struct {
+	kind: Acp_Notice_Kind,
+	generation: u64,
+	text: string,
+	caps: Backend_Caps,
+	suspended: bool,
+	request: ^Request,
+}
+
+// Notices are synchronous. Text is valid only during the callback.
+Acp_Listener :: struct {
+	user: rawptr,
+	notice: proc(user: rawptr, notice: Acp_Notice),
+}
+
+acp_notice_send :: proc(a: ^Acp, notice: Acp_Notice) {
+	if a.listener.notice != nil { a.listener.notice(a.listener.user, notice) }
 }
 
 // A session as the agent's connection knows it: the agent owns its history, this is what Tower saw of it in this run.
@@ -150,6 +170,7 @@ Acp_Permission :: struct {
 	id:      string,
 	rpc_id:  rpc.Id,
 	session: string,
+	json:    string,
 	options: collections.Array(Acp_Option),
 }
 
@@ -181,14 +202,20 @@ ACP_TRANSPORT := Transport {call = acp_call, fetch = acp_fetch, close = acp_clos
 
 // The connection of an agent entry: its process starts with acp_start.
 acp_conn_make :: proc(app: ^App, s: Server, env: []string = nil) -> ^Conn {
+	c := conn_make(app, {}, ACP_TRANSPORT, CONN_WORKERS, caps = AGENT_CAPS)
+	c.acp = acp_make(s, env, app.prefs.acp_v2, {user = c, notice = acp_window_notice})
+	return c
+}
+
+acp_make :: proc(s: Server, env: []string, want_v2: bool, listener: Acp_Listener) -> ^Acp {
 	a        := (mem.new(Acp, context.allocator) or_else nil)
-	a.app     = app
+	a.listener = listener
 	a.command = acp_split_command(s.command)
 	a.command_line = (strings.clone(s.command, context.allocator) or_else "")
 	a.folder       = (strings.clone(s.folder, context.allocator) or_else "")
 	a.name         = (strings.clone(s.name, context.allocator) or_else "")
 	a.login        = acp_login_command(s.command)
-	a.want_v2      = app.prefs.acp_v2
+	a.want_v2      = want_v2
 	a.protocol     = ACP_PROTOCOL
 	if env != nil {
 		a.env = (mem.make_slice(string, int(len(env)), context.allocator) or_else nil)
@@ -206,15 +233,13 @@ acp_conn_make :: proc(app: ^App, s: Server, env: []string = nil) -> ^Conn {
 
 	a.commands  = collections.array_make(Acp_Value, allocator = a.alloc)
 	a.caps_said = AGENT_CAPS
-	c     := conn_make(app, {}, ACP_TRANSPORT, CONN_WORKERS, caps = AGENT_CAPS)
-	c.acp  = a
-	a.conn = c
-	return c
+	return a
 }
 
 // Starts a fresh child peer and sends initialize (called at acp_start and on crash restart).
 @(private = "file")
 acp_spawn_peer :: proc(a: ^Acp) {
+	a.generation += 1
 	dir := a.folder
 	if dir != "" && !os.is_dir(dir) { dir = "" } // (a folder gone: the agent starts where Tower runs; each session says its cwd)
 	a.peer = rpc.start({command = a.command, .dir, env = a.env, wake = acp_wake, wake_user = a})
@@ -227,17 +252,21 @@ acp_spawn_peer :: proc(a: ^Acp) {
 
 // The connection stays alive until startup fails or the agent's end is drained.
 acp_start :: proc(a: ^Acp) {
-	conn_hold(a.conn)
-	app_chore(a.conn.app, acp_start_work, a)
+	c := (^Conn)(a.listener.user)
+	conn_hold(c)
+	app_chore(c.app, acp_start_work, a)
 }
 
 @(private = "file")
 acp_start_work :: proc(data: rawptr) {
-	a := (^Acp)(data)
+	acp_start_engine((^Acp)(data))
+}
+
+acp_start_engine :: proc(a: ^Acp) {
 	sync.lock(&a.lock)
 	if a.stop_requested.load(.Acquire) || a.stopping {
 		sync.unlock(&a.lock)
-		conn_release_post(a.conn)
+		acp_notice_send(a, {kind = .Ended})
 		return
 	}
 	tasks.start(&a.pool, {threads = 1})
@@ -248,15 +277,16 @@ acp_start_work :: proc(data: rawptr) {
 // The interface asks the serial worker to stop the peer and cancel any pending restart.
 acp_stop :: proc(a: ^Acp) {
 	if a.stop_requested.exchange(true, .Acq_Rel) do return
-	conn_hold(a.conn)
-	app_chore(a.conn.app, acp_stop_work, a)
+	c := (^Conn)(a.listener.user)
+	conn_hold(c)
+	app_chore(c.app, acp_stop_work, c)
 }
 
 @(private = "file")
 acp_stop_work :: proc(data: rawptr) {
-	a := (^Acp)(data)
-	acp_stop_now(a)
-	conn_release_post(a.conn)
+	c := (^Conn)(data)
+	acp_stop_now(c.acp)
+	conn_release_post(c)
 }
 
 // The worker stops the process. The test teardown can also call this after the interface closes.
@@ -269,13 +299,17 @@ acp_stop_now :: proc(a: ^Acp) {
 	a.restarting    = false
 	sync.unlock(&a.lock)
 	if peer != nil { rpc.stop(peer) }
-	if was_restarting { conn_release_post(a.conn) }
+	if was_restarting { acp_notice_send(a, {kind = .Ended}) }
 }
 
 // On a chore, once nothing holds the connection: no drain runs after this, the process is gone.
 @(private = "file")
 acp_close :: proc(c: ^Conn) {
-	a := c.acp
+	acp_destroy(c.acp)
+	c.acp = nil
+}
+
+acp_destroy :: proc(a: ^Acp) {
 	if a == nil do return
 	sync.lock(&a.lock)
 	a.closing    = true // (a wake from now on queues nothing)
@@ -301,7 +335,6 @@ acp_close :: proc(c: ^Conn) {
 	delete(a.env)
 	delete(a.command_line); delete(a.folder); delete(a.name); delete(a.login); delete(a.end_text)
 	mem.free(a, context.allocator)
-	c.acp = nil
 }
 
 @(private = "file")
@@ -343,7 +376,7 @@ acp_restart_work :: proc(data: rawptr) {
 	sync.lock(&a.lock)
 	if a.stopping || a.closing {
 		sync.unlock(&a.lock)
-		conn_release_post(a.conn)
+		acp_notice_send(a, {kind = .Ended})
 		return
 	}
 	acp_spawn_peer(a)
@@ -417,8 +450,7 @@ ev_text :: proc(e: ^Ev, k, v: string) { _ = json.write_key(&e.w, k); _ = json.wr
 ev_post :: proc(a: ^Acp, e: ^Ev) {
 	_  = json.write_object_end(&e.w)
 	_  = json.write_object_end(&e.w)
-	m := event_read(a.conn, strings.to_string(&e.b))
-	if !ui.post(&a.app.state, on_event, m, EVENT_WORD) { event_free(m) }
+	acp_notice_send(a, {kind = .Event, text = strings.to_string(&e.b)})
 }
 
 // An event with no data but its session.
@@ -465,7 +497,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		a.image        = json.boolean(caps, "promptCapabilities", "image")
 		a.embedded     = json.boolean(caps, "promptCapabilities", "embeddedContext")
 		if a.image || a.embedded { acp_caps_grow(a, { .Attachments }) } // (before the stream is up: the composer is built with it)
-		ui.post(&a.app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, a.conn)
+		acp_notice_send(a, {kind = .Online, generation = a.generation})
 		if a.can_list { rpc.call(a.peer, "session/list", "{}", tag = u64(Tag.List), timeout = ACP_CALL_TIMEOUT) }
 	case .List:
 		if !m.ok do return // (the list is a help: new sessions work without it)
@@ -484,7 +516,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		defer { delete(n.cwd); mem.free(n, context.allocator) }
 		if !m.ok {
 			if m.error.code == ACP_AUTH_REQUIRED { a.auth_needed = true; acp_sign_in(a) }
-			acp_finish(n.r, m.error.code == ACP_AUTH_REQUIRED ?403: 502, acp_error_body(acp_failure(m)))
+			acp_finish(a, n.r, m.error.code == ACP_AUTH_REQUIRED ?403: 502, acp_error_body(acp_failure(m)))
 			return
 		}
 		id      := json.text(m.result, "sessionId")
@@ -493,7 +525,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		// (its caps before its answer: the new session's first prompt sets its mode and model when the caps allow it)
 		acp_choices_read(a, s, m.result)
 		acp_catalog_note(a, s)
-		acp_finish(n.r, 200, fmt.temp(`{{"data":{{"id":{}}}}}`, (json.quote(id, context.temp_allocator) or_else `""`)))
+		acp_finish(a, n.r, 200, fmt.temp(`{{"data":{{"id":{}}}}}`, (json.quote(id, context.temp_allocator) or_else `""`)))
 		ev_simple(a, "session.created", id)
 		acp_options_post(a, s)
 	case .Load:
@@ -512,7 +544,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		}
 
 		for r in to_slice(s.waiting) {
-			if m.ok { acp_finish(r, 200, acp_page(a, s)) } else { acp_finish(r, 502, acp_error_body(acp_failure(m))) }
+			if m.ok { acp_finish(a, r, 200, acp_page(a, s)) } else { acp_finish(a, r, 502, acp_error_body(acp_failure(m))) }
 		}
 
 		clear(&s.waiting)
@@ -552,7 +584,7 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 		if set.left > 0 do return
 		acp_selected(a, s) // (before the answer: the composer says the session's own values when it is answered)
 		acp_options_post(a, s)
-		if set.failure != "" { acp_finish(set.r, 502, acp_error_body(set.failure)) } else { acp_finish(set.r, 200, "{}") }
+		if set.failure != "" { acp_finish(a, set.r, 502, acp_error_body(set.failure)) } else { acp_finish(a, set.r, 200, "{}") }
 		delete(set.failure)
 		mem.free(set, context.allocator)
 	case .Set_Option:
@@ -567,9 +599,9 @@ acp_reply :: proc(a: ^Acp, m: ^rpc.Message) {
 				for &ex in to_slice(s.extras) { if ex.id == call.id { ex.current = (strings.clone(call.value, a.alloc) or_else ""); break } }
 			}
 			acp_options_post(a, s)
-			acp_finish(call.r, 200, "{}")
+			acp_finish(a, call.r, 200, "{}")
 		} else {
-			acp_finish(call.r, 502, acp_error_body(acp_failure(m)))
+			acp_finish(a, call.r, 502, acp_error_body(acp_failure(m)))
 		}
 		delete(call.id); delete(call.value)
 		mem.free(call, context.allocator)
@@ -707,14 +739,7 @@ acp_catalog_note :: proc(a: ^Acp, s: ^Acp_Session) {
 acp_caps_grow :: proc(a: ^Acp, caps: Backend_Caps) {
 	if caps <= a.caps_said do return
 	a.caps_said += caps
-	Grow :: struct { conn: ^Conn, caps: Backend_Caps }
-	g := (mem.new(Grow, context.allocator) or_else nil)
-	g^ = {a.conn, a.caps_said}
-	if !ui.post(&a.app.state, proc(data: rawptr, word: u64) {
-			g := (^Grow)(data)
-			g.conn.caps += g.caps
-			mem.free(g, context.allocator)
-		}, g) {mem.free(g, context.allocator)}
+	acp_notice_send(a, {kind = .Caps, caps = a.caps_said})
 }
 
 // Which speed value represents the standard speed (the base model in Tower's speed picker).
@@ -838,10 +863,10 @@ acp_error_body :: proc(message: string) -> string { return fmt.temp(`{{"message"
 
 // A request that waited for the agent, answered: as a worker ends one (request_finish), from the drain.
 @(private = "file")
-acp_finish :: proc(r: ^Request, status: int, body: string) {
+acp_finish :: proc(a: ^Acp, r: ^Request, status: int, body: string) {
 	r.status, r.ok = status, true
 	r.resp         = (strings.clone(body, context.allocator) or_else "")
-	request_finish(r)
+	acp_notice_send(a, {kind = .Response, request = r})
 }
 
 @(private = "file")
@@ -1706,30 +1731,34 @@ acp_permission_ask :: proc(a: ^Acp, m: ^rpc.Message) {
 		_ = collections.append(&perm.options, Acp_Option {(strings.clone(json.text(o, "optionId"), a.alloc) or_else ""), (strings.clone(json.text(o, "kind"), a.alloc) or_else "")})
 	}
 
-	_ = collections.append(&a.perms, perm)
-	e: Ev
-	ev_start(&e, "permission.asked", sid)
-	_ = json.write_key(&e.w, "request"); _ = json.write_object_begin(&e.w)
-	ev_text(&e, "id", perm.id)
-	ev_text(&e, "sessionID", sid)
+	buffer := strings.builder_make(allocator = context.temp_allocator)
+	w := json.writer_make(&buffer)
+	_ = json.write_object_begin(&w)
+	_ = json.write_key(&w, "id"); _ = json.write_string(&w, perm.id)
+	_ = json.write_key(&w, "sessionID"); _ = json.write_string(&w, sid)
 	kind := json.text(call, "kind")
-	ev_text(&e, "action", kind != "" ?kind: "tool")
-	ev_text(&e, "message", json.text(call, "title"))
-	_ = json.write_key(&e.w, "resources"); _ = json.write_array_begin(&e.w)
+	_ = json.write_key(&w, "action"); _ = json.write_string(&w, kind != "" ?kind: "tool")
+	_ = json.write_key(&w, "message"); _ = json.write_string(&w, json.text(call, "title"))
+	_ = json.write_key(&w, "resources"); _ = json.write_array_begin(&w)
 
-	for l in to_slice(json.array(call, "locations")) { _ = json.write_string(&e.w, json.text(l, "path")) }
+	for l in to_slice(json.array(call, "locations")) { _ = json.write_string(&w, json.text(l, "path")) }
 
-	if c := json.text(call, "rawInput", "command"); c != "" { _ = json.write_string(&e.w, c) }
-	_ = json.write_array_end(&e.w)
+	if c := json.text(call, "rawInput", "command"); c != "" { _ = json.write_string(&w, c) }
+	_ = json.write_array_end(&w)
 
 	// (the agent keeps the rule itself: the list only says that an "Always" exists, as opencode's save does)
 	for o in to_slice(perm.options) {
 		if o.kind != "allow_always" do continue
-		_ = json.write_key(&e.w, "save"); _ = json.write_array_begin(&e.w); _ = json.write_string(&e.w, o.id); _ = json.write_array_end(&e.w)
+		_ = json.write_key(&w, "save"); _ = json.write_array_begin(&w); _ = json.write_string(&w, o.id); _ = json.write_array_end(&w)
 		break
 	}
 
-	_ = json.write_object_end(&e.w)
+	_ = json.write_object_end(&w)
+	perm.json = (strings.clone(strings.to_string(&buffer), a.alloc) or_else "")
+	_ = collections.append(&a.perms, perm)
+	e: Ev
+	ev_start(&e, "permission.asked", sid)
+	_ = json.write_key(&e.w, "request"); _ = json.write_raw(&e.w, perm.json)
 	ev_post(a, &e)
 }
 
@@ -1765,12 +1794,7 @@ acp_permission_answer :: proc(a: ^Acp, i: int, decision: string) {
 // The agent asks for a sign-in: the home page shows its command (agents.md, "Authentication").
 @(private = "file")
 acp_sign_in :: proc(a: ^Acp) {
-	ui.post(&a.app.state, proc(data: rawptr, word: u64) {
-			c := (^Conn)(data)
-			if !world_enter(the_app, c) do return
-			the_app.link = .Agent_Sign_In
-			world_leave(the_app, c)
-		}, a.conn)
+	acp_notice_send(a, {kind = .Sign_In})
 }
 
 // It cannot go on: why, for the home page. Not ended yet (initialize failed): it is stopped.
@@ -1778,41 +1802,14 @@ acp_sign_in :: proc(a: ^Acp) {
 acp_down :: proc(a: ^Acp, why: string, ended, suspended: bool) {
 	a.up = false
 	if !ended && a.peer != nil { rpc.stop(a.peer) }
-	Down :: struct { conn: ^Conn, why: string, suspended: bool }
-	d := (mem.new(Down, context.allocator) or_else nil)
-	d^ = {a.conn, (strings.clone(why, context.allocator) or_else ""), suspended}
-	if !ui.post(&a.app.state, proc(data: rawptr, word: u64) {
-			d := (^Down)(data)
-			defer { delete(d.why); mem.free(d, context.allocator) }
-			c := d.conn
-			if c.acp == nil do return
-			delete(c.acp.end_text)
-			c.acp.end_text  = (strings.clone(d.why, context.allocator) or_else "")
-			c.acp.suspended = d.suspended
-			if !world_enter(the_app, c) do return
-			if the_app.link != .Agent_Sign_In { the_app.link = .Agent_Ended }
-			world_leave(the_app, c)
-		}, d) {delete(d.why); mem.free(d, context.allocator)}
+	acp_notice_send(a, {kind = .Down, text = why, .suspended})
 }
 
 // Unexpected exit below ACP_CRASHES_TO_SUSPEND: sets link to Retrying while the restart timer waits.
 @(private = "file")
 acp_retrying :: proc(a: ^Acp, why: string) {
 	a.up = false
-	Retry :: struct { conn: ^Conn, why: string }
-	d := (mem.new(Retry, context.allocator) or_else nil)
-	d^ = {a.conn, (strings.clone(why, context.allocator) or_else "")}
-	if !ui.post(&a.app.state, proc(data: rawptr, word: u64) {
-			d := (^Retry)(data)
-			defer { delete(d.why); mem.free(d, context.allocator) }
-			c := d.conn
-			if c.acp == nil do return
-			delete(c.acp.end_text)
-			c.acp.end_text = (strings.clone(d.why, context.allocator) or_else "")
-			if !world_enter(the_app, c) do return
-			if the_app.link != .Agent_Sign_In { the_app.link = .Retrying }
-			world_leave(the_app, c)
-		}, d) {delete(d.why); mem.free(d, context.allocator)}
+	acp_notice_send(a, {kind = .Retrying, text = why})
 }
 
 @(private = "file")
@@ -1825,7 +1822,7 @@ acp_ended :: proc(a: ^Acp, end: rpc.End) {
 		s.prompts_in_flight = 0
 		if s.busy { s.busy = false; ev_simple(a, "session.execution.failed", s.id) }
 
-		for r in to_slice(s.waiting) { acp_finish(r, 502, acp_error_body(i18n.tr("The agent stopped"))) }
+		for r in to_slice(s.waiting) { acp_finish(a, r, 502, acp_error_body(i18n.tr("The agent stopped"))) }
 
 		clear(&s.waiting)
 		if a.load_session { s.loaded, s.loading = false, false }
@@ -1850,13 +1847,13 @@ acp_ended :: proc(a: ^Acp, end: rpc.End) {
 	clear(&a.forms)
 	if a.stopping || a.closing || a.auth_needed {
 		acp_down(a, why, true, false)
-		conn_release_post(a.conn) // (acp_start's hold, after every post above: none of them meets a freed connection)
+		acp_notice_send(a, {kind = .Ended})
 		return
 	}
 	a.crashes += 1
 	if a.crashes >= ACP_CRASHES_TO_SUSPEND {
 		acp_down(a, why, true, true)
-		conn_release_post(a.conn)
+		acp_notice_send(a, {kind = .Ended})
 		return
 	}
 	a.restarting = true
@@ -1865,7 +1862,7 @@ acp_ended :: proc(a: ^Acp, end: rpc.End) {
 	if !tasks.add(&a.pool, acp_restart_work, a, { after_ms = delay }) {
 		a.restarting = false
 		acp_down(a, why, true, false)
-		conn_release_post(a.conn)
+		acp_notice_send(a, {kind = .Ended})
 	}
 }
 
@@ -1881,7 +1878,13 @@ acp_answer_now :: proc(r: ^Request, status: int, body: string) -> bool {
 
 @(private = "file")
 acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
-	a := c.acp
+	return acp_route(c.acp, r)
+}
+
+acp_route :: proc(a: ^Acp, r: ^Request, mirror_only := false) -> bool {
+	if mirror_only && r.method != "GET" {
+		return acp_answer_now(r, 403, acp_error_body(i18n.tr("The agent connection is read-only")))
+	}
 	path, _, query := strings.partition(r.path, "?")
 	// (the disk, outside the lock: a walk takes time, and the drains must not wait for it)
 	if strings.has_prefix(path, "/api/fs/") && r.method == "GET" { if acp_files(a, r, path, query) do return true }
@@ -1940,6 +1943,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 	case what == "message" && r.method == "GET":
 		if strings.contains(query, "cursor=") { return acp_answer_now(r, 200, `{"data":[]}`) } // (one page holds it all)
 		if !s.loaded && a.load_session {
+			if mirror_only { return acp_answer_now(r, 409, acp_error_body(i18n.tr("The session history is not in the agent mirror"))) }
 			_ = collections.append(&s.waiting, r)
 			if !s.loading {
 				s.loading = true
@@ -2001,9 +2005,9 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 
 		_, _ = strings.builder_write_string(&b, "]}")
 		return acp_answer_now(r, 200, strings.to_string(&b))
-	case what == "form" && len(parts) >= 3 && (r.method == "DELETE" || (len(parts) == 4 && parts[3] == "reply" && r.method == "POST")):
+	case what == "form" && ((len(parts) == 3 && r.method == "DELETE") || (len(parts) == 4 && parts[3] == "reply" && r.method == "POST")):
 		for f, i in to_slice(a.forms) {
-			if f.id != parts[2] do continue
+			if f.session != s.id || f.id != parts[2] do continue
 			result := `{"action":"decline"}`
 			if r.method == "POST" {
 				v, _   := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
@@ -2022,7 +2026,8 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 
 		for perm in to_slice(a.perms) {
 			if perm.session != s.id do continue
-			_, _ = fmt.write(&b, `{}{{"id":{},"sessionID":{}}}`, n > 0 ?",": "", (json.quote(perm.id, context.temp_allocator) or_else `""`), (json.quote(perm.session, context.temp_allocator) or_else `""`))
+			if n > 0 { _ = strings.builder_write_byte(&b, ',') }
+			_, _ = strings.builder_write_string(&b, perm.json)
 			n   += 1
 		}
 
@@ -2032,7 +2037,7 @@ acp_call :: proc(c: ^Conn, r: ^Request) -> bool {
 		v, _ := json.parse(transmute([]u8)(r.body), allocator = context.temp_allocator)
 
 		for perm, i in to_slice(a.perms) {
-			if perm.id == parts[2] { acp_permission_answer(a, i, json.text(v, "decision")); return acp_answer_now(r, 200, "{}") }
+			if perm.session == s.id && perm.id == parts[2] { acp_permission_answer(a, i, json.text(v, "decision")); return acp_answer_now(r, 200, "{}") }
 		}
 
 		return acp_answer_now(r, 404, acp_error_body(i18n.tr("That request was answered")))

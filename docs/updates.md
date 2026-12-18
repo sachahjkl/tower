@@ -27,9 +27,12 @@ If you leave a queued message before dictation finishes, Tower recovers the tran
 in the original conversation draft. It does not change another queued message.
 
 If you opened a draft in an external editor, save and close it. Tower processes the reply
-before switching. An active local ACP agent prevents the switch. Tower never stops it for
-an update. If the agent is already closing, Tower waits for cleanup. The same 30-second
-limit and Restart cancellation apply to both waits.
+before switching. The same 30-second limit and Restart cancellation apply.
+
+A local ACP agent runs in a private Tower service. The new window attaches to the same
+agent and restores pending permissions and forms. Tower keeps the active prompt in progress
+without sending it again. If the new window cannot verify the agent or its session history,
+Tower keeps the current window open. If the agent is closing, Tower waits for cleanup.
 
 Tower restores command output in the main window or the detached session window that owned it.
 If Tower cannot identify that window, it cancels the update. For a running command with a server ID,

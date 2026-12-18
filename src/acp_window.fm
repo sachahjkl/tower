@@ -1,0 +1,82 @@
+#module tower
+
+#import "std:memory"
+#import "std:strings"
+#import "trame:ui"
+
+@(private = "file")
+Acp_Window_Notice :: struct {
+	conn: ^Conn,
+	notice: Acp_Notice,
+}
+
+Acp_Window_Labels :: struct {
+	folder, command_line, login, end_text: string,
+	suspended: bool,
+}
+
+conn_is_agent :: proc(c: ^Conn) -> bool { return c != nil && (c.acp != nil || c.acp_client != nil) }
+
+acp_window_labels :: proc(c: ^Conn) -> Acp_Window_Labels {
+	if c == nil do return {}
+	if a := c.acp_client; a != nil { return {a.entry.folder, a.entry.command, a.login, a.end_text, a.suspended} }
+	if a := c.acp; a != nil { return {a.folder, a.command_line, a.login, a.end_text, a.suspended} }
+	return {}
+}
+
+acp_window_notice :: proc(user: rawptr, notice: Acp_Notice) {
+	c := (^Conn)(user)
+	switch notice.kind {
+	case .Event:
+		m := event_read(c, notice.text)
+		if !ui.post(&c.app.state, on_event, m, EVENT_WORD) { event_free(m) }
+	case .Ended:
+		// Release the start hold after all the earlier posts.
+		conn_release_post(c)
+	case .Response:
+		request_finish(notice.request)
+	case .Online, .Caps, .Sign_In, .Down, .Retrying:
+		post := (memory.new(Acp_Window_Notice, context.allocator) or_else nil)
+		post^ = {c, notice}
+		post.notice.text = (strings.clone(notice.text, context.allocator) or_else "")
+		if !ui.post(&c.app.state, acp_window_apply_notice, post) {
+			delete(post.notice.text)
+			memory.free(post, context.allocator)
+		}
+	}
+}
+
+@(private = "file")
+acp_window_apply_notice :: proc(data: rawptr, _: u64) {
+	post := (^Acp_Window_Notice)(data)
+	defer { delete(post.notice.text); memory.free(post, context.allocator) }
+	c, notice := post.conn, post.notice
+	switch notice.kind {
+	case .Online:
+		conn_stream_up(c)
+	case .Caps:
+		c.caps += notice.caps
+	case .Sign_In, .Down, .Retrying:
+		if !conn_is_agent(c) do return
+		if notice.kind != .Sign_In {
+			if a := c.acp_client; a != nil {
+				delete(a.end_text)
+				a.end_text = (strings.clone(notice.text, context.allocator) or_else "")
+				if notice.kind == .Down { a.suspended = notice.suspended }
+				if c.app.continuity.preparing { c.app.continuity.failed = true }
+			} else {
+				delete(c.acp.end_text)
+				c.acp.end_text = (strings.clone(notice.text, context.allocator) or_else "")
+				if notice.kind == .Down { c.acp.suspended = notice.suspended }
+			}
+		}
+		if !world_enter(the_app, c) do return
+		defer world_leave(the_app, c)
+		if notice.kind == .Sign_In {
+			the_app.link = .Agent_Sign_In
+		} else if the_app.link != .Agent_Sign_In {
+			the_app.link = notice.kind == .Retrying ? .Retrying : .Agent_Ended
+		}
+	case .Event, .Ended, .Response:
+	}
+}

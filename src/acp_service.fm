@@ -1,0 +1,476 @@
+#module tower
+
+#import "std:collections"
+#import "std:crypto"
+#import "std:crypto/ed25519"
+encoding :: #import "std:encoding/base"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:memory"
+net :: #import "std:net/address"
+http :: #import "std:net/http"
+#import "std:net/socket"
+#import "std:net/tls"
+#import "std:os"
+#import "std:strings"
+#import "std:sync"
+time :: #import "std:temporal"
+strconv :: #import "std:text/strconv"
+#import "std:threads/fiber"
+#import "trame:fsx"
+#import "trame:handoff"
+
+ACP_SERVICE_EVENTS :: 1024
+ACP_SERVICE_EVENT_LIMIT :: 2 * 1024 * 1024
+ACP_SERVICE_EVENT_BYTES :: 8 * 1024 * 1024
+ACP_SERVICE_BODY_LIMIT :: 16 * 1024 * 1024
+ACP_SERVICE_MIRROR_LIMIT :: 128 * 1024 * 1024
+ACP_SERVICE_SECRET_LENGTH :: 64
+ACP_SERVICE_LEASE :: 45 * time.Second
+ACP_SERVICE_POLL :: 20 * time.Millisecond
+ACP_SERVICE_HEARTBEAT :: 2 * time.Second
+ACP_SERVICE_STREAM_TIMEOUT :: 3000
+
+Acp_Service :: struct {
+	http: http.Http_Server,
+	engine: ^Acp,
+	certificate_buffer: [1024]u8,
+	certificate: []u8,
+	instance: string,
+	// The HTTP scheduler owns the credentials and lease.
+	writer, reader: string,
+	deadline: time.Monotonic_Instant,
+	decision: string,
+	generation: u64,
+	observers: int,
+	// The ACP worker appends events. An observer can read a consistent cursor with the
+	// capabilities by taking the engine lock before this lock.
+	event_lock: sync.Mutex,
+	first, next: u64,
+	event_bytes: int,
+	events: [ACP_SERVICE_EVENTS]string,
+	subscribers: [4]Acp_Event_Wake,
+}
+
+@(private = "file")
+Acp_Event_Wake :: struct {
+	socket: socket.Udp_Socket,
+	address: net.Socket_Address,
+	used, pending: bool,
+}
+
+@(private = "file")
+Acp_Service_Request_State :: enum u8 { Waiting, Answered, Detached }
+
+@(private = "file")
+Acp_Service_Request :: struct {
+	request: Request,
+	state: Atomic(Acp_Service_Request_State),
+}
+
+acp_service_listen :: proc(service: ^Acp_Service, server: Server, env: []string, want_v2: bool, writer, reader: string) -> (port: u16, ok: bool) {
+	if len(writer) != ACP_SERVICE_SECRET_LENGTH || len(reader) != ACP_SERVICE_SECRET_LENGTH || writer == reader do return
+	service.writer = (strings.clone(writer, context.allocator) or_else "")
+	service.reader = (strings.clone(reader, context.allocator) or_else "")
+	service.engine = acp_make(server, env, want_v2, {user = service, notice = acp_service_notice})
+	service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE)
+	service.next = 1
+	service.first = 1
+	seed: ed25519.Seed
+	crypto.rand_bytes(seed)
+	defer crypto.wipe(seed)
+	certificate, certificate_error := tls.x509_make_self_signed_ed25519(service.certificate_buffer, seed, "tower-acp")
+	if certificate_error != .None do return
+	service.certificate = certificate
+	options := http.Server_Options {
+		listen_address = {address = net.Ip4{127, 0, 0, 1}},
+		max_connections = 16,
+		fiber_stack_bytes = 1024 * 1024,
+		max_header_count = 16,
+		max_header_bytes = 8192,
+		max_body_bytes = ACP_SERVICE_BODY_LIMIT,
+		read_header_timeout = 2 * time.Second, read_body_timeout = 5 * time.Second,
+		write_timeout = 3 * time.Second, idle_timeout = 2 * time.Second,
+		tls = {enabled = true, certificate_der = certificate, server_seed = seed},
+	}
+	if http.server_init(&service.http, options, acp_service_handle, service) != .None do return
+	if http.server_listen(&service.http) != .None do return
+	endpoint, error := http.server_local_address(&service.http)
+	return endpoint.port, error == .None
+}
+
+// Trust only the certificate published for this instance. Never send a credential
+// or request body to a different process that has reused the port.
+acp_service_call :: proc(port: u16, certificate: []u8, secret: string, method: http.Method, path: string, body := "",
+	timeout: i32 = 2000, allocator: Allocator = context.allocator) -> (status: int, reply: string) {
+	if port == 0 || !strings.has_prefix(path, "/") do return
+	trust := tls.trust_store_init(context.allocator)
+	defer tls.trust_store_destroy(&trust)
+	if tls.trust_store_add_der(&trust, certificate) != .None do return
+	headers := [1]http.Header{{name = "Authorization", value = secret}}
+	options := http.Client_Options {
+		headers = headers[:], timeout_milliseconds = timeout, max_response_bytes = ACP_SERVICE_BODY_LIMIT,
+		tls_trust_store = &trust, tls_server_name = "tower-acp", verify_tls_hostname = true,
+	}
+	response, error := http.http_request(method, fmt.temp("https://127.0.0.1:{}{}", port, path),
+		transmute([]u8) body, options, context.allocator)
+	if error != .None do return
+	defer http.response_destroy(&response)
+	return int(response.status), strings.clone(string(response.body), allocator) or_else ""
+}
+
+acp_service_open_events :: proc(endpoint: ^Acp_Service_Endpoint, cursor: u64) -> (stream: http.Http_Stream, error: http.Client_Error) {
+	trust := tls.trust_store_init(context.allocator)
+	defer tls.trust_store_destroy(&trust)
+	if tls.trust_store_add_der(&trust, endpoint.certificate) != .None do return {}, .Invalid_Argument
+	headers := [1]http.Header{{name = "Authorization", value = endpoint.writer}}
+	return http.http_stream_open(.Get, fmt.temp("https://127.0.0.1:{}/tower-acp/events?{}", endpoint.port, cursor),
+		options = {headers = headers[:], timeout_milliseconds = ACP_SERVICE_STREAM_TIMEOUT, tls_trust_store = &trust,
+			tls_server_name = "tower-acp", verify_tls_hostname = true})
+}
+
+acp_service_run :: proc(service: ^Acp_Service) -> bool {
+	if fiber.scheduler_spawn(&service.http.scheduler, acp_service_check_lease, service) == nil do return false
+	acp_start_engine(service.engine)
+	return http.server_serve(&service.http) == .None
+}
+
+acp_service_destroy :: proc(service: ^Acp_Service) {
+	acp_destroy(service.engine)
+	http.server_destroy(&service.http)
+	for event in service.events { delete(event) }
+	delete(service.writer)
+	delete(service.reader)
+	delete(service.decision)
+}
+
+@(private = "file")
+acp_service_check_lease :: proc(user: rawptr) {
+	service := (^Acp_Service)(user)
+	for {
+		if time.monotonic_diff(time.monotonic_now(), service.deadline) <= 0 do break
+		sync.lock(&service.engine.lock)
+		limit := service.engine.arena.total_allocated > ACP_SERVICE_MIRROR_LIMIT
+		sync.unlock(&service.engine.lock)
+		if limit do break
+		fiber.fiber_sleep(time.Second)
+	}
+	http.server_shutdown(&service.http)
+}
+
+@(private = "file")
+acp_service_request_destroy :: proc(item: ^Acp_Service_Request) {
+	delete(item.request.method)
+	delete(item.request.path)
+	delete(item.request.body)
+	delete(item.request.resp)
+	memory.free(item, context.allocator)
+}
+
+@(private = "file")
+acp_service_notice :: proc(user: rawptr, notice: Acp_Notice) {
+	service := (^Acp_Service)(user)
+	if notice.kind == .Response {
+		item := (^Acp_Service_Request)(notice.request)
+		if item.state.exchange(.Answered, .Acq_Rel) == .Detached { acp_service_request_destroy(item) }
+		return
+	}
+	event := notice.text
+	#if LIVE_UPDATE_TEST {
+		if notice.kind == .Event && service.engine.perms.count == 2 && strings.contains(event, `"type":"permission.asked"`) {
+			acp_service_test_mark("TOWER_APP20_ACP_MIRRORED")
+		}
+	}
+	if notice.kind != .Event {
+		event = fmt.temp(`{{"towerAcp":{{"kind":{},"generation":{},"caps":{},"text":{},"suspended":{}}}}}`,
+			int(notice.kind), notice.generation, transmute(u64) notice.caps, json.quote(notice.text, context.temp_allocator) or_else `""`, notice.suspended)
+	}
+	sync.lock(&service.event_lock)
+	defer sync.unlock(&service.event_lock)
+	for service.first < service.next &&
+		(service.next - service.first >= ACP_SERVICE_EVENTS || service.event_bytes + len(event) + 1 > ACP_SERVICE_EVENT_BYTES) {
+		slot := service.first % ACP_SERVICE_EVENTS
+		service.event_bytes -= len(service.events[slot]) + 1
+		delete(service.events[slot])
+		service.events[slot] = ""
+		service.first += 1
+	}
+	slot := service.next % ACP_SERVICE_EVENTS
+	service.events[slot] = len(event) <= ACP_SERVICE_EVENT_LIMIT ? (strings.clone(event, context.allocator) or_else ""): ""
+	service.event_bytes += len(service.events[slot]) + 1
+	service.next += 1
+	for &wake in service.subscribers {
+		if !wake.used || wake.pending do continue
+		count, _ := socket.udp_send_to(wake.socket, {1}, wake.address)
+		wake.pending = count == 1
+	}
+}
+
+@(private = "file")
+acp_service_subscribe :: proc(service: ^Acp_Service, response: ^http.Response_Writer, writer: bool) {
+	a := service.engine
+	sync.lock(&a.lock)
+	defer sync.unlock(&a.lock)
+	sync.lock(&service.event_lock)
+	generation, caps, up, cursor := a.generation, a.caps_said, a.up, service.next
+	sync.unlock(&service.event_lock)
+	waits := collections.map_make(string, bool, 0, context.temp_allocator)
+	for wait in to_slice(a.perms) { _ = collections.set(&waits, wait.session, true) }
+	for wait in to_slice(a.forms) { _ = collections.set(&waits, wait.session, true) }
+	buffer := strings.builder_make(allocator = context.temp_allocator)
+	_, _ = fmt.write(&buffer, `{{"protocol":{},"instance":"{}","generation":{},"caps":{},"online":{},"cursor":{},"writer":{},"waits":[`,
+		ACP_SERVICE_PROTOCOL, service.instance, generation, transmute(u64) caps, up, cursor, writer)
+	more := false
+	for entry in waits.entries {
+		if entry.state != .Occupied do continue
+		if more { _ = strings.builder_write_byte(&buffer, ',') }
+		_, _ = strings.builder_write_string(&buffer, json.quote(entry.key, context.temp_allocator) or_else `""`)
+		more = true
+	}
+	_, _ = strings.builder_write_string(&buffer, "]}")
+	_ = http.response_write_json(response, .Ok, strings.to_string(&buffer))
+}
+
+// The socket only wakes the HTTP scheduler. Event data stays under the journal lock.
+@(private = "file")
+acp_service_event_wake :: proc(service: ^Acp_Service) -> ^Acp_Event_Wake {
+	// No other fiber can allocate a slot until this procedure yields.
+	slot: ^Acp_Event_Wake
+	for &wake in service.subscribers { if !wake.used { slot = &wake; break } }
+	if slot == nil do return nil
+	wake_socket, bind_error := socket.udp_bind({address = net.Ip4{127, 0, 0, 1}})
+	if bind_error != .None do return nil
+	address, address_error := socket.udp_local_address(wake_socket)
+	if address_error != .None || socket.udp_set_timeout(wake_socket, time.Millisecond) != .None {
+		socket.udp_close(&wake_socket)
+		return nil
+	}
+	sync.lock(&service.event_lock)
+	slot^ = {socket = wake_socket, .address, used = true}
+	sync.unlock(&service.event_lock)
+	return slot
+}
+
+@(private = "file")
+acp_service_event_wake_close :: proc(service: ^Acp_Service, wake: ^Acp_Event_Wake) {
+	sync.lock(&service.event_lock)
+	wake_socket := wake.socket
+	wake^ = {}
+	sync.unlock(&service.event_lock)
+	socket.udp_close(&wake_socket)
+}
+
+@(private = "file")
+acp_service_stream_event :: proc(service: ^Acp_Service, cursor: u64, buffer: ^strings.Builder) -> (available, valid: bool) {
+	sync.lock(&service.event_lock)
+	defer sync.unlock(&service.event_lock)
+	if cursor < service.first || cursor > service.next do return false, false
+	if cursor == service.next do return false, true
+	event := service.events[cursor % ACP_SERVICE_EVENTS]
+	if event == "" do return false, false
+	_, _ = strings.builder_write_string(buffer, "data: ")
+	_, _ = strings.builder_write_string(buffer, event)
+	_, _ = strings.builder_write_string(buffer, "\n\n")
+	return true, true
+}
+
+@(private = "file")
+acp_service_events :: proc(service: ^Acp_Service, response: ^http.Response_Writer, start: u64, secret: string) {
+	wake := acp_service_event_wake(service)
+	if wake == nil { http.response_write_status(response, .Service_Unavailable); return }
+	defer acp_service_event_wake_close(service, wake)
+	buffer := strings.builder_make(allocator = service.http.allocator)
+	defer strings.destroy(&buffer)
+	cursor := start
+	available, valid := acp_service_stream_event(service, cursor, &buffer)
+	if !valid { http.response_write_status(response, .Conflict); return }
+	observer := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
+	if observer { service.observers += 1 }
+	defer if observer && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader) {
+		service.observers -= 1
+	}
+	if !http.response_begin_stream(response, .Ok, "text/event-stream") do return
+	defer _ = http.response_end_stream(response)
+	heartbeat := time.monotonic_now()
+	for {
+		writer := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
+		reader := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
+		if !writer && !reader do return
+		left := time.monotonic_diff(time.monotonic_now(), heartbeat)
+		if left <= 0 {
+			renew := writer && service.decision == ""
+			message := renew ?": owner lease\n\n": ": heartbeat\n\n"
+			if !http.response_write_chunk(response, transmute([]u8) message) do return
+			if renew { service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE) }
+			left = ACP_SERVICE_HEARTBEAT
+			heartbeat = time.monotonic_advance(time.monotonic_now(), left)
+		}
+		if available {
+			if !http.response_write_chunk(response, transmute([]u8) strings.to_string(&buffer)) do return
+			cursor += 1
+			if cursor % 64 == 0 { fiber.fiber_yield() }
+		} else {
+			result := fiber.fiber_wait_readable(wake.socket.handle.raw, left)
+			if result == .Closed || result == .Error do return
+			if result == .Ready {
+				sync.lock(&service.event_lock)
+				blank: [1]u8
+				_, _, _ = socket.udp_recv_from(wake.socket, blank)
+				wake.pending = false
+				sync.unlock(&service.event_lock)
+			}
+		}
+		strings.clear(&buffer)
+		available, valid = acp_service_stream_event(service, cursor, &buffer)
+		if !valid do return
+	}
+}
+
+acp_service_test_mark :: proc(variable: string) {
+	#if LIVE_UPDATE_TEST {
+		path := os.get_env(variable, context.temp_allocator)
+		if path != "" {
+			timestamp := fmt.temp("{}\n", os.monotonic_nanoseconds())
+			_ = fsx.write_atomic(path, transmute([]u8) timestamp, {private = true})
+		}
+	}
+}
+
+@(private = "file")
+acp_service_request :: proc(service: ^Acp_Service, request: ^http.Server_Request, response: ^http.Response_Writer, mirror_only: bool) {
+	method: string
+	switch request.method {
+	case .Get: method = "GET"
+	case .Post: method = "POST"
+	case .Delete: method = "DELETE"
+	case: http.response_write_status(response, .Method_Not_Allowed); return
+	}
+	item := (memory.new(Acp_Service_Request, context.allocator) or_else nil)
+	if item == nil { http.response_write_status(response, .Service_Unavailable); return }
+	item.request = {
+		method = (strings.clone(method, context.allocator) or_else ""),
+		path = (strings.clone(request.target, context.allocator) or_else ""),
+		body = (strings.clone(string(request.body), context.allocator) or_else ""),
+	}
+	if !acp_route(service.engine, &item.request, mirror_only) {
+		deadline := time.monotonic_advance(time.monotonic_now(), ACP_CALL_TIMEOUT)
+		for item.state.load(.Acquire) == .Waiting && time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
+			fiber.fiber_sleep(ACP_SERVICE_POLL)
+		}
+		if item.state.exchange(.Detached, .Acq_Rel) == .Waiting {
+			http.response_write_status(response, .Gateway_Timeout)
+			return
+		}
+	}
+	defer acp_service_request_destroy(item)
+	_ = http.response_write_json(response, http.Status(item.request.status), item.request.resp)
+}
+
+@(private = "file")
+acp_service_committed :: proc(service: ^Acp_Service) -> bool {
+	if service.decision == "" do return false
+	data, ok := fsx.read_all(service.decision, context.temp_allocator, len(handoff.DECISION))
+	return ok && string(data) == handoff.DECISION
+}
+
+@(private = "file")
+acp_service_freeze :: proc(service: ^Acp_Service, body: []u8) -> bool {
+	if service.observers == 0 || service.decision != "" do return false
+	value, error := json.parse(body, allocator = context.temp_allocator)
+	if error.kind != .None do return false
+	path := json.text(value, "decision")
+	generation := u64(json.integer(value, "generation"))
+	reader := json.text(value, "reader")
+	if path == "" || generation == 0 || !crypto.constant_time_equal(transmute([]u8) reader, transmute([]u8) service.reader) do return false
+	sync.lock(&service.engine.lock)
+	defer sync.unlock(&service.engine.lock)
+	if !service.engine.up || generation != service.engine.generation do return false
+	service.decision = (strings.clone(path, context.allocator) or_else "")
+	service.generation = generation
+	return service.decision != ""
+}
+
+@(private = "file")
+acp_service_thaw :: proc(service: ^Acp_Service) {
+	delete(service.decision)
+	service.decision = ""
+	service.generation = 0
+	service.observers = 0
+}
+
+@(private = "file")
+acp_service_rotate_reader :: proc(service: ^Acp_Service, response: ^http.Response_Writer) {
+	random: [32]u8
+	crypto.rand_bytes(random)
+	defer crypto.wipe(random)
+	reader := encoding.hex_encode(random, allocator = context.allocator) or_else ""
+	delete(service.reader)
+	service.reader = reader
+	if reader == "" { http.response_write_status(response, .Service_Unavailable); return }
+	_ = http.response_write_json(response, .Ok, fmt.temp(`{{"reader":"{}"}}`, reader))
+}
+
+@(private = "file")
+acp_service_handle :: proc(request: ^http.Server_Request, response: ^http.Response_Writer, user: rawptr) {
+	service := (^Acp_Service)(user)
+	// The HTTP arena ends with the request. The engine can keep an RPC call, credential
+	// or decision past that point, so only scratch data uses that arena.
+	scratch := context.allocator
+	push_context (allocator = service.http.allocator, temp_allocator = scratch) {
+		acp_service_dispatch(service, request, response)
+	}
+}
+
+@(private = "file")
+acp_service_dispatch :: proc(service: ^Acp_Service, request: ^http.Server_Request, response: ^http.Response_Writer) {
+	secret, _ := http.header_get(request.headers, "authorization")
+	writer := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
+	reader := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
+	if !writer && !reader { http.response_write_status(response, .Unauthorized); return }
+	if writer && service.decision == "" { service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE) }
+	switch request.path {
+	case "/tower-acp/subscribe":
+		if request.method != .Get { http.response_write_status(response, .Method_Not_Allowed); return }
+		acp_service_subscribe(service, response, writer)
+	case "/tower-acp/events":
+		if request.method != .Get { http.response_write_status(response, .Method_Not_Allowed); return }
+		cursor, parsed := strconv.parse_u64(request.query, 10)
+		if !parsed { http.response_write_status(response, .Bad_Request); return }
+		acp_service_events(service, response, cursor, secret)
+	case "/tower-acp/freeze":
+		if !writer || request.method != .Post { http.response_write_status(response, .Forbidden); return }
+		if !acp_service_freeze(service, request.body) { http.response_write_status(response, .Conflict) }
+	case "/tower-acp/thaw":
+		if !writer || request.method != .Post || acp_service_committed(service) { http.response_write_status(response, .Forbidden); return }
+		if !crypto.constant_time_equal(request.body, transmute([]u8) service.reader) { http.response_write_status(response, .Conflict); return }
+		acp_service_thaw(service)
+		acp_service_rotate_reader(service, response)
+	case "/tower-acp/frozen":
+		if !writer || request.method != .Get || service.decision == "" || service.observers == 0 { http.response_write_status(response, .Forbidden); return }
+		sync.lock(&service.engine.lock)
+		matches := service.engine.up && service.generation == service.engine.generation
+		sync.unlock(&service.engine.lock)
+		if !matches { http.response_write_status(response, .Conflict) }
+	case "/tower-acp/reader":
+		if !writer || request.method != .Get || service.decision != "" { http.response_write_status(response, .Forbidden); return }
+		_ = http.response_write_json(response, .Ok, fmt.temp(`{{"reader":"{}"}}`, service.reader))
+	case "/tower-acp/claim":
+		if !reader || request.method != .Post || !acp_service_committed(service) { http.response_write_status(response, .Forbidden); return }
+		sync.lock(&service.engine.lock)
+		matches := service.engine.up && service.generation == service.engine.generation
+		sync.unlock(&service.engine.lock)
+		if !matches { http.response_write_status(response, .Conflict); return }
+		delete(service.writer)
+		service.writer, service.reader = service.reader, ""
+		acp_service_thaw(service)
+		service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE)
+		acp_service_rotate_reader(service, response)
+	case "/tower-acp/close":
+		if !writer || service.decision != "" || request.method != .Post { http.response_write_status(response, .Forbidden); return }
+		service.deadline = time.monotonic_now()
+	case:
+		if !strings.has_prefix(request.path, "/api/") { http.response_write_status(response, .Not_Found); return }
+		if reader && service.observers == 0 { http.response_write_status(response, .Forbidden); return }
+		acp_service_request(service, request, response, !writer || service.decision != "")
+	}
+}

@@ -389,7 +389,7 @@ server_normalize :: proc(url: string) -> string {
 
 // The base of the server connected ("" : none); an agent's command line.
 server_base :: proc(app: ^App) -> string {
-	if app.conn != nil && app.conn.acp != nil do return app.conn.acp.command_line
+	if conn_is_agent(app.conn) do return acp_window_labels(app.conn).command_line
 	return app.conn != nil ?app.conn.http.base: ""
 }
 
@@ -444,7 +444,8 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 server_connect_now :: proc(app: ^App, i: int) {
 	if i < 0 || i >= app.servers.count do return
 	s := to_slice(app.servers)[i]
-	if app.continuity.preparing && (s.command != "" || s.url != app.continuity.manifest.server_url || s.url == "") {
+	key := transfer_server_at(app, i).url
+	if app.continuity.preparing && (key != app.continuity.manifest.server_url || key == "") {
 		app.continuity.failed = true
 		return
 	}
@@ -452,7 +453,8 @@ server_connect_now :: proc(app: ^App, i: int) {
 	#if TOWER_DEMO {
 		c = demo_conn_make(app)
 	} else {
-		c = s.command != "" ?acp_conn_make(app, s): conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
+		c = continuity_make_connection(app, s, key)
+		if c == nil { app.continuity.failed = true; return }
 	}
 	c.server = i
 	c.continuity.require_connected_event = app.continuity.preparing
@@ -461,9 +463,18 @@ server_connect_now :: proc(app: ^App, i: int) {
 	_ = transfer_state_world_open(app)
 	open_next_take(app, i)
 	#if TOWER_DEMO { demo_start(app, c); return }
-	if c.acp != nil { acp_start(c.acp); return } // (its process is its event stream: acp module)
+	if c.acp_client != nil { acp_client_start(c); return }
 	conn_hold(c) // (the event thread's: conn_release_post at its end)
 	app_chore(app, server_start_events, c)
+}
+
+@(private = "file")
+continuity_make_connection :: proc(app: ^App, s: Server, key: string) -> ^Conn {
+	if s.command == "" do return conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
+	if !app.continuity.preparing do return acp_client_make(app, s)
+	record := acp_transfer_find(&app.continuity.manifest, key)
+	if record == nil do return nil
+	return acp_client_make(app, s, record.endpoint, record.generation)
 }
 
 @(private = "file")
@@ -480,7 +491,7 @@ continuity_attach_parked :: proc(app: ^App, records: []Continuity_Server) -> boo
 		index := -1
 
 		for server, i in to_slice(app.servers) {
-			if server.name != record.name || server.url != record.url || server.command != "" do continue
+			if server.name != record.name || transfer_server_at(app, i).url != record.url do continue
 			if index >= 0 do return false
 			index = i
 		}
@@ -488,15 +499,20 @@ continuity_attach_parked :: proc(app: ^App, records: []Continuity_Server) -> boo
 		if index < 0 || index == app.conn.server do return false
 		if live_find(app, index) != nil do continue
 		server     := to_slice(app.servers)[index]
-		conn       := conn_make(app, http_init(server.url, "opencode", server.password), HTTP_TRANSPORT, CONN_WORKERS)
+		conn       := continuity_make_connection(app, server, record.url)
+		if conn == nil do return false
 		conn.server = index
 		conn.continuity.require_connected_event = true
 		world_new_parked(app, conn)
 		restored := transfer_state_world_open(app)
 		world_leave(app, conn)
 		if !restored do return false
-		conn_hold(conn)
-		app_chore(app, server_start_events, conn)
+		if conn.acp_client != nil {
+			acp_client_start(conn)
+		} else {
+			conn_hold(conn)
+			app_chore(app, server_start_events, conn)
+		}
 	}
 
 	return true

@@ -1,0 +1,215 @@
+#module tower
+
+#import "base:target"
+#import "std:crypto"
+encoding :: #import "std:encoding/base"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:os"
+filepath :: #import "std:path"
+#import "std:strings"
+time :: #import "std:temporal"
+#import "std:threads"
+#import "trame:fsx"
+#import "trame:process"
+security :: #import "trame:update/security"
+
+ACP_SERVICE_ARGUMENT :: "--tower-acp-service"
+ACP_SERVICE_STORE_ARGUMENT :: "--tower-acp-service-store="
+ACP_SERVICE_PROTOCOL :: 1
+ACP_SERVICE_BOOT_LIMIT :: 64 * 1024
+ACP_SERVICE_BOOT_TIMEOUT :: 5 * time.Second
+#if target.OS == .Windows { ACP_SERVICE_EXECUTABLE :: "service.exe" }
+else { ACP_SERVICE_EXECUTABLE :: "service" }
+
+Acp_Service_Endpoint :: struct {
+	instance: string,
+	port: u16,
+	certificate: []u8,
+	writer, reader: string,
+}
+
+Acp_Service_Process :: struct {
+	endpoint: Acp_Service_Endpoint,
+	child: os.Process,
+	directory: string,
+}
+
+acp_service_root :: proc() -> string { return pjoin({config_dir(), "acp-services"}) }
+
+@(private = "file")
+acp_service_instance_valid :: proc(value: string) -> bool {
+	if len(value) != 32 do return false
+	for c in value { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return false }
+	return true
+}
+
+@(private = "file")
+acp_service_sweep :: proc(root: string) {
+	entries, error := os.read_directory(root, context.temp_allocator)
+	if error != .None do return
+	checked := 0
+	for entry in entries {
+		if !acp_service_instance_valid(entry.name) do continue
+		if checked == 32 do break
+		checked += 1
+		dir := fsx.path_join(root, entry.name)
+		if fsx.path_kind(dir) != .Directory do continue
+		launch := fsx.file_lock(fsx.path_join(dir, "launch.lock"), 0) or_continue
+		service, stopped := fsx.file_lock(fsx.path_join(dir, "service.lock"), 0)
+		if stopped == .Locked {
+			// A stale directory cannot launch a process after its one-use configuration is gone.
+			_ = os.remove(fsx.path_join(dir, "boot"))
+			fsx.file_unlock(&service)
+		}
+		fsx.file_unlock(&launch)
+		if stopped == .Locked { _ = fsx.remove_tree(dir) }
+	}
+}
+
+acp_service_endpoint_destroy :: proc(endpoint: ^Acp_Service_Endpoint) {
+	delete(endpoint.instance)
+	delete(endpoint.certificate)
+	delete(endpoint.writer)
+	delete(endpoint.reader)
+	endpoint^ = {}
+}
+
+acp_service_reap :: proc(root, instance: string) {
+	if !acp_service_instance_valid(instance) do return
+	directory := fsx.path_join(root, instance)
+	if fsx.path_kind(directory) != .Directory do return
+	lease, result := fsx.file_lock(fsx.path_join(directory, "service.lock"), time.Second)
+	if result != .Locked do return
+	fsx.file_unlock(&lease)
+	_ = fsx.remove_tree(directory)
+}
+
+acp_service_launch :: proc(root, executable: string, agent: Server, want_v2: bool, env: []string = nil) -> (service: Acp_Service_Process, ok: bool) {
+	/* temp_guard */
+	if !security.ensure_private_directory(root) do return
+	root_lock, root_locked := fsx.file_lock(fsx.path_join(root, "sweep.lock"), time.Second)
+	if root_locked != .Locked do return
+	defer fsx.file_unlock(&root_lock)
+	acp_service_sweep(root)
+	random: [80]u8
+	crypto.rand_bytes(random)
+	defer crypto.wipe(random)
+	instance := encoding.hex_encode(random[:16], allocator = context.temp_allocator) or_else ""
+	writer := encoding.hex_encode(random[16:48], allocator = context.temp_allocator) or_else ""
+	reader := encoding.hex_encode(random[48:], allocator = context.temp_allocator) or_else ""
+	if instance == "" || writer == "" || reader == "" do return
+	directory := fsx.path_join(root, instance)
+	if os.make_directory(directory, {.Read_User, .Write_User, .Execute_User}) != .None do return
+	defer if !ok { _ = fsx.remove_tree(directory) }
+	if !security.ensure_private_directory(directory) do return
+	launch_lock, locked := fsx.file_lock(fsx.path_join(directory, "launch.lock"), 0)
+	if locked != .Locked do return
+	defer fsx.file_unlock(&launch_lock)
+	fsx.file_unlock(&root_lock)
+	boot := fmt.temp(`{{"instance":{},"name":{},"command":{},"folder":{},"v2":{},"writer":{},"reader":{}}}`,
+		json.quote(instance, context.temp_allocator) or_else `""`, json.quote(agent.name, context.temp_allocator) or_else `""`,
+		json.quote(agent.command, context.temp_allocator) or_else `""`, json.quote(agent.folder, context.temp_allocator) or_else `""`, want_v2,
+		json.quote(writer, context.temp_allocator) or_else `""`, json.quote(reader, context.temp_allocator) or_else `""`)
+	if len(boot) > ACP_SERVICE_BOOT_LIMIT do return
+	// Windows must be able to replace the window executable while the service keeps running.
+	image, argument := executable, fmt.temp("{}{}", ACP_SERVICE_STORE_ARGUMENT, instance)
+	if !strings.has_prefix(executable, "/nix/store/") {
+		image, argument = fsx.path_join(directory, ACP_SERVICE_EXECUTABLE), ACP_SERVICE_ARGUMENT
+		if os.copy_file(executable, image) != .None do return
+	}
+	if !fsx.write_atomic(fsx.path_join(directory, "boot"), transmute([]u8) boot, {private = true}) do return
+	child, err := process.start({command = {image, argument}, .env,
+		stdin = os.null_file, stdout = os.null_file, stderr = os.null_file}, independent = true)
+	if err != .None do return
+	defer if !ok {
+		_ = os.process_kill(&child)
+		_, _ = os.process_wait(&child, time.Second)
+		_ = os.process_close(&child)
+	}
+	deadline := time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_BOOT_TIMEOUT)
+	ready_path := fsx.path_join(directory, "ready")
+	for time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
+		/* temp_guard */
+		if state, _ := os.process_wait(&child, 0); state.exited do return
+		data, readable := fsx.read_all(ready_path, context.temp_allocator, ACP_SERVICE_BOOT_LIMIT)
+		if !readable { threads.sleep(5 * time.Millisecond); continue }
+		ready, parse_error := json.parse(data, allocator = context.temp_allocator)
+		port := json.integer(ready, "port")
+		if parse_error.kind != .None || json.integer(ready, "protocol") != ACP_SERVICE_PROTOCOL ||
+			json.text(ready, "instance") != instance || port <= 0 || port > 65535 do return
+		certificate, error := encoding.hex_decode(transmute([]u8) json.text(ready, "certificate"), allocator = context.allocator)
+		if error != .None do return
+		service = {
+			.child, directory = (strings.clone(directory, context.allocator) or_else ""),
+			endpoint = {
+				instance = (strings.clone(instance, context.allocator) or_else ""), port = u16(port), .certificate,
+				writer = (strings.clone(writer, context.allocator) or_else ""), reader = (strings.clone(reader, context.allocator) or_else ""),
+			},
+		}
+		return service, true
+	}
+	return
+}
+
+acp_service_process_close :: proc(service: ^Acp_Service_Process, detach: bool) {
+	if !detach {
+		if state, _ := os.process_wait(&service.child, 3 * time.Second); !state.exited {
+			_ = os.process_kill(&service.child)
+			_, _ = os.process_wait(&service.child, time.Second)
+		}
+	}
+	_ = os.process_close(&service.child)
+	if !detach { _ = fsx.remove_tree(service.directory) }
+	delete(service.directory)
+	acp_service_endpoint_destroy(&service.endpoint)
+}
+
+acp_service_entrypoint :: proc() {
+	if len(os.args) != 2 do return
+	if os.args[1] == ACP_SERVICE_ARGUMENT { os.exit(acp_service_process_main("")) }
+	if strings.has_prefix(os.args[1], ACP_SERVICE_STORE_ARGUMENT) {
+		os.exit(acp_service_process_main(os.args[1][len(ACP_SERVICE_STORE_ARGUMENT):]))
+	}
+}
+
+@(private = "file")
+acp_service_process_main :: proc(store_instance: string) -> int {
+	/* temp_guard */
+	image := process.executable_path(context.temp_allocator)
+	directory := filepath.parent(image)
+	if store_instance == "" {
+		if filepath.base_name(image) != ACP_SERVICE_EXECUTABLE || directory == "" do return 2
+	} else {
+		if !strings.has_prefix(image, "/nix/store/") || !acp_service_instance_valid(store_instance) do return 2
+		directory = fsx.path_join(acp_service_root(), store_instance)
+	}
+	service_lock, locked := fsx.file_lock(fsx.path_join(directory, "service.lock"), 0)
+	if locked != .Locked do return 2
+	defer fsx.file_unlock(&service_lock)
+	boot_path := fsx.path_join(directory, "boot")
+	data, readable := fsx.read_all(boot_path, context.temp_allocator, ACP_SERVICE_BOOT_LIMIT)
+	if !readable || os.remove(boot_path) != .None do return 2
+	config, error := json.parse(data, allocator = context.temp_allocator)
+	instance := json.text(config, "instance")
+	if error.kind != .None || !acp_service_instance_valid(instance) || instance != filepath.base_name(directory) do return 2
+	defer if target.OS != .Windows { _ = fsx.remove_tree(directory) }
+	agent := Server {name = json.text(config, "name"), command = json.text(config, "command"), folder = json.text(config, "folder")}
+	if agent.command == "" do return 2
+	entry_key := strings.trim_prefix(acp_entry_key(agent), "acp:")
+	entry_lock, owns_entry := fsx.file_lock(fsx.path_join(filepath.parent(directory), fmt.temp("entry-{}.lock", entry_key)), 2 * time.Second)
+	if owns_entry != .Locked do return 2
+	defer fsx.file_unlock(&entry_lock)
+	service: Acp_Service
+	service.instance = instance
+	port, listening := acp_service_listen(&service, agent, nil, json.boolean(config, "v2"), json.text(config, "writer"), json.text(config, "reader"))
+	defer acp_service_destroy(&service)
+	if !listening do return 2
+	certificate := encoding.hex_encode(service.certificate, allocator = context.temp_allocator) or_else ""
+	ready := fmt.temp(`{{"protocol":{},"instance":{},"port":{},"certificate":{}}}`, ACP_SERVICE_PROTOCOL,
+		json.quote(instance, context.temp_allocator) or_else `""`, port, json.quote(certificate, context.temp_allocator) or_else `""`)
+	ready_path := fsx.path_join(directory, "ready")
+	if !fsx.write_atomic(ready_path, transmute([]u8) ready, {private = true}) do return 2
+	defer _ = os.remove(ready_path)
+	return acp_service_run(&service) ?0: 2
+}
