@@ -1,0 +1,67 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:math"
+#import "std:os"
+#import "std:testing"
+#import "trame:font"
+test_session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+// The native text backend has exact advances on the input frame for this text.
+@(test)
+composer_caret_follows_proportional_text_at_every_keystroke :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		app, session := bench_app(t, turns = 2)
+		area := &main_pane(app).composer.area
+		evidence, _ := os.lookup_env("TOWER_CARET_EVIDENCE", context.temp_allocator)
+		PROMPT :: "Vivid white millwork will fit the wide window. Write with a fine nib and leave room for warm light. Vivid white millwork will fit the wide window. Write with a fine nib and leave room for warm light."
+		for size, index in ([2][2]int {{790, 560}, {1120, 680}}) {
+			app.scale = index == 0 ?1: 1.25
+			test_session.resize(session, size)
+			ui.text_edit_set(area, "")
+			test_session.click(session, "composer")
+			test_session.wait_idle(session)
+			first, _, drawn := ui.text_edit_caret_rect(area)
+			if !testing.expect(t, drawn, "the empty composer has a caret") do return
+			line_height := first.max.y - first.min.y
+			previous_line := 0
+			typing := 0
+			for character, offset in PROMPT {
+				test_session.event(session, {kind = .Text, text = character})
+				test_session.frame(session)
+				box := test_session.get(session, "composer")
+				caret, _, shown := ui.text_edit_caret_rect(area)
+				text := ui.text_edit_string(area)
+				width := box.size.x - 2 * box.text_pad
+				lines := ui.text_visual_lines(&app.fonts, box.font, box.font_size, text, width)
+				line := ui.visual_line_of(lines, len(text))
+				start := lines[line].start
+				advance := font.x_from_index(&app.fonts, box.font, box.font_size, text[start:], len(text) - start)
+				want_x := math.round(box.rect.min.x + box.text_pad + advance)
+				want_y := box.rect.min.y + box.text_pad + f32(line) * line_height
+				glide := area.glide
+				shape, _ := ui.caret_glide(&glide, glide.to, session.clock, ui.caret_feel(&app.state))
+				painted := caret.min - glide.to.min + shape[0]
+				if evidence != "" {
+					fmt.println(fmt.temp("scale={} key={} line={} width={} target=({}, {}) expected=({}, {}) painted=({}, {})",
+						app.scale, offset + 1, line, width, caret.min.x, caret.min.y, want_x, want_y,
+						painted.x, painted.y))
+					if line != previous_line || (line == 0 && width - advance < 35) {
+						test_session.save_png(session, fmt.temp("{}-scale-{}-character-{}.png", evidence, index, offset + 1))
+					}
+				}
+				testing.expectf(t, shown && area.cursor == offset + 1 && text == PROMPT[:offset + 1], "scale {} input {}", app.scale, offset + 1)
+				testing.expectf(t, abs(caret.min.x - want_x) <= 1 && abs(caret.min.y - want_y) <= 0.5,
+					"scale {} input {} line {} caret ({}, {}) expected ({}, {})", app.scale, offset + 1, line, caret.min.x, caret.min.y, want_x, want_y)
+				testing.expectf(t, abs(painted.x - want_x) <= 1 && abs(painted.y - want_y) <= 0.5,
+					"scale {} input {} line {} painted ({}, {}) expected ({}, {})", app.scale, offset + 1, line, painted.x, painted.y, want_x, want_y)
+				typing += 1
+				previous_line = line
+				if line == 2 do break
+			}
+			testing.expectf(t, previous_line == 2 && typing < len(PROMPT), "scale {} wraps twice", app.scale)
+		}
+	})
+}
