@@ -1,0 +1,58 @@
+#module tower
+
+#import "std:testing"
+#import "trame:config"
+#import "trame:render"
+
+@(test)
+partial_redraw_default_requires_the_exact_hardware_adapter :: proc(t: ^testing.T) {
+	cases := [6]struct { adapter: render.Adapter_Info, enabled: bool } {
+		{{name = "AMD Radeon(TM) Graphics", api = "Vulkan"}, false},
+		{{name = "AMD Radeon(TM) Graphics", api = "Vulkan", software = true}, true},
+		{{name = "AMD Radeon(TM) Graphics", api = "Direct3D 12"}, true},
+		{{name = "AMD Radeon(TM) Graphics (RADV)", api = "Vulkan"}, true},
+		{{name = "AMD Radeon RX 7800 XT", api = "Vulkan"}, true},
+		{{api = "Vulkan"}, true},
+	}
+	for c in cases {
+		prefs := config.prefs_make()
+		defer config.prefs_destroy(&prefs)
+		prefs_register(&prefs)
+		user_version := prefs.user_version
+		prefs_partial_redraw_default(&prefs, c.adapter)
+		ref := config.ref_of(&prefs, PARTIAL_REDRAW_PREF)
+		_, saved := config.user_text(&prefs, PARTIAL_REDRAW_PREF)
+		testing.expect_value(t, config.bool_of(&prefs, PARTIAL_REDRAW_PREF), c.enabled)
+		testing.expect_value(t, config.entry(&prefs, ref).def.default.b, c.enabled)
+		testing.expect(t, config.is_default(&prefs, ref) && !saved)
+		testing.expect_value(t, prefs.user_version, user_version)
+	}
+}
+
+@(test)
+partial_redraw_default_preserves_explicit_choices_and_reset :: proc(t: ^testing.T) {
+	prefs := config.prefs_make()
+	defer config.prefs_destroy(&prefs)
+	prefs_register(&prefs)
+	adapter := render.Adapter_Info {name = "AMD Radeon(TM) Graphics", api = "Vulkan"}
+	ref := config.ref_of(&prefs, PARTIAL_REDRAW_PREF)
+
+	testing.expect_value(t, config.set_bool(&prefs, PARTIAL_REDRAW_PREF, true, .User), config.Set_Error.None)
+	prefs_partial_redraw_default(&prefs, adapter)
+	testing.expect(t, config.bool_of(&prefs, PARTIAL_REDRAW_PREF))
+	testing.expect_value(t, config.entry(&prefs, ref).source, config.Source.User)
+	testing.expect_value(t, config.reset(&prefs, PARTIAL_REDRAW_PREF), config.Set_Error.None)
+	testing.expect(t, !config.bool_of(&prefs, PARTIAL_REDRAW_PREF) && config.is_default(&prefs, ref))
+	_, saved := config.user_text(&prefs, PARTIAL_REDRAW_PREF)
+	testing.expect(t, !saved)
+
+	testing.expect_value(t, config.set_bool(&prefs, PARTIAL_REDRAW_PREF, false, .User), config.Set_Error.None)
+	testing.expect_value(t, config.set_bool(&prefs, PARTIAL_REDRAW_PREF, true, .Command_Line), config.Set_Error.None)
+	prefs_partial_redraw_default(&prefs, adapter)
+	testing.expect(t, config.bool_of(&prefs, PARTIAL_REDRAW_PREF))
+	testing.expect_value(t, config.entry(&prefs, ref).source, config.Source.Command_Line)
+	saved_value, saved := config.user_text(&prefs, PARTIAL_REDRAW_PREF)
+	testing.expect(t, saved && saved_value == "false")
+	testing.expect_value(t, config.reset(&prefs, PARTIAL_REDRAW_PREF), config.Set_Error.None)
+	testing.expect(t, config.bool_of(&prefs, PARTIAL_REDRAW_PREF))
+}

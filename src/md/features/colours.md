@@ -97,6 +97,13 @@ physical pixels so that a full window at 100% or 125% avoids two full-size
 Gaussian passes. Keep the radius in logical pixels. Respect an explicit
 `rendering.blur_sigma_limit` when the user prefers a different threshold.
 
+Disable partial redraw by default only when Windows Vulkan reports the exact
+hardware adapter name `AMD Radeon(TM) Graphics`. Full redraw stopped flickering
+regions and stutters on the reported setup. Read the stored adapter information
+after renderer initialization, before the preference watcher starts.
+Change the registry default so Reset returns to it. Keep saved and command-line
+values. Detached windows follow the main window's effective preference.
+
 While a dialog covers the window, keep the two connection lamps steady.
 Pulsing either halo changes the input of the full-window blur on every frame.
 Keep reading the connection state so a real change still invalidates the backdrop.
