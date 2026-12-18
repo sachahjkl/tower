@@ -43,17 +43,16 @@ transfer_preview_restores_open_detached_and_parked_pages :: proc(t: ^testing.T) 
 	preview_tab_close(source, parked, tombstone)
 
 	// Complete the sample outside the frame that requested it.
-	ready := transfer_previews_sample(source)
-	testing.expect(t, !ready && front.position.sample_id != 0)
+	testing.expect(t, transfer_previews_sample(source) == .Waiting && front.position.sample_id != 0)
 
 	for view in to_slice(source.previews.views) {
 		tab    := view.tab
-		result := tab == front ?"[3, 780]": "[0, 0]"
+		result := tab == front ?"[3, 780]": tab == parked_tab ?"[21, 330]": "[0, 0]"
 		web_event_add(view, .Script, tab.position.sample_id, transmute([]u8) result)
 	}
 
 	web_events_drain(source)
-	testing.expect(t, transfer_previews_sample(source))
+	testing.expect(t, transfer_previews_sample(source) == .Ready)
 	snapshot, why := transfer_state_capture(source, context.allocator)
 	if !testing.expect(t, why == "", why) do return
 	defer delete(snapshot)
@@ -85,10 +84,14 @@ transfer_preview_restores_open_detached_and_parked_pages :: proc(t: ^testing.T) 
 	transfer_preview_test_load(restored_detached, detached_url)
 	ready, failed = transfer_previews_ready(target)
 	testing.expect(t, !ready && !failed, "wait for the page position")
-	testing.expect(t, strings.contains((^Bench_View)(restored.view.native).position_script, "780"))
+	script := (^Bench_View)(restored.view.native).position_script
+	testing.expect(t, strings.has_prefix(script, "window.scrollTo({left: 3"))
+	testing.expect(t, strings.contains(script, "top: 780") && strings.contains(script, "behavior: 'instant'});"))
+	testing.expect(t, strings.has_suffix(script, PREVIEW_POSITION_READ))
 
 	for tab in ([]^Preview_Tab { restored, restored_detached }) {
-		web_event_add(tab.view, .Script, tab.position.apply_id, transmute([]u8) "true")
+		result := tab == restored ?"[2.5, 781]": "[0, 0]"
+		web_event_add(tab.view, .Script, tab.position.apply_id, transmute([]u8) result)
 	}
 
 	web_events_drain(target)
@@ -106,6 +109,34 @@ transfer_preview_restores_open_detached_and_parked_pages :: proc(t: ^testing.T) 
 	if !testing.expect(t, saved_parked.open && saved_tab != nil && saved_tab.view == nil) do return
 	preview_revive(target, saved_tab)
 	testing.expect_value(t, to_slice((^Bench_View)(saved_tab.view.native).urls)[0], parked_url)
+	transfer_preview_test_load(saved_tab, parked_url)
+	testing.expect(t, saved_tab.resume == .Scrolling)
+	web_event_add(saved_tab.view, .Script, saved_tab.position.apply_id, transmute([]u8) "[21, 330]")
+	web_events_drain(target)
+	testing.expect(t, saved_tab.resume == .None)
+
+	for response in ([]string { "false", "[5, 780]", "[3, 782]", "" }) {
+		restored_detached.resume = .Loading
+		restored_detached.position.restore = [2]f32 {3, 780}
+		transfer_preview_test_load(restored_detached, detached_url)
+		apply_id := restored_detached.position.apply_id
+		if response != "" {
+			web_event_add(restored_detached.view, .Script, apply_id, transmute([]u8) response)
+			web_events_drain(target)
+		} else {
+			restored_detached.position.apply_until = ui.now_ms()
+		}
+		ready, failed = transfer_previews_ready(target)
+		testing.expect(t, !ready && failed && restored_detached.position.apply_id == 0, response)
+		preview_position_reply(restored_detached, apply_id, "[3, 780]", ui.now_ms())
+		testing.expect(t, restored_detached.resume == .Failed, "ignore a reply after refusal")
+	}
+
+	restored_detached.resume = .Loading
+	restored_detached.position.restore = [2]f32 {3, 780}
+	transfer_preview_test_load(restored_detached, "about:blank")
+	ready, failed = transfer_previews_ready(target)
+	testing.expect(t, !ready && failed && restored_detached.position.apply_id == 0, "the saved address changed")
 
 	// A load failure prevents handoff even if the native controller is ready.
 	restored_detached.resume = .Loading
@@ -113,6 +144,69 @@ transfer_preview_restores_open_detached_and_parked_pages :: proc(t: ^testing.T) 
 	web_events_drain(target)
 	ready, failed = transfer_previews_ready(target)
 	testing.expect(t, !ready && failed)
+}
+
+@(test)
+transfer_preview_samples_after_refusal_and_pending_work :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app, frames := bench_app(t, false, 3)
+	if app == nil || frames == nil do return
+	app.previews.host = bench_web_host(true)
+	defer preview_forget(app)
+	page :: "http://127.0.0.1:8089/scroll"
+	preview_open(app, page, .Agent)
+	tab := preview_front(&app.preview)
+	transfer_preview_test_load(tab, page)
+	position := &tab.position
+	state    := &app.live_update
+
+	live_update_request(app)
+	_      = live_update_wait(app, ui.now_ms())
+	first := position.sample_id
+	testing.expect(t, first != 0)
+	position.sample_until = ui.now_ms()
+	testing.expect(t, live_update_wait(app, state.recheck_ms) == .Preview_Failed)
+	testing.expect(t, !state.requested)
+
+	live_update_request(app)
+	_       = live_update_wait(app, ui.now_ms())
+	second := position.sample_id
+	testing.expect(t, second > first)
+	preview_position_reply(tab, first, "[3, 780]", ui.now_ms())
+	testing.expect(t, position.sample == nil && position.sample_id == second)
+	preview_position_reply(tab, second, "[3, false]", ui.now_ms())
+	testing.expect(t, live_update_wait(app, state.recheck_ms) == .Preview_Failed)
+
+	live_update_request(app)
+	_      = live_update_wait(app, ui.now_ms())
+	third := position.sample_id
+	preview_position_reply(tab, third, "[12, 215]", ui.now_ms())
+	app.hex.phase = .Recording
+	_ = live_update_wait(app, state.recheck_ms)
+	testing.expect(t, position.sample == nil && position.sample_id == 0)
+	app.hex.phase = .Idle
+	_       = live_update_wait(app, state.recheck_ms)
+	fourth := position.sample_id
+	testing.expect(t, fourth > third)
+	live_update_request(app)
+	live_update_request(app)
+	_      = live_update_wait(app, ui.now_ms())
+	fifth := position.sample_id
+	testing.expect(t, fifth > fourth)
+	preview_position_reply(tab, fourth, "[15, 320]", ui.now_ms())
+	testing.expect(t, position.sample == nil && position.sample_id == fifth)
+	preview_position_reply(tab, fifth, "[25, 460]", ui.now_ms())
+	testing.expect(t, live_update_wait(app, state.recheck_ms) == .Ready)
+	saved, why := transfer_preview_capture(&app.preview)
+	testing.expect(t, why == "" && saved.tabs[0].has_scroll && saved.tabs[0].scroll == [2]f32 {25, 460})
+
+	preview_position_reset(tab)
+	app.previews.host.script = nil
+	testing.expect(t, preview_position_sample(tab, ui.now_ms()) == .Ready && position.sample_id == 0)
+	app.previews.host = bench_web_host(true)
+	preview_go(app, tab, "about:blank")
+	transfer_preview_test_load(tab, "about:blank")
+	testing.expect(t, preview_position_sample(tab, ui.now_ms()) == .Ready && position.sample_id == 0)
 }
 
 @(private = "file")

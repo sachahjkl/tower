@@ -31,6 +31,7 @@ Live_Update :: struct {
 	escape_held: bool,
 	recheck_ms, wait_until_ms: f64,
 	chores_dirty, marker_pending, wait_announced: bool,
+	preview_sampling: bool,
 	thread:   ^threads.Thread,
 	final:    Atomic(Live_Progress),
 	cancel:   Atomic(bool),
@@ -187,13 +188,14 @@ live_update_request :: proc(app: ^App) {
 	state := &app.live_update
 	if state.receiving || state.thread != nil do return
 	if state.requested {
+		live_update_reset_preview_sample(app)
 		state.requested = false
 		state.wait_until_ms, state.recheck_ms = 0, 0
 		ui.announce(&app.announcer, .Info, i18n.tr("The update was cancelled"))
 		return
 	}
 
-	for view in to_slice(app.previews.views) { preview_position_reset(view.tab) }
+	live_update_reset_preview_sample(app)
 
 	state.requested      = true
 	state.wait_announced = false
@@ -241,21 +243,41 @@ live_update_drain_chores :: proc(app: ^App) -> bool {
 	return false
 }
 
-Live_Wait :: enum { Ready, Started, Waiting, Expired }
+@(private = "file")
+live_update_reset_preview_sample :: proc(app: ^App) {
+	if !app.live_update.preview_sampling do return
+	transfer_previews_reset(app)
+	app.live_update.preview_sampling = false
+}
+
+Live_Wait :: enum { Ready, Started, Waiting, Expired, Preview_Failed }
 LIVE_WAIT_MS :: 30_000
 LIVE_RECHECK_MS :: 250
 
 live_update_wait :: proc(app: ^App, now_ms: f64) -> Live_Wait {
 	state := &app.live_update
 	if state.wait_until_ms != 0 && now_ms >= state.wait_until_ms {
+		live_update_reset_preview_sample(app)
 		state.wait_until_ms, state.recheck_ms = 0, 0
 		state.requested = false
 		return .Expired
 	}
 	if now_ms < state.recheck_ms do return .Waiting
-	if live_pending_work(app) == "" && live_update_drain_chores(app) {
-		state.wait_until_ms, state.recheck_ms = 0, 0
-		return .Ready
+	if live_pending_work(app) == "" && live_update_drain_chores(app) && !transfer_previews_navigating(app) {
+		state.preview_sampling = true
+		switch transfer_previews_sample(app) {
+		case .Ready:
+			state.wait_until_ms, state.recheck_ms = 0, 0
+			return .Ready
+		case .Waiting:
+		case .Failed:
+			live_update_reset_preview_sample(app)
+			state.wait_until_ms, state.recheck_ms = 0, 0
+			state.requested = false
+			return .Preview_Failed
+		}
+	} else {
+		live_update_reset_preview_sample(app)
 	}
 	state.recheck_ms = now_ms + LIVE_RECHECK_MS
 	if state.wait_until_ms == 0 { state.wait_until_ms = now_ms + LIVE_WAIT_MS }
@@ -413,14 +435,17 @@ live_update_accept :: proc(app: ^App) -> string {
 	return ""
 }
 
+@(private = "file")
+live_update_refuse_incoming :: proc(data: rawptr) {
+	app := (^App)(data)
+	handoff.refuse(&app.live_update.incoming)
+	handoff.close(&app.live_update.incoming, false, os.heap_allocator())
+}
+
 live_update_refuse_startup :: proc(app: ^App, reason: string) {
 	#if LIVE_UPDATE_TEST { say("tower: candidate startup refused: {}\n", reason) }
 	_ = reason
-	_ = tasks.run_startup(proc(data: rawptr) {
-			app := (^App)(data)
-			handoff.refuse(&app.live_update.incoming)
-			handoff.close(&app.live_update.incoming, false, os.heap_allocator())
-		}, app)
+	_ = tasks.run_startup(live_update_refuse_incoming, app)
 	os.exit(1)
 }
 
@@ -488,7 +513,15 @@ live_update_tick :: proc(app: ^App) {
 		ready, failed := live_update_candidate_ready(app)
 		if failed || time.monotonic_diff(time.monotonic_now(), state.deadline) <= 0 {
 			#if LIVE_UPDATE_TEST { say("tower: candidate readiness failed: refused={}, mapped={}\n", failed, state.mapped) }
-			os.exit(1)
+			if !failed do os.exit(1)
+			state.thread = threads.create_and_start_with_data(app, proc(data: rawptr) {
+					live_update_refuse_incoming(data)
+					app := (^App)(data)
+					app.live_update.final.store(.Failed, .Release)
+					platform.wake(app.win)
+				})
+			if state.thread == nil do os.exit(1)
+			return
 		}
 		if ready {
 			if !state.mapped {
@@ -514,6 +547,8 @@ live_update_tick :: proc(app: ^App) {
 			ui.wake_within(&app.state, max(1, int(min(state.recheck_ms, state.wait_until_ms) - now)))
 		case .Expired:
 			live_update_failure(app, i18n.tr("Work is still in progress. Try again when it finishes."))
+		case .Preview_Failed:
+			live_update_failure(app, i18n.tr("The preview scroll position could not be read."))
 		}
 	}
 }

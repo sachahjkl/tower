@@ -30,22 +30,42 @@ Transfer_Previews :: struct {
 	tabs_made: u64,
 }
 
-transfer_previews_sample :: proc(app: ^App) -> (ready: bool) {
-	ready = true
-	now  := ui.now_ms()
+transfer_previews_reset :: proc(app: ^App) {
+	for view in to_slice(app.previews.views) { preview_position_reset(view.tab) }
+}
+
+transfer_previews_sample :: proc(app: ^App) -> (status: Preview_Sample) {
+	now := ui.now_ms()
 
 	for view in to_slice(app.previews.views) {
-		if !preview_position_sample(view.tab, now) { ready = false }
+		switch preview_position_sample(view.tab, now) {
+		case .Ready:
+		case .Waiting: status = .Waiting
+		case .Failed: return .Failed
+		}
 	}
 
 	return
 }
 
-transfer_previews_check :: proc(app: ^App) -> string {
+transfer_previews_navigating :: proc(app: ^App) -> bool {
 	for view in to_slice(app.previews.views) {
 		tab := view.tab
-		if tab.awaiting_navigation || preview_loading(tab) || tab.history.target != nil {
-			return i18n.later("Wait for the preview to finish navigating before updating.")
+		if tab.awaiting_navigation || preview_loading(tab) || tab.history.target != nil || tab.resume == .Scrolling do return true
+		if preview_position_required(tab) {
+			if _, creating := tab.web.(Web_Creating); creating do return true
+		}
+	}
+
+	return false
+}
+
+transfer_previews_check :: proc(app: ^App) -> string {
+	if transfer_previews_navigating(app) { return i18n.later("Wait for the preview to finish navigating before updating.") }
+	if app.live_update.preview_sampling {
+		for view in to_slice(app.previews.views) {
+			tab := view.tab
+			if preview_position_required(tab) && tab.position.sample == nil { return i18n.later("The preview scroll position could not be read.") }
 		}
 	}
 
@@ -240,15 +260,10 @@ transfer_previews_ready :: proc(app: ^App) -> (ready, failed: bool) {
 
 	for tab, index in to_slice(preview.tabs) {
 		if index != preview.front && !tab.window.open do continue
+		preview_position_expire(tab, ui.now_ms())
 		switch tab.resume {
 		case .Failed: return false, true
-		case .Waiting, .Loading: ready = false
-		case .Scrolling:
-			if ui.now_ms() < tab.position.apply_until {
-				ready = false
-			} else {
-				tab.position.apply_id, tab.resume = 0, .None
-			}
+		case .Waiting, .Loading, .Scrolling: ready = false
 		case .None:
 		}
 	}

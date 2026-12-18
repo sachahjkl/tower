@@ -234,6 +234,12 @@ web_events_drop :: proc(v: ^Web_View) {
 // The frame's point for it: no build runs, and what an event does may say more (a script refused answers at once): that waits for the next.
 web_events_drain :: proc(app: ^App) {
 	for v in to_slice(app.previews.views) {
+		tab := v.tab
+		if tab.resume == .Scrolling {
+			now := ui.now_ms()
+			preview_position_expire(tab, now)
+			if tab.resume == .Scrolling { ui.wake_within(&app.state, max(1, int(tab.position.apply_until - now))) }
+		}
 		if v.events.count == 0 do continue
 		batch   := v.events
 		v.events = {}
@@ -262,8 +268,10 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 			t.placed = {}
 		}
 	case .Failed:
+		preview_position_reset(t)
 		t.awaiting_navigation, t.history.target = false, nil
-		if t.resume == .Loading || t.resume == .Scrolling { t.resume = .Failed }
+		if t.resume == .Loading { t.resume = .Failed }
+		if t.resume == .Scrolling { preview_position_finish(t, false) }
 		web_state_set(t, Web_Failed {(strings.clone(s, context.allocator) or_else "")})
 		clear(&t.navs)
 		browser_calls_fail(app, v, s)
@@ -273,7 +281,7 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 	case .Nav_Start: preview_nav_started(app, t, e.id)
 	case .Loaded: preview_nav_ended(app, t, e.id, len(e.data) > 0 && e.data[0] != 0)
 	case .Script:
-		if e.id >= PREVIEW_POSITION_SCRIPT { preview_position_reply(t, e.id, s) }
+		if e.id >= PREVIEW_POSITION_SCRIPT { preview_position_reply(t, e.id, s, ui.now_ms()) }
 		else { browser_script_done(app, v, e.id, s) }
 	case .Capture: browser_capture_done(app, v, e.id, e.data)
 	case .Key:
@@ -294,6 +302,7 @@ preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
 	for n in to_slice(t.navs) { if n == nav do return }
 
 	preview_position_reset(t)
+	if t.resume == .Scrolling { preview_position_finish(t, false) }
 
 	if t.file_fallback.url != "" {
 		if _, tracking := t.file_fallback.nav.?; tracking {
@@ -345,7 +354,11 @@ preview_set_url :: proc(app: ^App, t: ^Preview_Tab, url: string) {
 	editing := t.resume == .Loading && ui.line_edit_string(&t.field) != t.url
 	if url != t.url {
 		preview_position_reset(t)
-		t.position.restore = nil
+		if t.position.restore != nil && (t.resume == .Loading || t.resume == .Scrolling) {
+			preview_position_finish(t, false)
+		} else {
+			t.position.restore = nil
+		}
 	}
 	if t.navs.count == 0 { preview_history_source(t, url) }
 	delete(t.url)

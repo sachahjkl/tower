@@ -9,8 +9,11 @@ fmt :: #import "std:format"
 PREVIEW_HISTORY_LIMIT :: 64
 PREVIEW_POSITION_SCRIPT :: u64(1) << 63
 PREVIEW_POSITION_WAIT_MS :: 1000
+PREVIEW_POSITION_TOLERANCE :: 1 // CSS pixel, to allow browser rounding on each axis.
+PREVIEW_POSITION_READ :: "[window.scrollX, window.scrollY]"
 
 Preview_Resume :: enum { None, Waiting, Loading, Scrolling, Failed }
+Preview_Sample :: enum { Ready, Waiting, Failed }
 
 Preview_History :: struct {
 	addresses: collections.Array(string),
@@ -23,7 +26,7 @@ Preview_Position :: struct {
 	sample, restore:     Maybe([2]f32),
 	sample_id, apply_id: u64,
 	sample_until, apply_until: f64,
-	sampled: bool,
+	sample_failed: bool,
 }
 
 preview_address_reopenable :: proc(address: string) -> bool {
@@ -87,7 +90,7 @@ preview_history_step :: proc(tab: ^Preview_Tab, action: Web_Act) -> (native: boo
 }
 
 preview_position_reset :: proc(tab: ^Preview_Tab) {
-	tab.position.sample, tab.position.sampled, tab.position.sample_id = nil, false, 0
+	tab.position.sample, tab.position.sample_failed, tab.position.sample_id = nil, false, 0
 }
 
 preview_position_script :: proc(tab: ^Preview_Tab, script: string) -> u64 {
@@ -97,39 +100,66 @@ preview_position_script :: proc(tab: ^Preview_Tab, script: string) -> u64 {
 	return id
 }
 
-preview_position_sample :: proc(tab: ^Preview_Tab, now: f64) -> bool {
-	position := &tab.position
-	if tab.awaiting_navigation || preview_loading(tab) do return false
-	if position.sampled || tab.view == nil || tab.url == "" || tab.app.previews.host.script == nil do return true
-	if _, creating := tab.web.(Web_Creating); creating do return false
-	if _, ready := tab.web.(Web_Ready); !ready do return true
-	if position.sample_id == 0 {
-		position.sample_id    = preview_position_script(tab, "[window.scrollX, window.scrollY]")
-		position.sample_until = now + PREVIEW_POSITION_WAIT_MS
-	}
-	if now < position.sample_until do return false
-	position.sample_id, position.sampled = 0, true
-	return true
+preview_position_required :: proc(tab: ^Preview_Tab) -> bool {
+	return tab.view != nil && tab.url != "" && tab.url != "about:blank" && tab.app.previews.host.script != nil
 }
 
-preview_position_reply :: proc(tab: ^Preview_Tab, id: u64, result: string) {
+preview_position_sample :: proc(tab: ^Preview_Tab, now: f64) -> Preview_Sample {
+	position := &tab.position
+	if !preview_position_required(tab) do return .Ready
+	if position.sample_failed do return .Failed
+	if tab.awaiting_navigation || preview_loading(tab) || tab.resume == .Scrolling do return .Waiting
+	if _, creating := tab.web.(Web_Creating); creating do return .Waiting
+	if _, ready := tab.web.(Web_Ready); !ready do return .Failed
+	if position.sample != nil do return .Ready
+	if position.sample_id == 0 {
+		position.sample_id    = preview_position_script(tab, PREVIEW_POSITION_READ)
+		position.sample_until = now + PREVIEW_POSITION_WAIT_MS
+	}
+	if now < position.sample_until do return .Waiting
+	position.sample_id, position.sample_failed = 0, true
+	return .Failed
+}
+
+preview_position_reply :: proc(tab: ^Preview_Tab, id: u64, result: string, now: f64) {
 	position := &tab.position
 	if id == position.apply_id {
-		position.apply_id = 0
-		if tab.resume == .Scrolling { tab.resume = .None }
+		target, saved := position.restore.?
+		actual, read  := preview_position_decode(result).?
+		confirmed     := now < position.apply_until && saved && read &&
+		abs(actual.x - target.x) <= PREVIEW_POSITION_TOLERANCE &&
+		abs(actual.y - target.y) <= PREVIEW_POSITION_TOLERANCE
+		preview_position_finish(tab, confirmed)
+		return
 	}
 	if id != position.sample_id do return
-	position.sample_id, position.sampled = 0, true
-	if len(result) > 128 do return
+	position.sample_id = 0
+	if now < position.sample_until { position.sample = preview_position_decode(result) }
+	position.sample_failed = position.sample == nil
+}
+
+@(private = "file")
+preview_position_decode :: proc(result: string) -> Maybe([2]f32) {
+	if len(result) > 128 do return nil
 	data, error := json.parse(result, allocator = context.temp_allocator)
-	if error != nil do return
+	if error != nil do return nil
 	values, ok := json.as_array(data)
-	if !ok || len(values) != 2 do return
+	if !ok || len(values) != 2 do return nil
 	x, has_x := json.as_f64(values[0])
 	y, has_y := json.as_f64(values[1])
 	if has_x && has_y && x >= -1_000_000 && x <= 1_000_000 && y >= -1_000_000 && y <= 1_000_000 {
-		position.sample = [2]f32 {f32(x), f32(y)}
+		return [2]f32 {f32(x), f32(y)}
 	}
+	return nil
+}
+
+preview_position_finish :: proc(tab: ^Preview_Tab, confirmed: bool) {
+	tab.position.apply_id, tab.position.restore = 0, nil
+	tab.resume = confirmed ? .None: .Failed
+}
+
+preview_position_expire :: proc(tab: ^Preview_Tab, now: f64) {
+	if tab.resume == .Scrolling && now >= tab.position.apply_until { preview_position_finish(tab, false) }
 }
 
 preview_navigation_end :: proc(tab: ^Preview_Tab, ok: bool) {
@@ -143,10 +173,14 @@ preview_navigation_end :: proc(tab: ^Preview_Tab, ok: bool) {
 	}
 	tab.resume = .None
 	position  := &tab.position
-	if scroll, saved := position.restore.?; saved && tab.app.previews.host.script != nil {
-		position.apply_id    = preview_position_script(tab, fmt.temp("window.scrollTo({:f}, {:f}); true", scroll.x, scroll.y))
+	if scroll, saved := position.restore.?; saved && preview_position_required(tab) {
+		position.apply_id = preview_position_script(tab, fmt.temp(
+				"window.scrollTo({{left: {:f}, top: {:f}, behavior: 'instant'}}); {}", scroll.x, scroll.y, PREVIEW_POSITION_READ,
+			))
 		position.apply_until = ui.now_ms() + PREVIEW_POSITION_WAIT_MS
 		tab.resume = .Scrolling
+		ui.wake_within(&tab.app.state, PREVIEW_POSITION_WAIT_MS)
+	} else {
+		position.restore = nil
 	}
-	position.restore = nil
 }

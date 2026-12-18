@@ -55,9 +55,10 @@ In Manual mode, known nodes keep their positions. Tower places new nodes using t
 If you are dragging the graph, finish the drag before restarting.
 
 On Windows, Tower reopens the visible Preview page. It keeps the tab order, address edits and
-navigation history for each session. Background tabs load when you use them. If the page reports
-its scroll position, Tower restores it after loading the same address. Save edits inside web pages
-before updating. Reloading a page can discard unsent form data.
+navigation history for each session. Background tabs load and restore their scroll position when you use them.
+For visible pages with script support, Tower confirms both scroll coordinates after reopening the saved address.
+If Tower cannot read or confirm the position, the current window stays open.
+Save edits inside web pages before updating. Reloading a page can discard unsent form data.
 WebView2 handles clicks and some keyboard input inside the page without reporting them to Tower.
 Use a Tower control outside the page to cancel the switch.
 

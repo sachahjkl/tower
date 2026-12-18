@@ -168,9 +168,15 @@ view layouts. Keep tab identities reserved even after all their pages close.
 Open the saved address in a new WebView in the same profile. Require open pages that had live content to
 finish loading before granting the update. Keep parked and background tabs lazy. Preserve the observed
 address trail for Back and Forward. Follow those addresses on demand so the update never replays requests
-to earlier pages. Sample the document scroll position asynchronously before transfer and restore it after
-the matching address loads. An unavailable scroll sample does not block the update.
-Discard old samples once per update request. Idle frames need no scan of browser views.
+to earlier pages. Sample the document scroll position after pending work settles. A new request
+or a return to waiting for other work invalidates the samples and their script identifiers.
+If a live, non-empty page supports scripts, require a valid position within one second.
+Empty pages and hosts without script support do not need a sample.
+
+Restore the position after the saved address loads. Use instant scrolling so the page's smooth
+scroll setting cannot delay the readback. Require both coordinates within one CSS pixel of the
+sample to allow browser rounding. A wrong or missing reply prevents takeover for visible pages.
+Parked tabs keep their positions and attempt restoration when they first load.
 
 Do not copy the WebView, script state, page inputs, active requests or POST bodies. An address that cannot
 be reopened in a fresh WebView keeps the old process in charge. A failed reload of an open page also keeps
