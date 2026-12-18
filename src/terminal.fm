@@ -22,12 +22,14 @@
 host :: #import "trame:host"
 #import "std:encoding/json"
 fmt :: #import "std:format"
+#import "std:log"
 tk_http :: #import "trame:http"
 #import "std:math"
 #import "std:os"
 #import "std:strings"
 thread :: #import "std:threads"
 time :: #import "std:temporal"
+utf8 :: #import "std:text/utf8"
 #import "trame:draw"
 #import "trame:platform"
 #import "trame:term"
@@ -78,6 +80,9 @@ Term :: struct {
 	applied_cursor: i64,
 	replay_minimum: i64,
 	replay_muted, replay_ready, replay_failed: bool,
+	cursor_confirmed, journal, history_incomplete, restore_focus: bool,
+	history: collections.Array(u8),
+	resizes: collections.Array(Output_Resize),
 	size_sent, size_asked: [2]u16, // what the server was last told, what is on its way
 	size_flying: bool, // one at a time: the size that goes next is the last one
 	told_ms:     f64, // when the shell took a size: what it paints then comes in pieces (0: nothing is awaited)
@@ -114,17 +119,27 @@ term_path :: proc(t: ^Term, tail := "") -> string {
 
 // The emulation of a shell, connected to nothing yet.
 term_new :: proc(id, title, dir: string, cols: u16 = TERM_COLS, rows: u16 = TERM_ROWS) -> ^Term {
+	t := term_allocate(id, title, dir)
+	term_initialize(t, cols, rows, term_colours())
+	return t
+}
+
+term_allocate :: proc(id, title, dir: string) -> ^Term {
 	t := (memory.new(Term, context.allocator) or_else nil)
+	if t == nil do return nil
 	t.id, t.title, t.dir = (strings.clone(id, context.allocator) or_else ""), (strings.clone(title, context.allocator) or_else ""), (strings.clone(dir, context.allocator) or_else "")
+	return t
+}
+
+term_initialize :: proc(t: ^Term, cols, rows: u16, colours: vt.Colours) {
 	heard := vt.Callbacks {
 		user = t,
 		// (what a program asks of the terminal is answered to it, device status, modes: it would wait for ever otherwise)
 		send  = proc(user: rawptr, bytes: string) { term_send((^Term)(user), bytes) },
 		title = term_title_changed,
 	}
-	t.emulation = vt.create(int(cols), int(rows), heard, term_colours(), TERM_SCROLLBACK_LINES)
+	t.emulation = vt.create(int(cols), int(rows), heard, colours, TERM_SCROLLBACK_LINES)
 	term.init(&t.view, term_source(t), int(cols), int(rows))
-	return t
 }
 
 // The grid's own background and text, the theme's, and the 16 colours a program asks for by number: the theme's hues (as
@@ -169,6 +184,8 @@ term_free :: proc(t: ^Term) {
 	}
 	vt.destroy(t.emulation)
 	term.destroy(&t.view)
+	collections.destroy(&t.history)
+	collections.destroy(&t.resizes)
 	delete(t.id); delete(t.title); delete(t.dir)
 	memory.free(t, context.allocator)
 }
@@ -259,7 +276,14 @@ term_flush :: proc(ws: ^tk_http.Socket, c: ^Term_Conn) {
 // The shell's thread
 
 @(private = "file")
-Term_Thread :: struct { app: ^App, conn: ^Term_Conn, server: ^Conn, id, path, list_path: string } // (it holds `server`: conn_hold)
+Term_Thread :: struct {
+	app:    ^App,
+	conn:   ^Term_Conn,
+	server: ^Conn, // Held until the last post.
+	id, path, list_path: string,
+	staging:  ^Term,
+	delivery: ^ui.Task_Box,
+}
 
 // What a shell's thread says: output, or where its socket stands.
 @(private = "file")
@@ -269,8 +293,8 @@ Term_News :: struct {
 	is_link:  bool,
 	link:     Term_Link,
 	given_up: bool,
-	cursor, before: i64,
-	marker:         bool,
+	cursor, before:  i64,
+	marker, invalid: bool,
 }
 
 // A frame of the socket: the output it holds moves the cursor. The server counts what a JavaScript string counts, 16-bit units, whatever
@@ -290,12 +314,18 @@ term_frame :: proc(c: ^Term_Conn, frame: string, marker: ^bool = nil, binary := 
 		}
 	}
 
-	for b in transmute([]u8) frame {
-		if b & 0xC0 != 0x80 { c.cursor += 1 } // (a character)
-		if b >= 0xF0 { c.cursor += 1 } // (... beyond 16 bits: two units)
-	}
+	c.cursor += term_cursor_units(frame)
 
 	return true
+}
+
+term_cursor_units :: proc(text: string) -> (units: i64) {
+	for byte in transmute([]u8) text {
+		if byte & 0xC0 != 0x80 { units += 1 }
+		if byte >= 0xF0 { units += 1 }
+	}
+
+	return
 }
 
 @(private = "file")
@@ -307,7 +337,7 @@ term_read_frame :: proc(job: ^Term_Thread, message: tk_http.Message) -> bool {
 	posted := true
 	if output {
 		if copy, error := strings.clone(text, context.allocator); error == .None {
-			posted = term_post(job, {text = copy, cursor = job.conn.cursor, .before})
+			posted = term_post(job, {text = copy, cursor = job.conn.cursor, .before, invalid = utf8.validate_prefix(text) != len(text)})
 		} else {
 			posted = false
 		}
@@ -369,13 +399,24 @@ term_thread :: proc(job: ^Term_Thread) {
 		if ws != nil {
 			began := time.monotonic_now()
 			c.socket_live.store(true, .Release)
-			posted := term_post(job, {is_link = true, link = .Attached})
+			posted: bool
+			if job.staging != nil {
+				posted = term_confirm_tail(job, ws, began)
+				if posted {
+					terminal   := job.staging
+					job.staging = nil
+					ui.task_link_post(job.delivery, continuity_terminal_attached, terminal, term_staging_discard)
+				}
+			} else {
+				posted = term_post(job, {is_link = true, link = .Attached})
+			}
 			if posted { term_read(job, ws) }
 			c.socket_live.store(false, .Release)
 			WS_OPS.close(ws)
 			if !posted do break
 			if time.duration_milliseconds(time.monotonic_since(began)) >= TERM_STABLE_MS { tries = 0 }
 		}
+		if job.staging != nil do break
 		if c.stop.load(.Acquire) do break
 		if c.renew.exchange(false, .Acq_Rel) do continue // (asked for: nothing happened to the shell)
 		status, body, reached := job.server.transport.fetch(job.server, "GET", job.list_path, "", context.allocator)
@@ -395,9 +436,45 @@ term_thread :: proc(job: ^Term_Thread) {
 
 @(private = "file")
 term_thread_free :: proc(job: ^Term_Thread) {
+	if job.staging != nil {
+		log.warn(fmt.temp("live update: PTY {} did not confirm the tail from cursor {}", job.id, job.staging.replay_minimum))
+		term_free(job.staging)
+		ui.task_link_post(job.delivery, continuity_terminal_refused, job.app)
+	}
+	ui.task_link_release(job.delivery)
 	conn_release_post(job.server)
 	delete(job.id); delete(job.path); delete(job.list_path)
 	memory.free(job, context.allocator)
+}
+
+@(private = "file")
+term_staging_discard :: proc(data: rawptr) { term_free((^Term)(data)) }
+
+// Until the marker, the socket thread alone owns this grid. A late or incomplete tail cannot reach a view.
+@(private = "file")
+term_confirm_tail :: proc(job: ^Term_Thread, socket: ^tk_http.Socket, began: time.Monotonic_Instant) -> bool {
+	t := job.staging
+
+	for !job.conn.stop.load(.Acquire) && !conn_stopped(job.server) && time.monotonic_since(began) < 3 * time.Second {
+		message, error := WS_OPS.recv(socket, TERM_READ_MS * time.Millisecond)
+		if error == .Timed_Out do continue
+		if error != .None || message.kind == .Close do return false
+		before := job.conn.cursor
+		marker: bool
+		text   := string(message.data)
+		output := term_frame(job.conn, text, &marker, binary = message.kind == .Binary)
+		memory.free_all(context.temp_allocator)
+		if marker {
+			term_replay_marker(t, job.conn.cursor, before)
+			return t.replay_ready && !t.replay_failed
+		}
+		if !output do continue
+		if utf8.validate_prefix(text) != len(text) || len(text) > OUTPUT_HISTORY_BYTES - t.history.count do return false
+		term_apply_output(t, text, before, job.conn.cursor)
+		if t.history_incomplete do return false
+	}
+
+	return false
 }
 
 // The event stream came back after a loss. A socket reads nothing on a link that died in silence and cannot tell it from a quiet shell, and
@@ -408,12 +485,25 @@ terminals_renew :: proc(app: ^App) {
 }
 
 @(private = "file")
-term_connect :: proc(app: ^App, t: ^Term) {
+term_connect :: proc(app: ^App, t: ^Term, staging := false) {
 	if t.conn == nil { t.conn = (memory.new(Term_Conn, context.allocator) or_else nil) }
-	if t.server.transport.ws_open == nil do return // (a transport without sockets, a test's: it says what the thread would)
+	server := staging ?app.conn: t.server
+	if server.transport.ws_open == nil {
+		if staging { term_free(t); app.continuity.failed = true }
+		return
+	}
 	job := (memory.new(Term_Thread, context.allocator) or_else nil)
-	job^ = {app, t.conn, t.server, (strings.clone(t.id, context.allocator) or_else ""), (strings.clone(term_path(t, "/connect"), context.allocator) or_else ""), (strings.clone(term_list_path(t.dir), context.allocator) or_else "")}
-	conn_hold(t.server)
+	job^ = {.app, conn = t.conn, .server,
+		id   = strings.clone(t.id, context.allocator) or_else "",
+		path = strings.clone(term_path(t, "/connect"), context.allocator) or_else "",
+		list_path = strings.clone(term_list_path(t.dir), context.allocator) or_else ""}
+	if staging {
+		t.app         = app
+		t.conn.cursor = t.applied_cursor
+		job.staging   = t
+		job.delivery  = ui.task_link(&app.state)
+	}
+	conn_hold(job.server)
 	app_chore(app, term_connect_work, job)
 }
 
@@ -422,7 +512,7 @@ term_connect_work :: proc(data: rawptr) {
 	job := (^Term_Thread)(data)
 	if !job.conn.stop.load(.Acquire) {
 		if thread.create_and_start_with_poly_data(job, term_thread, self_cleanup = true) != nil do return
-		term_post(job, {is_link = true, link = .Lost, given_up = true})
+		if job.staging == nil { term_post(job, { is_link = true, link = .Lost, given_up = true }) }
 	}
 	term_thread_free(job)
 }
@@ -441,6 +531,7 @@ term_news :: proc(data: rawptr, _: u64) {
 	} else if d.marker {
 		term_replay_marker(t, d.cursor, d.before)
 	} else {
+		t.history_incomplete ||= d.invalid
 		term_apply_output(t, d.text, d.before, d.cursor)
 	}
 	if t.told_ms != 0 { ui.deferred_ask(&app.cx.due[.Term_Size], TERM_PAINT_QUIET_MS, TERM_PAINT_MOST_MS) }
@@ -449,16 +540,23 @@ term_news :: proc(data: rawptr, _: u64) {
 
 term_apply_output :: proc(t: ^Term, text: string, before, cursor: i64) {
 	if t.applied_cursor != before {
-		t.replay_failed = true
+		t.replay_failed      = true
+		t.history_incomplete = true
 		return
+	}
+	if t.journal && !t.history_incomplete {
+		if len(text) > OUTPUT_HISTORY_BYTES - t.history.count ||
+		collections.append_slice(&t.history, transmute([]u8) text) != .None {t.history_incomplete = true}
 	}
 	term_feed(t, text)
 	t.applied_cursor = cursor
 }
 
 term_replay_marker :: proc(t: ^Term, cursor, before: i64) {
+	t.cursor_confirmed = cursor == before && cursor == t.applied_cursor
+	if !t.cursor_confirmed { t.history_incomplete = true }
 	if t.replay_muted && !t.replay_ready {
-		if cursor == before && cursor == t.applied_cursor && cursor >= t.replay_minimum && !t.replay_failed { t.replay_ready = true }
+		if t.cursor_confirmed && cursor >= t.replay_minimum && !t.replay_failed { t.replay_ready = true }
 		else { t.replay_failed = true }
 	}
 	t.applied_cursor = cursor
@@ -466,6 +564,7 @@ term_replay_marker :: proc(t: ^Term, cursor, before: i64) {
 
 term_link_set :: proc(app: ^App, t: ^Term, link: Term_Link, given_up := false) {
 	t.link, t.given_up = link, given_up
+	t.cursor_confirmed = false
 	if link >= .Lost && t.conn != nil {
 		term_output_clear(t.conn)
 	}
@@ -490,6 +589,8 @@ term_find :: proc(app: ^App, id: string) -> ^Term {
 @(private = "file")
 term_of_conn :: proc(app: ^App, c: ^Term_Conn) -> ^Term {
 	for t in to_slice(app.cx.terms.list) { if t.conn == c do return t }
+
+	for t in app.transfer_parked.terminals { if t != nil && t.conn == c do return t }
 
 	return nil
 }
@@ -626,7 +727,8 @@ terminals_hide :: proc(app: ^App) {
 term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 	id := json.text(it, "id")
 	if id == "" || term_find(app, id) != nil do return nil
-	t := term_new(id, json.text(it, "title"), dir)
+	t        := term_new(id, json.text(it, "title"), dir)
+	t.journal = true
 	term_register(app, t)
 	term_connect(app, t)
 	return t
@@ -634,7 +736,7 @@ term_add :: proc(app: ^App, it: json.Value, dir: string) -> ^Term {
 
 @(private = "file")
 term_register :: proc(app: ^App, t: ^Term) {
-	t.view.zone.memory = &app.term_zooms // (its grid's zoom is remembered by its id: term.build's zoom_key)
+	if !t.replay_muted { t.view.zone.memory = &app.term_zooms }
 	t.server = app.conn
 	t.app    = app
 	if t.emulation != nil { term.group_add(term_group(app), &t.view) }
@@ -644,20 +746,63 @@ term_register :: proc(app: ^App, t: ^Term) {
 continuity_terminals_start :: proc(app: ^App, record: ^Continuity_Manifest) -> bool {
 	s := &app.cx.terms
 	if s.list.count != 0 || app.conn == nil do return false
+	staged := app.transfer_parked.terminals
+	if len(staged) != len(record.terminals) do return false
+
+	for &t in staged {
+		if t == nil do return false
+		terminal := t
+		t         = nil
+		term_connect(app, terminal, staging = true)
+	}
+
+	return !app.continuity.failed
+}
+
+continuity_terminal_attached :: proc(data: rawptr, _: u64) {
+	t   := (^Term)(data)
+	app := t.app
+	if app != nil && app.continuity.preparing && !app.continuity.failed {
+		for saved, index in app.continuity.manifest.terminals {
+			if saved.id != t.id do continue
+			t.link = .Attached
+			app.transfer_parked.terminals[index] = t
+			host.host_settle(&app.window)
+			return
+		}
+
+		app.continuity.failed = true
+	}
+	term_free(t)
+}
+
+continuity_terminal_refused :: proc(data: rawptr, _: u64) {
+	app := (^App)(data)
+	app.continuity.failed = true
+	host.host_settle(&app.window)
+}
+
+continuity_terminals_publish :: proc(app: ^App, record: ^Continuity_Manifest) {
+	s     := &app.cx.terms
 	s.open = record.terminals_open
 
-	for saved in record.terminals {
-		t := term_new(saved.id, saved.title, saved.directory, saved.columns, saved.rows)
-		t.replay_muted, t.replay_minimum = true, saved.cursor
+	for &t in app.transfer_parked.terminals {
 		term_register(app, t)
-		if t.emulation == nil do return false
 		if t.id == record.terminal_last { s.last = t }
-		term_connect(app, t)
+		t = nil
 	}
 
 	if s.list.count > 0 { remote.settle(&s.read, .Ready, "") }
+	views      := &app.program_views
+	persistent := views.memory.persistent
+	views.memory.persistent = false
+	defer views.memory.persistent = persistent
+
+	for saved in record.terminal_views {
+		if saved.id == TERMINAL_VIEW { transfer_layout_view(app, saved) }
+	}
+
 	terminals_views(app)
-	return true
 }
 
 // What was left running comes back, in the places the layout keeps for it; else a first shell, if the panel still waits for one.
@@ -847,8 +992,13 @@ term_source :: proc(t: ^Term) -> term.Source {
 term_grid_resized :: proc(data: rawptr, cols, rows: int, cell: [2]int, changed: bool) {
 	e := (^vt.Terminal)(data)
 	if e == nil do return
-	if changed { vt.resize(e, cols, rows, cell) }
 	t := (^Term)(e.callbacks.user)
+	if changed {
+		if t.journal {
+			term_record_resize(&t.resizes, &t.history_incomplete, t.history.count, cols, rows, cell)
+		}
+		vt.resize(e, cols, rows, cell)
+	}
 	if t.app != nil { term_size_send(t.app, t) }
 }
 
@@ -983,7 +1133,8 @@ terminal_panel :: proc(app: ^App, em: f32, t: ^Term, shown := true, focus := fal
 	t.view.hold = term_painting(ui.now_ms(), t.told_ms, t.fed_ms, t.asked_ms)
 	// (a shell of the server keeps its zoom by its id, found again at the next start; an output's grid has its own while open)
 	zoom_key := term_find(app, t.id) == t ?t.id: ""
-	term.build(&t.view, term_style(app, em), focus || term_takes_focus(s, t, ui.focus_key()), zoom_key = zoom_key)
+	term.build(&t.view, term_style(app, em), focus || (shown && t.restore_focus) || term_takes_focus(s, t, ui.focus_key()), zoom_key = zoom_key)
+	if shown { t.restore_focus = false }
 	// An unseen view measured offscreen must not receive input until shown.
 	if !shown {
 		t.view.group_shown = false

@@ -72,7 +72,17 @@ Use 12 bytes per resize and at most 64 KiB per grid. Bound total replay work sep
 charge the larger dimensions and an allowance for scrollback at each step. Charge at least
 32,768 cells per resize to limit small grids to 16,384 calls across the snapshot.
 The 536,870,912-cell budget estimates work, not time. Reject missing bytes, invalid sizes and excess work before replay.
-Rebuild private grids on a worker. Publish them together before opening views or resuming reads.
+Rebuild command grids on a worker. Publish them together before opening views or resuming reads.
+
+Snapshot version 9 uses the same replay budget for interactive PTYs. Capture output and grid changes
+from the first attachment. Keep the viewport, selection and zoom with the grid.
+The WebSocket cursor counts UTF-16 units. The journal and resize offsets count bytes.
+An initial or reconnect marker that jumps over received output means the local history is incomplete.
+Reject that history even if the visible grid still looks correct.
+
+Rebuild the local prefix before opening the replacement socket. Ask for the tail at the cursor
+the old grid applied. Keep the new grid private until the binary marker confirms the joined stream.
+Suppress PTY input, terminal replies and server resize requests until takeover.
 
 Keep preview tabs and Swarm selections for each owner.
 A candidate with an earlier layout must refuse before it changes the session.

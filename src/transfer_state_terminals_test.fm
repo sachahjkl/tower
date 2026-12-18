@@ -1,0 +1,222 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "std:threads"
+time :: #import "std:temporal"
+tk_http :: #import "trame:http"
+#import "trame:term"
+#import "trame:ui"
+
+@(private = "file")
+Pty_Tail_Fixture :: struct {
+	path: string,
+	expected, end: i64,
+	reads, sends:  int,
+	marker:        string,
+	tail_ready, closed: Atomic(bool),
+}
+
+@(private = "file")
+pty_fixture: Pty_Tail_Fixture
+
+@(private = "file")
+PTY_FIXTURE_TAIL :: "\x1b[6n\U0001F9EA"
+
+@(private = "file")
+pty_fixture_open :: proc(_: ^Http, path: string) -> ^tk_http.Socket {
+	pty_fixture.path   = transfer_copy(path)
+	pty_fixture.marker = transfer_copy(fmt.temp("\x00{{\"cursor\":{}}}", pty_fixture.end))
+	return (^tk_http.Socket)(&pty_fixture)
+}
+
+@(private = "file")
+pty_fixture_read :: proc(_: ^tk_http.Socket, _: time.Duration) -> (tk_http.Message, tk_http.Error) {
+	fixture := &pty_fixture
+	if !fixture.tail_ready.load(.Acquire) do return {}, .Timed_Out
+	fixture.reads += 1
+	// This server has already discarded the local prefix.
+	if fixture.reads == 1 && strings.has_suffix(fixture.path, fmt.temp("cursor={}", fixture.expected)) {
+		return {kind = .Text, data = transmute([]u8) string(PTY_FIXTURE_TAIL)}, .None
+	}
+	if fixture.reads <= 2 { return { kind = .Binary, data = transmute([]u8) fixture.marker }, .None }
+	return {}, .Timed_Out
+}
+
+@(private = "file")
+pty_fixture_stop :: proc(t: ^testing.T, app: ^App) {
+	terminals_stop(app)
+	start := time.monotonic_now()
+
+	for !pty_fixture.closed.load(.Acquire) {
+		if time.monotonic_since(start) > 3 * time.Second {
+			testing.expect(t, false, "The fixture socket did not stop.")
+			return
+		}
+		threads.yield()
+	}
+
+	ui.drain_posts(&app.state, max(int))
+}
+
+@(private = "file")
+pty_fixture_feed :: proc(terminal: ^Term, text: string) {
+	cursor := terminal.applied_cursor
+	term_apply_output(terminal, text, cursor, cursor + term_cursor_units(text))
+}
+
+@(test)
+transfer_pty_keeps_local_history_and_reattaches_at_the_utf16_cursor :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_       = ui.chores()
+	source := bench_new()
+	source.conn.http.base = "http://127.0.0.1:8000"
+	_         = collections.append(&source.servers, Server {name = transfer_copy("Test"), url = source.conn.http.base})
+	value, _ := json.parse_string(`{"data":{"id":"pty_test","title":"Test shell"}}`)
+	terminal := term_mcp_add(source, "/fixture", value, focus = false)
+	if !testing.expect(t, terminal != nil && terminal.journal) do return
+	terminal.link, terminal.cursor_confirmed = .Attached, true
+	terminal.conn.socket_live.store(true, .Release)
+	source.continuity.quiesced = true
+	grid := &terminal.view
+	term.size_set(grid, 20, 7, {8, 16})
+	pty_fixture_feed(terminal, "\x1b[6nlocal prefix \U0001F600\r\n")
+	source.continuity.quiesced = false
+
+	for _ in 0..<20 {
+		pty_fixture_feed(terminal, "several lines of wrapped output\r\n")
+	}
+
+	term.size_set(grid, 32, 12, {9, 17})
+	term.size_set(grid, 23, 8, {8, 16})
+	term.scroll(grid, -10_000)
+	term.select_begin(grid, {0, 0})
+	term.select_to(grid, {10, 0})
+	grid.press = .Select
+	term.press_end(grid)
+	ui.zoom_zone_set(&grid.zone, 1.25)
+	chosen := term.selection_text(grid)
+	if !testing.expect_value(t, chosen, "local prefi") do return
+	term.scroll(grid, 1)
+	bar, _ := term.scrollbar(grid)
+	testing.expect_value(t, bar.offset, 1)
+	original         := term_text(terminal)
+	snapshot, reason := transfer_state_capture(source, context.allocator)
+	if !testing.expect(t, reason == "", reason) do return
+	defer delete(snapshot)
+	testing.expect(t, terminal.applied_cursor < i64(terminal.history.count), "UTF-16 units differ from byte offsets.")
+
+	for gap in ([]bool { false, true }) {
+		target     := bench_new()
+		connection := target.conn
+		target.conn = nil
+		connection.http.base = source.conn.http.base
+		_ = collections.append(&target.servers, Server {name = transfer_copy("Test"), url = connection.http.base})
+		defer transfer_state_destroy(target)
+		error := transfer_state_restore(target, snapshot)
+		if !testing.expect(t, error == "", error) do return
+		if !transfer_output_wait(t, target) do return
+		private_grid := target.transfer_parked.terminals[0]
+		if !testing.expect(t, private_grid != nil && target.cx.terms.list.count == 0) do return
+		testing.expect_value(t, term_text(private_grid), original)
+		testing.expect_value(t, [2]int {private_grid.view.cols, private_grid.view.rows}, [2]int {23, 8})
+		testing.expect_value(t, private_grid.resizes.count, 3)
+
+		if !testing.expect(t, live_services_prepare(target)) do return
+		target.conn = connection
+		_ = collections.append(&target.live, connection)
+		connection.stream_epoch.store(1, .Release)
+		connection.continuity.stream_epoch, connection.continuity.active_read = 1, true
+		connection.transport.ws_open = pty_fixture_open
+		pty_fixture = {}
+		pty_fixture.expected = terminal.applied_cursor
+		pty_fixture.end      = terminal.applied_cursor + term_cursor_units(PTY_FIXTURE_TAIL) + (gap ?i64(50): i64(0))
+		old_ops, old_app    := WS_OPS, the_app
+		the_app = target
+		WS_OPS = {
+			recv  = pty_fixture_read,
+			send  = proc(_: ^tk_http.Socket, _: []u8) -> tk_http.Error { pty_fixture.sends += 1; return .None },
+			close = proc(_: ^tk_http.Socket) { pty_fixture.closed.store(true, .Release) },
+		}
+		defer {
+			WS_OPS, the_app = old_ops, old_app
+			delete(pty_fixture.path)
+			delete(pty_fixture.marker)
+		}
+		ready, failed := live_services_ready(target)
+		testing.expect(t, !ready && !failed && term_find(target, terminal.id) == nil, "Wait for the binary marker.")
+		pty_fixture.tail_ready.store(true, .Release)
+		start := time.monotonic_now()
+
+		for !ready && !failed && time.monotonic_since(start) < 3 * time.Second {
+			ui.drain_posts(&target.state, max(int))
+			ready, failed = live_services_ready(target)
+			threads.yield()
+		}
+
+		if gap {
+			testing.expect(t, failed && !ready && term_find(target, terminal.id) == nil, "A marker jump refuses takeover.")
+		} else if testing.expect(t, ready && !failed, "The retained tail is sufficient.") {
+			restored := term_find(target, terminal.id)
+			after, _ := term.scrollbar(&restored.view)
+			testing.expect_value(t, after, bar)
+			testing.expect_value(t, term.selection_text(&restored.view), chosen)
+			testing.expect_value(t, ui.zoom_zone_value(&restored.view.zone), f32(1.25))
+			testing.expect(t, strings.contains(term_text(restored), "local prefix \U0001F600") &&
+				strings.contains(term_text(restored), "\U0001F9EA"))
+			testing.expect_value(t, restored.applied_cursor, pty_fixture.end)
+			term_send(restored, "do not send\r")
+			testing.expect_value(t, restored.conn.out_bytes.load(.Acquire), 0)
+		}
+
+		pty_fixture_stop(t, target)
+		testing.expect(t, strings.has_suffix(pty_fixture.path, fmt.temp("cursor={}", terminal.applied_cursor)))
+		testing.expect_value(t, pty_fixture.sends, 0)
+	}
+}
+
+@(test)
+transfer_pty_refuses_unknown_cursor_or_truncated_history :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app      := bench_new()
+	value, _ := json.parse_string(`{"data":{"id":"pty_test"}}`)
+	terminal := term_mcp_add(app, "", value, focus = false)
+	if !testing.expect(t, terminal != nil) do return
+	terminal.link = .Attached
+	terminal.conn.socket_live.store(true, .Release)
+	pty_fixture_feed(terminal, "tail")
+	testing.expect(t, transfer_terminals_check(app) != "", "An unconfirmed cursor cannot transfer.")
+	term_replay_marker(terminal, 4, 4)
+	testing.expect_value(t, transfer_terminals_check(app), "")
+	term_replay_marker(terminal, 12, 4)
+	testing.expect(t, terminal.history_incomplete && transfer_terminals_check(app) != "", "The first marker exposed a missing prefix.")
+	terminal.history_incomplete = false
+	terminal.cursor_confirmed   = true
+	terminal.history.count      = OUTPUT_HISTORY_BYTES
+	pty_fixture_feed(terminal, "x")
+	terminal.history.count = 4
+	testing.expect(t, terminal.history_incomplete && transfer_terminals_check(app) != "", "The local byte limit refuses takeover.")
+
+	changes: [300]Output_Resize
+
+	for &change, index in changes {
+		change = {columns = u16(999 + index % 2), rows = 1000}
+	}
+
+	grid     := Transfer_Grid {resizes = changes[:], total = 1000, zoom = 1}
+	pty      := Continuity_Terminal {id = "pty_test", .grid}
+	output   := Transfer_Output {serial = 1, embedded = true, shell = "sh_test", over = true, status = .Exited, .grid}
+	snapshot := Transfer_Snapshot {services = {server_url = "http://127.0.0.1:8000", terminals = []Continuity_Terminal {pty}}}
+	testing.expect(t, transfer_outputs_validate(&snapshot), "The PTY fits on its own.")
+	with_pty := snapshot.services.terminals
+	snapshot.services.terminals = nil
+	snapshot.outputs, snapshot.output_next = []Transfer_Output {output}, 1
+	testing.expect(t, transfer_outputs_validate(&snapshot), "The command grid fits on its own.")
+	snapshot.services.terminals = with_pty
+	exhausted: bool
+	testing.expect(t, !transfer_outputs_validate(&snapshot, &exhausted) && exhausted, "Both grid types share one replay budget.")
+}

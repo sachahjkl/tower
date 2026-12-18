@@ -39,6 +39,13 @@ Tower rebuilds the terminal grids on a worker. Large grids or long scrollback ca
 the shared replay budget before the resize log fills. If output is missing or a limit is
 exceeded, Tower keeps the current window open. Close the affected output before trying again.
 
+For interactive terminals, Tower keeps up to 16 MiB of local output and 64 KiB of resize history per terminal.
+Terminal and command grids share the same replay budget.
+It restores the grid, scroll position, selection and zoom. The server only needs to provide output that arrived
+after the saved position. Tower waits for the server to confirm that position before it switches.
+It does not resend input or reply to terminal queries from the restored output.
+If the local history is incomplete or the server cannot confirm the position, the current window stays open.
+
 Tower keeps the Swarm selection, zoom and pan for each window. A hidden graph stays hidden.
 In Manual mode, known nodes keep their positions. Tower places new nodes using the current layout.
 If you are dragging the graph, finish the drag before restarting.

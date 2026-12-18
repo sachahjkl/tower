@@ -11,8 +11,9 @@ i18n :: #import "trame:i18n"
 
 Continuity_Terminal :: struct {
 	id, title, directory: string,
-	columns, rows:        u16,
 	cursor: i64,
+	visible, focused: bool,
+	grid: Transfer_Grid,
 }
 
 Continuity_Server :: struct { name, url: string }
@@ -27,6 +28,7 @@ Continuity_Manifest :: struct {
 	terminals:      []Continuity_Terminal,
 	terminals_open: bool,
 	terminal_last:  string,
+	terminal_views: []Transfer_View, // Resolved from the layout during validation.
 	server_url:     string,
 	parked:         []Continuity_Server,
 	tool_links:     []Continuity_Tool_Link,
@@ -34,7 +36,7 @@ Continuity_Manifest :: struct {
 
 Continuity :: struct {
 	manifest: Continuity_Manifest,
-	preparing, quiesced, failed, terminals_started: bool,
+	preparing, quiesced, failed, terminals_started, terminals_published: bool,
 }
 
 Continuity_Fact :: enum { Messages, Identity, Permissions, Forms, Inbox }
@@ -152,16 +154,11 @@ live_services_check :: proc(app: ^App) -> string {
 
 	if reason := transfer_outputs_check(app); reason != "" { return reason }
 
-	for t in to_slice(app.cx.terms.list) {
-		if t.server != app.conn || t.link != .Attached || t.replay_failed || t.conn == nil || !t.conn.socket_live.load(.Acquire) || t.conn.out_bytes.load(.Acquire) != 0 {
-			return i18n.later("Wait for the terminal to connect and send its pending input.")
-		}
-	}
-
-	return ""
+	return transfer_terminals_check(app)
 }
 
-live_services_capture :: proc(app: ^App, allocator: Allocator) -> Continuity_Manifest {
+live_services_capture :: proc(app: ^App, allocator: Allocator) -> (Continuity_Manifest, string) {
+	if reason := transfer_terminals_check(app); reason != "" { return {}, reason }
 	terms := &app.cx.terms
 	out := Continuity_Manifest {
 		server_url     = strings.clone(server_base(app), allocator) or_else "",
@@ -169,14 +166,19 @@ live_services_capture :: proc(app: ^App, allocator: Allocator) -> Continuity_Man
 	}
 	if term_alive(app, terms.last) { out.terminal_last = strings.clone(terms.last.id, allocator) or_else "" }
 	out.terminals = memory.make_slice(Continuity_Terminal, terms.list.count, allocator) or_else nil
+	if len(out.terminals) != terms.list.count {
+		return {}, i18n.later("Tower's interface state does not fit in the update snapshot.")
+	}
 
 	for &record, i in out.terminals {
 		t := to_slice(terms.list)[i]
-		record = {
-			strings.clone(t.id, allocator) or_else "",
-			strings.clone(t.title, allocator) or_else "",
-			strings.clone(t.dir, allocator) or_else "",
-			u16(t.view.cols), u16(t.view.rows), t.applied_cursor,
+		record = Continuity_Terminal {
+			id = t.id, title = t.title, directory = t.dir, cursor = t.applied_cursor,
+			visible = t.view.group_shown,
+			focused = terms.group.focused == &t.view && t.view.group_shown,
+		}
+		if !transfer_grid_capture(t, string(to_slice(t.history)), to_slice(t.resizes), &record.grid) {
+			return {}, i18n.later("The terminal history cannot be restored. Close the terminal before updating.")
 		}
 	}
 
@@ -195,7 +197,7 @@ live_services_capture :: proc(app: ^App, allocator: Allocator) -> Continuity_Man
 
 	out.parked     = to_slice(parked)
 	out.tool_links = to_slice(links)
-	return out
+	return out, ""
 }
 
 live_services_prepare :: proc(app: ^App) -> bool {
@@ -204,12 +206,6 @@ live_services_prepare :: proc(app: ^App) -> bool {
 	manifest := &handoff.manifest
 	if len(manifest.parked) >= LIVE_MAX do return false
 	if manifest.server_url == "" && (len(manifest.terminals) > 0 || len(manifest.parked) > 0) do return false
-
-	for record, i in manifest.terminals {
-		if record.id == "" || record.cursor < 0 || record.columns == 0 || record.rows == 0 do return false
-
-		for previous in manifest.terminals[:i] { if record.id == previous.id do return false }
-	}
 
 	handoff.preparing = true
 	return true
@@ -242,19 +238,34 @@ live_services_ready :: proc(app: ^App) -> (ready, failed: bool) {
 	}
 
 	if !handoff.terminals_started {
+		if app.transfer_parked.failed do return false, true
+		if app.transfer_parked.replay != nil do return false, false
 		handoff.terminals_started = true
 		if (len(manifest.terminals) > 0 || manifest.terminals_open) && !continuity_terminals_start(app, manifest) { return false, true }
+	}
+
+	if !handoff.terminals_published {
+		for t in app.transfer_parked.terminals {
+			if t == nil do return false, false
+			if t.replay_failed || !t.conn.socket_live.load(.Acquire) do return false, true
+		}
+
+		handoff.terminals_published = true
+		continuity_terminals_publish(app, manifest)
 	}
 
 	if app.cx.terms.list.count != len(manifest.terminals) do return false, true
 
 	for t, index in to_slice(app.cx.terms.list) {
 		if t.id != manifest.terminals[index].id || t.dir != manifest.terminals[index].directory do return false, true
-		if t.replay_failed || t.link >= .Lost {
+		if t.replay_failed || t.history_incomplete || t.link >= .Lost {
 			log.warn(fmt.temp("live update: PTY {} did not confirm replay to cursor {}", t.id, t.replay_minimum))
 			return false, true
 		}
 		if !t.replay_ready || t.link != .Attached || !t.conn.socket_live.load(.Acquire) { return false, false }
+		saved := manifest.terminals[index]
+		if (saved.visible && !t.view.group_shown) ||
+		(saved.focused && app.cx.terms.group.focused != &t.view) do return false, false
 	}
 
 	for c in to_slice(app.live) {
@@ -300,7 +311,15 @@ live_services_commit :: proc(app: ^App) {
 	client_mcp_restore(app, app.continuity.manifest.tool_links)
 	client_mcp_tick(app)
 
-	for t in to_slice(app.cx.terms.list) { t.replay_muted = false; term_size_send(app, t) }
+	for t in to_slice(app.cx.terms.list) {
+		zone := &t.view.zone
+		zoom := ui.zoom_zone_value(zone)
+		if zone.key == "" { zone.key = transfer_copy(t.id) }
+		zone.memory = &app.term_zooms
+		if ui.zoom_zone_value(zone) != zoom { ui.zoom_zone_set(zone, zoom) }
+		t.replay_muted = false
+		term_size_send(app, t)
+	}
 }
 
 live_services_quiesce :: proc(app: ^App) { app.continuity.quiesced = true }

@@ -1,0 +1,109 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+utf8 :: #import "std:text/utf8"
+vt :: #import "trame:vt"
+i18n :: #import "trame:i18n"
+
+TRANSFER_TERMINAL_LIMIT :: 128
+
+transfer_terminals_check :: proc(app: ^App) -> string {
+	terms := &app.cx.terms
+	if terms.list.count > TRANSFER_TERMINAL_LIMIT {
+		return i18n.later("Tower's interface state does not fit in the update snapshot.")
+	}
+
+	for terminal in to_slice(terms.list) {
+		if terminal.history_incomplete || terminal.replay_failed || terminal.emulation == nil || !terminal.journal {
+			return i18n.later("The terminal history cannot be restored. Close the terminal before updating.")
+		}
+		if terminal.server != app.conn || terminal.link != .Attached || !terminal.cursor_confirmed ||
+		terminal.conn == nil || !terminal.conn.socket_live.load(.Acquire) || terminal.conn.out_bytes.load(.Acquire) != 0 {
+			return i18n.later("Wait for the terminal to connect and send its pending input.")
+		}
+		if terminal.view.press != .None {
+			return i18n.later("Wait for the terminal action to finish.")
+		}
+	}
+
+	return ""
+}
+
+transfer_terminals_validate :: proc(saved: ^Transfer_Snapshot, remaining: ^int, exhausted: ^bool) -> bool {
+	services := &saved.services
+	if len(services.terminals) > TRANSFER_TERMINAL_LIMIT ||
+	((len(services.terminals) > 0 || services.terminals_open) && services.server_url == "") do return false
+	ids   := collections.map_make(string, bool, 0, context.temp_allocator)
+	focus := ""
+
+	for terminal in services.terminals {
+		if terminal.id == "" || collections.has(&ids, terminal.id) ||
+		terminal.cursor < 0 || terminal.cursor > OUTPUT_CURSOR_MAX || terminal.cursor > i64(len(terminal.grid.raw)) ||
+		!transfer_grid_valid(terminal.grid, 0, remaining, exhausted) do return false
+		_ = collections.set(&ids, terminal.id, true)
+		if terminal.focused {
+			if focus != "" || !terminal.visible do return false
+			focus = terminal.id
+		}
+	}
+
+	if services.terminal_last != "" && !collections.has(&ids, services.terminal_last) do return false
+	if focus != "" {
+		for output in saved.outputs { if output.focused do return false }
+	}
+	known       := collections.map_make(string, bool, 0, context.temp_allocator)
+	focus_found := false
+
+	for view in saved.layout.views {
+		if view.id != TERMINAL_VIEW do continue
+		if !services.terminals_open || (view.instance != "" && !collections.has(&ids, view.instance)) ||
+		(view.instance == "" && len(services.terminals) > 0) || collections.has(&known, view.instance) do return false
+		_ = collections.set(&known, view.instance, true)
+		if focus != "" && view.instance == focus { focus_found = view.active }
+	}
+
+	for terminal in services.terminals {
+		if terminal.visible && !collections.has(&known, terminal.id) do return false
+	}
+
+	services.terminal_views = saved.layout.views
+	return focus == "" || focus_found
+}
+
+transfer_terminals_stage :: proc(job: ^Output_Replay, items: []Continuity_Terminal) -> bool {
+	if len(items) == 0 do return true
+	job.colours   = term_colours()
+	job.terminals = memory.make_slice(^Term, len(items), context.allocator) or { return false }
+	job.pty_grids = memory.make_slice(Transfer_Grid, len(items), context.allocator) or { return false }
+
+	for item, index in items {
+		terminal := term_allocate(item.id, item.title, item.directory)
+		if terminal == nil do return false
+		job.terminals[index] = terminal
+		job.pty_grids[index] = item.grid
+		terminal.applied_cursor, terminal.replay_minimum = item.cursor, item.cursor
+		terminal.replay_muted, terminal.restore_focus    = true, item.focused
+		if terminal.id != item.id || terminal.title != item.title || terminal.dir != item.directory ||
+		collections.append_slice(&terminal.history, transmute([]u8) item.grid.raw) != .None ||
+		collections.append_slice(&terminal.resizes, item.grid.resizes) != .None do return false
+	}
+
+	return true
+}
+
+transfer_terminal_replay :: proc(terminal: ^Term, grid: Transfer_Grid, colours: vt.Colours) -> bool {
+	raw := string(to_slice(terminal.history))
+	if utf8.validate_prefix(raw) != len(raw) || term_cursor_units(raw) != terminal.applied_cursor do return false
+
+	for change in to_slice(terminal.resizes) {
+		if !transfer_caret_valid(raw, int(change.offset)) do return false
+	}
+
+	term_initialize(terminal, TERM_COLS, TERM_ROWS, colours)
+	if terminal.emulation == nil do return false
+	if !transfer_grid_replay(terminal, grid, raw, to_slice(terminal.resizes), terminal,
+		proc(user: rawptr, text: string) { term_feed((^Term)(user), text) }) do return false
+	terminal.journal = true
+	return true
+}

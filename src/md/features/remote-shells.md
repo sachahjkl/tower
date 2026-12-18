@@ -22,6 +22,8 @@ toolkit's. A local terminal is the toolkit's `trame:terminal` (its src/md/featur
   (`keeps_press_when_covered`), clipboard copy (`on_copy`), focus history (`on_focus`), and the context menu (`on_menu`).
 - **The socket, the reconnect and the size request stay Tower's.** A remote shell has no child and no pseudo-terminal
   here: `trame:terminal`'s `Terminal` (a child on `trame:pty`, its threads) does not fit it.
+- **A live update uses the local journal.** The server can discard output that the client already put in its grid.
+  The replacement uses the server only for the tail. See [live-update.md](live-update.md) for the handoff.
 
 ## Refused
 

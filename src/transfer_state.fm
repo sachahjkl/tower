@@ -59,6 +59,7 @@ Transfer_Parked :: struct {
 	active:    Transfer_World,
 	swarm:     []Transfer_Swarm,
 	outputs:   []Transfer_Output,
+	terminals: []^Term,
 	replay:    ^Output_Replay,
 	selection: [PANES_MAX]Transfer_Selection,
 	anchor:    [PANES_MAX]string,
@@ -120,8 +121,9 @@ transfer_state_capture :: proc(app: ^App, allocator: Allocator) -> ([]u8, string
 			})
 	}
 
-	snapshot.drafts      = to_slice(drafts)
-	snapshot.services    = live_services_capture(app, context.temp_allocator)
+	snapshot.drafts        = to_slice(drafts)
+	snapshot.services, why = live_services_capture(app, context.temp_allocator)
+	if why != "" do return nil, why
 	snapshot.layout, why = transfer_layout_capture(app)
 	if why != "" do return nil, why
 	snapshot.swarm, why = transfer_swarm_capture(app, snapshot.layout.views)
@@ -129,7 +131,16 @@ transfer_state_capture :: proc(app: ^App, allocator: Allocator) -> ([]u8, string
 	snapshot.outputs, why = transfer_outputs_capture(app)
 	if why != "" do return nil, why
 	snapshot.output_next = int(app.cx.outputs.next)
-	if !transfer_outputs_validate(&snapshot) { return nil, i18n.later("Close command output views before updating.") }
+	exhausted: bool
+	if !transfer_outputs_validate(&snapshot, &exhausted) {
+		if exhausted {
+			return nil, i18n.later("Terminal and command grids exceed the update replay budget.")
+		}
+		if len(snapshot.services.terminals) > 0 {
+			return nil, i18n.later("The terminal history cannot be restored. Close the terminal before updating.")
+		}
+		return nil, i18n.later("Close command output views before updating.")
+	}
 	snapshot.previews, why = transfer_previews_capture(app)
 	if why != "" do return nil, why
 	notice_log := missed_log(app)
@@ -287,7 +298,7 @@ transfer_state_restore :: proc(app: ^App, snapshot: []u8) -> string {
 	}
 
 	app.continuity.manifest = saved.services
-	if !transfer_outputs_restore(app, saved.outputs, saved.output_next) {
+	if !transfer_outputs_restore(app, saved.outputs, saved.output_next, saved.services.terminals) {
 		transfer_state_destroy(app)
 		return "Tower could not restore the command output views."
 	}
@@ -309,6 +320,11 @@ transfer_state_world_open :: proc(app: ^App) -> bool {
 }
 
 transfer_state_destroy :: proc(app: ^App) {
+	for terminal in app.transfer_parked.terminals {
+		if terminal != nil { term_free(terminal) }
+	}
+
+	delete(app.transfer_parked.terminals)
 	memory.destroy(&app.transfer_parked.arena)
 	app.transfer_parked = {}
 }

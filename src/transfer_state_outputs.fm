@@ -20,15 +20,20 @@ Transfer_Output :: struct {
 	view:         Transfer_View, // Resolved from the layout during validation.
 	presentation: ui.View_Presentation,
 	opened:       bool,
-	shell, tool, command, directory, fallback, raw: string,
-	resizes:        []Output_Resize,
+	shell, tool, command, directory, fallback: string,
+	using grid:     Transfer_Grid,
 	cursor, exit:   int,
 	status:         Job_Status,
 	started, ended: f64,
 	has_exit, watched, over, seen_end, draining, lost, dropped: bool,
+	focused, active: bool,
+}
+
+Transfer_Grid :: struct {
+	raw:        string,
+	resizes:    []Output_Resize,
 	total, top: int,
 	zoom:       f32,
-	focused, active:     bool,
 	selected, rectangle: bool,
 	ends: [2][2]int,
 	selection_checksum: u64,
@@ -74,21 +79,18 @@ transfer_outputs_capture :: proc(app: ^App) -> ([]Transfer_Output, string) {
 
 	for view in to_slice(app.cx.outputs.list) {
 		if view.gone do continue
-		grid    := &view.term.view
-		bar, ok := term.scrollbar(grid)
-		if !ok do return nil, i18n.later("Close command output views before updating.")
+		grid       := &view.term.view
 		info, open := ui.view_info(&app.program_views, OUTPUT_VIEW, view.name)
 		saved := Transfer_Output {
 			embedded = !open,
 			serial = int(view.serial), shell = view.shell, tool = view.tool, command = view.command, directory = view.dir,
-			fallback = view.fallback, raw = string(to_slice(view.raw)), resizes = to_slice(view.resizes),
+			fallback = view.fallback,
 			cursor = view.cursor, exit = view.exit, status = view.status, started = view.started, ended = view.ended,
 			has_exit = view.has_exit, watched = view.watched, over = view.over, seen_end = view.seen_end,
 			draining = view.draining, lost = view.lost, dropped = view.dropped,
-			total = bar.total, top = bar.offset, zoom = ui.zoom_zone_value(&grid.zone),
 			focused = app.cx.terms.group.focused == grid && grid.group_shown, active = info.active,
 		}
-		if !transfer_output_selection_capture(view, &saved) {
+		if !transfer_grid_capture(view.term, string(to_slice(view.raw)), to_slice(view.resizes), &saved.grid) {
 			return nil, i18n.later("Close command output views before updating.")
 		}
 		if collections.append(&items, saved) != .None {
@@ -100,7 +102,7 @@ transfer_outputs_capture :: proc(app: ^App) -> ([]Transfer_Output, string) {
 }
 
 @(private = "file")
-transfer_output_grid_ref :: proc(emulation: ^vt.Terminal, column, row: int, cell: ^vt.Vt_Grid_Ref) -> bool {
+transfer_grid_ref :: proc(emulation: ^vt.Terminal, column, row: int, cell: ^vt.Vt_Grid_Ref) -> bool {
 	#if vt.AVAILABLE {
 		point := vt.Vt_Point {tag = vt.VT_POINT_SCREEN}
 		point.value.coord = {u16(column), u32(row)}
@@ -110,10 +112,12 @@ transfer_output_grid_ref :: proc(emulation: ^vt.Terminal, column, row: int, cell
 	}
 }
 
-@(private = "file")
-transfer_output_selection_capture :: proc(view: ^Output_View, saved: ^Transfer_Output) -> bool {
+transfer_grid_capture :: proc(terminal: ^Term, raw: string, resizes: []Output_Resize, saved: ^Transfer_Grid) -> bool {
 	#if vt.AVAILABLE {
-		emulation := view.term.emulation
+		emulation := terminal.emulation
+		bar, ok   := term.scrollbar(&terminal.view)
+		if !ok do return false
+		saved^ = {.raw, .resizes, total = bar.total, top = bar.offset, zoom = ui.zoom_zone_value(&terminal.view.zone)}
 		selection: vt.Vt_Selection
 		if vt.ghostty_terminal_get(emulation.vt, vt.VT_DATA_SELECTION, &selection) != vt.VT_OK do return true
 		saved.selected, saved.rectangle = true, selection.rectangle
@@ -126,14 +130,14 @@ transfer_output_selection_capture :: proc(view: ^Output_View, saved: ^Transfer_O
 		// Ghostty references contain page addresses. Find each row's absolute screen index instead.
 		for row in 0..<saved.total {
 			cell: vt.Vt_Grid_Ref
-			if !transfer_output_grid_ref(emulation, 0, row, &cell) do return false
+			if !transfer_grid_ref(emulation, 0, row, &cell) do return false
 
 			for end, index in ends {
 				if end.node == cell.node && end.y == cell.y { saved.ends[index].y = row }
 			}
 
 			if saved.ends[0].y >= 0 && saved.ends[1].y >= 0 {
-				saved.selection_checksum = transfer_output_selection_checksum(view)
+				saved.selection_checksum = transfer_grid_selection_checksum(terminal)
 				return true
 			}
 		}
@@ -144,9 +148,8 @@ transfer_output_selection_capture :: proc(view: ^Output_View, saved: ^Transfer_O
 	}
 }
 
-@(private = "file")
-transfer_output_selection_checksum :: proc(view: ^Output_View) -> u64 {
-	return hash.xxhash64(term.selection_text(&view.term.view, context.temp_allocator))
+transfer_grid_selection_checksum :: proc(terminal: ^Term) -> u64 {
+	return hash.xxhash64(term.selection_text(&terminal.view, context.temp_allocator))
 }
 
 transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Output) {
@@ -160,31 +163,7 @@ transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Outpu
 		transfer_text(codec, &item.command)
 		transfer_text(codec, &item.directory)
 		transfer_text(codec, &item.fallback)
-		transfer_text(codec, &item.raw)
-		transfer_array(codec, &item.resizes, OUTPUT_RESIZE_LIMIT)
-
-		for &change in item.resizes {
-			if !codec.valid do return
-			if codec.reading {
-				record, ok := bytes.read_bytes(&codec.input, size_of(Output_Resize))
-				if !ok { codec.valid = false; return }
-				reader := bytes.reader_make(record)
-				change.offset, _  = bytes.read_u32_le(&reader)
-				change.columns, _ = bytes.read_u16_le(&reader)
-				change.rows, _    = bytes.read_u16_le(&reader)
-				change.cell.x, _  = bytes.read_u16_le(&reader)
-				change.cell.y, _  = bytes.read_u16_le(&reader)
-			} else {
-				record: [size_of(Output_Resize)]u8
-				writer := bytes.writer_make(record)
-				_       = bytes.write_u32_le(&writer, change.offset)
-				_       = bytes.write_u16_le(&writer, change.columns)
-				_       = bytes.write_u16_le(&writer, change.rows)
-				_       = bytes.write_u16_le(&writer, change.cell.x)
-				_       = bytes.write_u16_le(&writer, change.cell.y)
-				transfer_write(codec, record)
-			}
-		}
+		transfer_grid_fields(codec, &item.grid)
 
 		transfer_int(codec, &item.cursor)
 		transfer_int(codec, &item.exit)
@@ -203,30 +182,60 @@ transfer_outputs_fields :: proc(codec: ^Transfer_Codec, items: ^[]Transfer_Outpu
 		transfer_bool(codec, &item.draining)
 		transfer_bool(codec, &item.lost)
 		transfer_bool(codec, &item.dropped)
-		transfer_int(codec, &item.total)
-		transfer_int(codec, &item.top)
-		transfer_f32(codec, &item.zoom)
 		transfer_bool(codec, &item.focused)
 		transfer_bool(codec, &item.active)
-		transfer_bool(codec, &item.selected)
-		transfer_bool(codec, &item.rectangle)
-
-		for &end in item.ends {
-			transfer_int(codec, &end.x)
-			transfer_int(codec, &end.y)
-		}
-
-		transfer_u64(codec, &item.selection_checksum)
 	}
 }
 
-transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
+transfer_grid_fields :: proc(codec: ^Transfer_Codec, item: ^Transfer_Grid) {
+	transfer_text(codec, &item.raw)
+	transfer_array(codec, &item.resizes, OUTPUT_RESIZE_LIMIT)
+
+	for &change in item.resizes {
+		if !codec.valid do return
+		if codec.reading {
+			record, ok := bytes.read_bytes(&codec.input, size_of(Output_Resize))
+			if !ok { codec.valid = false; return }
+			reader := bytes.reader_make(record)
+			change.offset, _  = bytes.read_u32_le(&reader)
+			change.columns, _ = bytes.read_u16_le(&reader)
+			change.rows, _    = bytes.read_u16_le(&reader)
+			change.cell.x, _  = bytes.read_u16_le(&reader)
+			change.cell.y, _  = bytes.read_u16_le(&reader)
+		} else {
+			record: [size_of(Output_Resize)]u8
+			writer := bytes.writer_make(record)
+			_       = bytes.write_u32_le(&writer, change.offset)
+			_       = bytes.write_u16_le(&writer, change.columns)
+			_       = bytes.write_u16_le(&writer, change.rows)
+			_       = bytes.write_u16_le(&writer, change.cell.x)
+			_       = bytes.write_u16_le(&writer, change.cell.y)
+			transfer_write(codec, record)
+		}
+	}
+
+	transfer_int(codec, &item.total)
+	transfer_int(codec, &item.top)
+	transfer_f32(codec, &item.zoom)
+	transfer_bool(codec, &item.selected)
+	transfer_bool(codec, &item.rectangle)
+
+	for &end in item.ends {
+		transfer_int(codec, &end.x)
+		transfer_int(codec, &end.y)
+	}
+
+	transfer_u64(codec, &item.selection_checksum)
+}
+
+transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot, exhausted: ^bool = nil) -> bool {
 	if saved.output_next < 0 || saved.output_next >= int(~u32(0)) do return false
 	views     := collections.map_make(string, Transfer_View, 0, context.temp_allocator)
 	serials   := collections.map_make(int, bool, 0, context.temp_allocator)
 	shells    := collections.map_make(string, bool, 0, context.temp_allocator)
 	focused   := false
 	remaining := int(TRANSFER_REFLOW_CELLS)
+	if !transfer_terminals_validate(saved, &remaining, exhausted) do return false
 
 	for view in saved.layout.views {
 		if view.id != OUTPUT_VIEW do continue
@@ -238,7 +247,7 @@ transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 	}
 
 	for &item in saved.outputs {
-		if item.serial <= 0 || item.serial > saved.output_next || !transfer_output_valid(item, &remaining) do return false
+		if item.serial <= 0 || item.serial > saved.output_next || !transfer_output_valid(item, &remaining, exhausted) do return false
 		if collections.has(&serials, item.serial) || (item.focused && focused) do return false
 		_     = collections.set(&serials, item.serial, true)
 		name := fmt.temp("{}", item.serial)
@@ -274,13 +283,18 @@ transfer_outputs_validate :: proc(saved: ^Transfer_Snapshot) -> bool {
 }
 
 @(private = "file")
-transfer_output_valid :: proc(item: Transfer_Output, remaining: ^int) -> bool {
-	if item.dropped || len(item.raw) > OUTPUT_HISTORY_BYTES || len(item.resizes) > OUTPUT_RESIZE_LIMIT do return false
+transfer_output_valid :: proc(item: Transfer_Output, remaining: ^int, exhausted: ^bool) -> bool {
+	if item.dropped do return false
 	if item.cursor < 0 || item.cursor > OUTPUT_CURSOR_MAX do return false
 	if !(item.started >= 0 && item.started <= 1e15 && item.ended >= 0 && item.ended <= 1e15) do return false
-	if item.zoom < term.ZOOM_MIN || item.zoom > term.ZOOM_MAX do return false
 	if item.over && (item.draining || item.status == .Running) do return false
 	if !item.over && (item.lost || item.seen_end) do return false
+	return transfer_grid_valid(item.grid, len(item.command), remaining, exhausted)
+}
+
+transfer_grid_valid :: proc(item: Transfer_Grid, prefix: int, remaining: ^int, exhausted: ^bool) -> bool {
+	if len(item.raw) > OUTPUT_HISTORY_BYTES || len(item.resizes) > OUTPUT_RESIZE_LIMIT do return false
+	if !(item.zoom >= term.ZOOM_MIN && item.zoom <= term.ZOOM_MAX) do return false
 	columns, rows, offset := int(TERM_COLS), int(TERM_ROWS), 0
 
 	for change in item.resizes {
@@ -290,9 +304,12 @@ transfer_output_valid :: proc(item: Transfer_Output, remaining: ^int) -> bool {
 		width, height := int(change.columns), int(change.rows)
 		if width == columns && height == rows do return false
 		// A resize can rewrap the scrollback, even without intervening output.
-		history    := min(TERM_SCROLLBACK_LINES, int(change.offset) + len(item.command))
+		history    := min(TERM_SCROLLBACK_LINES, int(change.offset) + prefix)
 		remaining^ -= max(32 * 1024, max(width, columns) * (max(height, rows) + history))
-		if remaining^ < 0 do return false
+		if remaining^ < 0 {
+			if exhausted != nil { exhausted^ = true }
+			return false
+		}
 		columns, rows, offset = width, height, int(change.offset)
 	}
 
@@ -311,16 +328,19 @@ transfer_output_find :: proc(app: ^App, instance: string) -> ^Output_View {
 }
 
 Output_Replay :: struct {
-	app:   ^App,
-	grids: []Output_Replay_Grid,
-	ok:    bool,
+	app:       ^App,
+	grids:     []Output_Replay_Grid,
+	terminals: []^Term,
+	pty_grids: []Transfer_Grid,
+	colours:   vt.Colours,
+	ok:        bool,
 }
 
 Output_Replay_Grid :: struct { view: ^Output_View, item: Transfer_Output }
 
-transfer_outputs_restore :: proc(app: ^App, items: []Transfer_Output, next: int) -> bool {
+transfer_outputs_restore :: proc(app: ^App, items: []Transfer_Output, next: int, terminals: []Continuity_Terminal) -> bool {
 	app.cx.outputs.next = u32(next)
-	if len(items) == 0 do return true
+	if len(items) == 0 && len(terminals) == 0 do return true
 	job    := memory.new(Output_Replay, context.allocator) or { return false }
 	job.app = app
 	job.grids = memory.make_slice(Output_Replay_Grid, len(items), context.allocator) or {
@@ -340,6 +360,11 @@ transfer_outputs_restore :: proc(app: ^App, items: []Transfer_Output, next: int)
 		}
 	}
 
+	if !transfer_terminals_stage(job, terminals) {
+		transfer_output_discard(job)
+		return false
+	}
+
 	if !ui.task(&app.state, transfer_output_work, transfer_output_done, job, transfer_output_discard) do return false
 	app.transfer_parked.replay = job
 	return true
@@ -353,6 +378,10 @@ transfer_output_work :: proc(data: rawptr) {
 		if !transfer_output_replay(grid.view, grid.item) do return
 	}
 
+	for terminal, index in job.terminals {
+		if !transfer_terminal_replay(terminal, job.pty_grids[index], job.colours) do return
+	}
+
 	job.ok = true
 }
 
@@ -362,7 +391,11 @@ transfer_output_discard :: proc(data: rawptr) {
 
 	for grid in job.grids { if grid.view != nil { output_view_destroy(grid.view) } }
 
+	for terminal in job.terminals { if terminal != nil { term_free(terminal) } }
+
 	delete(job.grids)
+	delete(job.terminals)
+	delete(job.pty_grids)
 	memory.free(job, context.allocator)
 }
 
@@ -374,8 +407,10 @@ transfer_output_done :: proc(data: rawptr, _: u64) {
 	if app.transfer_parked.replay != job do return
 	app.transfer_parked.replay = nil
 	if !job.ok || app.cx.outputs.list.count != 0 { app.transfer_parked.failed = true; return }
-	views      := &app.program_views
-	persistent := views.memory.persistent
+	app.transfer_parked.terminals = job.terminals
+	job.terminals = nil
+	views        := &app.program_views
+	persistent   := views.memory.persistent
 	views.memory.persistent = false
 	defer views.memory.persistent = persistent
 
@@ -390,27 +425,10 @@ transfer_output_done :: proc(data: rawptr, _: u64) {
 
 @(private = "file")
 transfer_output_replay :: proc(view: ^Output_View, item: Transfer_Output) -> bool {
-	grid := &view.term.view
 	if view.term.emulation == nil do return false
 	output_view_echo(view)
-	offset := 0
-
-	raw := string(to_slice(view.raw))
-
-	for change in to_slice(view.resizes) {
-		output_view_write(view, raw[offset:int(change.offset)])
-		term.size_set(grid, int(change.columns), int(change.rows), {int(change.cell.x), int(change.cell.y)})
-		offset = int(change.offset)
-	}
-
-	output_view_write(view, raw[offset:])
-	bar, ok := term.scrollbar(grid)
-	if !ok || bar.total != item.total do return false
-	term.scroll(grid, item.top - bar.offset)
-	bar, _ = term.scrollbar(grid)
-	if bar.offset != item.top do return false
-	if item.selected && !transfer_output_selection_restore(view, item) do return false
-	ui.zoom_zone_set(&grid.zone, item.zoom)
+	if !transfer_grid_replay(view.term, item.grid, string(to_slice(view.raw)), to_slice(view.resizes), view,
+		proc(user: rawptr, text: string) { output_view_write((^Output_View)(user), text) }) do return false
 	view.cursor, view.exit, view.status = item.cursor, item.exit, item.status
 	view.started, view.ended = item.started, item.ended
 	view.has_exit, view.watched, view.over = item.has_exit, item.watched, item.over
@@ -421,15 +439,37 @@ transfer_output_replay :: proc(view: ^Output_View, item: Transfer_Output) -> boo
 	return true
 }
 
+transfer_grid_replay :: proc(terminal: ^Term, item: Transfer_Grid, raw: string, resizes: []Output_Resize,
+	user: rawptr, feed: proc(rawptr, string)) -> bool {
+	grid   := &terminal.view
+	offset := 0
+
+	for change in resizes {
+		feed(user, raw[offset:int(change.offset)])
+		term.size_set(grid, int(change.columns), int(change.rows), {int(change.cell.x), int(change.cell.y)})
+		offset = int(change.offset)
+	}
+
+	feed(user, raw[offset:])
+	bar, ok := term.scrollbar(grid)
+	if !ok || bar.total != item.total do return false
+	term.scroll(grid, item.top - bar.offset)
+	bar, _ = term.scrollbar(grid)
+	if bar.offset != item.top do return false
+	if item.selected && !transfer_grid_selection_restore(terminal, item) do return false
+	ui.zoom_zone_set(&grid.zone, item.zoom)
+	return true
+}
+
 @(private = "file")
-transfer_output_selection_restore :: proc(view: ^Output_View, item: Transfer_Output) -> bool {
+transfer_grid_selection_restore :: proc(terminal: ^Term, item: Transfer_Grid) -> bool {
 	#if vt.AVAILABLE {
-		emulation := view.term.emulation
+		emulation := terminal.emulation
 		selection := vt.Vt_Selection {rectangle = item.rectangle}
-		if !transfer_output_grid_ref(emulation, item.ends[0].x, item.ends[0].y, &selection.start) ||
-		!transfer_output_grid_ref(emulation, item.ends[1].x, item.ends[1].y, &selection.end) do return false
+		if !transfer_grid_ref(emulation, item.ends[0].x, item.ends[0].y, &selection.start) ||
+		!transfer_grid_ref(emulation, item.ends[1].x, item.ends[1].y, &selection.end) do return false
 		if vt.ghostty_terminal_set(emulation.vt, vt.VT_OPT_SELECTION, &selection) != vt.VT_OK do return false
-		return term.has_selection(&view.term.view) && transfer_output_selection_checksum(view) == item.selection_checksum
+		return term.has_selection(&terminal.view) && transfer_grid_selection_checksum(terminal) == item.selection_checksum
 	} else {
 		return false
 	}
@@ -476,7 +516,7 @@ transfer_outputs_ready :: proc(app: ^App) -> (ready, failed: bool) {
 			continue
 		}
 		if item.selected && (!term.has_selection(&view.term.view) ||
-			transfer_output_selection_checksum(view) != item.selection_checksum) do return false, true
+			transfer_grid_selection_checksum(view.term) != item.selection_checksum) do return false, true
 	}
 
 	if ready { pending^ = nil }
