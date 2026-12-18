@@ -53,6 +53,9 @@ Both bars are the toolkit's tool bar (`ui.toolbar`, `.Fold`; its intent is
 `ext/trame/src/md/features/toolbar.md`). This file says what Tower puts in them, in which order they
 fold, and why.
 
+The split-flap run indicator centers each letter in a fixed cell. A temporary letter can change the ink,
+but its width cannot move the next letter or the controls beside the indicator.
+
 ## Purpose
 
 - A narrow pane (a `/btw` panel, a window cut in two) made the composer's row wider than the pane: the model's label

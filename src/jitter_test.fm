@@ -1,0 +1,76 @@
+#module tower
+
+#import "std:hash"
+#import "std:memory"
+#import "std:os"
+#import "std:testing"
+#import "trame:render"
+test_session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+the_fractional_window_and_running_toolbar_stay_still :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		app, session := bench_app(t, turns = 8)
+		app.scale = 1.25
+		app.window.partial_redraw = true
+		test_session.resize(session, {1920, 1030})
+		test_session.wait_idle(session)
+
+		checksum :: proc(app: ^App) -> u32 {
+			pixels := render.read_pixels(&app.r, os.heap_allocator())
+			defer memory.free(pixels, os.heap_allocator())
+			return hash.crc32(pixels)
+		}
+		at_rest := checksum(app)
+		if !testing.expect(t, at_rest != 0, "the offscreen window has pixels") do return
+		for index in 0..<12 {
+			test_session.frame(session)
+			testing.expectf(t, checksum(app) == at_rest, "idle frame {} has the same pixels", index)
+		}
+
+		// Move the composer through the hint's fit threshold without resizing the window.
+		app.conn = bench_conn(app)
+		defer { bench_clear(app); app.conn = nil }
+		app.window.no_picture = true
+		pane := main_pane(app)
+		composer_set(&pane.composer, "Continue with this draft.")
+		set_busy(app, pane.chat.id, true)
+		pane.chat.busy = true
+		// Different glyph advances must not move any cell while the word settles.
+		app.mono = app.own.ui[0]
+		test_session.frame(session)
+		board := test_session.get(session, "tscan")
+		start := test_session.get(session, "c7", within = board)
+		cell := start.rect
+		letter := hash.crc32(ui.box_text(start))
+		changed := false
+		for index in 0..<32 {
+			test_session.frame(session)
+			board = test_session.get(session, "tscan")
+			box := test_session.get(session, "c7", within = board)
+			testing.expectf(t, box.rect == cell, "split-flap cell stays still at frame {}", index)
+			changed ||= hash.crc32(ui.box_text(box)) != letter
+		}
+		testing.expect(t, changed, "the letter still changes in its cell")
+
+		visible_hint :: proc(session: ^test_session.Session) -> bool {
+			box := test_session.find(session, "tg_hint")
+			return box != nil && box.size.x > 0
+		}
+		for width in ([4]f32 {560, 578, 582, 610}) {
+			app.prefs.column_w = width
+			test_session.frames(session, 4)
+			hint := visible_hint(session)
+			stop := test_session.get(session, "stop2").rect
+			send := test_session.get(session, "send").rect
+			for index in 0..<8 {
+				test_session.frame(session)
+				testing.expectf(t, visible_hint(session) == hint, "width {} frame {} keeps the hint's visibility", width, index)
+				testing.expect_value(t, test_session.get(session, "stop2").rect, stop)
+				testing.expect_value(t, test_session.get(session, "send").rect, send)
+			}
+		}
+	})
+}
