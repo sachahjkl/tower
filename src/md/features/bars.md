@@ -93,6 +93,8 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
     An action target identifies a control for navigation. Its tooltip must also use the active key binding.
     Do not put key names in labels. A remapped command keeps its name and changes its shortcut.
 - **The header**: the session's title keeps the room. The actions take what the title leaves, at the bar's end.
+  Keep the exact title width while streamed text resolves other fonts. At 125% scale, a provisional width moved
+  the copy button 24 pixels over the title for one frame. Trame invalidates exact widths when the font source changes.
   - **Stop** (priority 5): urgent while a run works. It is the composer's Stop too: both take the prompt back
     (`stop_run`, take-back.md).
   - **The sub-agents while some run** (priority 3): their count in words ("2 active") and a pulsing dot. The past
