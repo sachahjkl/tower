@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.114.1] - 2026-12-18 15:24
+
+### Fixed
+- **Keep the session header steady.** The copy button no longer jumps over the title when new text uses a fallback font.
+
 ## [0.114.0] - 2026-12-18 14:41
 
 ### Added
@@ -2557,6 +2562,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.114.1]: https://github.com/sachahjkl/tower/releases/tag/v0.114.1
 [0.114.0]: https://github.com/sachahjkl/tower/releases/tag/v0.114.0
 [0.113.2]: https://github.com/sachahjkl/tower/releases/tag/v0.113.2
 [0.113.1]: https://github.com/sachahjkl/tower/releases/tag/v0.113.1
