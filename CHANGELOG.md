@@ -4,6 +4,44 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.114.0] - 2026-12-18 14:41
+
+### Added
+- **Live updates keep local ACP agents running**: Tower reconnects to the same agent and restores pending permissions, forms and running work.
+- **Command output after a live update.** Tower restores output in detached sessions and in Swarm without running commands again.
+- **Keep command output open during updates.** Tower restores the selection, zoom and scroll position. It reads new output from the saved position without running the command again.
+- **Live updates.** Tower restores the current session and reconnects to running services before switching versions. If the replacement fails, the current window stays open.
+
+### Changed
+- **Faster dialog backgrounds.** Tower now reduces the blur resolution at 100% and 125% scale by default. You can change the blur limit in Rendering settings.
+- **Live update animation.** A cyan and violet wave crosses the window after the new session takes over. The transcript continues to update.
+- **Session workspace.** Open the command palette from the title bar. Settings and available tools stay below the session list as it scrolls. The conversation title appears once, above its folder. Permission choices wrap below the requested action.
+- **Session and activity lists.** The selected session uses a background and bold text. Headings no longer have decorative side bars. A lamp beside the speaker shows when the reply is streaming.
+- **Navigation selection.** The active row uses the same corner radius as controls and a light tint that keeps the label readable.
+- **Conversation settings.** Settings open on the conversation first. Agent activity, live messages, layout and history have separate panels. The sidebar separates session settings from application and server settings.
+- **Session navigation and drafts.** A leading line and bold name identify the active session. The conversation title stands out from its path, and drafts have more space inside the input field.
+- **Command output after a live update.** Tower can restore more than 512 window resizes and output older than the Copy buffer. It cancels the update if it cannot rebuild the grid.
+- **Restart after local work.** Tower waits for external draft editors and local agents that are already closing. Active local agents still prevent the switch.
+- **Keep Preview tabs during updates.** Tower reopens the visible page and keeps each session's tabs, navigation history and address edits. It restores the scroll position when the page provides it.
+- **Keep Swarm selections during updates.** Hidden graphs stay closed. Each detached session window keeps its own selection and draft.
+- **Update after pending work finishes.** Tower waits up to 30 seconds for commands, downloads and other local work. You can continue working or cancel the switch without stopping the task.
+- **Compact controls.** Tower uses a fine grid, short button transitions and a focus ring.
+Changing the colour palette keeps the same controls.
+
+### Fixed
+- **Smoother dialogs during reconnection.** The connection lamps stay steady behind a dialog. They still change color when the connection changes.
+- **Run indicator**: keep letters in fixed cells so the split-flap animation does not move nearby text.
+- **Composer caret**: the caret stays with the text as you type, including when a word wraps to the next line.
+- **Aligned terminal font picker**: The Terminal font control uses the same adaptive layout as the other font controls in Settings and its search results.
+- **Keep interactive terminals across live updates.** Tower restores the local terminal grid, selection, scroll position and zoom, even if the server only keeps recent output.
+- **Keep the new window after a live update.** Tower confirms each local agent separately. If a service cannot confirm access, the other sessions stay available.
+- **Live updates verify Preview scrolling.** Tower keeps the current window if the replacement cannot confirm the page position.
+- **ACP permission recovery**: A refreshed permission keeps its details and choices. Tower only accepts replies from the session that owns the request.
+- **Input cancels a live update**: The current window and detached windows handle the input that cancels the switch.
+- **Restart during dictation.** Tower waits for you to finish or discard the recording. It adds the transcript to the original draft before switching versions.
+- **Swarm keeps its framing after an update**: Tower restores zoom, pan and manual node positions in each window, even when Swarm is hidden.
+- **Resume verification after a connection drops.** Tower reads the session again after reconnecting during an update. A late reply from the previous connection cannot confirm the switch.
+
 ## [0.113.2] - 2026-12-17 21:15
 
 ### Fixed
@@ -2519,6 +2557,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.114.0]: https://github.com/sachahjkl/tower/releases/tag/v0.114.0
 [0.113.2]: https://github.com/sachahjkl/tower/releases/tag/v0.113.2
 [0.113.1]: https://github.com/sachahjkl/tower/releases/tag/v0.113.1
 [0.113.0]: https://github.com/sachahjkl/tower/releases/tag/v0.113.0
