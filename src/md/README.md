@@ -56,8 +56,6 @@ purpose, the decisions, what was refused.
 
 ## File Index
 
-- [features/session-assets.md](features/session-assets.md): the server's paginated asset index and its source messages.
-
 - [features/live-update.md](features/live-update.md): session ownership and recovery across a live update
 
 - [infrastructure/startup-io.md](infrastructure/startup-io.md): transfer loaded stores to the first window without reading files on its thread.
@@ -140,8 +138,8 @@ purpose, the decisions, what was refused.
   designs (A shipped; B and C kept in the tool for the record) and why.
 - [features/rename-to-tower.md](features/rename-to-tower.md): Opencode Native becomes Tower: what moved, the two update
   feeds of each release and the earlier one's repository, the old identity's facts, the adoption at the start.
-- [features/session-media.md](features/session-media.md): the session's images, videos, audio, files and links in one
-  panel, the list made again by message when the messages change; the image viewer walks the images and videos.
+- [features/session-files.md](features/session-files.md): merge transcript files and links with OpenCode's asset
+  index by occurrence, with source jumps and a shared viewer.
 - [features/swarm.md](features/swarm.md): the tree of a session's sub-agents, jobs and waits as a live graph; its own
   small model (the seam a backend-neutral agent model will feed), made on a change; a stable layout; hover, drill-down, acts.
 - [features/swarm-fixtures.md](features/swarm-fixtures.md): disk fixtures and blocking checks for pins and swarm persistence.

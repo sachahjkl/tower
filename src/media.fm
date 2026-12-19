@@ -1,11 +1,10 @@
-// The session's media: every image, video, audio file, file and web link its messages hold, in the conversation's order,
-// kept with the conversation and made again by message when the messages change (src/md/features/session-media.md). The
-// panel and the image viewer's steps read it.
+// The Files panel and image viewer share the session's transcript and asset index.
 #module tower
 
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:os"
+#import "std:slice"
 filepath :: #import "std:path"
 #import "std:strings"
 fsx :: #import "trame:fsx"
@@ -17,13 +16,14 @@ mem :: #import "std:memory"
 // (its strings are the conversation's arena's: they never move while it lives)
 File_Ref :: struct {
 	name, mime: string,
+	slot:       string,
 	data:       string, // its bytes as base64, or a data URL (encoding); "" with `path`
 	encoding:   Image_Encoding,
 	path:       string, // a file of the server's computer (a file:// address), absolute
+	url:        string,
 }
 
-// A prompt's or a tool's file as the server says it: its bytes (`data`, base64), a data URL, or a file:// address. Not
-// ok: none of these (an address of the web is a link, not a file).
+// Preserve a web URL from a file result so Files can list it with the other links.
 file_ref :: proc(mime, name, data, uri: string, a: Allocator) -> (ref: File_Ref, ok: bool) {
 	mime, name := mime, name
 	switch {
@@ -38,6 +38,8 @@ file_ref :: proc(mime, name, data, uri: string, a: Allocator) -> (ref: File_Ref,
 		// ("file:///C:/x": a drive's path has no slash before it)
 		if len(p) >= 3 && p[0] == '/' && p[2] == ':' { p = p[1:] }
 		ref = {path = (strings.clone(p, a) or_else "")}
+	case uri != "" && ui.web_address_len(uri, 0) == len(uri):
+		ref = {url = strings.clone(uri, a) or_else ""}
 	case:
 		return
 	}
@@ -61,6 +63,9 @@ Media_Item :: struct {
 	image: Image_Ref, // an image (the arena's)
 	file:  File_Ref, // a video, an audio file, a file (the arena's)
 	url:   string, // a link (its record's copy: a part's text is a buffer that grows, and moves)
+	occurrence: string,
+	asset: ^Session_Asset,
+	order: int,
 }
 
 // What a message gave the list, and the fingerprint of what the scan read: the same fingerprint, the same items.
@@ -77,10 +82,12 @@ Media_List :: struct {
 	made:    bool,
 	changes: u64, // Chat.changes when it was made: until it moves, nothing is done
 	gen:     u64, // ... and Chat.gen (another conversation)
+	assets:  u64,
 	records: collections.Map(string, ^Media_Record), // by message id (the arena's)
 	items:   collections.Array(Media_Item), // in the conversation's order, a link once
 	walk:    collections.Array(int), // the items the viewer steps through: images and videos
 	counts:  [Media_Kind]int,
+	filters: [Asset_Type]collections.Array(int),
 	version: u64, // moves when `items` is made again (the viewer finds its item again)
 	// (tests) how many times it was made, and how many messages were scanned
 	builds: int,
@@ -97,11 +104,12 @@ media_version: u64
 media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	c := &pane.chat
 	l := &c.media
-	if l.made && l.changes == c.changes && l.gen == c.gen do return false
+	if l.made && l.changes == c.changes && l.gen == c.gen && l.assets == c.assets.version do return false
 	h := arena_alloc(&c.memory.media)
 	if l.records.entries == nil { l.records = collections.map_make(string, ^Media_Record, allocator = h) }
 	if l.items.allocator.procedure == nil { l.items.allocator, l.walk.allocator = h, h }
 	l.made, l.changes, l.gen = true, c.changes, c.gen
+	l.assets = c.assets.version
 	l.builds += 1
 
 	for _me in l.records.entries { if _me.state != .Occupied do continue; r := _me.value; r.seen = false }
@@ -110,8 +118,15 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	clear(&l.walk)
 	l.counts = {}
 	links   := collections.map_make(string, bool, allocator = context.temp_allocator)
+	indexed := collections.map_make(string, ^Session_Asset, allocator = context.temp_allocator)
+	sources := collections.map_make(string, ^Message, allocator = context.temp_allocator)
+	for &asset in c.assets.rows {
+		_ = collections.set(&indexed, asset.id, &asset)
+		_ = collections.set(&sources, asset.message, nil)
+	}
 
 	for &m in to_slice(c.messages) {
+		if source := collections.get_ptr(&sources, m.id); source != nil { source^ = &m }
 		// (a synthetic message gives what a job saved: generate_video's videos)
 		if m.kind != .User && m.kind != .Assistant && !(m.kind == .Synthetic && m.files.count > 0) { continue }
 		print := media_print(&m)
@@ -134,10 +149,45 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 				if collections.has(&links, it.url) do continue
 				_ = collections.set(&links, it.url, true)
 			}
-			if it.kind == .Image || it.kind == .Video { _ = collections.append(&l.walk, l.items.count) }
-			l.counts[it.kind] += 1
+			if asset := collections.get(&indexed, it.occurrence) or_else nil; asset != nil && asset.message == it.msg {
+				it.asset = asset
+				it.kind = asset_media_kind(asset.kind)
+				collections.remove(&indexed, it.occurrence)
+			}
 			_ = collections.append(&l.items, it)
 		}
+	}
+
+	extra := collections.array_make(Media_Item, indexed.count, context.temp_allocator)
+	for &asset, i in c.assets.rows {
+		if !collections.remove(&indexed, asset.id) do continue
+		item := Media_Item {msg = asset.message, part = -1, at = asset.created, occurrence = asset.id, asset = &asset, order = i}
+		item.kind = asset_media_kind(asset.kind)
+		message := collections.get(&sources, item.msg) or_else nil
+		if message != nil { item.at = message.created }
+		switch asset.source {
+		case "user": item.from = .Prompt
+		case "tool", "written", "generated":
+			item.from, item.tool = .Tool, i18n.tr("Tool")
+			if message != nil && asset.call != "" {
+				for &part in to_slice(message.parts) {
+					if part.tool_id == asset.call { item.tool = part.tool_name; break }
+				}
+			}
+		case: item.from = .Answer
+		}
+		_ = collections.append(&extra, item)
+	}
+	media_merge_extra(&l.items, to_slice(extra))
+	for k in Asset_Type {
+		if l.filters[k].allocator.procedure == nil { l.filters[k].allocator = h }
+		clear(&l.filters[k])
+	}
+	for &it, i in to_slice(l.items) {
+		if it.kind == .Image || it.kind == .Video { _ = collections.append(&l.walk, i) }
+		l.counts[it.kind] += 1
+		_ = collections.append(&l.filters[.All], i)
+		_ = collections.append(&l.filters[media_filter(it.kind)], i)
 	}
 
 	// (a message gone: its record goes. Two messages of one id would share one: the ids are the server's, unique)
@@ -152,6 +202,34 @@ media_sync :: proc(pane: ^Chat_Pane) -> bool {
 	media_version += 1
 	l.version      = media_version
 	return true
+}
+
+// Only the index page needs a sort. Keep transcript order when inserting its extra files.
+@(private = "file")
+media_merge_extra :: proc(items: ^collections.Array(Media_Item), extra: []Media_Item) {
+	if len(extra) == 0 do return
+	slice.sort_by(extra, proc(a, b: Media_Item) -> bool {
+		return a.at < b.at || (a.at == b.at && a.order < b.order)
+	})
+	last := items.count - 1
+	collections.resize(items, items.count + len(extra)) or { return }
+	merged := to_slice(items^)
+	#reverse for item, i in extra {
+		for last >= 0 && merged[last].at > item.at {
+			merged[last + i + 1] = merged[last]
+			last -= 1
+		}
+		merged[last + i + 1] = item
+	}
+}
+
+media_filter :: proc(kind: Media_Kind) -> Asset_Type {
+	return ([Media_Kind]Asset_Type {.Image = .Image, .Video = .Video, .Audio = .Audio, .File = .Document, .Link = .Link})[kind]
+}
+
+@(private = "file")
+asset_media_kind :: proc(kind: Asset_Type) -> Media_Kind {
+	return ([Asset_Type]Media_Kind {.Image = .Image, .Video = .Video, .Audio = .Audio, .Document = .File})[kind]
 }
 
 // What the scan of `m` reads, folded: a text is known by its place and its length (a part's text only grows in its buffer,
@@ -229,12 +307,15 @@ media_add_files :: proc(r: ^Media_Record, base: Media_Item, images: []Image_Ref,
 	for img in images {
 		it := base
 		it.kind, it.image = .Image, img
+		if img.slot != "" { it.occurrence = fmt.to_string("{}:{}", it.msg, img.slot, allocator = r.items.allocator) }
 		_ = collections.append(&r.items, it)
 	}
 
 	for f in files {
 		it := base
 		it.kind, it.file = media_kind_of(f.mime, f.name), f
+		if f.url != "" { it.kind, it.url = .Link, f.url }
+		if f.slot != "" { it.occurrence = fmt.to_string("{}:{}", it.msg, f.slot, allocator = r.items.allocator) }
 		_ = collections.append(&r.items, it)
 	}
 }
@@ -282,10 +363,13 @@ media_kind_of :: proc(mime, name: string) -> Media_Kind {
 // What an item is called: its file's name, a link's address.
 media_name :: proc(it: ^Media_Item) -> string {
 	switch it.kind {
-	case .Image: if it.image.name != "" do return it.image.name
+	case .Image:
+		if it.image.name != "" do return it.image.name
+		if it.file.name != "" do return it.file.name
 	case .Video, .Audio, .File: if it.file.name != "" do return it.file.name
 	case .Link: return it.url
 	}
+	if it.asset != nil && it.asset.name != "" do return it.asset.name
 	return media_kind_word(it.kind)
 }
 
@@ -336,8 +420,12 @@ media_link_open :: proc(app: ^App, url: string, system: bool) {
 // worker first. A file of the server's computer: where it is when that computer is this one, else downloaded.
 media_open :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item) {
 	f := it.file
-	if it.kind == .Image { f = { name = it.image.name, mime = it.image.mime, data = it.image.data, encoding = it.image.encoding } }
+	if it.image.key != 0 { f = { name = it.image.name, mime = it.image.mime, data = it.image.data, encoding = it.image.encoding } }
 	switch {
+	case f.data != "":
+		media_write_open(app, f)
+	case it.asset != nil && it.asset.read != "":
+		files_download(app, it)
 	case f.path != "" && file_link_is_markdown(f.path):
 		file_link_preview_open(app, file_link_target(app, pane, f.path, f.path))
 	case f.path != "":
@@ -347,8 +435,6 @@ media_open :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item) {
 		} else {
 			file_link_download(app, t)
 		}
-	case f.data != "":
-		media_write_open(app, f)
 	}
 }
 

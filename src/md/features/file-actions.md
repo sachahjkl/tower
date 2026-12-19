@@ -9,4 +9,4 @@ Tower opens a file or its parent in the system only for a local target.
 For a remote target, browse its parent with the server file source while its connection is shown.
 A stale target can still be copied. Preview and Download keep their existing connection routing.
 
-Media rows with a path use the same menu. Media rows with embedded bytes and web links keep their own actions.
+Files rows with a path use the same file actions. Files also has actions for embedded bytes and web links.

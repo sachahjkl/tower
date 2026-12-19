@@ -1,0 +1,325 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:math"
+#import "trame:diff"
+#import "trame:draw"
+#import "trame:host"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:render"
+#import "trame:ui"
+
+files_show :: proc(app: ^App) {
+	ui.view_open(&app.program_views, FILES_VIEW, app, owner = &app.state)
+	host.host_settle(&app.window)
+}
+
+files_close :: proc(app: ^App) {
+	ui.view_close(&app.program_views, FILES_VIEW)
+	host.host_settle(&app.window)
+}
+
+files_command_pane :: proc(app: ^App) -> ^Chat_Pane {
+	pane := keys_pane(app)
+	if app.session_windows.slots[pane_index(app, pane)].app != nil do return pane
+	return main_pane(app)
+}
+
+files_toggle :: proc(app: ^App) {
+	pane := files_command_pane(app)
+	if w := &app.session_windows.slots[pane_index(app, pane)]; w.app != nil {
+		session_window_body(w, FILES_VIEW)
+		return
+	}
+	_ = ui.view_toggle(&app.program_views, FILES_VIEW, app, owner = &app.state)
+	host.host_settle(&app.window)
+}
+
+files_checked :: proc(app: ^App) -> bool {
+	if w := &app.session_windows.slots[pane_index(app, files_command_pane(app))]; w.app != nil { return w.body == FILES_VIEW }
+	return session_view_active(app, FILES_VIEW)
+}
+
+files_tool :: proc(app: ^App, pane: ^Chat_Pane) {
+	if pane.chat.id == "" do return
+	priority :: 1
+	if w := app.session_windows.building; w != nil {
+		if ui.toolbar_tool("files", {label = i18n.tr("Files"), icon = lucide.FILES, .priority, on = w.body == FILES_VIEW}) {
+			session_window_body(w, FILES_VIEW)
+		}
+		return
+	}
+	_ = ui.toolbar_command(&app.palette.actions, "session.media", {label = i18n.tr("Files"), .priority}, widget_id = "files")
+}
+
+files_view :: proc(v: ^ui.View, app: ^App) {
+	files_body(app, main_pane(app), ui.view_room(v).x)
+}
+
+assets_available :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	return pane.chat.id != "" && app.conn != nil && !conn_stopped(app.conn) && .Session_Assets in app.conn.caps
+}
+
+files_body :: proc(app: ^App, pane: ^Chat_Pane, width: f32) {
+	if pane.chat.id == "" {
+		ui.empty_state("files_empty", {icon = lucide.FILES, title = i18n.tr("No files in this session")})
+		return
+	}
+	a := &pane.chat.assets
+	can_index := assets_available(app, pane)
+	if a.state == .Idle && can_index && online(app) { assets_ask(app, pane) }
+	media_sync(pane)
+	l := &pane.chat.media
+	em := ui.font_size()
+	labels := [Asset_Type]string {i18n.tr("All"), i18n.tr("Images"), i18n.tr("Video"), i18n.tr("Audio"), i18n.tr("Documents"), i18n.tr("Links")}
+	icons := [Asset_Type]string {lucide.FILES, lucide.IMAGE, lucide.FILM, lucide.MUSIC, lucide.FILE_TEXT, lucide.LINK}
+	shown := int(a.kind)
+
+	ui.space(ui.SPACE_2)
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.row(.Center, id = "###files_filters") {
+		ui.space(ui.PAGE_MARGIN)
+		if ui.dropdown(fmt.temp("{}###files_filter", i18n.tr("File type")), labels[:], &shown, {icons = icons[:], icon_font = ui.lucide_icons()}) {
+			assets_filter(app, pane, Asset_Type(shown))
+		}
+		ui.spacer(ui.fill())
+	}
+	ui.space(ui.SPACE_2)
+
+	// The click starts a request and releases the previous page. Rebuild before reading the projection again.
+	if l.assets != a.version do return
+	indices := to_slice(l.filters[a.kind])
+	if len(indices) > 0 {
+		files_items(app, pane, l, indices, width)
+	} else if a.state == .Loading {
+		ui.spacer(ui.fill())
+	} else {
+		title := a.kind == .All ?i18n.tr("No files in this session"): i18n.tr("No files match this filter")
+		ui.empty_state("files_empty", {icon = icons[a.kind], .title})
+	}
+	if !can_index || a.kind == .Link do return
+	if a.state == .Loading {
+		info_line(app, "###files_loading", i18n.tr("Loading…"), em)
+	} else if a.state == .Unavailable {
+		info_line(app, "###files_transcript_only", i18n.tr("Showing files from the conversation"), em)
+	} else if a.state == .Failed {
+		if ui.button("files_retry", i18n.tr("Try again"), lucide.REFRESH_CW, {tip = a.error, disabled = !online(app)}).clicked {
+			assets_ask(app, pane)
+		}
+	}
+	files_pages(app, pane)
+}
+
+@(private = "file")
+files_items :: proc(app: ^App, pane: ^Chat_Pane, l: ^Media_List, indices: []int, width: f32) {
+	em := ui.font_size()
+	gallery := pane.chat.assets.kind == .Image
+	inset := math.round(em * ui.PAGE_MARGIN)
+	gap := math.round(em * ui.SPACE_2)
+	room := max(1, width - 2 * inset)
+	stride := 1
+	line := math.round(em * 2.8)
+	tile, height: f32
+	if gallery {
+		stride = min(len(indices), max(1, int((room + gap) / (math.round(em * 6.5) + gap))))
+		tile = math.floor((room - f32(stride - 1) * gap) / f32(stride))
+		if len(indices) <= 2 {
+			height = max(1, min(math.round(tile * 0.65), math.round(em * 16)))
+		} else {
+			tile = min(tile, math.round(em * 10))
+			height = tile
+		}
+		line = height + math.round(1.35 * em) + gap
+	}
+	lines := (len(indices) + stride - 1) / stride
+	server := app.conn != nil ?app.conn.number: 0
+	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y})
+	if ui.column(id = gallery ? "###files_gallery": "###files_list") {
+		ui.next({width = ui.fill(), height = ui.fill()})
+		if ui.scroll_y(fmt.temp("###files_scroll_{}_{}_{}", server, pane.chat.gen, pane.chat.assets.scroll)) {
+			box := ui.parent_box()
+			first, last := diff.visible_rows(box.view_off.y, box.view_target.y, max(box.size.y, line), line, lines)
+			ui.spacer(ui.px(f32(first) * line), exact = true)
+			for row in first..<last {
+				at := row * stride
+				if gallery {
+					ui.next({width = ui.fill(), height = ui.px(line), axis = .X})
+					if ui.row(id = fmt.temp("###gallery_line{}", row)) {
+						ui.spacer(ui.px(inset), exact = true)
+						for i, column in indices[at:min(at + stride, len(indices))] {
+							if column > 0 { ui.spacer(ui.px(gap), exact = true) }
+							files_tile(app, pane, &to_slice(l.items)[i], i, tile, height, em)
+						}
+					}
+				} else {
+					i := indices[at]
+					files_row(app, pane, &to_slice(l.items)[i], i, line, em)
+				}
+			}
+			ui.spacer(ui.px(f32(lines - last) * line), exact = true)
+		}
+	}
+}
+
+media_image :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item, pending: ^bool = nil) -> Image_Ref {
+	if it.image.data != "" do return it.image
+	if app.conn == nil || conn_stopped(app.conn) do return {}
+	source := Markdown_Image_Source {server = app.conn.number, chat = pane.chat.id}
+	if it.asset != nil && it.asset.read != "" && it.asset.bytes <= f64(MD_IMAGE_BYTES) {
+		source.read, source.version = it.asset.read, it.asset.updated
+	} else if it.file.path != "" {
+		link := file_link_target(app, pane, "", it.file.path)
+		source.dir, source.local = link.dir, link.local
+		if link.local { source.read = file_link_read_path(link) }
+		else if .Files in app.conn.caps { source.read = md_image_remote_route(link) }
+	}
+	ref := md_image_get(app, source, pending = pending)
+	if ref.key != 0 { ref.name = media_name(it) }
+	return ref
+}
+
+@(private = "file")
+files_tile :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item, i: int, width, height, em: f32) {
+	name := media_name(it)
+	ui.next({width = ui.px(width), height = ui.children_sum(), axis = .Y})
+	if ui.column(id = fmt.temp("###file_card_{}", i)) {
+		sig := files_thumbnail(app, fmt.temp("###file_tile_{}", i), media_image(app, pane, it), name, width, height, em, math.round(em * 1.65))
+		text("name", name, ui.theme_color("text"), {height = ui.px(math.round(em * 1.35)), font_size = em * FS_CAPTION}, ui.fill())
+		files_item_acts(app, pane, it, i, sig)
+	}
+}
+
+@(private = "file")
+files_row :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item, i: int, height, em: f32) {
+	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center, cursor = .Hand})
+	name := media_name(it)
+	ui.a11y({role = .Button, .name})
+	b := ui.build_box(it.kind == .Link ? {.Clickable, .Focusable, .Middle_Click}: {.Clickable, .Focusable}, fmt.temp("###file_row_{}", i))
+	sig := ui.signal(b)
+	b.custom = row_hover_draw
+	if ui.parent(b) {
+		icons := [Media_Kind]string {lucide.IMAGE, lucide.FILM, lucide.MUSIC, lucide.FILE_TEXT, lucide.LINK}
+		ui.space(ui.PAGE_MARGIN)
+		icon_size := math.round(em * ICON_REGULAR)
+		if pane.chat.assets.kind == .All {
+			side := math.round(em * 2.45)
+			if it.kind == .Image {
+				thumbnail := files_thumbnail(app, fmt.temp("###file_thumbnail_{}", i), media_image(app, pane, it), name, side, side, em, icon_size)
+				files_item_acts(app, pane, it, i, thumbnail)
+			} else {
+				ui.next({width = ui.px(side), height = ui.px(side)})
+				if ui.row(.Center, id = "###file_icon") {
+					ui.spacer(ui.fill())
+					glyph(icons[it.kind], ui.theme_color("weak text"), icon_size)
+					ui.spacer(ui.fill())
+				}
+			}
+		} else {
+			glyph(icons[it.kind], ui.theme_color("weak text"), icon_size)
+		}
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+		if ui.column() {
+			ink := it.kind == .Link ?ui.theme_color("link"): ui.theme_color("text")
+			text("name", name, ink, {font_size = math.round(em * FS_NOTE), height = ui.px(math.round(em * 1.3))}, ui.fill())
+			text("source", media_where(app, it), ui.theme_color("faint text"), {font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
+		}
+		if files_can_download(app, it) {
+			if ui.button("file_download", icon = lucide.DOWNLOAD, o = {size = .Small, tip = i18n.tr("Download…")}).clicked {
+				files_download(app, it)
+			}
+		}
+		if ui.button("file_source", icon = lucide.LOCATE, o = {size = .Small, tip = i18n.tr("Go to message")}).clicked {
+			files_go_to(app, pane, it.msg)
+		}
+		ui.space(ui.PAGE_MARGIN)
+	}
+	files_item_acts(app, pane, it, i, sig)
+}
+
+@(private = "file")
+Files_Thumbnail :: struct { texture: render.Texture, size: draw.Vec2, radius: f32 }
+
+@(private = "file")
+files_thumbnail :: proc(app: ^App, id: string, ref: Image_Ref, name: string, width, height, em, icon_size: f32) -> ui.Signal {
+	p := picture(app, ref, max(width, height))
+	if p != nil && p.state == .Pending { animate(app) }
+	radius := em * ui.shape_of(.Control)
+	ui.next({width = ui.px(width), height = ui.px(height), axis = .Y, cross = .Center, cursor = .Hand, bg = ui.theme_color("well"), .radius})
+	ui.a11y({role = .Button, .name})
+	b := ui.build_box({.Clickable, .Focusable, .Draw_Background}, id)
+	if p != nil && p.state == .Ready {
+		d := ui.frame_new(Files_Thumbnail)
+		d^ = {p.texture, {f32(p.size.x), f32(p.size.y)}, .radius}
+		b.custom, b.custom_user = files_thumbnail_draw, d
+	} else if ui.parent(b) {
+		ui.spacer(ui.fill())
+		glyph(lucide.IMAGE, ui.theme_color("weak text"), icon_size)
+		ui.spacer(ui.fill())
+	}
+	return ui.signal(b)
+}
+
+@(private = "file")
+files_thumbnail_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+	d := (^Files_Thumbnail)(user)
+	room := draw.rect_size(b.rect)
+	scale := min(room.x / d.size.x, room.y / d.size.y)
+	half := d.size * (scale * 0.5)
+	center := draw.rect_center(b.rect)
+	draw.image(dc, d.texture, {center - half, center + half}, {}, draw.WHITE, d.radius)
+}
+
+files_can_download :: proc(app: ^App, it: ^Media_Item) -> bool {
+	return it.asset != nil && it.asset.read != "" && app.conn != nil && app.conn.transport.receive != nil && !conn_stopped(app.conn)
+}
+
+files_download :: proc(app: ^App, it: ^Media_Item) {
+	if !files_can_download(app, it) do return
+	download_ask_source(app, app.conn, media_name(it), it.asset.read, preview_link = true, owner = built_state(app))
+}
+
+row_hover_draw :: proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
+	if b.hot_t <= 0 do return
+	c := ui.theme_color("well")
+	c.a *= b.hot_t
+	draw.rect(dc, b.rect, c)
+}
+
+@(private = "file")
+files_item_acts :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item, i: int, sig: ui.Signal) {
+	switch {
+	case it.kind == .Link && (sig.clicked || sig.middle_clicked):
+		media_link_open(app, it.url, sig.middle_clicked || .Ctrl in sig.mods)
+	case !sig.clicked:
+	case it.kind == .Image || it.kind == .Video:
+		image_view_walk(app, pane, i)
+	case:
+		media_open(app, pane, it)
+	}
+	if ui.context_take(sig.box) { ctx_open_media(app, pane, it) }
+}
+
+@(private = "file")
+files_pages :: proc(app: ^App, pane: ^Chat_Pane) {
+	a := &pane.chat.assets
+	has_previous := a.before.count > 0
+	has_next := a.state == .Ready && a.next != ""
+	if !has_previous && !has_next do return
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.row(.Center, id = "###files_pages") {
+		ui.space(ui.PAGE_MARGIN)
+		if ui.button("files_newer", icon = lucide.CHEVRON_LEFT, o = {tip = i18n.tr("Newer files"), disabled = !has_previous || a.state == .Loading}).clicked {
+			assets_page_move(app, pane, false)
+		}
+		ui.spacer(ui.fill())
+		text("page", fmt.temp(i18n.tr("Page {}"), a.before.count + 1), ui.theme_color("weak text"))
+		ui.spacer(ui.fill())
+		if ui.button("files_older", icon = lucide.CHEVRON_RIGHT, o = {tip = i18n.tr("Older files"), disabled = !has_next}).clicked {
+			assets_page_move(app, pane, true)
+		}
+		ui.space(ui.PAGE_MARGIN)
+	}
+	ui.space(ui.SPACE_2)
+}

@@ -7,7 +7,6 @@ host :: #import "trame:host"
 #import "std:encoding/json"
 fmt :: #import "std:format"
 tk_http :: #import "trame:http"
-#import "std:hash"
 #import "std:math"
 mem :: #import "std:memory"
 
@@ -15,7 +14,6 @@ mem :: #import "std:memory"
 #import "std:strings"
 #import "trame:draw"
 #import "trame:ui"
-lucide :: #import "trame:lucide"
 remote :: #import "trame:remote"
 i18n :: #import "trame:i18n"
 
@@ -374,8 +372,6 @@ local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
 ////////////////////////////////
 // The panel
 
-CONTEXT_FULL_SHARE :: 0.85 // of the model's window
-CONTEXT_WARN_SHARE :: 0.6
 TOOLS_SHOWN :: 14
 PROJECT_TOOLS_SHOWN :: 12
 RANK_NAME_CHARS :: 28
@@ -406,19 +402,6 @@ meter :: proc(id: string, t: f32, color: Color, em: f32, width: Maybe(ui.Size) =
 	d^       = {t, color}
 	b.custom = bar_draw
 	b.custom_user = d
-}
-
-// A figure and what it is: plain type, nothing around it. The columns line up when they wrap; a figure is never cut.
-@(private = "file")
-figure :: proc(id, value, caption: string, color: Color, em: f32) {
-	size := math.round(em * FS_FIGURE)
-	ui.next({width = ui.px(max(em * FIGURE_W_EM, ui.text_width(the_app.font, size, value) + em)), height = ui.children_sum(), axis = .Y})
-	if ui.column(id = id) {
-		ui.next({width = ui.fill(), height = ui.px(math.round(em * FIGURE_H_EM)), fg = color, font = the_app.font, font_size = size, text_pad = 0})
-		ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###v", value))
-		ui.next({width = ui.fill(), height = ui.px(math.round(em * FIGURE_CAPTION_EM)), fg = ui.theme_color("faint text"), font = the_app.font, font_size = math.round(em * FS_CAPTION), text_pad = 0})
-		ui.build_box({.Draw_Text}, fmt.temp("{}###c", caption))
-	}
 }
 
 // A value that wraps: nothing of it is cut, however narrow the panel.
@@ -484,7 +467,6 @@ rank_row :: proc(id, name: string, n, max_n, failed: int, extra: string, em: f32
 	}
 }
 
-@(private = "file")
 // The section title uses the theme hue and the note uses secondary text.
 heading :: proc(s: string, em: f32, hue: ui.Hue = .Blue, note := "") {
 	ui.space(ui.SPACE_4)
@@ -511,7 +493,7 @@ stats_panel :: proc(app: ^App, em: f32) {
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 				if ui.column() {
 					if c.id != "" {
-						stats_body(app, s, em)
+						stats_body(app, s, em, max(0, app.stats.width - 2 * pad))
 					} else {
 						ui.space(ui.SPACE_4)
 						info_line(app, "###st_none", i18n.tr("Open a session: its statistics show here."), em, ui.theme_color("faint text"))
@@ -524,7 +506,7 @@ stats_panel :: proc(app: ^App, em: f32) {
 }
 
 @(private = "file")
-stats_body :: proc(app: ^App, s: ^Session_Info, em: f32) {
+stats_body :: proc(app: ^App, s: ^Session_Info, em, width: f32) {
 	pane := stats_pane(app)
 	c    := &pane.chat
 	l    := local_stats(app)
@@ -536,8 +518,10 @@ stats_body :: proc(app: ^App, s: ^Session_Info, em: f32) {
 		text("t", s != nil && s.title != "" ?s.title: i18n.tr("Session"), ui.theme_color("bright text"), ui.Style_Mod {font_size = math.round(em * FS_TITLE)}, ui.fill())
 	}
 	totals := stats_totals(c, s)
-	stats_figures(totals, em)
-	stats_context(app, em)
+	stats_context(app, em, width)
+	heading(i18n.tr("Session activity"), em, .Blue)
+	ui.space(ui.SPACE_1)
+	stats_figures(totals, em, width)
 	input_chart(app, em)
 	stats_tokens(totals, em)
 	stats_time(c, s, l, now, app.prefs.clock24, em)
@@ -561,129 +545,33 @@ stats_totals :: proc(c: ^Chat, s: ^Session_Info) -> (t: Totals) {
 }
 
 
-// Near full is the one thing here that a colour has to say.
+// Keep each group on one row so a resize cannot leave an isolated figure.
 @(private = "file")
-context_color :: proc(t: f32) -> Color {
-	return t > CONTEXT_FULL_SHARE ?ui.hue(.Red): t > CONTEXT_WARN_SHARE ?ui.hue(.Yellow): ui.theme_color("text")
-}
-
-@(private = "file")
-stats_figures :: proc(t: Totals, em: f32) {
-	tin, tout, reas, cread, cost := t.tin, t.tout, t.reas, t.cread, t.cost
-	plain := ui.theme_color("text")
-	ui.space(ui.SPACE_3)
-	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_2, em * ui.SPACE_3}})
-	if ui.flow({ em * ui.SPACE_2, em * ui.SPACE_3 }, "###figures") {
-		figure("###f1", kfmt(tin + cread), i18n.tr("tokens in"), plain, em)
-		figure("###f2", kfmt(tout), i18n.tr("tokens out"), plain, em)
-		figure("###f3", kfmt(reas), i18n.tr("reasoning"), plain, em)
-		figure("###f4", cost > 0 ?dollars(cost): "$0", i18n.tr("cost"), plain, em)
-		hit := tin + cread > 0 ?cread / (tin + cread): 0
-		figure("###f5", i18n.percent(hit), i18n.tr("cache hits"), plain, em)
+stats_figures :: proc(t: Totals, em, width: f32) {
+	values := [5]string {kfmt(t.tin + t.cread), kfmt(t.tout), kfmt(t.reas), t.cost > 0 ?dollars(t.cost): "$0",
+		i18n.percent(t.tin + t.cread > 0 ?t.cread / (t.tin + t.cread): 0)}
+	captions := [5]string {i18n.tr("tokens in"), i18n.tr("tokens out"), i18n.tr("reasoning"), i18n.tr("cost"), i18n.tr("cache hits")}
+	size := math.round(em * 1.45)
+	caption_size := math.round(em * FS_SMALL)
+	min_width: f32
+	for value, i in values {
+		min_width = max(min_width, ui.text_width(the_app.font, size, value), ui.text_width(the_app.font, caption_size, captions[i]))
 	}
-}
-
-
-// A line of the list. `key` "": nothing opens. True when clicked.
-@(private = "file")
-context_line :: proc(app: ^App, id, name, size, key: string, indent: f32, em: f32) -> bool {
-	opens := key != ""
-	expanded := opens && context_open(app, key)
-	ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center, cursor = opens ? .Hand: .Arrow})
-	b := ui.build_box(opens ? {.Clickable, .Focusable, .Draw_Focus_Ring}: {}, id)
-	if opens { ui.a11y_set(b, { role = .Button, .name, value = size, .expanded }) }
-	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-		if b.hot_t > FADE_VISIBLE { draw.rect(dc, b.rect, { 1, 1, 1, 0.035 * b.hot_t }) } // (square: a row)
-	}
-	sig := ui.signal(b)
-	if ui.parent(b) {
-		ui.spacer(ui.px(em * (ui.SPACE_1 + indent)))
-		if opens {
-			glyph(expanded ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em)
-		} else {
-			ui.space(ui.SPACE_4)
+	cols := width >= 5 * min_width + 2 * em ?5: 3
+	for start := 0; start < len(values); start += cols {
+		end := min(start + cols, len(values))
+		ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_2, 0}})
+		if ui.row(id = fmt.temp("###activity_figures_{}", start)) {
+			for i in start..<end {
+				ui.next({width = ui.fill(), height = ui.children_sum()})
+				if ui.column(id = fmt.temp("###f{}", i + 1)) {
+					text("v", values[i], ui.theme_color("bright text"), {font_size = size, height = ui.px(em * 1.75)}, ui.fill())
+					ui.next({font_size = caption_size, fg = ui.theme_color("weak text"), text_pad = 0})
+					ui.paragraph(fmt.temp("{}###c", captions[i]), selectable = false)
+				}
+			}
 		}
-		text("n", name, ui.theme_color("text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
 		ui.space(ui.SPACE_2)
-		text("s", size, ui.theme_color("text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
-		ui.space(ui.SPACE_1)
-	}
-	return sig.clicked
-}
-
-@(private = "file")
-context_open :: proc(app: ^App, key: string) -> bool { return collections.get(&app.expanded, hash.fnv64a(transmute([]u8) key)) or_else false }
-
-@(private = "file")
-context_flip :: proc(app: ^App, key: string) {
-	k := hash.fnv64a(transmute([]u8) key)
-	_  = collections.set(&app.expanded, k, !(collections.get(&app.expanded, k) or_else false))
-}
-
-@(private = "file")
-context_bucket_name :: proc(id: string) -> string {
-	switch id {
-	case "codemode": return i18n.tr("Code Mode")
-	case "files": return i18n.tr("Files")
-	case "shell": return i18n.tr("Shell commands")
-	case "agents": return i18n.tr("Sub-agents")
-	case "media": return i18n.tr("Media")
-	case "compaction": return i18n.tr("Compaction")
-	case "notices": return i18n.tr("Notices")
-	case "skills": return i18n.tr("Skills")
-	case "agents_global": return i18n.tr("Global instructions")
-	case "agents_local": return i18n.tr("Workspace instructions")
-	case "mcp": return i18n.tr("MCP")
-	case "cm_catalog": return i18n.tr("Code Mode tool catalog")
-	case "baseline": return i18n.tr("Baseline")
-	case "reasoning": return i18n.tr("Reasoning")
-	case "chat": return i18n.tr("Conversation")
-	}
-	return id
-}
-
-@(private = "file")
-context_list :: proc(app: ^App, usage: ^Context_Usage, em: f32) {
-	for b in usage.buckets {
-		id  := fmt.temp("ctx_bucket_{}", b.id)
-		key := len(b.items) > 0 ?id: ""
-		if context_line(app, fmt.temp("###{}", id), context_bucket_name(b.id), fmt.temp("{}", b.tokens), key, 0, em) { context_flip(app, key) }
-		if key == "" || !context_open(app, key) do continue
-
-		for item, j in b.items {
-			label := item.label != "" ?item.label: i18n.tr("Unnamed contributor")
-			context_line(app, fmt.temp("###{}_item_{}", id, j), label, fmt.temp("{}", item.tokens), "", ui.SPACE_2, em)
-		}
-		if listed := u64(len(b.items)); b.count > listed {
-			more := b.count - listed
-			info_line(app, fmt.temp("###{}_more", id), fmt.temp(i18n.tr(int(more), "… and {} more", "… and {} more"), more), em, ui.theme_color("faint text"))
-		}
-	}
-}
-
-@(private = "file")
-stats_context :: proc(app: ^App, em: f32) {
-	heading(i18n.tr("Context"), em, .Cyan)
-	if !read_shown(app, "###ctxl", &app.stats.context_read, em, context_ask) do return
-	u := app.stats.session_context.usage
-	if u == nil do return
-	plain := ui.theme_color("text")
-	if u.limit > 0 {
-		share := f64(u.measured) / f64(u.limit)
-		color := context_color(f32(share))
-		wrapped("###ctx", fmt.temp(i18n.tr("{} / {} tokens measured · {}"), u.measured, u.limit, i18n.percent(share)), color, em)
-		ui.space(ui.SPACE_1)
-		meter("###ctx_bar", f32(share), color, em)
-	} else {
-		wrapped("###ctx", fmt.temp(i18n.tr("{} tokens measured · limit unknown"), u.measured), plain, em)
-	}
-	if trigger, ok := u.compaction_trigger.?; ok {
-		wrapped("###ctx_trigger", fmt.temp(i18n.tr("Compaction threshold: {} tokens"), trigger), plain, em)
-	}
-	if len(u.buckets) > 0 {
-		ui.space(ui.SPACE_2)
-		info_line(app, "###ctx_attribution", i18n.tr("Token attribution by category. Expand a category to see its top contributors."), em, ui.theme_color("faint text"))
-		context_list(app, u, em)
 	}
 }
 
@@ -699,6 +587,8 @@ input_chart :: proc(app: ^App, em: f32) {
 	}
 	h := &app.stats.input
 	if h.count < 2 do return
+	ui.space(ui.SPACE_2)
+	ui.section_header("###input_history", i18n.tr("Input history"), ui.theme_color("weak text"))
 	describe :: proc(r: ui.Chart_Reading) -> string {
 		value := r.sample.missing ?"—": fmt.temp("{:.0f}", r.sample.value)
 		return fmt.temp(i18n.tr("Step {} · {} tokens in"), the_app.stats.input.offset + r.index + 1, value)

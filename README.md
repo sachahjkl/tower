@@ -41,7 +41,7 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 | ![The conversation of a sub-agent: where it comes from, the way back](docs/screenshots/subagent-session.webp) | ![The model chooser, searched as one types](docs/screenshots/picker.webp) |
 | **A sub-agent's own conversation**: the breadcrumb, Back | **The model picker**: search by name or provider, star favorites and select the reasoning effort |
 | ![Session statistics](docs/screenshots/statistics.webp) | ![Settings: the themes, each in its own colours](docs/screenshots/settings.webp) |
-| **Statistics** (click the token count): totals, context window, time, tools, models, the project | **Themes**: twenty-seven, dark and light or as the system, machined, edged or flat, and your own in themes.txt |
+| **Statistics** (Ctrl+I): check the space left before compaction and expand a category. [Light theme in French](docs/screenshots/statistics-light-fr.webp) | **Themes**: twenty-seven, dark and light or as the system, machined, edged or flat, and your own in themes.txt |
 | ![Gruvbox, light](docs/screenshots/theme-gruvbox-light.webp) | ![Nord, flat](docs/screenshots/theme-nord-flat.webp) |
 | **Gruvbox**, its light version | **Nord** in the flat style: plain surfaces, thin lines |
 | ![Retro: a black that holds, colours that pop](docs/screenshots/theme-retro.webp) | ![The conversation](docs/screenshots/conversation.webp) |
@@ -52,12 +52,12 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 | **A command's output** (Inspect the output): Ghostty's emulation, as in the terminal (Ctrl+Shift+T) | **@** names a file or a sub-agent, as you type |
 | ![The files of the session's folder, one of them read](docs/screenshots/files.webp) | ![Settings: the integrations of the server](docs/screenshots/connections.webp) |
 | **The files of a session** (Ctrl+P): browse, search, read, mention | **Connections**: every integration of the server, several accounts of each |
-| ![The swarm: a session's sub-agents as a graph, one of them open below](docs/screenshots/swarm.webp) | ![Session media: the images, files and links of a session](docs/screenshots/media.webp) |
-| **The swarm** (Ctrl+Shift+W): every sub-agent, what it does, what waits for you | **Session media**: a session's images, files and links in one panel |
+| ![The swarm: a session's sub-agents as a graph, one of them open below](docs/screenshots/swarm.webp) | ![Images in the Files panel](docs/screenshots/media.webp) |
+| **The swarm** (Ctrl+Shift+W): every sub-agent, what it does, what waits for you | **Images**: browse thumbnails in the Files panel |
 | ![The mark editor open on a chart](docs/screenshots/draw.webp) | ![Pinned sessions at the top of the sidebar, a question of the agent](docs/screenshots/pinned.webp) |
 | **Draw on an image** before you send it: arrows, boxes, text, blur, crop | **Pinned sessions** stay at the top; a question of the agent waits in the composer's place |
-| ![Session assets with two chart thumbnails](docs/screenshots/session-assets.webp) | ![Edit a scheduled script](docs/screenshots/automation-edit.webp) |
-| **Assets**: filter files and return to the message that mentions them | **Edit an automation**: change its script, schedule and timeout |
+| ![Files and links from the conversation](docs/screenshots/session-assets.webp) | ![Edit a scheduled script](docs/screenshots/automation-edit.webp) |
+| **Files**: [filter by link](docs/screenshots/session-links.webp) or return to an item's source message | **Edit an automation**: change its script, schedule and timeout |
 | ![Start a scratch session from Home](docs/screenshots/scratch-session.webp) | ![Open full output from the tool menu](docs/screenshots/full-output.webp) |
 | **New scratch session**: start without a project | **Open full output**: read the lines OpenCode left out |
 
@@ -76,10 +76,10 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Code Mode** shows individual actions under `execute`. Open **Full view** for the recorded source or diff.
   **View file** opens the current file. If a write has only a path, **Turn diff** shows all changes to that file
   during the same turn. Click a linked mail sender or recipient to open its session.
-- **Session assets.** Open **Assets** in the session toolbar. Filter images, videos, audio files and documents by type.
-  Select a source message to return to the conversation. You can preview supported images and download available files.
-  The OpenCode server must enable `session_asset`.
-- **Session files.** Right-click a file in a tool call or a reply to copy its full path or name.
+- **Session files.** Open **Files** in the session toolbar to browse images, videos, audio files, documents and links.
+  Tower includes attachments and web links from loaded messages. If OpenCode enables `session_asset`, its index also supplies files from earlier messages.
+  Open an image in the gallery, download a file or return to its source message.
+- **File actions.** Right-click a file in a tool call or a reply to copy its full path or name.
   Open a local file or its folder, or choose **Open in side panel** to read it beside the conversation.
   Right-click inside the reader for the same file actions. Press Ctrl+F to search the file.
   Markdown opens in the side panel with a choice of Preview or Source.
@@ -94,8 +94,6 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   or the arrows, within limits, and copies the image (right click, Ctrl+C); Left and Right step through the session's
   pictures and videos; projects' logos in the sidebar, the title bar and the header. PNG, JPEG, WebP, GIF and BMP, decoded off the
   interface's thread.
-- **Session media**: a panel with every image, video, audio file, file and link of the session, by kind; a click opens
-  the item, a right click goes to its message.
 - **Draw on images**: boxes, arrows, ink, text, blur and crop on an attached image or the viewer's picture (the
   toolkit's mark editor), the result attached to the prompt.
 - **Sub-agents**: a card for each launch (its agent, state, live activity, duration, model, tokens, cost, prompt and
@@ -174,7 +172,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Statistics of a session** (its token count in the header, Ctrl+I): tokens in, out, reasoning, cache reads and
   writes, cost, cache hits, measured context usage, time and pace, tool calls by
   tool (failures counted), models, its sub-agents, and the whole project's totals from the server.
-  Expand a context category to see its largest contributors. The panel shows the compaction threshold when OpenCode reports it.
+  The gauge shows current usage against the model limit. If OpenCode reports a compaction threshold, the panel shows how many tokens remain before it.
+  Expand a category to see its largest contributors. These estimates can differ from the measured total.
   In a narrow window, the right panel moves below the conversation. Press Tab to focus the chart.
   Use the arrow keys to inspect input tokens for the last 128 loaded steps. Widening the window keeps the selected step.
 - **Settings** (Ctrl+,): the common settings of the toolkit's programs, searched, with an Advanced part, export and import:
@@ -274,7 +273,7 @@ Both are shortcuts of `towertool build`: every step is a command of `tools/tower
 | `src/markdown.fm` | Markdown, shown by the toolkit's `markdown` package: Tower's faces, colours, links and code blocks |
 | `src/subagents.fm` | sub-agent cards, results, navigation, the running strip, the sidebar tree |
 | `src/images.fm` | an image's bytes (base64, data URLs) for the toolkit's picture cache (`trame:pictures`), thumbnails, the viewer, logos |
-| `src/media.fm`, `src/media_view.fm` | the session's media: its list, made again by message; its panel |
+| `src/media.fm`, `src/session_assets.fm`, `src/session_files_view.fm` | session files and links from the conversation and the server index |
 | `src/draw_images.fm` | drawing on a picture (the toolkit's mark editor): its pixels decoded, its result encoded and attached |
 | `src/settings.fm` | preferences (`trame:config`) and the settings dialog, with the server's pages |
 | `src/stats.fm` | the statistics of a session and of its project |

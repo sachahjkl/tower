@@ -42,13 +42,15 @@ person, no model run. A picture is the same from one run to the next.
   to three sub-agents (one done, one running with a sub-agent of its own, one waiting on a permission), a session with
   an edit, a to-do list and a test run, one with a question, one with images, a file and links. The images are made
   for it (`src/demo/tide-chart*.png`). Nothing in it names a person, a machine or a private model.
-- **The Assets picture uses the chart session.** The demo returns its asset index through the experimental
-  session route. The demo transport serves the chart image from an embedded blob so the normal thumbnail
-  reader can show it. The other entries show the file types in the index.
+- **The Files pictures use one chart session.** Open the same panel for the full list, image gallery and links.
+  The demo serves both charts from embedded blobs. The web addresses come from the transcript.
+  The same chart in the transcript and the server index must appear only once.
 - **The pins are the demo's.** At the connection, the demo pins two sessions through the program's own store
   (`session_pin`), so the sidebar shows its Pinned section by the program's own path.
-- **Statistics expands Files.** Wait for the worker's context breakdown before selecting the category.
-  The two file names distinguish the expanded view from the initial summary.
+- **Statistics expands Files.** Use the tour's last input and model limit for the gauge. The breakdown names
+  the Python files, commands and agents from the tour. Wait for the worker's breakdown before expanding Files.
+  The chart measures all loaded inputs. The gauge describes only the latest context.
+  A second picture uses a light theme and French labels. Select rows by widget ID so both pictures exercise the same controls.
 - **The scratch session picture stops at Home.** Press Ctrl+H from the demo conversation and wait for
   **New scratch session**. The demo exposes the action. The picture does not activate it, so it needs no scratch
   directory or new session fixture.

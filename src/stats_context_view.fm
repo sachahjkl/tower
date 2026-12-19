@@ -1,0 +1,398 @@
+#module tower
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:hash"
+#import "std:math"
+#import "std:strings"
+#import "trame:draw"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+
+CONTEXT_GAUGE_START :: 0.35
+CONTEXT_GAUGE_SWEEP :: 0.80
+CONTEXT_GAUGE_EM :: 8.6
+CONTEXT_STACK_EM :: 20
+CONTEXT_ROW_PAD_EM :: 0.55
+
+@(private = "file")
+context_number :: proc(n: u64) -> string {
+	digits := fmt.temp("{}", n)
+	if len(digits) <= 3 do return digits
+	sep := i18n.decimal_mark() == ',' ?i18n.NO_BREAK_SPACE: ","
+	out := strings.builder_make(allocator = context.temp_allocator)
+	for digit, i in transmute([]u8) digits {
+		if i > 0 && (len(digits) - i) % 3 == 0 { _, _ = strings.builder_write_string(&out, sep) }
+		_ = strings.builder_write_byte(&out, digit)
+	}
+	return strings.to_string(&out)
+}
+
+context_percent :: proc(measured, limit: u64) -> string {
+	if limit == 0 do return "—"
+	// The server counts fit in 53 bits, so scaling before division preserves the exact remainder.
+	scaled := measured * 1000
+	tenths := scaled / limit
+	if scaled % limit == 0 && tenths % 10 == 0 { return i18n.percent(f64(tenths) / 1000) }
+	tenths = (scaled + limit / 2) / limit
+	if measured < limit { tenths = min(tenths, 999) }
+	return i18n.percent(f64(tenths) / 1000, 1)
+}
+
+@(private = "file")
+Context_Gauge :: struct {
+	share:   f32,
+	trigger: Maybe(f32),
+	color:   Color,
+	surface: Color,
+}
+
+@(private = "file")
+gauge_point :: proc(share: f32) -> Vec2 {
+	angle := f32(2 * math.PI) * (CONTEXT_GAUGE_START + share * CONTEXT_GAUGE_SWEEP)
+	return {math.cos(angle), math.sin(angle)}
+}
+
+@(private = "file")
+context_gauge_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+	g := (^Context_Gauge)(user)
+	c := draw.rect_center(b.rect)
+	r := min(b.size.x, b.size.y) * 0.401
+	th := r * 0.16
+	p := max(1, math.round(ui.scale()))
+	if th < p do return
+	ink := ui.theme_color("text")
+	track := draw.mix(g.surface, ink, 0.11)
+	ticks := draw.mix(g.surface, ink, 0.27)
+	tick_width := p
+	if ui.luminance(g.surface) >= ui.READABLE_PIVOT {
+		track = ui.readable(track, g.surface, 3)
+		ticks = ui.readable(ticks, g.surface, 4.5)
+		tick_width = p * 1.35
+	}
+	inner := Vec2 {r - th, r - th}
+	draw.rect(dc, {c - inner, c + inner}, draw.mix(g.surface, ink, 0.055), inner.x, p)
+	for i in 0..=10 {
+		dir := gauge_point(f32(i) / 10)
+		length := i % 5 == 0 ?2.6 * p: 1.15 * p
+		draw.line(dc, c + dir * (r + th), c + dir * (r + th + length), tick_width, ticks)
+	}
+
+	arc := draw.path_make(tolerance = 0.17 * p, allocator = context.temp_allocator)
+	draw.path_arc(&arc, c, {r, r}, CONTEXT_GAUGE_START, CONTEXT_GAUGE_START + CONTEXT_GAUGE_SWEEP)
+	draw.path_stroke(dc, &arc, th, track)
+	if g.share > 0 {
+		draw.path_clear(&arc)
+		draw.path_arc(&arc, c, {r, r}, CONTEXT_GAUGE_START, CONTEXT_GAUGE_START + CONTEXT_GAUGE_SWEEP * min(g.share, 1))
+		draw.path_stroke(dc, &arc, th, g.color)
+	}
+	if trigger, ok := g.trigger.?; ok {
+		dir := gauge_point(trigger)
+		a, z := c + dir * (r - th * 0.85), c + dir * (r + th * 1.15)
+		draw.line(dc, a, z, 4 * p, g.surface)
+		draw.line(dc, a, z, 2 * p, ui.hue(.Yellow))
+	}
+}
+
+@(private = "file")
+context_gauge :: proc(u: ^Context_Usage, em, diameter: f32, surface: Color) {
+	share := u.limit > 0 ?f64(u.measured) / f64(u.limit): 0
+	trigger: Maybe(f32)
+	threshold, has_threshold := u.compaction_trigger.?
+	if has_threshold && u.limit > 0 && threshold <= u.limit { trigger = f32(f64(threshold) / f64(u.limit)) }
+	hue: ui.Hue = .Cyan
+	if has_threshold && u.measured >= threshold { hue = .Yellow }
+	if u.limit > 0 && u.measured >= u.limit { hue = .Red }
+
+	ui.next({width = ui.px(diameter), height = ui.px(diameter), axis = .Y, cross = .Center})
+	b := ui.build_box({}, "###ctx_gauge")
+	d := ui.frame_new(Context_Gauge)
+	d^ = {f32(share), trigger, ui.hue(hue), surface}
+	b.custom, b.custom_user = context_gauge_draw, d
+	percent := context_percent(u.measured, u.limit)
+	caption := i18n.tr("of model limit")
+	if u.limit > 0 {
+		ui.a11y_set(b, {role = .Meter, name = i18n.tr("Context usage"), value = percent, numeric = min(share * 100, 100), min = 0, max = 100, no_children = true})
+	} else {
+		ui.a11y_set(b, {ignore = true, no_children = true})
+	}
+	if ui.parent(b) {
+		bold := ui.styled_face(the_app.font, true, false)
+		value_size := em * 2.25
+		measured_width := ui.text_width(bold, value_size, percent)
+		value_size *= min(1, diameter * 0.60 / max(measured_width, 1))
+		ui.spacer(ui.fill())
+		text("ctx_percent", percent, ui.theme_color("bright text"),
+			{font = bold, font_size = value_size, height = ui.px(em * 2.55), text_align = .Center}, ui.fill())
+		if u.limit > 0 {
+			text("ctx_percent_caption", caption, ui.theme_color("weak text"),
+				{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.15), text_align = .Center}, ui.fill())
+		}
+		ui.spacer(ui.fill())
+	}
+}
+
+@(private = "file")
+context_budget :: proc(u: ^Context_Usage, em: f32) {
+	caption := i18n.tr("tokens measured")
+	value := context_number(u.measured)
+	color := ui.theme_color("bright text")
+	threshold, has_threshold := u.compaction_trigger.?
+	target := has_threshold ?threshold: u.limit
+	if has_threshold || u.limit > 0 {
+		if u.measured < target {
+			value = context_number(target - u.measured)
+			caption = has_threshold ?i18n.tr("tokens before compaction"): i18n.tr("tokens to model limit")
+		} else {
+			value = has_threshold ?i18n.tr("Compaction threshold reached"): i18n.tr("Model limit reached")
+			caption = ""
+			if u.measured > target {
+				over := context_number(u.measured - target)
+				caption = has_threshold ?fmt.temp(i18n.tr("{} tokens over threshold"), over): fmt.temp(i18n.tr("{} tokens over limit"), over)
+			}
+			color = has_threshold ?ui.hue(.Yellow): ui.hue(.Red)
+		}
+	}
+
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.column(id = "###ctx_budget") {
+		value_em: f32 = u.measured >= target && (has_threshold || u.limit > 0) ?1.32: 1.76
+		ui.next({font = ui.styled_face(the_app.font, true, false), font_size = math.round(em * value_em), fg = color, text_pad = 0})
+		ui.paragraph(fmt.temp("{}###ctx_remaining", value), selectable = false)
+		if caption != "" {
+			ui.next({font_size = math.round(em * FS_SMALL), fg = ui.theme_color("weak text"), text_pad = 0})
+			ui.paragraph(fmt.temp("{}###ctx_remaining_caption", caption), selectable = false)
+		}
+		ui.space(ui.SPACE_2)
+		if has_threshold || u.limit > 0 { context_fact("ctx_measured", i18n.tr("Measured"), context_number(u.measured), em) }
+		if has_threshold { context_fact("ctx_trigger", i18n.tr("Compaction threshold"), context_number(threshold), em, mark = true) }
+		if u.limit > 0 {
+			context_fact("ctx_limit", i18n.tr("Model limit"), context_number(u.limit), em)
+		} else {
+			context_fact("ctx_limit", i18n.tr("Model limit unknown"), "", em)
+		}
+	}
+}
+
+@(private = "file")
+context_fact :: proc(id, caption, value: string, em: f32, mark := false) {
+	size := math.round(em * FS_SMALL)
+	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_1, 0}})
+	if ui.row(.Center, id = fmt.temp("###{}", id)) {
+		if mark {
+			ui.next({width = ui.px(em * 0.3), height = ui.px(em * 0.68)})
+			ui.custom("###tick", proc(b: ^ui.Box, _: rawptr, dc: ^draw.Context) {
+				c := draw.rect_center(b.rect)
+				a := Vec2 {0, b.size.y * 0.39}
+				draw.line(dc, c - a, c + a, 2 * max(1, math.round(ui.scale())), ui.hue(.Yellow))
+			}, nil)
+		}
+		ui.next({font_size = size, fg = ui.theme_color("weak text"), text_pad = 0})
+		ui.paragraph(fmt.temp("{}###caption", caption), selectable = false)
+		if value != "" {
+			text("value", value, ui.theme_color("text"),
+				{font = the_app.mono, font_size = size, height = ui.px(em * 1.25), text_align = .Right})
+		}
+	}
+}
+
+@(private = "file")
+context_capacity :: proc(u: ^Context_Usage, em, width: f32) {
+	stack := width < em * CONTEXT_STACK_EM
+	surface := ui.theme_color("card background")
+	diameter := clamp(width - 2 * em, 0, em * CONTEXT_GAUGE_EM)
+	ui.next({width = ui.fill(), height = ui.children_sum(), radius = em * 0.65, bg = surface})
+	if ui.column(flags = {.Draw_Background, .Draw_Border}, id = "###ctx_capacity") {
+		ui.space(ui.SPACE_3)
+		ui.next({width = ui.fill(), height = ui.children_sum()})
+		if ui.row(.Center) {
+			ui.spacer(ui.px(em * (stack ?0.9: 0.65)))
+			if stack {
+				ui.next({width = ui.fill(), height = ui.children_sum()})
+				if ui.column(.Center) {
+					context_gauge(u, em, diameter, surface)
+					context_budget(u, em)
+				}
+			} else {
+				context_gauge(u, em, diameter, surface)
+				ui.space(ui.SPACE_4)
+				context_budget(u, em)
+			}
+			ui.spacer(ui.px(em * 0.9))
+		}
+		ui.space(ui.SPACE_3)
+	}
+}
+
+@(private = "file")
+context_bucket_hue :: proc(id: string) -> ui.Hue {
+	switch id {
+	case "baseline", "agents_global", "agents_local": return .Purple
+	case "files": return .Cyan
+	case "chat": return .Blue
+	case "codemode", "cm_catalog", "mcp": return .Green
+	case "shell", "notices": return .Yellow
+	case "agents", "reasoning": return .Rose
+	case "skills", "media", "compaction": return .Accent
+	}
+	return .Blue
+}
+
+@(private = "file")
+Context_Bar :: struct { share: f32, color: Color }
+
+@(private = "file")
+context_bar_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+	d := (^Context_Bar)(user)
+	r := b.rect
+	track := draw.mix(ui.theme_color("background"), ui.theme_color("border"), 0.65)
+	draw.rect(dc, r, track, b.size.y * 0.5)
+	w := b.size.x * d.share
+	if w > 0 {
+		r.max.x = r.min.x + w
+		draw.rect(dc, r, d.color, min(w, b.size.y) * 0.5)
+	}
+}
+
+@(private = "file")
+context_bucket_row :: proc(id, name, count: string, share: f32, color: Color, opens, expanded: bool, em, count_width: f32) -> bool {
+	pad := ui.px(em * CONTEXT_ROW_PAD_EM)
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = em * 0.4, cursor = opens ? .Hand: .Arrow})
+	b := ui.build_box(opens ? {.Clickable, .Focusable, .Draw_Focus_Ring, .Draw_Hot_Effects}: {}, fmt.temp("###{}", id))
+	if opens { ui.a11y_set(b, {role = .Button, .name, value = count, .expanded}) }
+	sig := ui.signal(b)
+	if ui.parent(b) {
+		ui.space(ui.SPACE_1)
+		ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_1, 0}})
+		if ui.row(.Center) {
+			ui.spacer(pad)
+			if opens {
+				glyph(expanded ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("weak text"), math.round(em * 0.72), em)
+			} else {
+				ui.spacer(ui.px(em))
+			}
+			ui.next({font = ui.styled_face(the_app.font, true, false), font_size = math.round(em * 0.88), fg = ui.theme_color("text"), text_pad = 0})
+			ui.paragraph(fmt.temp("{}###name", label_safe(name)), selectable = false)
+			context_count_label(count, count_width, em, true)
+			ui.spacer(pad)
+		}
+		ui.space(ui.SPACE_1)
+		ui.next({width = ui.fill(), height = ui.children_sum()})
+		if ui.row(.Center) {
+			ui.spacer(ui.px(em * (CONTEXT_ROW_PAD_EM + 1 + 2 * ui.SPACE_1)))
+			ui.next({width = ui.fill(), height = ui.px(max(3, math.round(em * 0.31)))})
+			d := ui.frame_new(Context_Bar)
+			d^ = {share, color}
+			ui.custom(fmt.temp("###{}_bar", id), context_bar_draw, d)
+			ui.spacer(ui.px(em * (CONTEXT_ROW_PAD_EM + ui.SPACE_1)))
+		}
+		ui.space(ui.SPACE_2)
+	}
+	return sig.clicked
+}
+
+@(private = "file")
+context_count_label :: proc(count: string, width, em: f32, bold: bool) {
+	text("count", count, ui.theme_color(bold ?"text": "weak text"),
+		{font = bold ?the_app.mono_bold: the_app.mono, font_size = math.round(em * FS_SMALL), text_align = .Right, height = ui.px(em * 1.2)}, ui.px(width))
+}
+
+@(private = "file")
+context_contributor :: proc(id, label, count: string, color: Color, em, count_width: f32) {
+	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_1, 0}})
+	if ui.row(.Center, id = id) {
+		ui.spacer(ui.px(em * (CONTEXT_ROW_PAD_EM + 1 + ui.SPACE_1)))
+		ui.next({width = ui.px(em * 0.65), height = ui.px(em * 0.9)})
+		col := ui.frame_new(Color)
+		col^ = draw.mix(ui.theme_color("background"), color, 0.63)
+		ui.custom("###branch", proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
+			c := draw.rect_center(b.rect)
+			p := max(1, math.round(ui.scale()))
+			draw.line(dc, {b.rect.min.x + p, b.rect.min.y}, {b.rect.min.x + p, c.y}, p, (^Color)(user)^)
+			draw.line(dc, {b.rect.min.x + p, c.y}, {b.rect.max.x - p, c.y}, p, (^Color)(user)^)
+		}, col)
+		ink := draw.mix(ui.theme_color("text"), ui.theme_color("weak text"), 0.58)
+		ui.next({font = the_app.mono, font_size = math.round(em * FS_SMALL), fg = ink, text_pad = 0})
+		ui.paragraph(fmt.temp("{}###name", label_safe(label)), selectable = false)
+		context_count_label(count, count_width, em, false)
+		ui.spacer(ui.px(em * CONTEXT_ROW_PAD_EM))
+	}
+}
+
+@(private = "file")
+context_list :: proc(app: ^App, usage: ^Context_Usage, em: f32) {
+	ui.space(ui.SPACE_4)
+	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_2, 0}})
+	if ui.row(.Center, id = "###ctx_attribution") {
+		ui.next({font = ui.styled_face(app.font, true, false), font_size = math.round(em * 0.88), fg = ui.theme_color("text"), text_pad = 0})
+		ui.paragraph(fmt.temp("{}###ctx_attribution_title", i18n.tr("Token attribution")), selectable = false)
+		if n, ok := usage.estimated.?; ok && n != usage.measured {
+			text("ctx_estimated", fmt.temp(i18n.tr("{} estimated"), context_number(n)), ui.theme_color("weak text"),
+				{font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.25)})
+			ui.spacer(ui.px(em * CONTEXT_ROW_PAD_EM))
+		}
+	}
+	ui.space(ui.SPACE_1)
+	size := math.round(em * FS_SMALL)
+	count_width := max(ui.text_width(app.mono_bold, size, context_number(usage.largest_count)),
+		ui.text_width(app.mono, size, context_number(usage.largest_count))) + 1
+	max_tokens := usage.buckets[0].tokens
+	for b in usage.buckets {
+		id := fmt.temp("ctx_bucket_{}", b.id)
+		name := context_bucket_name(b.id)
+		key := hash.fnv64a(transmute([]u8) id)
+		opens := len(b.items) > 0
+		expanded := opens && (collections.get(&app.expanded, key) or_else false)
+		color := ui.hue(context_bucket_hue(b.id))
+		share := max_tokens > 0 ?f32(f64(b.tokens) / f64(max_tokens)): 0
+		if context_bucket_row(id, name, context_number(b.tokens), share, color, opens, expanded, em, count_width) {
+			expanded = !expanded
+			_ = collections.set(&app.expanded, key, expanded)
+		}
+		if !expanded do continue
+		for item, j in b.items {
+			label := item.label != "" ?item.label: i18n.tr("Unnamed contributor")
+			context_contributor(fmt.temp("###{}_item_{}", id, j), label, context_number(item.tokens), color, em, count_width)
+			ui.space(ui.SPACE_1)
+		}
+		if listed := u64(len(b.items)); b.count > listed {
+			more := b.count - listed
+			label := fmt.temp(i18n.tr(int(more), "… and {} more", "… and {} more"), context_number(more))
+			context_contributor(fmt.temp("###{}_more", id), label, "", color, em, count_width)
+		}
+		ui.space(ui.SPACE_1)
+	}
+}
+
+stats_context :: proc(app: ^App, em, width: f32) {
+	heading(i18n.tr("Context"), em, .Cyan)
+	if !read_shown(app, "###ctxl", &app.stats.context_read, em, context_ask) do return
+	u := app.stats.session_context.usage
+	if u == nil do return
+	ui.space(ui.SPACE_1)
+	context_capacity(u, em, width)
+	if len(u.buckets) > 0 { context_list(app, u, em) }
+}
+
+@(private = "file")
+context_bucket_name :: proc(id: string) -> string {
+	switch id {
+	case "codemode": return i18n.tr("Code Mode")
+	case "files": return i18n.tr("Files")
+	case "shell": return i18n.tr("Shell commands")
+	case "agents": return i18n.tr("Sub-agents")
+	case "media": return i18n.tr("Media")
+	case "compaction": return i18n.tr("Compaction")
+	case "notices": return i18n.tr("Notices")
+	case "skills": return i18n.tr("Skills")
+	case "agents_global": return i18n.tr("Global instructions")
+	case "agents_local": return i18n.tr("Workspace instructions")
+	case "mcp": return i18n.tr("MCP")
+	case "cm_catalog": return i18n.tr("Code Mode tool catalog")
+	case "baseline": return i18n.tr("Baseline")
+	case "reasoning": return i18n.tr("Reasoning")
+	case "chat": return i18n.tr("Conversation")
+	}
+	return id
+}

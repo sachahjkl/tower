@@ -1,8 +1,10 @@
 #module tower
 
 #import "std:os"
+#import "std:strings"
 #import "std:testing"
 fmt :: #import "std:format"
+i18n :: #import "trame:i18n"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
@@ -11,19 +13,118 @@ session :: #import "trame:testkit/session"
 statistics_context_renders_the_window_and_top_contributors :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			app.conn = bench_conn(app)
+			defer { bench_clear(app); app.conn = nil }
+			stats_open(app)
+			session.wait_box(s, "ctxl")
+			body, _ := strings.replace(context_fixture(main_pane(app).chat.id), "test.txt",
+				"test.txt at the end of a long contributor path that must remain readable after resizing", 1, context.temp_allocator)
+			bench_answer(app, bench_take(t, .Context), 200, body)
+			session.wait_box(s, "ctx_trigger")
+			testing.expect_value(t, session.get(s, "ctx_percent").text, "37%")
+			testing.expect_value(t, session.get(s, "ctx_remaining").text, "4,800")
+			testing.expect_value(t, session.get(s, "ctx_trigger").size.x, session.get(s, "ctx_measured").size.x)
+			testing.expect_value(t, session.get(s, "value", within = session.get(s, "ctx_measured")).text, "3,700")
+			testing.expect_value(t, session.get(s, "value", within = session.get(s, "ctx_trigger")).text, "8,500")
+			testing.expect_value(t, session.get(s, "ctx_estimated").text, "4,200 estimated")
+			testing.expect(t, session.find(s, "ctx_bucket_files_item_0") == nil)
+			session.click(s, "ctx_bucket_files")
+			session.wait_box(s, "ctx_bucket_files_item_0")
+			files := session.get(s, "ctx_bucket_files")
+			testing.expect(t, files.a11y != nil && (files.a11y.expanded.? or_else false) && files.a11y.value == "3,200")
+			testing.expect(t, session.focused(s) == files)
+			session.key(s, .Return)
+			testing.expect(t, session.find(s, "ctx_bucket_files_item_0") == nil)
+			session.key(s, .Space)
+			session.wait_box(s, "ctx_bucket_files_item_0")
+			wide := session.get(s, "ctx_gauge").rect
+			testing.expect(t, wide.max.x <= session.get(s, "ctx_budget").rect.min.x)
+			files_bar := session.get(s, "ctx_bucket_files_bar")
+			chat_bar := session.get(s, "ctx_bucket_chat_bar")
+			testing.expect_value(t, files_bar.size.x, chat_bar.size.x)
+			testing.expect_value(t, files_bar.rect.min.x, chat_bar.rect.min.x)
+
+			session.resize(s, {900, BENCH_SIZE.y})
+			ui.apply_palette(s.state.theme, ui.palette_of("Midnight", true))
+			session.wait_idle(s)
+			gauge := session.get(s, "ctx_gauge")
+			budget := session.get(s, "ctx_budget")
+			testing.expect(t, gauge.rect.max.y <= budget.rect.min.y)
+			files = session.get(s, "ctx_bucket_files")
+			item := session.get(s, "ctx_bucket_files_item_0")
+			name := session.get(s, "name", within = item)
+			testing.expect(t, strings.has_suffix(name.text, "after resizing") && name.size.y > session.get(s, "name", within = files).size.y)
+			testing.expect_value(t, session.get(s, "count", within = item).rect.max.x, session.get(s, "count", within = files).rect.max.x)
+			testing.expect(t, session.focused(s) == files)
+			session.save_png(s, "statistics-context-light-narrow.png")
+			session.key(s, .Tab)
+			testing.expect(t, session.focused(s) == session.get(s, "ctx_bucket_chat"))
+			session.resize(s, BENCH_SIZE)
+			session.wait_idle(s)
+			testing.expect(t, session.get(s, "ctx_gauge").rect.max.x <= session.get(s, "ctx_budget").rect.min.x)
+			context_ask(app)
+			equal, _ := strings.replace(body, `"estimatedTotal":4200`, `"estimatedTotal":3700`, 1, context.temp_allocator)
+			bench_answer(app, bench_take(t, .Context), 200, equal)
+			session.frame(s)
+			testing.expect(t, session.find(s, "ctx_estimated") == nil)
+			testing.expect(t, session.find(s, "ctx_bucket_files") != nil)
+		})
+}
+
+@(test)
+statistics_context_formats_fractional_usage_in_the_current_language :: proc(t: ^testing.T) {
+	testing.expect_value(t, context_percent(61_000, 200_000), "30.5%")
+	testing.expect_value(t, context_percent(60_000, 200_000), "30%")
+	testing.expect_value(t, context_percent(2, 3), "66.7%")
+	testing.expect_value(t, context_percent(0, 200_000), "0%")
+	testing.expect_value(t, context_percent(199_999, 200_000), "99.9%")
+	testing.expect_value(t, context_percent(9_007_199_254_740_990, 9_007_199_254_740_991), "99.9%")
+	testing.expect_value(t, context_percent(200_000, 200_000), "100%")
+	testing.expect_value(t, context_percent(220_000, 200_000), "110%")
+	testing.expect_value(t, context_percent(61_000, 0), "—")
+	fr, _ := i18n.load("fr", PROGRAM_CATALOGUES)
+	previous := i18n.current()
+	i18n.use(fr)
+	defer { i18n.use(previous); i18n.destroy(fr) }
+	testing.expect_value(t, context_percent(61_000, 200_000), "30,5\u00a0%")
+	testing.expect_value(t, context_percent(60_000, 200_000), "30\u00a0%")
+	testing.expect_value(t, context_percent(199_999, 200_000), "99,9\u00a0%")
+}
+
+@(test)
+statistics_context_reports_only_known_budget_limits :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t, draw_frames = false)
 			app.conn = bench_conn(app)
 			defer { bench_clear(app); app.conn = nil }
 			stats_open(app)
 			session.wait_box(s, "ctxl")
-			bench_answer(app, bench_take(t, .Context), 200, context_fixture(main_pane(app).chat.id))
-			session.wait_box(s, "ctx_trigger")
-			testing.expect(t, session.find_text(s, "3700 / 10000 tokens measured · 37%") != nil)
-			testing.expect(t, session.find_text(s, "Compaction threshold: 8500 tokens") != nil)
-			testing.expect(t, session.find_text(s, "test.txt") == nil)
-			session.click(s, "ctx_bucket_files")
-			session.wait_box(s, "ctx_bucket_files_item_0")
-			testing.expect(t, session.find_text(s, "test.txt") != nil)
+			cases := []struct { window, value, caption, percent: string, threshold, limit: bool } {
+				{`{"measured":1200}`, "1,200", "tokens measured", "—", false, false},
+				{`{"measured":1200,"compactionTrigger":2000}`, "800", "tokens before compaction", "—", true, false},
+				{`{"measured":1200,"limit":2000}`, "800", "tokens to model limit", "60%", false, true},
+				{`{"measured":1600,"limit":2000,"compactionTrigger":1500}`, "Compaction threshold reached", "100 tokens over threshold", "80%", true, true},
+				{`{"measured":1500,"limit":2000,"compactionTrigger":1500}`, "Compaction threshold reached", "", "75%", true, true},
+				{`{"measured":2200,"limit":2000}`, "Model limit reached", "200 tokens over limit", "110%", false, true},
+			}
+			id := main_pane(app).chat.id
+			for c, i in cases {
+				if i > 0 { context_ask(app) }
+				body := fmt.temp(`{{"data":{{"sessionID":"{}","window":{},"buckets":[]}}}}`, id, c.window)
+				bench_answer(app, bench_take(t, .Context), 200, body)
+				session.frame(s)
+				testing.expect_value(t, session.get(s, "ctx_remaining").text, c.value)
+				if c.caption != "" {
+					testing.expect_value(t, session.get(s, "ctx_remaining_caption").text, c.caption)
+				} else {
+					testing.expect(t, session.find(s, "ctx_remaining_caption") == nil)
+				}
+				testing.expect_value(t, session.get(s, "ctx_percent").text, c.percent)
+				testing.expect_value(t, session.find(s, "ctx_trigger") != nil, c.threshold)
+				testing.expect_value(t, session.find_text(s, "Model limit unknown") == nil, c.limit)
+			}
 		})
 }
 

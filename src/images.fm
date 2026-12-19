@@ -39,6 +39,7 @@ Image_Ref :: struct {
 	encoding: Image_Encoding,
 	mime:     string,
 	name:     string,
+	slot:     string, // source slot owned by the transcript
 }
 
 IMAGE_KEY_SAMPLE_BYTES :: 4096
@@ -399,6 +400,7 @@ viewer_show :: proc(app: ^App, ref: Image_Ref) {
 // The viewer walks nothing: the picture alone.
 @(private = "file")
 viewer_alone :: proc(app: ^App) {
+	delete(app.viewer.spot.occurrence)
 	delete(app.viewer.spot.msg)
 	app.viewer.spot      = {}
 	app.viewer.walk_pane = -1
@@ -412,13 +414,21 @@ viewer_walk_set :: proc(app: ^App, slot, k: int) {
 	it  := &to_slice(l.items)[to_slice(l.walk)[k]]
 	nth := 0
 
-	for j in 0..<k {
-		o := &to_slice(l.items)[to_slice(l.walk)[j]]
-		if o.msg == it.msg && o.part == it.part { nth += 1 }
+	if it.occurrence == "" {
+		for j := k - 1; j >= 0; j -= 1 {
+			o := &to_slice(l.items)[to_slice(l.walk)[j]]
+			if o.msg != it.msg do break
+			if o.occurrence == "" && o.part == it.part { nth += 1 }
+		}
 	}
 
+	delete(app.viewer.spot.occurrence)
 	delete(app.viewer.spot.msg)
-	app.viewer.spot = {msg = (strings.clone(it.msg, context.allocator) or_else ""), part = it.part, .nth}
+	app.viewer.spot = {
+		msg = strings.clone(it.msg, context.allocator) or_else "",
+		occurrence = strings.clone(it.occurrence, context.allocator) or_else "",
+		part = it.part, .nth,
+	}
 	app.viewer.walk_pane, app.viewer.walk_at, app.viewer.walk_version = slot, k, l.version
 	viewer_show(app, it.kind == .Image ?it.image: {})
 }
@@ -429,8 +439,8 @@ viewer_walk_set :: proc(app: ^App, slot, k: int) {
 viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool) {
 	vw := &app.viewer
 	if vw.walk_pane < 0 do return nil, nil, true
-	if !pane_open(app, vw.walk_pane) do return
-	pane := &app.panes[vw.walk_pane]
+	pane := viewer_pane(app)
+	if pane == nil || pane_index(app, pane) != vw.walk_pane do return
 	media_sync(pane)
 	l = &pane.chat.media
 	if l.version != vw.walk_version {
@@ -439,7 +449,9 @@ viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool)
 
 		for w, k in to_slice(l.walk) {
 			o := &to_slice(l.items)[w]
-			if o.msg != vw.spot.msg || o.part != vw.spot.part do continue
+			if o.msg != vw.spot.msg || o.occurrence != vw.spot.occurrence do continue
+			if vw.spot.occurrence != "" { found = k; break }
+			if o.part != vw.spot.part do continue
 			if nth == vw.spot.nth { found = k; break }
 			nth += 1
 		}
@@ -450,7 +462,7 @@ viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool)
 	return &to_slice(l.items)[to_slice(l.walk)[vw.walk_at]], l, true
 }
 
-// A step to `k` of the walk; the ends stop it (session-media.md: no wrap).
+// A step to `k` of the walk; the ends stop it (session-files.md: no wrap).
 @(private = "file")
 viewer_step :: proc(app: ^App, l: ^Media_List, k: int) {
 	if k < 0 || k >= l.walk.count || k == app.viewer.walk_at do return
@@ -467,8 +479,7 @@ viewer_step_keys :: proc(app: ^App, l: ^Media_List, arrows: bool) {
 	if ui.key_press(.End) { viewer_step(app, l, l.walk.count - 1) }
 }
 
-// A swipe of the touchpad over `area` (the viewer's body) steps once per gesture; Shift+wheel there, which the preview
-// leaves to the program (shift_wheel_free), once per notch: the wheel down, the next (session-media.md).
+// The preview leaves gestures and Shift+wheel to the viewer so they can navigate the session's files.
 @(private = "file")
 viewer_step_gestures :: proc(app: ^App, l: ^Media_List, area: ui.Rect) {
 	step := ui.swipe_step(&app.viewer.swipe, area)
@@ -486,7 +497,10 @@ viewer_step_gestures :: proc(app: ^App, l: ^Media_List, area: ui.Rect) {
 viewer_ahead :: proc(app: ^App, l: ^Media_List) {
 	for k in ([2]int { app.viewer.walk_at - 1, app.viewer.walk_at + 1 }) {
 		if k < 0 || k >= l.walk.count do continue
-		if it := &to_slice(l.items)[to_slice(l.walk)[k]]; it.kind == .Image { _ = picture(app, it.image, 0) }
+		if it := &to_slice(l.items)[to_slice(l.walk)[k]]; it.kind == .Image {
+			ref := media_image(app, &app.panes[app.viewer.walk_pane], it)
+			_ = picture(app, ref, 0)
+		}
 	}
 }
 
@@ -554,9 +568,9 @@ VIEWER_CARD_H_EM :: 20
 VIEWER_SIDE_EM :: 3 // the column of a side's step button
 
 // A video, or a picture of the walk that cannot be read: its name, what can be done or why not, between the side buttons.
-// (The toolkit has no player: Play opens it with the system's program. session-media.md)
+// Play uses the file action because the toolkit has no video player.
 @(private = "file")
-viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why: string) {
+viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why: string, loading := false) {
 	em := ui.font_size()
 	ui.view_title(v, media_name(it))
 	bar  := math.round(em * VIEWER_BAR_EM)
@@ -577,9 +591,11 @@ viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why
 				ui.spacer(ui.fill())
 				glyph(it.kind == .Video ?lucide.FILM: lucide.IMAGE, ui.theme_color("weak text"), math.round(em * 2.4), em * 3.2)
 				ui.space(ui.SPACE_2)
-				if why != "" {
+				if loading {
+					text("view_wait", i18n.tr("Opening the image…"), ui.theme_color("weak text"))
+				} else if why != "" {
 					text("view_why", why, ui.theme_color("bad text"), ui.Style_Mod {font_size = math.round(em * FS_NOTE)})
-				} else {
+				} else if it.file.data != "" || it.file.path != "" || files_can_download(app, it) {
 					ui.a11y({role = .Button, name = i18n.tr("Play")})
 					if ui.button("view_play", i18n.tr("Play"), lucide.PLAY, { intent = .Primary }).clicked { media_open(app, &app.panes[app.viewer.walk_pane], it) }
 				}
@@ -691,7 +707,7 @@ Image_Viewer :: struct {
 	source_chat:   string, // owned; the pane can show a different session after the viewer opens
 	source_server: u64,
 	start:         Image_Ref, // --image=<file>: opened in the viewer once it is decoded (its data owned)
-	// the session's media it walks (session-media.md): the pane (-1: the picture alone), the step, the list's version it was
+	// the session's files it walks: the pane (-1: the picture alone), the step, the list's version it was
 	// found in, and the item by its place in the conversation (to find it again in a list made again)
 	walk_pane:    int,
 	walk_at:      int,
@@ -701,7 +717,7 @@ Image_Viewer :: struct {
 }
 
 // An item of the walk by its message, its part, and how many walked items come before it in that part.
-Viewer_Spot :: struct { msg: string, part, nth: int } // (msg owned)
+Viewer_Spot :: struct { msg, occurrence: string, part, nth: int }
 
 // An image still being decoded: a moment.
 @(private = "file")
@@ -720,6 +736,12 @@ image_view :: proc(v: ^ui.View, app: ^App) {
 	if !found { ui.view_end(v, ui.VIEW_CANCELLED); return }
 	if cur != nil { viewer_ahead(app, l) }
 	if cur != nil && cur.kind == .Video { viewer_card(v, app, cur, l, ""); return }
+	if cur != nil && app.viewer.ref.key == 0 {
+		pending := false
+		ref := media_image(app, &app.panes[app.viewer.walk_pane], cur, &pending)
+		if pending { viewer_card(v, app, cur, l, "", loading = true); return }
+		if ref.key != 0 { viewer_show(app, ref) }
+	}
 	// what is shown: its pixels, and its texture
 	e := picture(app, app.viewer.ref, 0)
 	if e == nil || e.state == .Failed {

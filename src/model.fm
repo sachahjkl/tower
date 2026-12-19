@@ -1259,23 +1259,43 @@ message_from_json :: proc(it: json.Value, a: Allocator) -> Message {
 
 // The files of a prompt: its images (shown in it) and its other files (the session's media lists them).
 message_files :: proc(m: ^Message, files: json.Array, a: Allocator) {
-	for f in to_slice(files) {
-		mime := json.text(f, "mime")
-		if !strings.has_prefix(mime, "image/") {
-			uri := json.text(f, "source", "uri")
-			if uri == "" { uri = json.text(f, "uri") }
-			if ref, ok := file_ref(mime, json.text(f, "name"), json.text(f, "data"), uri, a); ok {
-				if m.files == nil { m.files = collections.array_make(File_Ref, allocator = a) }
-				_ = collections.append(&m.files, ref)
-			}
-			continue
-		}
-		if m.images == nil { m.images = collections.array_make(Image_Ref, allocator = a) }
-		if src := json.text(f, "source", "uri"); json.text(f, "data") == "" && strings.has_prefix(src, "data:") {
-			_ = collections.append(&m.images, image_ref((strings.clone(src, a) or_else ""), .Data_Url, (strings.clone(mime, a) or_else ""), (strings.clone(json.text(f, "name"), a) or_else "")))
-		} else {
-			_ = collections.append(&m.images, image_ref((strings.clone(json.text(f, "data"), a) or_else ""), .Base64, (strings.clone(mime, a) or_else ""), (strings.clone(json.text(f, "name"), a) or_else "")))
-		}
+	for f, i in to_slice(files) {
+		uri := json.text(f, "source", "uri")
+		if uri == "" { uri = json.text(f, "uri") }
+		slot := fmt.to_string("file:{}", i, allocator = a)
+		message_file(&m.images, &m.files, f, uri, slot, a)
+	}
+}
+
+message_path_attachments :: proc(m: ^Message, files: json.Array, a: Allocator) {
+	for f, i in to_slice(files) {
+		path := json.text(f, "path")
+		if path == "" do continue
+		name := json.text(f, "name")
+		if name == "" { name = download_name(path) }
+		if m.files == nil { m.files = collections.array_make(File_Ref, allocator = a) }
+		_ = collections.append(&m.files, File_Ref {
+			path = strings.clone(path, a) or_else "", name = strings.clone(name, a) or_else "",
+			mime = strings.clone(json.text(f, "mime"), a) or_else "",
+			slot = fmt.to_string("attachment:{}", i, allocator = a),
+		})
+	}
+}
+
+@(private = "file")
+message_file :: proc(images: ^collections.Array(Image_Ref), files: ^collections.Array(File_Ref), f: json.Value, uri, slot: string, a: Allocator) {
+	mime := json.text(f, "mime")
+	ref, ok := file_ref(mime, json.text(f, "name"), json.text(f, "data"), uri, a)
+	if !ok do return
+	if ref.data != "" && (strings.has_prefix(ref.mime, "image/") || strings.has_prefix(uri, "data:image/")) {
+		img := image_ref(ref.data, ref.encoding, ref.mime, ref.name)
+		img.slot = slot
+		if images^ == nil { images^ = collections.array_make(Image_Ref, allocator = a) }
+		_ = collections.append(images, img)
+	} else {
+		ref.slot = slot
+		if files^ == nil { files^ = collections.array_make(File_Ref, allocator = a) }
+		_ = collections.append(files, ref)
 	}
 }
 
@@ -1303,22 +1323,10 @@ error_text :: proc(v: json.Value) -> string {
 // The files of a tool's content (`{type: "file", uri: "data:image/...;base64,...", mime, name}`): its images (shown in
 // the call) and its other files (the session's media lists them).
 content_files :: proc(p: ^Part, list: json.Array, a: Allocator) {
-	for c in to_slice(list) {
+	for c, i in to_slice(list) {
 		if json.text(c, "type") != "file" do continue
-		mime, uri := json.text(c, "mime"), json.text(c, "uri")
-		if !strings.has_prefix(mime, "image/") && !strings.has_prefix(uri, "data:image/") {
-			if ref, ok := file_ref(mime, json.text(c, "name"), json.text(c, "data"), uri, a); ok {
-				if p.files == nil { p.files = collections.array_make(File_Ref, allocator = a) }
-				_ = collections.append(&p.files, ref)
-			}
-			continue
-		}
-		if p.images == nil { p.images = collections.array_make(Image_Ref, allocator = a) }
-		if strings.has_prefix(uri, "data:") {
-			_ = collections.append(&p.images, image_ref((strings.clone(uri, a) or_else ""), .Data_Url, (strings.clone(mime, a) or_else ""), (strings.clone(json.text(c, "name"), a) or_else "")))
-		} else if d := json.text(c, "data"); d != "" {
-			_ = collections.append(&p.images, image_ref((strings.clone(d, a) or_else ""), .Base64, (strings.clone(mime, a) or_else ""), (strings.clone(json.text(c, "name"), a) or_else "")))
-		}
+		slot := fmt.to_string("tool:{}:{}", p.tool_id, i, allocator = a)
+		message_file(&p.images, &p.files, c, json.text(c, "uri"), slot, a)
 	}
 }
 
@@ -1361,7 +1369,8 @@ synthetic_set :: proc(m: ^Message, it: json.Value, a: Allocator) {
 
 			for p in j.saved {
 				if m.files == nil { m.files = collections.array_make(File_Ref, allocator = a) }
-				_ = collections.append(&m.files, File_Ref {path = p, name = download_name(p)})
+				slot := fmt.to_string("generated:{}", m.files.count, allocator = a)
+				_ = collections.append(&m.files, File_Ref {path = p, name = download_name(p), .slot})
 			}
 		}
 	} else {

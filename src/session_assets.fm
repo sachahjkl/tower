@@ -3,7 +3,6 @@
 #import "std:collections"
 #import "std:encoding/json"
 fmt :: #import "std:format"
-#import "std:hash"
 mem :: #import "std:memory"
 #import "std:strings"
 fsx :: #import "trame:fsx"
@@ -14,22 +13,21 @@ i18n :: #import "trame:i18n"
 ASSET_PAGE_SIZE :: 24
 ASSET_PAGE_BYTES :: 2 * 1024 * 1024
 
-Asset_Type :: enum u8 { All, Image, Video, Audio, Document }
+Asset_Type :: enum u8 { All, Image, Video, Audio, Document, Link }
 
 ASSET_TYPES := [Asset_Type]string {.All = "", .Image = "image", .Video = "video", .Audio = "audio", .Document = "document"}
 
 Session_Asset :: struct {
-	message, name, mime, read: string,
+	id, message, name, read, path, call, source: string,
 	kind: Asset_Type,
-	updated: f64,
+	created, updated: f64,
 	bytes: f64,
 }
 
-Assets_State :: enum u8 { Idle, Loading, Ready, Failed }
+Assets_State :: enum u8 { Idle, Loading, Ready, Failed, Unavailable }
 
 Asset_Page :: struct {
 	rows: []Session_Asset,
-	ids: []u64,
 	next: string,
 }
 
@@ -41,7 +39,7 @@ Session_Assets :: struct {
 	arena: ^mem.Growing_Arena,
 	using page: Asset_Page,
 	before: collections.Array(string),
-	list: ui.Virtual_List,
+	version, scroll: u64,
 	error: string,
 	source: string,
 	source_dy: f32,
@@ -51,7 +49,6 @@ assets_clear :: proc(a: ^Session_Assets) {
 	for cursor in to_slice(a.before) { delete(cursor) }
 	collections.destroy(&a.before)
 	assets_page_free(a.arena)
-	ui.vlist_destroy(&a.list)
 	delete(a.error)
 	delete(a.source)
 	a^ = {}
@@ -71,6 +68,13 @@ assets_first :: proc(a: ^Session_Assets) {
 	a.dirty = false
 }
 
+@(private = "file")
+assets_page_clear :: proc(a: ^Session_Assets) {
+	assets_page_free(a.arena)
+	a.arena, a.page = nil, {}
+	a.version += 1
+}
+
 asset_list_path :: proc(id: string, kind: Asset_Type, cursor: string) -> string {
 	url := fmt.temp("/api/experimental/session/{}/asset?order=desc&limit={}", tk_http.component_encode(id, context.temp_allocator), ASSET_PAGE_SIZE)
 	if kind != .All { url = fmt.temp("{}&type={}", url, ASSET_TYPES[kind]) }
@@ -79,8 +83,8 @@ asset_list_path :: proc(id: string, kind: Asset_Type, cursor: string) -> string 
 }
 
 assets_ask :: proc(app: ^App, pane: ^Chat_Pane) {
-	if !assets_available(app, pane) do return
 	a := &pane.chat.assets
+	if !assets_available(app, pane) || a.kind == .Link || a.state == .Unavailable do return
 	delete(a.error)
 	a.error = ""
 	a.state = .Loading
@@ -92,8 +96,13 @@ assets_ask :: proc(app: ^App, pane: ^Chat_Pane) {
 assets_filter :: proc(app: ^App, pane: ^Chat_Pane, kind: Asset_Type) {
 	a := &pane.chat.assets
 	assets_first(a)
+	assets_page_clear(a)
+	a.scroll += 1
 	a.kind = kind
-	assets_ask(app, pane)
+	if a.state != .Unavailable {
+		a.state = .Idle
+		if online(app) { assets_ask(app, pane) }
+	}
 }
 
 assets_page_move :: proc(app: ^App, pane: ^Chat_Pane, older: bool) {
@@ -113,8 +122,9 @@ assets_changed :: proc(app: ^App, sid: string, restart := false) -> (visible: bo
 	for &p, i in app.panes {
 		if !pane_is_shown(app, i) || (sid != "" && p.chat.id != sid) do continue
 		a := &p.chat.assets
-		if a.state == .Idle do continue
+		if a.state == .Idle || (a.state == .Unavailable && !restart) do continue
 		assets_first(a)
+		assets_page_clear(a)
 		if a.state == .Loading && !restart { a.dirty = true } else { a.state = .Idle }
 		if app.visiting == nil { ui.wake_within(pane_window(app, &p), 1) }
 		visible = true
@@ -144,8 +154,13 @@ assets_fail :: proc(a: ^Session_Assets, message: string) {
 
 assets_on_fail :: proc(app: ^App, r: ^Request, _: Failure, message: string) -> bool {
 	if a := assets_accept(app, r); a != nil {
-		detail := r.status == 503 ?i18n.tr("Session assets are unavailable. Check the server’s session_asset flag."): message
-		assets_fail(a, detail)
+		if r.status == 404 || r.status == 405 || r.status == 501 || r.status == 503 {
+			assets_page_clear(a)
+			assets_first(a)
+			a.state = .Unavailable
+		} else {
+			assets_fail(a, message)
+		}
 	}
 	return true
 }
@@ -161,7 +176,6 @@ assets_read :: proc(r: ^Request, v: json.Value) {
 	}
 	alloc := context.allocator
 	items := collections.array_make(Session_Asset, len(rows), alloc)
-	ids   := collections.array_make(u64, len(rows), alloc)
 
 	for row in rows {
 		if json.text(row, "sessionID") != r.tag do continue
@@ -171,45 +185,48 @@ assets_read :: proc(r: ^Request, v: json.Value) {
 		name := json.text(row, "name")
 		path := json.text(row, "path")
 		if name == "" { name = download_name(path) }
-		mime := json.text(row, "mime")
-		read := asset_read_path(row, r.asset_dir)
-		_ = collections.append(&ids, hash.fnv64a(transmute([]u8) id) | 1)
+		local_path := asset_local_path(row)
+		read := asset_read_path(json.text(row, "blobID"), local_path, r.asset_dir)
 		_ = collections.append(&items, Session_Asset {
-			.message, name = fsx.safe_file_name(name, "", alloc), .mime,
-			read = strings.clone(read, alloc) or_else "",
-			.kind, updated = json.number(row, "time", "updated"), bytes = json.number(row, "bytes"),
+			.id, .message, name = fsx.safe_file_name(name, "", alloc),
+			path = strings.clone(local_path, alloc) or_else "", read = strings.clone(read, alloc) or_else "",
+			call = json.text(row, "callID"), source = json.text(row, "source"),
+			.kind, created = json.number(row, "time", "created"), updated = json.number(row, "time", "updated"),
+			bytes = json.number(row, "bytes"),
 		})
 	}
 
-	r.asset_page = {to_slice(items), to_slice(ids), json.text(v, "cursor", "next")}
+	r.asset_page = {to_slice(items), json.text(v, "cursor", "next")}
 }
 
 assets_on_ok :: proc(app: ^App, r: ^Request, _: json.Value) {
 	a := assets_accept(app, r)
 	if a == nil do return
-	assets_page_free(a.arena)
+	assets_page_clear(a)
 	a.arena, a.page = r.read_in, r.asset_page
 	r.read_in = nil
 	if a.before.count > 0 && a.next == to_slice(a.before)[a.before.count - 1] { a.next = "" }
 	a.state = .Ready
-	a.list.sel = 0
-	a.list.has_anchor = false
-	// The next build can be in a different window from this reply.
-	a.list.scroll_to = 0
+	a.scroll += 1
 }
 
 asset_type_of :: proc(value: string) -> Asset_Type {
-	for k in Asset_Type { if value == ASSET_TYPES[k] do return k }
+	for k in Asset_Type { if k != .Link && value == ASSET_TYPES[k] do return k }
 
 	return .All
 }
 
-asset_read_path :: proc(row: json.Value, dir: string) -> string {
-	blob := json.text(row, "blobID")
+asset_read_path :: proc(blob, path, dir: string) -> string {
 	if blob != "" {
 		if !strings.has_prefix(blob, "blob_") || !artifact_id_safe(blob) do return ""
 		return fmt.temp("/api/experimental/blob/{}/content", blob)
 	}
+	if path == "" do return ""
+	return download_read_path(dir, path)
+}
+
+@(private = "file")
+asset_local_path :: proc(row: json.Value) -> string {
 	raw_path := json.text(row, "path")
 	if strings.has_suffix(raw_path, "/") || strings.has_suffix(raw_path, `\`) do return ""
 	path := path_clean(raw_path)
@@ -217,17 +234,18 @@ asset_read_path :: proc(row: json.Value, dir: string) -> string {
 	if !absolute || strings.has_prefix(path, "//") || strings.contains_any(path, "\x00\r\n") do return ""
 	environment := json.text(row, "environmentID")
 	if environment != "" && environment != "local" do return ""
-	return download_read_path(dir, path)
+	return path
 }
 
-assets_go_to :: proc(app: ^App, pane: ^Chat_Pane, message: string) {
+files_go_to :: proc(app: ^App, pane: ^Chat_Pane, message: string) {
 	if message == "" do return
 	a := &pane.chat.assets
 	goal := strings.clone(message, context.allocator) or_else ""
 	delete(a.source)
 	a.source = goal
 	a.source_dy = -PROMPT_RAIL_MARGIN_EM * ui.font_size()
-	if ui.view_presentation(&app.program_views, ASSETS_VIEW) == .Dialog { ui.view_close(&app.program_views, ASSETS_VIEW) }
+	if pane == main_pane(app) && ui.view_presentation(&app.program_views, FILES_VIEW) == .Dialog { files_close(app) }
+	if viewer_pane(app) == pane && image_view_shown(app) { ui.view_close(&app.program_views, IMAGE_VIEW) }
 	assets_source_follow(app, pane)
 }
 
@@ -243,7 +261,7 @@ assets_source_follow :: proc(app: ^App, pane: ^Chat_Pane, failed := false) {
 	}
 	if !failed {
 		if c.loading || c.loading_older do return
-		if c.older != "" && assets_available(app, pane) { ask_older(app, pane); return }
+		if c.older != "" && online(app) { ask_older(app, pane); return }
 	}
 	delete(a.source)
 	a.source = ""

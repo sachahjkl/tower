@@ -9,7 +9,7 @@ goes, and the editor's first tools and colours.
 
 - **An image attached in the composer**: a Draw button over its thumbnail while the pointer is on it, and "Draw on the
   image" in its right-click menu. Done replaces that attachment; Cancel leaves it.
-- **The viewer** (an image of the conversation, of Session media, or attached): a Draw button in its bar. Done closes
+- **The viewer** (an image from the conversation, the Files panel or the composer): a Draw button in its bar. Done closes
   the viewer and puts the result in the composer of the viewer's pane (`Image_Viewer.walk_pane`; the main view's for a
   picture shown alone), the keyboard in its prompt: the person asks their question there.
 - **A conversation image's right-click menu**: "Draw on the image", as the viewer's button.

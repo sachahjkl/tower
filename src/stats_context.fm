@@ -19,7 +19,9 @@ Context_Bucket :: struct { id: string, tokens, count: u64, items: []Context_Item
 Context_Usage :: struct {
 	arena:              mem.Growing_Arena,
 	measured, limit:    u64,
+	estimated:          Maybe(u64),
 	compaction_trigger: Maybe(u64),
+	largest_count:      u64,
 	buckets:            []Context_Bucket,
 }
 
@@ -90,9 +92,9 @@ context_usage_read :: proc(v: json.Value, session: string, owner: Allocator) -> 
 	if json.text(d, "sessionID") != session do return nil
 	window := json.path(d, "window") or_else nil
 	measured, has_measured := context_count(window, "measured").?
-	limit, has_limit := context_count(window, "limit").?
+	limit := context_count(window, "limit").? or_else 0
 	buckets := json.array(d, "buckets")
-	if !has_measured || !has_limit || buckets == nil || buckets.items.count > CONTEXT_MAX_BUCKETS do return nil
+	if !has_measured || buckets == nil || buckets.items.count > CONTEXT_MAX_BUCKETS do return nil
 
 	u := mem.new(Context_Usage, owner) or_else nil
 	if u == nil do return nil
@@ -104,6 +106,7 @@ context_usage_read :: proc(v: json.Value, session: string, owner: Allocator) -> 
 	u.arena = mem.growing_arena_make(owner)
 	a := arena_alloc(&u.arena)
 	u.measured, u.limit, u.compaction_trigger = measured, limit, context_count(window, "compactionTrigger")
+	u.estimated = context_count(d, "estimatedTotal")
 	u.buckets = mem.make_slice(Context_Bucket, buckets.items.count, a) or_else nil
 	if len(u.buckets) != buckets.items.count do return nil
 
@@ -116,6 +119,7 @@ context_usage_read :: proc(v: json.Value, session: string, owner: Allocator) -> 
 		bucket := &u.buckets[i]
 		bucket.id = strings.clone(id, a) or_else ""
 		bucket.tokens, bucket.count = tokens, count
+		u.largest_count = max(u.largest_count, tokens)
 		bucket.items = mem.make_slice(Context_Item, items.items.count, a) or_else nil
 		if len(bucket.items) != items.items.count do return nil
 
@@ -124,6 +128,7 @@ context_usage_read :: proc(v: json.Value, session: string, owner: Allocator) -> 
 			if !has do return nil
 			label := ellipsize(json.text(item, "label"), CTX_ITEM_CHARS)
 			bucket.items[j] = {strings.clone(label, a) or_else "", n}
+			u.largest_count = max(u.largest_count, n)
 		}
 
 		slice.sort_by(bucket.items, proc(a, b: Context_Item) -> bool { return a.tokens > b.tokens })

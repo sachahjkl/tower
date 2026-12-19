@@ -102,9 +102,8 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
   - **The figures** (priority 2): one item shows the token counts and any reported cost. It opens Statistics.
     Keep it ahead of browsing actions. The More tools button takes space when the first item folds.
     In a detached caption, use an icon. Keep the figures in its tooltip and in its More tools row.
-  - **Media** (priority 1): a glyph, there only while the session has media, held down while its panel is open.
-  - **Assets** (priority −1): fold this browsing action before the figures in both main and detached sessions.
-    Keep it available in the header's More tools menu.
+  - **Files** (priority 1): one browsing action for indexed assets, transcript files and links.
+    Keep it available for every session, including from More tools and in the detached caption.
 
 ## Layout decisions
 
@@ -121,7 +120,7 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
   (`share_slack`), so the title shrinks only when the bar has folded everything. The actions are one `end` group:
   they stand at the bar's end and fold.
 - **The detached caption**: the title and toolbar share the space left by the window controls. Let the title
-  and path truncate so Media and Statistics can stay beside the drag handle. Use the same More tools menu
+  and path truncate so Files and Statistics can stay beside the drag handle. Use the same More tools menu
   when the caption cannot fit all actions.
 - **The session's id shows beside the title on hover only when the bar has room for it** (its free width in the last
   layout). Shown anyway, it took the room of an action under the pointer, and that action jumped into the "…" menu.

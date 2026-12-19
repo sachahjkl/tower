@@ -13,7 +13,7 @@ state or coordinates a Tower view.
 - **Server owns:** session persistence, message history, model execution, permissions decisions, worktrees, files.
 - **Tower owns:** which session and panes are shown, client-side pins (`pins.txt`), unread/missed state, the live Swarm
   graph (layout, `Manual` node coordinates, level, hide-finished filter, focused node and pane mode), side views and
-  their tabs (Preview, Terminal, Media, Statistics, Swarm, Aside, Output), and multi-backend coordination later.
+  their tabs (Preview, Terminal, Files, Statistics, Swarm, Aside, Output), and multi-backend coordination later.
 - **Delegated actions:** when a Tower tool triggers a server action (`session_rename`, `swarm_interrupt`,
   `swarm_launch`), Tower runs it through its normal `request()` path, gated by `Backend_Caps`.
 

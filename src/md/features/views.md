@@ -17,7 +17,7 @@ The movement lock belongs to the running window. Keep explicit recovery availabl
 - The conversation is the window's content: `views_frame` goes around it, under the title bar and above the status bar.
   The views dock at its edges, not at the window's: the bars stay whole.
 - Views: the sessions' sidebar (home Panel left, open at the first start), the Preview, the Statistics and the session's media
-  (home Panel right of the session's space: one stack, a tab each; session-media.md), the shells (home Panel bottom, an instance per shell, named by the server's id; the
+  (home Panel right of the session's space: one stack, a tab each; session-files.md), the shells (home Panel bottom, an instance per shell, named by the server's id; the
   instance `""` stands there while there is no shell), each command's output (home Dialog, an instance per command),
   every dialog (`window_views.fm` declares them all).
 

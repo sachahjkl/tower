@@ -114,12 +114,19 @@ ctx_open_file_link :: proc(app: ^App, pane: ^Chat_Pane, t: File_Link_Target, ima
 
 // The menu of an item of the session's media, in `pane`.
 ctx_open_media :: proc(app: ^App, pane: ^Chat_Pane, it: ^Media_Item) {
-	ctx_open(app, .Media, it.msg, it.part, it.kind == .Image ?it.image: {}, pane)
-	app.ctx_menu.target.media = it.kind
+	image := it.kind == .Image ?media_image(app, pane, it): {}
+	ctx_open(app, .Media, it.msg, it.part, image, pane, child = media_name(it))
+	target := &app.ctx_menu.target
+	target.media = it.kind
+	path := it.file.path
+	if path == "" && it.asset != nil { path = it.asset.path }
+	file := file_link_target(app, pane, "", path)
+	target.artifact_origin = file_link_origin(app, file)
+	if path != "" { target.file = file_link_clone(file) }
 	if it.kind == .Link {
-		app.ctx_menu.target.link = (strings.clone(it.url, context.allocator) or_else "")
-	} else if it.file.path != "" {
-		app.ctx_menu.target.file = file_link_clone(file_link_target(app, pane, "", it.file.path))
+		target.link = strings.clone(it.url, context.allocator) or_else ""
+	} else if files_can_download(app, it) {
+		target.link = strings.clone(it.asset.read, context.allocator) or_else ""
 	}
 }
 
@@ -379,16 +386,21 @@ context_menu :: proc(app: ^App, em: f32) {
 			}
 		case .Media:
 			t := &app.ctx_menu.target
-			if ui.menu_item(i18n.tr("Go to message"), icon = lucide.LOCATE).clicked { media_go_to(app, pane, t.msg) }
-			if t.media == .Link || t.media == .Image || t.file.path != "" { ui.menu_separator() }
-			#partial switch t.media {
-			case .Link:
+			if !file_link_origin_current(app, t.artifact_origin) do return
+			if ui.menu_item(i18n.tr("Go to message"), icon = lucide.LOCATE).clicked { files_go_to(app, pane, t.msg) }
+			ui.menu_separator()
+			if t.media == .Link {
 				if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.COPY).clicked { copied(t.link, i18n.tr("Link copied")) }
 				if ui.menu_item(i18n.tr("Open in the browser"), icon = lucide.EXTERNAL_LINK).clicked { media_link_open(app, t.link, true) }
-			case .Image:
-				if ui.menu_item(i18n.tr("Copy image"), icon = lucide.COPY).clicked { image_copy(app, t.image) }
-			case:
-				if t.file.path != "" { file_link_menu(app, t.file, true) }
+			} else {
+				if t.image.key != 0 && ui.menu_item(i18n.tr("Copy image"), icon = lucide.COPY).clicked { image_copy(app, t.image) }
+				if t.link != "" && ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked {
+					download_ask_source(app, app.conn, t.child, t.link, preview_link = true, owner = built_state(app))
+				}
+				if t.file.path != "" { file_link_menu(app, t.file, t.image.key == 0, download = t.link == "") }
+				else if t.child != "" {
+					if ui.menu_item(i18n.tr("Copy file name"), icon = lucide.COPY).clicked { copied(t.child, i18n.tr("Copied")) }
+				}
 			}
 		case .Folder:
 			if ui.menu_item(i18n.tr("Copy the path"), icon = lucide.COPY).clicked { clip_set(app.ctx_menu.target.msg); ui.announce(&app.announcer, .Good, i18n.tr("Copied")) }
@@ -415,7 +427,7 @@ artifact_link_menu :: proc(app: ^App, t: ^Ctx_Target) {
 	if ui.menu_item(i18n.tr("Copy the link"), icon = lucide.LINK).clicked { copied(t.link, i18n.tr("Link copied")) }
 }
 
-file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool, copy_path := false, reader := false) {
+file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool, copy_path := false, reader := false, download := true) {
 	p := file_action_path(t)
 	if show_view && t.path != "" {
 		if ui.menu_item(i18n.tr("View file"), icon = lucide.EYE).clicked {
@@ -437,7 +449,7 @@ file_link_menu :: proc(app: ^App, t: File_Link_Target, show_view: bool, copy_pat
 			ui.file_dialog(state, .Folder, d, nil, source = source)
 		}
 	}
-	if t.path != "" {
+	if download && t.path != "" {
 		if ui.menu_item(i18n.tr("Download…"), icon = lucide.DOWNLOAD).clicked { file_link_download(app, t) }
 	}
 	original := t.original != "" && t.original != p.full && !(copy_path && t.original == t.path)
