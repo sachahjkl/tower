@@ -5,6 +5,7 @@
 // the image (image_copy).
 #module tower
 
+#import "std:collections"
 #import "std:memory"
 fmt :: #import "std:format"
 #import "std:hash"
@@ -333,19 +334,16 @@ image_view_open :: proc(app: ^App, ref: Image_Ref, source: ^Chat_Pane = nil) {
 		if !pane_open(app, i) do continue
 		pane := &app.panes[i]
 		if source != nil && pane != source do continue
-		media_sync(pane)
 		l := &pane.chat.media
-
-		for w, k in to_slice(l.walk) {
-			if it := &to_slice(l.items)[w]; it.kind == .Image && it.image.key == ref.key {
-				viewer_walk_set(app, i, k)
-				viewer_open_for(app, pane)
-				return
-			}
+		if k, found := collections.get(&l.walk_by_image, ref.key); found {
+			viewer_walk_set(app, i, k)
+			viewer_open_for(app, pane)
+			return
 		}
 	}
 
 	image_view_open_single(app, ref, source != nil ?source: main_pane(app))
+	app.viewer.walk_lookup = true
 }
 
 image_view_open_single :: proc(app: ^App, ref: Image_Ref, pane: ^Chat_Pane) {
@@ -358,11 +356,9 @@ image_view_open_single :: proc(app: ^App, ref: Image_Ref, pane: ^Chat_Pane) {
 image_view_walk :: proc(app: ^App, pane: ^Chat_Pane, i: int) {
 	l := &pane.chat.media
 
-	for w, k in to_slice(l.walk) {
-		if w != i do continue
-		viewer_walk_set(app, pane_index(app, pane), k)
+	if i >= 0 && i < len(l.walk_by_row) && l.walk_by_row[i] >= 0 {
+		viewer_walk_set(app, pane_index(app, pane), l.walk_by_row[i])
 		viewer_open_for(app, pane)
-		return
 	}
 }
 
@@ -370,6 +366,7 @@ image_view_walk :: proc(app: ^App, pane: ^Chat_Pane, i: int) {
 viewer_open_for :: proc(app: ^App, pane: ^Chat_Pane) {
 	delete(app.viewer.source_chat)
 	app.viewer.source_chat   = (strings.clone(pane.chat.id, context.allocator) or_else "")
+	app.viewer.source_gen    = pane.chat.gen
 	app.viewer.source_pane   = pane_index(app, pane)
 	app.viewer.source_server = app.conn != nil ?app.conn.number: 0
 	owner := ui.view_window_state(&app.program_views, SESSION_WINDOW_VIEW, pane.chat.id)
@@ -380,7 +377,7 @@ viewer_pane :: proc(app: ^App) -> ^Chat_Pane {
 	server := app.conn != nil ?app.conn.number: 0
 	if server != app.viewer.source_server do return nil
 	i := app.viewer.source_pane
-	if !pane_is_shown(app, i) || app.panes[i].chat.id != app.viewer.source_chat { return nil }
+	if !pane_is_shown(app, i) || app.panes[i].chat.id != app.viewer.source_chat || app.panes[i].chat.gen != app.viewer.source_gen { return nil }
 	return &app.panes[i]
 }
 
@@ -400,9 +397,9 @@ viewer_show :: proc(app: ^App, ref: Image_Ref) {
 // The viewer walks nothing: the picture alone.
 @(private = "file")
 viewer_alone :: proc(app: ^App) {
-	delete(app.viewer.spot.occurrence)
-	delete(app.viewer.spot.msg)
-	app.viewer.spot      = {}
+	delete(app.viewer.spot)
+	app.viewer.spot      = ""
+	app.viewer.walk_lookup = false
 	app.viewer.walk_pane = -1
 }
 
@@ -410,27 +407,19 @@ viewer_alone :: proc(app: ^App) {
 // again when the list is made again (a page read above moves every index).
 @(private = "file")
 viewer_walk_set :: proc(app: ^App, slot, k: int) {
+	it := viewer_walk_position(app, slot, k)
+	viewer_show(app, it.kind == .Image ?it.image: {})
+}
+
+@(private = "file")
+viewer_walk_position :: proc(app: ^App, slot, k: int) -> ^Media_Item {
 	l   := &app.panes[slot].chat.media
 	it  := &to_slice(l.items)[to_slice(l.walk)[k]]
-	nth := 0
-
-	if it.occurrence == "" {
-		for j := k - 1; j >= 0; j -= 1 {
-			o := &to_slice(l.items)[to_slice(l.walk)[j]]
-			if o.msg != it.msg do break
-			if o.occurrence == "" && o.part == it.part { nth += 1 }
-		}
-	}
-
-	delete(app.viewer.spot.occurrence)
-	delete(app.viewer.spot.msg)
-	app.viewer.spot = {
-		msg = strings.clone(it.msg, context.allocator) or_else "",
-		occurrence = strings.clone(it.occurrence, context.allocator) or_else "",
-		part = it.part, .nth,
-	}
+	delete(app.viewer.spot)
+	app.viewer.spot = strings.clone(it.walk_key, context.allocator) or_else ""
+	app.viewer.walk_lookup = false
 	app.viewer.walk_pane, app.viewer.walk_at, app.viewer.walk_version = slot, k, l.version
-	viewer_show(app, it.kind == .Image ?it.image: {})
+	return it
 }
 
 // The item the viewer is on, its list made as the messages are now (nil, ok: the picture alone). Not ok: its pane closed,
@@ -438,25 +427,20 @@ viewer_walk_set :: proc(app: ^App, slot, k: int) {
 @(private = "file")
 viewer_current :: proc(app: ^App) -> (it: ^Media_Item, l: ^Media_List, ok: bool) {
 	vw := &app.viewer
-	if vw.walk_pane < 0 do return nil, nil, true
 	pane := viewer_pane(app)
+	if vw.walk_pane < 0 {
+		if vw.walk_lookup && pane != nil {
+			if k, found := collections.get(&pane.chat.media.walk_by_image, vw.ref.key); found {
+				return viewer_walk_position(app, vw.source_pane, k), &pane.chat.media, true
+			}
+		}
+		return nil, nil, true
+	}
 	if pane == nil || pane_index(app, pane) != vw.walk_pane do return
-	media_sync(pane)
 	l = &pane.chat.media
 	if l.version != vw.walk_version {
-		found := -1
-		nth   := 0
-
-		for w, k in to_slice(l.walk) {
-			o := &to_slice(l.items)[w]
-			if o.msg != vw.spot.msg || o.occurrence != vw.spot.occurrence do continue
-			if vw.spot.occurrence != "" { found = k; break }
-			if o.part != vw.spot.part do continue
-			if nth == vw.spot.nth { found = k; break }
-			nth += 1
-		}
-
-		if found < 0 do return
+		found, present := collections.get(&l.walk_by_key, vw.spot)
+		if !present do return
 		vw.walk_at, vw.walk_version = found, l.version
 	}
 	return &to_slice(l.items)[to_slice(l.walk)[vw.walk_at]], l, true
@@ -705,19 +689,19 @@ Image_Viewer :: struct {
 	bar_epoch:     u32, // The previous layout measured the buttons with this font epoch.
 	source_pane:   int,
 	source_chat:   string, // owned; the pane can show a different session after the viewer opens
+	source_gen:    u64,
 	source_server: u64,
 	start:         Image_Ref, // --image=<file>: opened in the viewer once it is decoded (its data owned)
 	// the session's files it walks: the pane (-1: the picture alone), the step, the list's version it was
 	// found in, and the item by its place in the conversation (to find it again in a list made again)
 	walk_pane:    int,
+	walk_lookup:  bool,
 	walk_at:      int,
 	walk_version: u64,
-	spot:         Viewer_Spot,
+	spot:         string,
 	swipe:        ui.Swipe, // the touchpad's gesture over its body: one step per swipe
 }
 
-// An item of the walk by its message, its part, and how many walked items come before it in that part.
-Viewer_Spot :: struct { msg, occurrence: string, part, nth: int }
 
 // An image still being decoded: a moment.
 @(private = "file")

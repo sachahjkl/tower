@@ -48,6 +48,7 @@ Part :: struct {
 	kind:        Part_Kind,
 	ordinal:     int,
 	text:        collections.Array(u8), // text and reasoning
+	media_links: bool,
 	tool_id:     string,
 	tool_name:   string,
 	status:      Tool_Status,
@@ -202,6 +203,8 @@ Chat :: struct {
 	subs:     Sub_Index, // what the conversation says of its sub-agents
 	running:  Sub_Running, // which sub-agents run now
 	media:    Media_List,
+	media_index: ^Media_Index,
+	media_minimum: u64,
 	assets:   Session_Assets,
 	execute_turn_diff:  Execute_Turn_Diff,
 	execute_highlights: collections.Map(rawptr, Execute_Highlight),
@@ -251,18 +254,21 @@ Permission :: struct {
 
 chat_destroy :: proc(c: ^Chat) {
 	assets_clear(&c.assets)
+	media_destroy(c)
 	execute_turn_diff_clear(&c.execute_turn_diff)
-	if m := c.memory; m != nil {
-		mem.growing_arena_destroy(&m.media)
-		mem.growing_arena_destroy(&m.running)
-		mem.growing_arena_destroy(&m.subs)
-		mem.growing_arena_destroy(&m.children)
-		mem.growing_arena_destroy(&m.options)
-		mem.growing_arena_destroy(&m.self)
-		mem.growing_arena_destroy(&m.transcript)
-		mem.free(m, os.heap_allocator())
-	}
+	chat_memory_release(c.memory)
 	c^ = {}
+}
+
+chat_memory_release :: proc(m: ^Chat_Memory) {
+	if m == nil || intrinsics.atomic_sub(&m.refs, 1) != 1 do return
+	mem.growing_arena_destroy(&m.running)
+	mem.growing_arena_destroy(&m.subs)
+	mem.growing_arena_destroy(&m.children)
+	mem.growing_arena_destroy(&m.options)
+	mem.growing_arena_destroy(&m.self)
+	mem.growing_arena_destroy(&m.transcript)
+	mem.free(m, os.heap_allocator())
 }
 
 chat_reset :: proc(c: ^Chat) {
@@ -270,6 +276,7 @@ chat_reset :: proc(c: ^Chat) {
 	chat_destroy(c)
 	c.gen    = gen + 1
 	c.memory = mem.new(Chat_Memory, os.heap_allocator()) or_else nil
+	c.memory.refs = 1
 	c.alloc  = arena_alloc(&c.memory.transcript)
 	c.messages.allocator = c.alloc
 }
@@ -385,7 +392,6 @@ pane_enter :: proc(app: ^App, pane: ^Chat_Pane, id: string) {
 		chat_destroy(&pane.chat)
 		pane.chat     = chat
 		pane.chat.gen = gen + 1
-		if pane.chat.media.made { pane.chat.media.gen = pane.chat.gen }
 	} else {
 		chat_reset(&pane.chat)
 		pane.chat.id      = (strings.clone(id, pane.chat.alloc) or_else "")
@@ -1063,6 +1069,7 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 		// went on to the top of the new page.
 		chat_scroll_event(pane, Scroll_Older_Page {c.view_msg})
 		array_inject_slice(&c.messages, 0, to_slice(page))
+		media_splice(app, c, 0, 0, to_slice(page))
 	} else {
 		// (what the stream began after this page was asked for is not in it)
 		for m in to_slice(c.messages) {
@@ -1077,7 +1084,9 @@ chat_load :: proc(app: ^App, pane: ^Chat_Pane, v: json.Value, older: bool, asked
 		kept := -1
 		if page.count > 0 { for m, i in to_slice(c.messages) { if m.id == to_slice(page)[0].id { kept = i; break } } }
 		if kept <= 0 { c.older = chat_keep_text(c, c.older, cursor) }
-		_ = collections.resize(&c.messages, max(0, kept))
+		first := max(0, kept)
+		media_splice(app, c, first, c.messages.count - first, to_slice(page))
+		_ = collections.resize(&c.messages, first)
 		_ = collections.append_slice(&c.messages, to_slice(page))
 	}
 	// A step describes its own choices, not a later selection by another client.
@@ -1131,6 +1140,7 @@ message_keep_newer :: proc(m, old: ^Message, asked_at: Seq) {
 			if calls := op.execute_calls; calls != nil && newer(calls.touched, asked_at) { np.execute_calls = calls }
 		} else if op.text.count > np.text.count || (op.done && op.text.count == np.text.count) {
 			np.text, np.done = op.text, op.done
+			np.media_links = op.media_links
 		}
 	}
 
@@ -1217,6 +1227,7 @@ message_from_json :: proc(it: json.Value, a: Allocator) -> Message {
 			} else {
 				part.text = collections.array_make(u8, allocator = a)
 				_         = collections.append_slice(&part.text, transmute([]u8)(json.text(p, "text")))
+				part.media_links = part.kind == .Text && strings.contains(json.text(p, "text"), "http")
 				if part.kind == .Reasoning && part.text.count == 0 do continue // (signed, empty: the provider hides it)
 			}
 			_ = collections.append(&m.parts, part)
@@ -1702,10 +1713,11 @@ find_message :: proc(c: ^Chat, id: string) -> ^Message {
 }
 
 // Out of the conversation: it has not been sent, or it no longer will be.
-chat_drop :: proc(c: ^Chat, id: string) {
+chat_drop :: proc(app: ^App, c: ^Chat, id: string) {
 	for m, i in to_slice(c.messages) {
 		if m.id != id do continue
 		collections.ordered_remove(&c.messages, i)
+		media_splice(app, c, i, 1, nil, replace_history = true)
 		if m.event_mail_id != "" { mail_index_rebuild(c) }
 		subs_changed(c)
 		return
@@ -1932,7 +1944,9 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 					c.older, c.loading_older = "", false
 					c.revert_seq = c.seq
 				}
-				_ = collections.resize(&c.messages, max(0, cut))
+				first := max(0, cut)
+				media_splice(app, c, first, c.messages.count - first, nil, replace_history = true)
+				_ = collections.resize(&c.messages, first)
 				mail_index_rebuild(c)
 				subs_changed(c)
 				load_messages(app, &pane, sid)
@@ -2006,6 +2020,15 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 	chat_changed(c) // (what follows changes the messages, or their parts)
 
 	mid := json.text(d, "assistantMessageID")
+	message_count := c.messages.count
+	file_source: ^Message
+	defer {
+		if c.messages.count > message_count {
+			media_splice(app, c, message_count, 0, to_slice(c.messages)[message_count:])
+		} else if file_source != nil {
+			media_message_changed(app, c, file_source)
+		}
+	}
 	switch kind {
 	case "session.inbox.enqueued":
 		item := (json.path(d, "item") or_else nil)
@@ -2025,7 +2048,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		queue_delivered(app, pane, json.text(d, "inboxID"), json.number(ev, "created"))
 	case "session.inbox.cancelled":
 		id := json.text(d, "inboxID")
-		if queue_shown_as_sent(app, pane, id) { chat_drop(c, id) }
+		if queue_shown_as_sent(app, pane, id) { chat_drop(app, c, id) }
 		queue_gone(app, pane, id, false, c.seq)
 	case "session.inbox.delivery.changed":
 		queue_delivery_changed(app, pane, json.text(d, "inboxID"), delivery_of(json.text(d, "delivery")), c.seq)
@@ -2036,6 +2059,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		m.provider = (strings.clone(json.text(d, "model", "providerID"), a) or_else "")
 		m.variant  = (strings.clone(variant_of(d), a) or_else "")
 		m.created  = json.number(d, "started")
+		file_source = m
 		m.streaming = true
 		// (a step started again under the same id: what the last try said of its time is not this one's)
 		m.first_token, m.streamed, m.completed = 0, 0, 0
@@ -2058,7 +2082,12 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		before := m.parts.count
 		p      := text_part(c, m, kind == "session.text.delta" ? .Text: .Reasoning, int(json.number(d, "ordinal")))
 		if before == m.parts.count && (p.kind == .Reasoning || p.text.count > 0) { pane.conversation.tool_groups.deltas += 1 }
+		start := max(0, p.text.count - 3)
 		_ = collections.append_slice(&p.text, transmute([]u8)(json.text(d, "delta")))
+		if p.kind == .Text && (p.media_links || strings.contains(string(to_slice(p.text)[start:]), "http")) {
+			p.media_links = true
+			file_source = m
+		}
 	case "session.text.ended", "session.reasoning.ended":
 		m := assistant(c, mid)
 		k := kind == "session.text.ended" ?Part_Kind.Text: .Reasoning
@@ -2067,7 +2096,7 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 			// Some providers send the summary only in deltas.
 			for &p, i in to_slice(m.parts) {
 				if p.kind != k || p.ordinal != int(json.number(d, "ordinal")) do continue
-				if p.text.count == 0 { collections.ordered_remove(&m.parts, i) } else { p.done = true }
+				if p.text.count == 0 { collections.ordered_remove(&m.parts, i); file_source = m } else { p.done = true }
 				break
 			}
 
@@ -2077,12 +2106,18 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		// (another text than the deltas made: another buffer. What was read from a text is kept by its place and its length, and a
 		// text only grows in its buffer: markdown.read, link_runs)
 		if string(to_slice(p.text)) != t {
+			if k == .Text {
+				has_links := strings.contains(t, "http")
+				if p.media_links || has_links { file_source = m }
+				p.media_links = has_links
+			}
 			p.text = collections.array_make(u8, len(t), a)
 			_      = collections.append_slice(&p.text, transmute([]u8)(t))
 		}
 		p.done = true
 	case "session.tool.input.started":
-		p := tool_part(c, assistant(c, mid), json.text(d, "id"))
+		file_source = assistant(c, mid)
+		p := tool_part(c, file_source, json.text(d, "id"))
 		p.tool_name = (strings.clone(json.text(d, "name"), a) or_else "")
 		p.status    = .Pending
 	case "session.tool.input.delta":
@@ -2094,7 +2129,8 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 	case "session.tool.input.ended":
 		input_stream_end(&tool_part(c, assistant(c, mid), json.text(d, "id")).stream, json.text(d, "text"), a)
 	case "session.tool.called":
-		p   := tool_part(c, assistant(c, mid), json.text(d, "id"))
+		file_source = assistant(c, mid)
+		p   := tool_part(c, file_source, json.text(d, "id"))
 		had := p.sub_session
 		tool_set_input(p, (json.path(d, "input") or_else nil), a)
 		if p.sub_session != had { subs_changed(c) } // (a sub-agent resumed: its session is named)
@@ -2108,7 +2144,8 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		if p.sub_session != "" { children_soon(app) }
 		output_view_part_changed(app, p)
 	case "session.tool.success":
-		p       := tool_part(c, assistant(c, mid), json.text(d, "id"))
+		file_source = assistant(c, mid)
+		p       := tool_part(c, file_source, json.text(d, "id"))
 		p.status = .Done
 		p.done   = true
 		meta := json.path(d, "metadata") or_else nil
@@ -2120,7 +2157,8 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		if p.sub_session != "" { subs_changed(c); children_soon(app) }
 		output_view_part_changed(app, p)
 	case "session.tool.failed":
-		p       := tool_part(c, assistant(c, mid), json.text(d, "id"))
+		file_source = assistant(c, mid)
+		p       := tool_part(c, file_source, json.text(d, "id"))
 		p.status = .Error
 		p.done   = true
 		meta := json.path(d, "metadata") or_else nil

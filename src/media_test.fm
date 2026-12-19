@@ -78,6 +78,60 @@ media_load :: proc(t: ^testing.T, app: ^App, pane: ^Chat_Pane) {
 	chat_load(app, pane, v, false)
 }
 
+media_wait_walk :: proc(s: ^session.Session, count: int) {
+	session.wait_until(s, count, proc(s: ^session.Session, count: int) -> bool {
+		return main_pane((^App)(s.user)).chat.media.walk.count == count
+	}, "the worker publishes the image walk")
+}
+
+@(test)
+media_snapshot_ignores_unrelated_streaming_and_does_not_cross_sessions :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			pane := main_pane(app)
+			media_load(t, app, pane)
+			files_show(app)
+			session.wait_box(s, "file_row_0")
+			media_wait_walk(s, 3)
+			version, builds := pane.chat.media.version, pane.chat.media.builds
+			changes := pane.chat.changes
+			for _ in 0..<12 {
+				bench_event(app, `{"type":"session.reasoning.delta","data":{"sessionID":"ses_bench","assistantMessageID":"a1","ordinal":0,"delta":"https://hidden.example/ "}}`)
+				bench_event(app, `{"type":"session.text.delta","data":{"sessionID":"ses_bench","assistantMessageID":"plain","ordinal":0,"delta":"A plain fragment. "}}`)
+				session.frames(s, 1)
+				testing.expect_value(t, pane.chat.media.version, version)
+				testing.expect_value(t, pane.chat.media.builds, builds)
+			}
+			testing.expect(t, pane.chat.changes > changes, "the transcript changed between frames")
+			bench_event(app, `{"type":"session.text.delta","data":{"sessionID":"ses_bench","assistantMessageID":"plain","ordinal":0,"delta":"See ht"}}`)
+			bench_event(app, `{"type":"session.text.delta","data":{"sessionID":"ses_bench","assistantMessageID":"plain","ordinal":0,"delta":"tps://visible.example/ "}}`)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+				return main_pane((^App)(s.user)).chat.media.filters[.Link].count == 4
+			}, "the worker indexes a URL split across deltas")
+			session.wait_text(s, "https://visible.example/")
+			testing.expect_value(t, pane.chat.media.builds, builds + 1)
+			for item in to_slice(pane.chat.media.items) {
+				testing.expect(t, item.url != "https://hidden.example/", "reasoning stays out of Files")
+			}
+
+			// Do not run a frame between starting the old edit and replacing its transcript.
+			bench_event(app, `{"type":"session.text.delta","data":{"sessionID":"ses_bench","assistantMessageID":"plain","ordinal":0,"delta":"https://stale.example/ "}}`)
+			chat_reset(&pane.chat)
+			pane.chat.id = "ses_new"
+			v, err := json.parse(transmute([]u8)(`{"data":[{"id":"new","type":"user","text":"https://current.example/"}]}`), allocator = context.temp_allocator)
+			if !testing.expect(t, err == nil) do return
+			chat_load(app, pane, v, false)
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+				return main_pane((^App)(s.user)).chat.media.items.count == 1
+			}, "only the current session publishes files")
+			session.wait_text(s, "https://current.example/")
+			session.frames(s, 3)
+			testing.expect(t, session.find_text(s, "https://stale.example/") == nil, "the earlier worker cannot replace the new session")
+			testing.expect_value(t, pane.chat.media.items.count, 1)
+		})
+}
+
 // The session's media: each kind, its count, the conversation's order; a link once; the reasoning not read.
 @(test)
 the_media_of_a_session_are_its_files_and_links_in_order :: proc(t: ^testing.T) {
@@ -87,7 +141,7 @@ the_media_of_a_session_are_its_files_and_links_in_order :: proc(t: ^testing.T) {
 	open_chat(app, "s")
 	bench_clear(app)
 	media_load(t, app, pane)
-	testing.expect(t, media_sync(pane))
+	testing.expect(t, media_collect(pane))
 	l := &pane.chat.media
 	testing.expect_value(t, l.counts[.Image], 2)
 	testing.expect_value(t, l.counts[.Video], 1)
@@ -131,30 +185,30 @@ the_media_list_is_made_again_only_for_what_changed :: proc(t: ^testing.T) {
 	open_chat(app, "s")
 	bench_clear(app)
 	media_load(t, app, pane)
-	media_sync(pane)
+	media_collect(pane)
 	l := &pane.chat.media
 	builds, scans := l.builds, l.scans
 	testing.expect_value(t, scans, 3)
 
-	for _ in 0..<5 { testing.expect(t, !media_sync(pane), "no change, nothing made") }
+	for _ in 0..<5 { testing.expect(t, !media_collect(pane), "no change, nothing made") }
 
 	testing.expect_value(t, l.builds, builds)
 	// a new answer streams a link: its message alone is read
 	bench_event(app, `{"type":"session.step.started","created":1700000200000,"data":{"sessionID":"s","assistantMessageID":"a2","agent":"build","model":{"id":"m","providerID":"p"},"started":1700000200000}}`)
 	bench_event(app, `{"type":"session.text.delta","data":{"sessionID":"s","assistantMessageID":"a2","ordinal":0,"delta":"Also https://new.example/a "}}`)
-	testing.expect(t, media_sync(pane))
+	testing.expect(t, media_collect(pane))
 	testing.expect_value(t, l.counts[.Link], 4)
-	testing.expect_value(t, l.scans, scans + 1)
+	testing.expect_value(t, l.scans, scans + 2)
 	// a tool hands back a picture in it: one more image, at the end of the walk, the other messages not read
 	bench_event(app, `{"type":"session.tool.input.started","data":{"sessionID":"s","assistantMessageID":"a2","id":"c9","name":"read"}}`)
 	bench_event(app, `{"type":"session.tool.success","data":{"sessionID":"s","assistantMessageID":"a2","id":"c9","content":[{"type":"file","mime":"image/png","name":"late.png","uri":"data:image/png;base64,iVBORw0KGgo="}]}}`)
-	testing.expect(t, media_sync(pane))
+	testing.expect(t, media_collect(pane))
 	testing.expect_value(t, l.counts[.Image], 3)
 	testing.expect_value(t, media_name(&to_slice(l.items)[to_slice(l.walk)[l.walk.count - 1]]), "late.png")
-	testing.expect_value(t, l.scans, scans + 2)
+	testing.expect_value(t, l.scans, scans + 4)
 	// another conversation: its own list
 	chat_reset(&pane.chat)
-	testing.expect(t, media_sync(pane))
+	testing.expect(t, !media_collect(pane))
 	testing.expect_value(t, pane.chat.media.items.count, 0)
 }
 
@@ -392,7 +446,7 @@ the_viewer_side_columns_step_once_and_stop_at_the_ends :: proc(t: ^testing.T) {
 			app, s := bench_app(t, draw_frames = false)
 			pane   := main_pane(app)
 			media_load(t, app, pane)
-			media_sync(pane)
+			media_wait_walk(s, 3)
 			l := &pane.chat.media
 			image_view_open(app, to_slice(l.items)[to_slice(l.walk)[0]].image)
 
@@ -435,7 +489,7 @@ the_viewer_steps_through_the_images_and_videos :: proc(t: ^testing.T) {
 			media_hooks()
 			testing.cleanup(t, media_hooks_end, nil)
 			media_load(t, app, pane)
-			media_sync(pane)
+			media_wait_walk(s, 3)
 			l := &pane.chat.media
 			// opened from the screenshot's thumbnail: its place in the walk
 			image_view_open(app, to_slice(l.items)[to_slice(l.walk)[2]].image)
@@ -566,7 +620,7 @@ the_viewer_attaches_the_original_to_the_draft :: proc(t: ^testing.T) {
 			}
 
 			media_load(t, app, pane)
-			media_sync(pane)
+			media_wait_walk(s, 3)
 			l := &pane.chat.media
 			image_view_walk(app, pane, to_slice(l.walk)[2])
 			wait_for_image_dialog(s)

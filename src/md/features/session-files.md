@@ -27,9 +27,13 @@ same panel beside its transcript. Browse the files (Ctrl+P) still opens the proj
   charts keep their labels. The other filters show rows with the name and source. In All, put a bounded image
   thumbnail in the same leading column as the file type icons. The thumbnail opens the shared viewer and
   leaves Go to message and Download available. Build only visible rows or gallery lines.
-- Cache the file list and its filter indices per conversation. Rebuild when a transcript change or a server page
-  changes the inputs. Cache the transcript scan per message, so a new page above it does not scan its text again.
   Request thumbnails only for visible images through the bounded image cache.
+- Send transcript edits and accepted asset pages to a worker in order. A transcript edit replaces only the affected
+  message records. Reasoning deltas never enter the index. A change that adds no files or URLs does not rebuild the list.
+- The worker merges the records and prepares filter and viewer indices. A frame reads the published snapshot and builds
+  only visible rows. The viewer finds its current item by occurrence when the snapshot changes.
+- Keep immutable transcript bytes alive until the worker and snapshot release them. The worker copies mutable state and
+  asset metadata into owned storage. A cleared page or closed conversation cannot publish an earlier result.
 - Go to message scrolls to the top of the source. It can fetch earlier transcript pages. A dialog closes first
   so it does not hide the conversation. The docked panel stays open.
 - Images and videos open the viewer. It walks the current files in conversation order and stops at both ends.

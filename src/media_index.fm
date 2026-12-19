@@ -1,0 +1,415 @@
+#module tower
+
+#import "base:intrinsics"
+#import "std:collections"
+fmt :: #import "std:format"
+mem :: #import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "trame:ui"
+
+// Each edit freezes the headers of the affected transcript rows. Their strings and file bytes stay in
+// the transcript arena, which the index retains. Text deltas only append to the captured prefix.
+Media_Source :: struct {
+	id, text: string,
+	kind: Msg_Kind,
+	at: f64,
+	images: []Image_Ref,
+	files: []File_Ref,
+	parts: []Media_Part,
+}
+
+Media_Part :: struct {
+	kind: Part_Kind,
+	text, input, output, tool_id, tool_name: string,
+	images: []Image_Ref,
+	files: []File_Ref,
+}
+
+Media_Record :: struct {
+	id: string,
+	at: f64,
+	arena: mem.Growing_Arena,
+	items: collections.Array(Media_Item),
+	tools: []Media_Tool,
+}
+
+Media_Tool :: struct { id, name: string }
+
+Media_List :: struct {
+	owner: ^Media_Snapshot,
+	assets: u64,
+	items: collections.Array(Media_Item),
+	walk: collections.Array(int),
+	counts: [Media_Kind]int,
+	filters: [Asset_Type]collections.Array(int),
+	walk_by_image: collections.Map(u64, int),
+	walk_by_key: collections.Map(string, int),
+	walk_by_row: []int,
+	version: u64,
+	builds, scans: int,
+}
+
+Media_Snapshot :: struct {
+	arena: mem.Growing_Arena,
+	list: Media_List,
+}
+
+// Only the ordered chores worker mutates records and the asset page. The window owns the published list.
+Media_Index :: struct {
+	refs: int,
+	closed: Atomic(bool),
+	ready: ^Media_Snapshot,
+	memory: ^Chat_Memory,
+	wake: ^ui.Task_Box,
+	app: ^App,
+	records: collections.Array(^Media_Record),
+	page: ^Media_Edit,
+	asset_version: u64,
+	bytes: Atomic(int),
+	builds, scans: int,
+}
+
+Media_Edit :: struct {
+	index: ^Media_Index,
+	arena: mem.Growing_Arena,
+	version, asset_version: u64,
+	assets: bool,
+	replace_history: bool,
+	rows: []Session_Asset,
+	start, remove: int,
+	messages: []Media_Source,
+}
+
+@(private = "file", thread_local)
+media_version: u64
+
+@(private = "file")
+media_edit :: proc(app: ^App, c: ^Chat) -> ^Media_Edit {
+	h := os.heap_allocator()
+	index := c.media_index
+	if index == nil {
+		index = mem.new(Media_Index, h) or_else nil
+		index^ = {refs = 1, memory = c.memory, wake = ui.task_link(&app.state), .app, asset_version = c.assets.version}
+		intrinsics.atomic_add(&c.memory.refs, 1)
+		c.media_index = index
+	}
+	intrinsics.atomic_add(&index.refs, 1)
+	media_version += 1
+	e := mem.new(Media_Edit, h) or_else nil
+	e^ = {.index, arena = mem.growing_arena_make(h), version = media_version, asset_version = c.assets.version}
+	return e
+}
+
+media_splice :: proc(app: ^App, c: ^Chat, start, remove: int, messages: []Message, replace_history := false) {
+	if remove == 0 && len(messages) == 0 do return
+	e := media_edit(app, c)
+	e.start, e.remove = start, remove
+	e.replace_history = replace_history
+	if replace_history { c.media_minimum = e.version }
+	e.messages, _ = mem.growing_arena_allocate_slice(&e.arena, Media_Source, len(messages))
+	for &m, i in messages {
+		s := &e.messages[i]
+		s^ = {id = m.id, text = m.text, kind = m.kind, at = m.created, images = to_slice(m.images), files = to_slice(m.files)}
+		s.parts, _ = mem.growing_arena_allocate_slice(&e.arena, Media_Part, m.parts.count)
+		for &p, j in to_slice(m.parts) {
+			s.parts[j] = {kind = p.kind, text = string(to_slice(p.text)), input = p.input, output = p.output,
+				tool_id = p.tool_id, tool_name = p.tool_name, images = to_slice(p.images), files = to_slice(p.files)}
+		}
+	}
+	app_chore(app, media_apply_edit, e)
+}
+
+media_message_changed :: proc(app: ^App, c: ^Chat, m: ^Message) {
+	at := int((uintptr(m) - uintptr(raw_data(to_slice(c.messages)))) / size_of(Message))
+	media_splice(app, c, at, 1, to_slice(c.messages)[at:at + 1])
+}
+
+media_assets_changed :: proc(app: ^App, c: ^Chat) {
+	e := media_edit(app, c)
+	e.assets = true
+	e.rows = media_copy_assets(&e.arena, c.assets.rows)
+	app_chore(app, media_apply_edit, e)
+}
+
+@(private = "file")
+media_copy_assets :: proc(arena: ^mem.Growing_Arena, rows: []Session_Asset) -> []Session_Asset {
+	h := arena_alloc(arena)
+	out, _ := mem.growing_arena_allocate_slice(arena, Session_Asset, len(rows))
+	for row, i in rows {
+		row.id = strings.clone(row.id, h) or_else ""
+		row.message = strings.clone(row.message, h) or_else ""
+		row.name = strings.clone(row.name, h) or_else ""
+		row.path = strings.clone(row.path, h) or_else ""
+		row.read = strings.clone(row.read, h) or_else ""
+		row.call = strings.clone(row.call, h) or_else ""
+		row.source = strings.clone(row.source, h) or_else ""
+		out[i] = row
+	}
+	return out
+}
+
+@(private = "file")
+media_free_edit :: proc(e: ^Media_Edit) {
+	if e == nil do return
+	mem.growing_arena_destroy(&e.arena)
+	mem.free(e, os.heap_allocator())
+}
+
+@(private = "file")
+media_free_record :: proc(r: ^Media_Record) {
+	mem.growing_arena_destroy(&r.arena)
+	mem.free(r, os.heap_allocator())
+}
+
+@(private = "file")
+media_free_snapshot :: proc(data: rawptr) {
+	s := (^Media_Snapshot)(data)
+	if s == nil do return
+	mem.growing_arena_destroy(&s.arena)
+	mem.free(s, os.heap_allocator())
+}
+
+@(private = "file")
+media_release :: proc(index: ^Media_Index) {
+	if intrinsics.atomic_sub(&index.refs, 1) != 1 do return
+	for record in to_slice(index.records) { media_free_record(record) }
+	collections.destroy(&index.records)
+	media_free_edit(index.page)
+	media_free_snapshot(index.ready)
+	ui.task_link_release(index.wake)
+	chat_memory_release(index.memory)
+	mem.free(index, os.heap_allocator())
+}
+
+media_destroy :: proc(c: ^Chat) {
+	if index := c.media_index; index != nil {
+		index.closed.store(true, .Release)
+		if index.app.cx.chores.stopping {
+			media_free_snapshot(c.media.owner)
+			media_release(index)
+		} else {
+			if c.media.owner != nil { app_chore(index.app, media_free_snapshot, c.media.owner) }
+			app_chore(index.app, proc(data: rawptr) { media_release((^Media_Index)(data)) }, index)
+		}
+	}
+}
+
+media_memory_used :: proc(c: ^Chat) -> int {
+	records := c.media_index != nil ?c.media_index.bytes.load(.Acquire): 0
+	published := c.media.owner != nil ?c.media.owner.arena.total_allocated: 0
+	return records + published
+}
+
+@(private = "file")
+media_apply_edit :: proc(data: rawptr) {
+	e := (^Media_Edit)(data)
+	index := e.index
+	defer media_release(index)
+	if index.closed.load(.Acquire) { media_free_edit(e); return }
+	version := e.version
+	if e.assets {
+		media_free_edit(index.page)
+		index.page = e
+		index.asset_version = e.asset_version
+	} else {
+		changed := media_replace(index, e) || e.replace_history
+		media_free_edit(e)
+		if !changed do return
+	}
+	s := media_snapshot(index, version)
+	if index.closed.load(.Acquire) { media_free_snapshot(s); return }
+	old := intrinsics.atomic_exchange(&index.ready, s)
+	if old == nil {
+		ui.task_link_post(index.wake, proc(data: rawptr, _: u64) {
+			media_collect_visible((^App)(data))
+		}, index.app)
+	} else {
+		media_free_snapshot(old)
+	}
+}
+
+// A change with no new file, URL, or source metadata never rebuilds the projection.
+@(private = "file")
+media_replace :: proc(index: ^Media_Index, e: ^Media_Edit) -> (changed: bool) {
+	records := to_slice(index.records)
+	fresh := collections.array_make(^Media_Record, len(e.messages), context.temp_allocator)
+	bytes := index.bytes.load(.Relaxed)
+	for &source, i in e.messages {
+		h := os.heap_allocator()
+		r := mem.new(Media_Record, h) or_else nil
+		r^ = {id = source.id, at = source.at, arena = mem.growing_arena_make(h)}
+		r.items.allocator = arena_alloc(&r.arena)
+		tools := collections.array_make(Media_Tool, allocator = r.items.allocator)
+		for part in source.parts {
+			if part.kind == .Tool && part.tool_id != "" {
+				_ = collections.append(&tools, Media_Tool {part.tool_id, part.tool_name})
+			}
+		}
+		r.tools = to_slice(tools)
+		if source.kind == .User || source.kind == .Assistant || (source.kind == .Synthetic && len(source.files) > 0) {
+			media_scan(&source, r)
+			index.scans += 1
+		}
+		old := i < e.remove ?records[e.start + i]: nil
+		if old == nil || !media_same_items(to_slice(old.items), to_slice(r.items)) {
+			if r.items.count > 0 || (old != nil && old.items.count > 0) { changed = true }
+		}
+		if !changed && index.page != nil && (old == nil || old.id != r.id || old.at != r.at || !media_same_tools(old.tools, r.tools)) {
+			for asset in index.page.rows {
+				if asset.message == r.id || (old != nil && asset.message == old.id) { changed = true; break }
+			}
+		}
+		_ = collections.append(&fresh, r)
+		bytes += size_of(Media_Record) + r.arena.total_allocated
+	}
+	for r in records[e.start:e.start + e.remove] {
+		if len(e.messages) < e.remove {
+			if r.items.count > 0 { changed = true }
+			if index.page != nil {
+				for asset in index.page.rows { if asset.message == r.id { changed = true; break } }
+			}
+		}
+		bytes -= size_of(Media_Record) + r.arena.total_allocated
+		media_free_record(r)
+	}
+	collections.remove_range(&index.records, e.start, e.start + e.remove)
+	array_inject_slice(&index.records, e.start, to_slice(fresh))
+	index.bytes.store(bytes, .Release)
+	return
+}
+
+@(private = "file")
+media_same_items :: proc(a, b: []Media_Item) -> bool {
+	if len(a) != len(b) do return false
+	for x, i in a {
+		y := b[i]
+		if x.kind != y.kind || x.from != y.from || x.msg != y.msg || x.part != y.part || x.at != y.at || x.tool != y.tool ||
+			x.url != y.url || x.occurrence != y.occurrence || x.image.key != y.image.key || x.image.name != y.image.name ||
+			x.file.name != y.file.name || x.file.path != y.file.path || raw_data(x.file.data) != raw_data(y.file.data) do return false
+	}
+	return true
+}
+
+@(private = "file")
+media_same_tools :: proc(a, b: []Media_Tool) -> bool {
+	if len(a) != len(b) do return false
+	for x, i in a { if x != b[i] do return false }
+	return true
+}
+
+@(private = "file")
+media_snapshot :: proc(index: ^Media_Index, version: u64) -> ^Media_Snapshot {
+	h := os.heap_allocator()
+	s := mem.new(Media_Snapshot, h) or_else nil
+	s.arena = mem.growing_arena_make(h)
+	a := arena_alloc(&s.arena)
+	l := &s.list
+	index.builds += 1
+	l.owner, l.version, l.builds, l.scans = s, version, index.builds, index.scans
+	l.assets = index.asset_version
+	l.items.allocator, l.walk.allocator = a, a
+	assets: []Session_Asset
+	if index.page != nil {
+		assets = media_copy_assets(&s.arena, index.page.rows)
+	}
+	indexed := collections.map_make(string, ^Session_Asset, allocator = context.temp_allocator)
+	sources := collections.map_make(string, ^Media_Record, allocator = context.temp_allocator)
+	links := collections.map_make(string, bool, allocator = context.temp_allocator)
+	for &asset in assets {
+		_ = collections.set(&indexed, asset.id, &asset)
+		_ = collections.set(&sources, asset.message, nil)
+	}
+	for r in to_slice(index.records) {
+		if source := collections.get_ptr(&sources, r.id); source != nil { source^ = r }
+		for it in to_slice(r.items) {
+			if it.kind == .Link {
+				if collections.has(&links, it.url) do continue
+				_ = collections.set(&links, it.url, true)
+				it.url = strings.clone(it.url, a) or_else ""
+			}
+			if asset := collections.get(&indexed, it.occurrence) or_else nil; asset != nil && asset.message == it.msg {
+				it.asset = asset
+				it.kind = asset_media_kind(asset.kind)
+				collections.remove(&indexed, it.occurrence)
+			}
+			it.occurrence = strings.clone(it.occurrence, a) or_else ""
+			_ = collections.append(&l.items, it)
+		}
+	}
+	extra := collections.array_make(Media_Item, indexed.count, context.temp_allocator)
+	for &asset, i in assets {
+		if !collections.remove(&indexed, asset.id) do continue
+		item := Media_Item {msg = asset.message, part = -1, at = asset.created, occurrence = asset.id, asset = &asset, order = i}
+		item.kind = asset_media_kind(asset.kind)
+		r := collections.get(&sources, item.msg) or_else nil
+		if r != nil { item.at = r.at }
+		switch asset.source {
+		case "user": item.from = .Prompt
+		case "tool", "written", "generated":
+			item.from = .Tool
+			if r != nil && asset.call != "" {
+				for tool in r.tools {
+					if tool.id == asset.call { item.tool = tool.name; break }
+				}
+			}
+		case: item.from = .Answer
+		}
+		_ = collections.append(&extra, item)
+	}
+	media_merge_extra(&l.items, to_slice(extra))
+	media_list_indices(l, a)
+	return s
+}
+
+@(private = "file")
+media_list_indices :: proc(l: ^Media_List, a: Allocator) {
+	for k in Asset_Type { l.filters[k].allocator = a }
+	l.walk_by_image = collections.map_make(u64, int, allocator = a)
+	l.walk_by_key = collections.map_make(string, int, allocator = a)
+	l.walk_by_row = mem.make_slice(int, l.items.count, a) or_else nil
+	positions := collections.map_make(string, int, allocator = context.temp_allocator)
+	for &it, i in to_slice(l.items) {
+		l.walk_by_row[i] = -1
+		if it.kind == .Image || it.kind == .Video {
+			key := it.occurrence
+			if key == "" {
+				part := fmt.temp("{}:part:{}", it.msg, it.part)
+				nth := collections.get(&positions, part) or_else 0
+				_ = collections.set(&positions, part, nth + 1)
+				key = fmt.to_string("{}:{}", part, nth, allocator = a)
+			}
+			it.walk_key = key
+			l.walk_by_row[i] = l.walk.count
+			_ = collections.set(&l.walk_by_key, key, l.walk.count)
+			if it.image.key != 0 && !collections.has(&l.walk_by_image, it.image.key) {
+				_ = collections.set(&l.walk_by_image, it.image.key, l.walk.count)
+			}
+			_ = collections.append(&l.walk, i)
+		}
+		l.counts[it.kind] += 1
+		_ = collections.append(&l.filters[.All], i)
+		_ = collections.append(&l.filters[media_filter(it.kind)], i)
+	}
+}
+
+media_collect :: proc(pane: ^Chat_Pane) -> bool {
+	c := &pane.chat
+	index := c.media_index
+	if index == nil do return false
+	s := intrinsics.atomic_exchange(&index.ready, (^Media_Snapshot)(nil))
+	if s == nil do return false
+	if s.list.assets != c.assets.version || s.list.version < c.media_minimum || s.list.version <= c.media.version {
+		app_chore(index.app, media_free_snapshot, s)
+		return false
+	}
+	if c.media.owner != nil { app_chore(index.app, media_free_snapshot, c.media.owner) }
+	c.media = s.list
+	return true
+}
+
+media_collect_visible :: proc(app: ^App) {
+	for &pane, i in app.panes {
+		if pane_is_shown(app, i) && media_collect(&pane) { ui.wake_within(pane_window(app, &pane), 1) }
+	}
+}
