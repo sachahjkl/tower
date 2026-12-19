@@ -9,6 +9,7 @@ Bucket totals can differ from measured usage. Keep both sets of figures as repor
 Put the current context before cumulative session statistics. First answer how much space remains before compaction.
 Use a circular gauge for measured usage against the model limit. Mark the compaction threshold on the same scale.
 Draw the percentage directly on the panel background. An inner border competes with the gauge arc.
+Keep the threshold marker on the arc only. Align all three labels so readers can scan the figures.
 Show one decimal for a fractional percentage. Reserve 100% for when usage reaches the model limit.
 Show the remaining token count as text. If usage reaches the threshold, say so without predicting when the server will compact.
 If the server omits the threshold, show space to the model limit instead. An unknown limit has no percentage or fill.
