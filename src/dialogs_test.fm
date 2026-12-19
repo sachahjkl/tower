@@ -819,6 +819,94 @@ the_form_makes_an_automation :: proc(t: ^testing.T) {
 	testing.expect_value(t, problem, "Say when")
 }
 
+@(test)
+automation_edit_keeps_script_args_and_only_sends_changed_fields :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := bench_new()
+	e := &app.cx.automations.edit
+	automations_open(app, "a")
+	bench_answer(app, bench_take(t, .Automations), 200, `{"data":[]}`)
+	automation_edit_open(app, "aut_code")
+	read := bench_take(t, .Automation_Read)
+	testing.expect_value(t, read.path, "/api/experimental/automation/aut_code")
+	bench_answer(app, read, 200, `{"data":{"id":"aut_code","sessionID":"a","name":"Waiting","tz":"Europe/Paris",
+		"status":"paused","expires":1893456000000,"runCount":7,"state":{"count":7},"timeout":"10 minutes",
+		"trigger":{"type":"at","at":"2026-12-31T09:00:00+01:00"},
+		"action":{"type":"code","code":"const count = 1;\nreturn { state: count };","args":{"deploy":false}}}}`)
+	testing.expect_value(t, e.mode, When_Mode.At)
+	testing.expect_value(t, ui.text_edit_string(&e.content), "const count = 1;\nreturn { state: count };")
+	testing.expect_value(t, ui.line_edit_string(&e.schedule), "2026-12-31T09:00:00+01:00")
+	testing.expect_value(t, ui.line_edit_string(&e.timeout), "10 minutes")
+
+	ui.text_edit_set(&e.content, " \n")
+	automation_edit_submit(app)
+	testing.expect_value(t, e.problem, "Enter the script")
+	testing.expect_value(t, bench_count(.Automation_Edited), 0)
+
+	ui.text_edit_set(&e.content, "  return { state: 8 };\n")
+	e.mode = .Every
+	ui.line_edit_set(&e.schedule, "")
+	automation_edit_submit(app)
+	testing.expect_value(t, e.problem, "Say when")
+	testing.expect_value(t, bench_count(.Automation_Edited), 0)
+
+	ui.line_edit_set(&e.schedule, " 2 hours ")
+	ui.line_edit_set(&e.timeout, "")
+	automation_edit_submit(app)
+	automation_edit_submit(app)
+	testing.expect_value(t, bench_count(.Automation_Edited), 1)
+	change := bench_take(t, .Automation_Edited)
+	testing.expect_value(t, change.method, "PATCH")
+	testing.expect_value(t, change.path, "/api/experimental/automation/aut_code")
+	testing.expect_value(t, change.body, `{"action":{"type":"code","code":"  return { state: 8 };\n","args":{"deploy":false}},"trigger":{"type":"every","every":"2 hours","tz":"Europe/Paris"},"timeout":false}`)
+	bench_answer(app, change, 400, `{"message":"Invalid duration"}`)
+	testing.expect_value(t, e.save.message, "Invalid duration")
+	testing.expect_value(t, ui.text_edit_string(&e.content), "  return { state: 8 };\n")
+	testing.expect_value(t, ui.line_edit_string(&e.schedule), " 2 hours ")
+
+	ui.text_edit_set(&e.content, e.original.content)
+	e.mode = e.original.mode
+	ui.line_edit_set(&e.schedule, e.original.schedule)
+	ui.line_edit_set(&e.timeout, " 5 minutes ")
+	automation_edit_submit(app)
+	change = bench_take(t, .Automation_Edited)
+	testing.expect_value(t, change.body, `{"timeout":"5 minutes"}`)
+	bench_answer(app, change, 200, `{"data":{"id":"aut_code"}}`)
+	testing.expect_value(t, e.id, "")
+	testing.expect_value(t, bench_count(.Automations), 1)
+}
+
+@(test)
+automation_edit_replies_stay_in_their_session_and_server :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := bench_new()
+	first := app.conn
+	edit := &app.cx.automations.edit
+	automations_open(app, "a")
+	automation_edit_open(app, "aut_shared")
+	old := bench_take(t, .Automation_Read)
+	automations_open(app, "b")
+	automation_edit_open(app, "aut_shared")
+	bench_answer(app, old, 200, `{"data":{"id":"aut_shared","sessionID":"a","trigger":{"type":"every","every":"1 hour"},"action":{"type":"shell","command":"pwd"}}}`)
+	testing.expect_value(t, edit.read.state, remote.State.Loading)
+	bench_answer(app, bench_take(t, .Automation_Read), 200, `{"data":{"id":"aut_shared","sessionID":"b","trigger":{"type":"every","every":"1 hour"},"action":{"type":"shell","command":"pwd"}}}`)
+	ui.line_edit_set(&edit.schedule, "2 hours")
+	automation_edit_submit(app)
+	old = bench_take(t, .Automation_Edited)
+	bench_clear(app)
+
+	world_new(app, bench_conn(app))
+	automations_open(app, "b")
+	automation_edit_open(app, "aut_shared")
+	bench_answer(app, bench_take(t, .Automation_Read), 200, `{"data":{"id":"aut_shared","sessionID":"b","trigger":{"type":"cron","cron":"0 9 * * 1"},"action":{"type":"prompt","prompt":"New server"}}}`)
+	bench_answer(app, old, 200, `{"data":{"id":"aut_shared"}}`)
+	testing.expect_value(t, edit.id, "aut_shared")
+	testing.expect_value(t, ui.text_edit_string(&edit.content), "New server")
+	testing.expect_value(t, bench_count(.Automations), 1)
+	world_show(app, first)
+	testing.expect_value(t, edit.id, "")
+}
+
 @(private = "file")
 automation_typed :: proc(s: ^Automations, prompt: string) {
 	ui.line_edit_set(&s.prompt, prompt)

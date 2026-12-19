@@ -99,9 +99,12 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
     (`stop_run`, take-back.md).
   - **The sub-agents while some run** (priority 3): their count in words ("2 active") and a pulsing dot. The past
     ones are a glyph (priority 0): history, read rarely.
+  - **The figures** (priority 2): one item shows the token counts and any reported cost. It opens Statistics.
+    Keep it ahead of browsing actions. The More tools button takes space when the first item folds.
+    In a detached caption, use an icon. Keep the figures in its tooltip and in its More tools row.
   - **Media** (priority 1): a glyph, there only while the session has media, held down while its panel is open.
-  - **The figures** (the tokens, and the cost when there is one; priority 0): one item that opens the Statistics.
-    They are read, not acted on, and the Statistics panel says them in full.
+  - **Assets** (priority −1): fold this browsing action before the figures in both main and detached sessions.
+    Keep it available in the header's More tools menu.
 
 ## Layout decisions
 
@@ -113,10 +116,13 @@ from how a person uses it. The rule: **what a person acts on or must see stays; 
 - **Calm**: a tool in words has no face at rest (the toolkit's default); Send stays raised, the act the bar exists for.
   The shield's glyph is in its mode's hue (`icon_intent`: nothing asked, yellow). A chooser that a tool opened lights
   it (`lit`), a mode that is on holds it down (`on`).
-- **The header**: the title column is as wide as its words (`children_sum`, strictness 0); the bar takes the rest
+- **The main header**: the title column is as wide as its words (`children_sum`, strictness 0); the bar takes the rest
   (`fill_least`, at least the "…" button's room). The layout takes the room from the bar's share first
   (`share_slack`), so the title shrinks only when the bar has folded everything. The actions are one `end` group:
   they stand at the bar's end and fold.
+- **The detached caption**: the title and toolbar share the space left by the window controls. Let the title
+  and path truncate so Media and Statistics can stay beside the drag handle. Use the same More tools menu
+  when the caption cannot fit all actions.
 - **The session's id shows beside the title on hover only when the bar has room for it** (its free width in the last
   layout). Shown anyway, it took the room of an action under the pointer, and that action jumped into the "…" menu.
   - **The decision does not move what it decides on.** The id takes the bar's room, so the free width of the last

@@ -152,6 +152,8 @@ Req_Kind :: enum u8 {
 	Project_Icon, // PATCH /api/project/:id {icon.override} (the tag: the project)
 	Stats, // GET /api/experimental/session/stats: the project's totals
 	Created, // POST /api/session: the new session
+	Scratch_Location, // POST /api/experimental/location/scratch
+	Scratch_Created, // POST /api/session using the scratch location
 	Action, // a POST whose answer only matters when it fails
 	Archive, // PATCH /api/session/:id (archive or restore)
 	Prompt, // POST /api/session/:id/prompt, /command: an Outgoing, what failed comes back to the composer
@@ -185,6 +187,8 @@ Req_Kind :: enum u8 {
 	Pty_Size, // PUT /api/pty/:id, one at a time (the tag: the shell)
 	Automations, // GET /api/experimental/automation
 	Automation_Made, // POST
+	Automation_Read, // GET /api/experimental/automation/:id
+	Automation_Edited, // PATCH /api/experimental/automation/:id
 	Automation_Done, // DELETE, POST .../pause, /resume
 	Artifacts, // GET /api/experimental/artifacts
 	Artifact_Read, // GET .../:id
@@ -192,6 +196,7 @@ Req_Kind :: enum u8 {
 	Artifact_Download, // GET .../:id for a bundle saved to the chosen folder
 	Chat_Artifacts, // GET /api/experimental/artifacts: those of the session shown (tag: its id)
 	Artifact_Done, // DELETE
+	Session_Assets, // GET /api/experimental/session/:id/asset
 	Plugins, // GET /api/plugin
 	Plugins_Check, // POST /api/plugin/check: the same list, looked up again
 	Plugin_Update, // POST /api/plugin/update
@@ -231,7 +236,7 @@ Req_Kind :: enum u8 {
 	Queue_First_Withdraw, // DELETE .../inbox/:message: a copy taken back, the reorder stopped (the tag: "run:copy")
 	Output_Read, // GET /api/shell/:id/output: for a view of a command (the tag: the command)
 	Output_State, // GET /api/shell/:id: ... how it stands
-	Context, // GET /api/session/:id/context: what the model has in front of it
+	Context, // GET /api/experimental/session/:id/context/usage
 	Session_Viewed, // POST /api/session/:id/view: the end of its last run was seen
 	Missed_Report, // GET /api/session/:id/message: what a run of a session "What you missed" lists did
 	Mcp_Request, // server mutation initiated by a tools.tower.* MCP call
@@ -278,7 +283,10 @@ Request :: struct {
 	artifact_view:        Artifact_View_Target,
 	slash_draft:        string, // Clear only the command that started the request.
 	execute_turn_files: Execute_Turn_Files,
+	context_usage:      ^Context_Usage,
 	cd_folders:         []Cd_Folder,
+	asset_dir:          string,
+	asset_page:         Asset_Page,
 	value:      json.Value,
 	unreadable: bool,
 }
@@ -322,7 +330,7 @@ supersede_server_read :: proc(app: ^App, r: ^Request) {
 // connection until its answer ran. The workers give no order: what must follow another is asked when the other's answer comes
 // (a shell's size). `pane`: the pane it is asked for; nil is the main view's, whose acts (the sidebar, the commands,
 // the palette) name no pane.
-request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag := "", delay := 0, reading: ^remote.Remote = nil, out: u64 = 0, conn: ^Conn = nil, prompt: Maybe(Prompt_Parts) = nil, pane: ^Chat_Pane = nil, artifact_destination := "", artifact_view := Artifact_View_Target {}, slash_draft := "") {
+request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag := "", delay := 0, reading: ^remote.Remote = nil, out: u64 = 0, conn: ^Conn = nil, prompt: Maybe(Prompt_Parts) = nil, pane: ^Chat_Pane = nil, artifact_destination := "", artifact_view := Artifact_View_Target {}, slash_draft := "", asset_dir := "") {
 	writes := method != "GET" && method != "HEAD"
 	frozen := app.continuity.preparing || app.continuity.quiesced
 	if frozen && kind == .Inbox do return // Reading this queue initiates a write in its answer.
@@ -347,6 +355,7 @@ request :: proc(app: ^App, kind: Req_Kind, method, path: string, body := "", tag
 	if r.continuity_read { r.stream_epoch = to.continuity.stream_epoch }
 	r.artifact_destination = strings.clone(artifact_destination, context.allocator) or_else ""
 	r.slash_draft   = strings.clone(slash_draft, context.allocator) or_else ""
+	r.asset_dir     = strings.clone(asset_dir, context.allocator) or_else ""
 	r.artifact_view = {strings.clone(artifact_view.entry, context.allocator) or_else "", strings.clone(artifact_view.suffix, context.allocator) or_else ""}
 	if kind == .Sessions {
 		app.sessions_request += 1
@@ -508,6 +517,7 @@ req_read :: proc(r: ^Request) {
 	}
 	r.read_in = (mem.new(mem.Growing_Arena, context.allocator) or_else nil)
 	_         = arena_init_growing(r.read_in)
+	owner     := context.allocator
 	// (on an error the parser frees what it made with context.allocator, not with `allocator`: the arena's must be both)
 	_ctx := context; _ctx.allocator = arena_alloc(r.read_in); context = _ctx
 	v, err := json.parse(transmute([]u8)(r.resp), allocator = context.allocator)
@@ -517,11 +527,16 @@ req_read :: proc(r: ^Request) {
 		if !r.unreadable { r.prepared = sessions_prepare(v, r) }
 	}
 	if r.kind == .Home_Search && !r.unreadable { r.matches = home_search_read(v, context.allocator) }
+	if r.kind == .Session_Assets && !r.unreadable { assets_read(r, v) }
 	if r.kind == .Slash_CD_List && !r.unreadable { r.cd_folders = cd_folders_read(v, server_path_separator(r.tag) == '\\') }
 	if (r.kind == .Artifact_Open || r.kind == .Artifact_Download) && !r.unreadable { r.artifact_url = artifact_materialize(r, v) }
 	if r.kind == .Execute_Turn_Diff && !r.unreadable {
 		r.unreadable = json.array(v, "data") == nil
 		if !r.unreadable { r.execute_turn_files = execute_turn_files_read(v, r.tag, context.allocator) }
+	}
+	if r.kind == .Context && !r.unreadable {
+		r.context_usage = context_usage_read(v, r.tag, owner)
+		r.unreadable = r.context_usage == nil
 	}
 }
 
@@ -538,6 +553,7 @@ answers_spent_free :: proc(app: ^App) {
 request_free :: proc(r: ^Request) {
 	sessions_release(r.previous)
 	sessions_release(r.prepared)
+	context_usage_free(r.context_usage)
 	if r.read_in != nil {
 		mem.growing_arena_destroy(r.read_in)
 		mem.free(r.read_in, context.allocator)
@@ -545,6 +561,7 @@ request_free :: proc(r: ^Request) {
 	delete(r.method); delete(r.path); delete(r.body); delete(r.tag); delete(r.resp)
 	delete(r.artifact_destination)
 	delete(r.slash_draft)
+	delete(r.asset_dir)
 	delete(r.artifact_view.entry); delete(r.artifact_view.suffix)
 	mem.free(r, context.allocator)
 }
@@ -617,6 +634,8 @@ quiet_on_fail :: proc(_: ^App, _: ^Request, _: Failure, _: string) -> (told: boo
 	.Project_Icon = {on_ok = project_icon_on_ok}, // (failed: the toast says it, the icon is as it was)
 	.Stats = {json = true, on_ok = stats_on_ok, on_fail = quiet_on_fail},
 	.Created = {json = true, on_ok = created_on_ok, on_fail = created_on_fail},
+	.Scratch_Location = {json = true, on_ok = scratch_location_on_ok, on_fail = scratch_on_fail, on_left = scratch_on_left},
+	.Scratch_Created = {json = true, on_ok = scratch_created_on_ok, on_fail = scratch_on_fail, on_left = scratch_on_left},
 	.Action = {},
 	.Reload = {on_ok = lifecycle_on_ok, on_fail = lifecycle_on_fail},
 	.Restart = {on_ok = lifecycle_on_ok, on_fail = lifecycle_on_fail},
@@ -651,10 +670,13 @@ quiet_on_fail :: proc(_: ^App, _: ^Request, _: Failure, _: string) -> (told: boo
 	.Pty_Size = {on_ok = pty_size_on_ok, on_fail = pty_size_on_fail},
 	.Automations = {json = true, on_ok = automations_on_ok, on_fail = quiet_on_fail},
 	.Automation_Made = {json = true, on_ok = automation_made_on_ok, on_fail = automation_made_on_fail},
+	.Automation_Read = {json = true, on_ok = automation_edit_on_read, on_fail = quiet_on_fail},
+	.Automation_Edited = {json = true, on_ok = automation_edit_on_saved, on_fail = automation_edit_on_fail},
 	.Automation_Done = {on_ok = automation_done_on_ok},
 	.Artifacts = {json = true, on_ok = artifacts_on_ok, on_fail = quiet_on_fail},
 	.Artifact_Read = {json = true, on_ok = artifact_read_on_ok, on_fail = quiet_on_fail},
 	.Artifact_Open = {json = true, life = .Chat_Gen, on_ok = artifact_open_on_ok},
+	.Session_Assets = {json = true, life = .Chat, on_ok = assets_on_ok, on_fail = assets_on_fail},
 	.Artifact_Download = {json = true, on_ok = artifact_download_on_ok},
 	.Chat_Artifacts = {json = true, on_ok = chat_artifacts_on_ok, on_fail = quiet_on_fail}, // (no cards: nothing worth a toast)
 	.Artifact_Done = {on_ok = artifact_done_on_ok},
@@ -770,6 +792,7 @@ answer_live :: proc(app: ^App, r: ^Request) {
 		answer_left(app, r)
 		return
 	}
+	if r.kind == .Context && (!app.stats.open || !context_target_current(app)) do return
 	if !r.ok {
 		// (this request failed: whether the connection is down is for the event stream to say, stream_up)
 		log.warn(fmt.temp("request failed: {} {}: {}", r.method, r.path, r.resp))
@@ -890,6 +913,11 @@ load_older :: proc(app: ^App, pane: ^Chat_Pane, b: ^ui.Box) {
 	if c.older == "" || c.loading || c.loading_older || !c.loaded do return
 	if c.older_failed > 0 && ui.now_ms() - c.older_failed < OLDER_RETRY_MS do return
 	if min(b.view_off.y, b.view_target.y) > b.size.y * OLDER_MARGIN do return
+	ask_older(app, pane)
+}
+
+ask_older :: proc(app: ^App, pane: ^Chat_Pane) {
+	c := &pane.chat
 	c.loading_older = true
 	c.older_failed  = 0
 	request(app, .Older, "GET", fmt.temp("/api/session/{}/message?limit={}&cursor={}", pane.chat.id, app.prefs.page_size, tk_http.component_encode(pane.chat.older, context.temp_allocator)), tag = pane.chat.id, pane = pane)
@@ -1090,6 +1118,7 @@ stream_up :: proc(app: ^App) {
 	}
 	refresh_sessions(app)
 
+	_ = assets_changed(app, "", restart = true)
 	for &pane, i in app.panes { if pane_is_shown(app, i) { chat_read(app, &pane) } }
 
 	for id in waits_sessions(app) { if !pane_shows(app, id) { session_waits_load(app, id) } } // (chat_read read those of each pane's)

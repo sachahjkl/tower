@@ -56,6 +56,10 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 | **The swarm** (Ctrl+Shift+W): every sub-agent, what it does, what waits for you | **Session media**: a session's images, files and links in one panel |
 | ![The mark editor open on a chart](docs/screenshots/draw.webp) | ![Pinned sessions at the top of the sidebar, a question of the agent](docs/screenshots/pinned.webp) |
 | **Draw on an image** before you send it: arrows, boxes, text, blur, crop | **Pinned sessions** stay at the top; a question of the agent waits in the composer's place |
+| ![Session assets with two chart thumbnails](docs/screenshots/session-assets.webp) | ![Edit a scheduled script](docs/screenshots/automation-edit.webp) |
+| **Assets**: filter files and return to the message that mentions them | **Edit an automation**: change its script, schedule and timeout |
+| ![Start a scratch session from Home](docs/screenshots/scratch-session.webp) | ![Open full output from the tool menu](docs/screenshots/full-output.webp) |
+| **New scratch session**: start without a project | **Open full output**: read the lines OpenCode left out |
 
 ## What it does
 
@@ -72,11 +76,16 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Code Mode** shows individual actions under `execute`. Open **Full view** for the recorded source or diff.
   **View file** opens the current file. If a write has only a path, **Turn diff** shows all changes to that file
   during the same turn. Click a linked mail sender or recipient to open its session.
+- **Session assets.** Open **Assets** in the session toolbar. Filter images, videos, audio files and documents by type.
+  Select a source message to return to the conversation. You can preview supported images and download available files.
+  The OpenCode server must enable `session_asset`.
 - **Session files.** Right-click a file in a tool call or a reply to copy its full path or name.
   Open a local file or its folder, or choose **Open in side panel** to read it beside the conversation.
   Right-click inside the reader for the same file actions. Press Ctrl+F to search the file.
   Markdown opens in the side panel with a choice of Preview or Source.
   Artifact links open through the conversation's server.
+  If OpenCode saves truncated tool output, right-click the tool and select **Open full output**.
+  For large files, the reader shows a preview. Select **Download** to save the complete file.
 - **[Moshi visuals](https://getmoshi.app/docs/inline-visuals)**: click the title in a reply to open the interactive page.
   Tower reads up to 512 KiB from the session's computer and opens an isolated copy in Preview or your default browser.
   Right-click the title to copy the path or download the original HTML file.
@@ -163,8 +172,9 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 - **Go back to a prompt**, its files restored, after seeing which. What a session or a prompt changed, file by file.
 - **Move a session** to another folder, **export** it to a file and **import** it, with or without its text.
 - **Statistics of a session** (its token count in the header, Ctrl+I): tokens in, out, reasoning, cache reads and
-  writes, cost, cache hits, the context the last step filled against the model's window, time and pace, tool calls by
+  writes, cost, cache hits, measured context usage, time and pace, tool calls by
   tool (failures counted), models, its sub-agents, and the whole project's totals from the server.
+  Expand a context category to see its largest contributors. The panel shows the compaction threshold when OpenCode reports it.
   In a narrow window, the right panel moves below the conversation. Press Tab to focus the chart.
   Use the arrow keys to inspect input tokens for the last 128 loaded steps. Widening the window keeps the selected step.
 - **Settings** (Ctrl+,): the common settings of the toolkit's programs, searched, with an Advanced part, export and import:
@@ -183,7 +193,14 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   A copy that runs from the Nix store is never offered an install or an update. The `setup` and `desktop` packages of
   trame do the work.
 
+- **Edit an automation.** In the command palette, select **Automations of this session**.
+  Select the pencil to change the schedule, prompt, script or shell command. Scripts and shell commands accept a timeout.
+  Saving keeps the automation's ID and run history.
+
 ## The server
+
+To start without a project, open **Home** (Ctrl+H) and select **New scratch session**.
+OpenCode creates a persistent directory on the selected server. Files stay there when you close Tower.
 
 Without arguments the client uses this computer's opencode server: where the background service runs
 (`~/.local/state/opencode/service.json`, what `opencode service status` prints), else what `~/.config/opencode/service.json`

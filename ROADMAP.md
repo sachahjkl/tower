@@ -36,8 +36,6 @@
   desktop's account flow.
 - **The model that writes titles** (opencode 2.4.4, `agents.title.model` in the configuration). A setting on the server's
   page picks the model that Regenerate the title and new sessions use.
-- **The full output of a long shell call** (opencode 2.4.4, `fullOutputPath`). A shell call whose output was cut keeps
-  its start and end; its card opens the whole file, downloaded first from a remote server.
 - **Sizes and dates of a remote server's files.** /api/fs/list gives only a path and a type, so the file browser hides
   these columns for a server; show them when the server gives them.
 

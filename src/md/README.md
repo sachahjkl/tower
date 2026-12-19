@@ -56,6 +56,8 @@ purpose, the decisions, what was refused.
 
 ## File Index
 
+- [features/session-assets.md](features/session-assets.md): the server's paginated asset index and its source messages.
+
 - [features/live-update.md](features/live-update.md): session ownership and recovery across a live update
 
 - [infrastructure/startup-io.md](infrastructure/startup-io.md): transfer loaded stores to the first window without reading files on its thread.
@@ -63,6 +65,7 @@ purpose, the decisions, what was refused.
 - [features/full-diff.md](features/full-diff.md): who owns a patch during loading and review.
 
 - [features/home-search.md](features/home-search.md): title search beyond the recent sessions on one server.
+- [features/scratch-sessions.md](features/scratch-sessions.md): create a session in a persistent directory without a project.
 - [features/session-sync.md](features/session-sync.md): selections across clients and the transcript after a committed revert.
 - [features/recent-conversations.md](features/recent-conversations.md): transcript ownership and eviction between pane visits.
 
@@ -169,6 +172,7 @@ purpose, the decisions, what was refused.
   MCP servers page under their server; a session's wake-up as a note with its data.
 - [features/freeform-tools.md](features/freeform-tools.md): a tool input of one long text shows as text, streamed through
   an explicit decoder of the input's JSON fragments.
+- [features/statistics-context.md](features/statistics-context.md): measured context usage, compaction and the largest contributors.
 - [features/step-speed.md](features/step-speed.md): a step's latency and writing speed from `time.firstToken`, per model
   in the Statistics panel and at the end of an answer.
 - [features/remote-download.md](features/remote-download.md): a file of the server's computer downloaded here: in

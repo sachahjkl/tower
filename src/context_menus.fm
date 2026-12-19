@@ -94,6 +94,15 @@ ctx_open :: proc(app: ^App, kind: Ctx_Kind, msg := "", part := 0, image := Image
 	file_link_free(&app.ctx_menu.target.file)
 	image_ref_delete(&app.ctx_menu.target.image)
 	app.ctx_menu.target = {.kind, msg = (strings.clone(msg, context.allocator) or_else ""), .part, child = (strings.clone(child, context.allocator) or_else ""), image = image_ref_clone(image), pane = pane_index(app, pane != nil ?pane: main_pane(app))}
+	if kind == .Tool && app.conn != nil && caps_has(app, .Files) {
+		origin := pane != nil ?pane: main_pane(app)
+		if m := find_msg(origin, msg); m != nil {
+			if p := ctx_tool_part(origin, m, &app.ctx_menu.target); p != nil && p.full_output_path != "" {
+				path := p.full_output_path
+				app.ctx_menu.target.file = file_link_clone(file_link_target(app, origin, "", path))
+			}
+		}
+	}
 	app.ctx_menu.window = built_state(app)
 	ui.menu_open(CTX_MENU_KEY, ui.mouse_pos())
 }
@@ -131,6 +140,13 @@ ctx_window :: proc(app: ^App) -> ^ui.State {
 find_msg :: proc(pane: ^Chat_Pane, id: string) -> ^Message {
 	for &m in to_slice(pane.chat.messages) { if m.id == id do return &m }
 
+	return nil
+}
+
+@(private = "file")
+ctx_tool_part :: proc(pane: ^Chat_Pane, m: ^Message, target: ^Ctx_Target) -> ^Part {
+	if target.child != "" do return execute_child_find(pane, m.id, target.child)
+	if target.part >= 0 && target.part < m.parts.count do return &to_slice(m.parts)[target.part]
 	return nil
 }
 
@@ -324,10 +340,11 @@ context_menu :: proc(app: ^App, em: f32) {
 			}
 		case .Tool:
 			target := &app.ctx_menu.target
+			if target.file.path != "" && ui.menu_item(i18n.tr("Open full output"), icon = lucide.FILE_TEXT).clicked {
+				ctx_view_file(app, target.file)
+			}
 			if m := find_msg(pane, target.msg); m != nil {
-				if target.child != "" {
-					if p := execute_child_find(pane, m.id, target.child); p != nil { tool_menu(app, pane, m, p) }
-				} else if target.part < m.parts.count { tool_menu(app, pane, m, &to_slice(m.parts)[target.part]) }
+				if p := ctx_tool_part(pane, m, target); p != nil { tool_menu(app, pane, m, p) }
 			}
 		case .Image:
 			image := app.ctx_menu.target.image

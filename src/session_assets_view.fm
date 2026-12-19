@@ -1,0 +1,153 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:math"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:host"
+#import "trame:ui"
+
+ASSETS_VIEW :: "session_assets"
+
+assets_available :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	return pane.chat.id != "" && app.conn != nil && !conn_stopped(app.conn) && .Session_Assets in app.conn.caps
+}
+
+assets_toggle :: proc(app: ^App) {
+	_ = ui.view_toggle(&app.program_views, ASSETS_VIEW, app, owner = &app.state)
+	host.host_settle(&app.window)
+}
+
+assets_tool :: proc(app: ^App, pane: ^Chat_Pane) {
+	if !assets_available(app, pane) do return
+	priority :: -1
+	if w := app.session_windows.building; w != nil {
+		if ui.toolbar_tool("assets", {label = i18n.tr("Assets"), icon = lucide.PACKAGE_OPEN, .priority, on = w.body == ASSETS_VIEW}) {
+			session_window_body(w, ASSETS_VIEW)
+		}
+		return
+	}
+	_ = ui.toolbar_command(&app.palette.actions, "session.assets", {label = i18n.tr("Assets"), .priority}, widget_id = "assets")
+}
+
+assets_view :: proc(_: ^ui.View, app: ^App) {
+	assets_body(app, main_pane(app))
+}
+
+@(private = "file")
+asset_labels :: proc() -> [Asset_Type]string {
+	return {i18n.tr("All types"), i18n.tr("Images"), i18n.tr("Videos"), i18n.tr("Audio"), i18n.tr("Documents")}
+}
+
+assets_body :: proc(app: ^App, pane: ^Chat_Pane) {
+	a  := &pane.chat.assets
+	em := ui.font_size()
+	if !assets_available(app, pane) {
+		ui.empty_state("assets_unavailable", {icon = lucide.PACKAGE_OPEN, title = i18n.tr("Session assets are unavailable")})
+		return
+	}
+	if a.state == .Idle && online(app) { assets_ask(app, pane) }
+
+	ui.space(ui.SPACE_2)
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.row(.Center, id = "###asset_filters") {
+		ui.space(ui.PAGE_MARGIN)
+		labels := asset_labels()
+		kind := int(a.kind)
+		if ui.dropdown("asset_type", labels[:], &kind) { assets_filter(app, pane, Asset_Type(kind)) }
+		ui.spacer(ui.fill())
+		ui.space(ui.PAGE_MARGIN)
+	}
+	ui.space(ui.SPACE_2)
+
+	switch a.state {
+	case .Idle:
+		info_line(app, "###assets_offline", i18n.tr("Not connected"), em)
+	case .Loading:
+		info_line(app, "###assets_loading", i18n.tr("Loading…"), em)
+	case .Failed:
+		error := ui.Empty_State {icon = lucide.ALERT_CIRCLE, title = i18n.tr("Could not load session assets"), note = a.error}
+		if online(app) { error.actions = {{text = i18n.tr("Try again"), icon = lucide.REFRESH_CW}} }
+		if ui.empty_state("assets_failed", error) == 0 { assets_ask(app, pane) }
+		if a.state == .Failed { assets_pages(app, pane, a) }
+	case .Ready:
+		if len(a.rows) == 0 { ui.empty_state("assets_empty", {icon = lucide.PACKAGE_OPEN, title = i18n.tr("No assets match this filter")}) }
+		else { assets_rows(app, pane, a, em) }
+		assets_pages(app, pane, a)
+	}
+}
+
+@(private = "file")
+assets_rows :: proc(app: ^App, pane: ^Chat_Pane, a: ^Session_Assets, em: f32) {
+	ui.next({width = ui.fill(), height = ui.fill()})
+	if rows, ok := ui.vlist("###assets_list", &a.list, a.ids, ids_version = a.ticket); ok {
+		for i in rows.first..<rows.last {
+			item := &a.rows[i]
+			asset_row(app, pane, a, item, i, em, !rows.guessed)
+		}
+	}
+}
+
+@(private = "file")
+asset_row :: proc(app: ^App, pane: ^Chat_Pane, a: ^Session_Assets, item: ^Session_Asset, i: int, em: f32, load: bool) {
+	size := math.round(em * 2.45)
+	name := item.name != "" ?item.name: i18n.tr("Unnamed asset")
+	ui.next({height = ui.px(size + math.round(em)), cross = .Center})
+	row := ui.list_row(&a.list, i, name)
+	if ui.parent(row.box) { asset_row_content(app, pane, item, name, size, em, load, a.list.activated && i == a.list.sel) }
+}
+
+@(private = "file")
+asset_row_content :: proc(app: ^App, pane: ^Chat_Pane, item: ^Session_Asset, name: string, size, em: f32, load, activated: bool) {
+	ui.space(ui.PAGE_MARGIN)
+	ref := Image_Ref {}
+	if item.kind == .Image && item.read != "" && item.bytes <= f64(MD_IMAGE_BYTES) {
+		ref = md_image_get(app, {server = app.conn.number, chat = pane.chat.id, read = item.read, version = item.updated}, load)
+	}
+	if ref.key != 0 {
+		ref.name = name
+		if image_tile(app, "###asset_thumbnail", ref, size).clicked { image_view_open_single(app, ref, pane) }
+	} else {
+		icons := [Asset_Type]string {.Image = lucide.IMAGE, .Video = lucide.FILM, .Audio = lucide.MUSIC, .Document = lucide.FILE_TEXT}
+		ui.next({width = ui.px(size), height = ui.px(size), axis = .X})
+		if ui.row(.Center, id = "###asset_icon") {
+			ui.spacer(ui.fill())
+			glyph(icons[item.kind], ui.theme_color("weak text"), math.round(em * ICON_REGULAR))
+			ui.spacer(ui.fill())
+		}
+	}
+	if activated && ref.key != 0 { image_view_open_single(app, ref, pane) }
+	ui.space(ui.SPACE_2)
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.column(id = "###asset_description") {
+		text("name", name, ui.theme_color("text"), {height = ui.px(math.round(em * 1.25))}, ui.fill())
+		text("mime", item.mime, ui.theme_color("weak text"), {height = ui.px(math.round(em * 1.15)), font_size = em * FS_CAPTION}, ui.fill())
+	}
+	can_download := item.read != "" && app.conn.transport.receive != nil
+	download_tip := can_download ?i18n.tr("Download…"): i18n.tr("This asset’s bytes are unavailable")
+	if ui.button("asset_download", icon = lucide.DOWNLOAD, o = {size = .Small, tip = download_tip, disabled = !can_download}).clicked {
+		download_ask_source(app, app.conn, name, item.read, preview_link = true, owner = built_state(app))
+	}
+	if ui.button("asset_source", icon = lucide.MESSAGE_SQUARE, o = {size = .Small, tip = i18n.tr("Go to message")}).clicked {
+		assets_go_to(app, pane, item.message)
+	}
+	ui.space(ui.PAGE_MARGIN)
+}
+
+@(private = "file")
+assets_pages :: proc(app: ^App, pane: ^Chat_Pane, a: ^Session_Assets) {
+	has_previous := a.before.count > 0
+	has_next     := a.state == .Ready && a.next != ""
+	if !has_previous && !has_next do return
+	ui.next({width = ui.fill(), height = ui.children_sum()})
+	if ui.row(.Center, id = "###asset_pages") {
+		ui.space(ui.PAGE_MARGIN)
+		if ui.button("assets_newer", icon = lucide.CHEVRON_LEFT, o = {tip = i18n.tr("Newer assets"), disabled = !has_previous}).clicked { assets_page_move(app, pane, false) }
+		ui.spacer(ui.fill())
+		text("page", fmt.temp(i18n.tr("Page {}"), a.before.count + 1), ui.theme_color("weak text"))
+		ui.spacer(ui.fill())
+		if ui.button("assets_older", icon = lucide.CHEVRON_RIGHT, o = {tip = i18n.tr("Older assets"), disabled = !has_next}).clicked { assets_page_move(app, pane, true) }
+		ui.space(ui.PAGE_MARGIN)
+	}
+	ui.space(ui.SPACE_2)
+}

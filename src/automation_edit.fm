@@ -1,0 +1,244 @@
+#module tower
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:math"
+mem :: #import "std:memory"
+#import "std:strings"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+remote :: #import "trame:remote"
+#import "trame:ui"
+
+Automation_Edit :: struct {
+	id: string,
+	read, save: remote.Remote,
+	arena: mem.Growing_Arena,
+	original: Automation_Edit_Values,
+	name, zone, action, extra_key, extra_value: string,
+	mode: When_Mode,
+	content: ui.Text_Edit,
+	schedule, timeout: ui.Line_Edit,
+	problem: string,
+	fresh: bool,
+}
+
+Automation_Edit_Values :: struct {
+	mode: When_Mode,
+	content, schedule, timeout: string,
+}
+
+automation_editable :: proc(trigger, action: string) -> bool {
+	return (trigger == "at" || trigger == "every" || trigger == "cron") &&
+		(action == "prompt" || action == "code" || action == "shell")
+}
+
+automation_edit_end :: proc(e: ^Automation_Edit) {
+	delete(e.id)
+	e.id = ""
+	remote.reset(&e.read)
+	remote.reset(&e.save)
+	mem.growing_arena_destroy(&e.arena)
+	e.original = {}
+	e.name, e.zone, e.action, e.extra_key, e.extra_value = "", "", "", "", ""
+	ui.text_edit_destroy(&e.content)
+	ui.line_edit_destroy(&e.schedule)
+	ui.line_edit_destroy(&e.timeout)
+	e.content, e.schedule, e.timeout = {}, {}, {}
+	delete(e.problem)
+	e.problem = ""
+	e.fresh = false
+}
+
+automation_edit_open :: proc(app: ^App, id: string) {
+	s := &app.cx.automations
+	if id == "" || s.edit.id != "" do return
+	s.edit.id = strings.clone(id, context.allocator) or_else ""
+	automation_edit_ask(app)
+}
+
+@(private = "file")
+automation_edit_ask :: proc(app: ^App) {
+	e := &app.cx.automations.edit
+	remote.begin(&e.read)
+	request(app, .Automation_Read, "GET", automation_item_path(e.id), reading = &e.read)
+}
+
+automation_edit_on_read :: proc(app: ^App, _: ^Request, v: json.Value) {
+	s := &app.cx.automations
+	e := &s.edit
+	info := json.path(v, "data") or_else nil
+	if json.text(info, "id") != e.id || json.text(info, "sessionID") != s.session {
+		remote.settle(&e.read, .Failed, i18n.tr("Unreadable answer"))
+		return
+	}
+	trigger := json.path(info, "trigger") or_else nil
+	action := json.path(info, "action") or_else nil
+	trigger_type, action_type := json.text(trigger, "type"), json.text(action, "type")
+	if !automation_editable(trigger_type, action_type) {
+		remote.settle(&e.read, .Refused, i18n.tr("This automation cannot be edited here."))
+		return
+	}
+
+	a := arena_renew(&e.arena)
+	e.name = strings.clone(json.text(info, "name"), a) or_else ""
+	e.zone = strings.clone(json.text(trigger, "tz", default = json.text(info, "tz")), a) or_else ""
+	e.action = strings.clone(action_type, a) or_else ""
+
+	switch action_type {
+	case "prompt": e.extra_key = "to"
+	case "code": e.extra_key = "args"
+	}
+	if extra := json.path(action, e.extra_key) or_else nil; extra != nil {
+		e.extra_value = json.marshal_string(extra, {}, a) or_else ""
+	}
+
+	mode: When_Mode
+	schedule := json.text(trigger, trigger_type)
+	switch trigger_type {
+	case "at":
+		mode = .At
+		if strings.has_prefix(schedule, "in ") { mode = .In; schedule = schedule[len("in "):] }
+	case "every": mode = .Every
+	case "cron": mode = .Cron
+	}
+	e.original = {
+		.mode,
+		content = strings.clone(json.text(action, automation_content_key(action_type)), a) or_else "",
+		schedule = strings.clone(schedule, a) or_else "",
+		timeout = strings.clone(json.text(info, "timeout"), a) or_else "",
+	}
+	e.mode = mode
+	ui.text_edit_set(&e.content, e.original.content)
+	ui.line_edit_set(&e.schedule, e.original.schedule)
+	ui.line_edit_set(&e.timeout, e.original.timeout)
+	e.fresh = true
+}
+
+@(private = "file")
+automation_content_key :: proc(action: string) -> string {
+	switch action {
+	case "code": return "code"
+	case "shell": return "command"
+	}
+	return "prompt"
+}
+
+automation_edit_submit :: proc(app: ^App) {
+	e := &app.cx.automations.edit
+	if e.id == "" || e.read.state != .Ready || e.save.state == .Loading do return
+	changes, problem := automation_edit_body(e)
+	delete(e.problem)
+	e.problem = strings.clone(problem, context.allocator) or_else ""
+	if problem != "" do return
+	if changes == "" {
+		automation_edit_end(e)
+		return
+	}
+	remote.begin(&e.save)
+	request(app, .Automation_Edited, "PATCH", automation_item_path(e.id), changes, reading = &e.save)
+}
+
+@(private = "file")
+automation_edit_body :: proc(e: ^Automation_Edit) -> (changes, problem: string) {
+	content := ui.text_edit_string(&e.content)
+	schedule := strings.trim_space(ui.line_edit_string(&e.schedule))
+	timeout := strings.trim_space(ui.line_edit_string(&e.timeout))
+	fields: [3]string
+	count := 0
+	quoted :: proc(s: string) -> string { return json.quote(s, context.temp_allocator) or_else `""` }
+
+	if content != e.original.content {
+		if strings.trim_space(content) == "" {
+			switch e.action {
+			case "code": return "", i18n.tr("Enter the script")
+			case "shell": return "", i18n.tr("Say what to run")
+			}
+			return "", i18n.tr("Say what to ask")
+		}
+		extra := e.extra_value != "" ?fmt.temp(`,"{}":{}`, e.extra_key, e.extra_value): ""
+		fields[count] = fmt.temp(`"action":{{"type":"{}","{}":{}{}}}`, e.action, automation_content_key(e.action), quoted(content), extra)
+		count += 1
+	}
+	if e.mode != e.original.mode || schedule != strings.trim_space(e.original.schedule) {
+		if schedule == "" do return "", i18n.tr("Say when")
+		if e.mode == .In { schedule = fmt.temp("in {}", schedule) }
+		key := WHEN_MODES[e.mode].key
+		zone := e.zone != "" ?fmt.temp(`,"tz":{}`, quoted(e.zone)): ""
+		fields[count] = fmt.temp(`"trigger":{{"type":"{}","{}":{}{}}}`, key, key, quoted(schedule), zone)
+		count += 1
+	}
+	if e.action != "prompt" && timeout != strings.trim_space(e.original.timeout) {
+		fields[count] = fmt.temp(`"timeout":{}`, timeout == "" ? "false": quoted(timeout))
+		count += 1
+	}
+	if count == 0 do return "", ""
+	return fmt.temp("{{{}}}", strings.join(fields[:count], ",", context.temp_allocator) or_else ""), ""
+}
+
+automation_edit_on_saved :: proc(app: ^App, r: ^Request, v: json.Value) {
+	e := &app.cx.automations.edit
+	if json.text(v, "data", "id") != e.id {
+		answer_failed(app, r, .Unreadable, i18n.tr("Unreadable answer"))
+		return
+	}
+	automation_edit_end(e)
+	automation_changed(app)
+}
+
+automation_edit_on_fail :: proc(app: ^App, _: ^Request, _: Failure, _: string) -> bool {
+	return app.visiting != nil || ui.view_is_open(&app.program_views, AUTOMATIONS_VIEW)
+}
+
+automation_edit_form :: proc(app: ^App, em: f32) {
+	e := &app.cx.automations.edit
+	ready := read_shown(app, "###sc_edit_read", &e.read, em, automation_edit_ask)
+	saving := e.save.state == .Loading
+	if ready {
+		section_label("sc_edit_name", first_line(e.name), em)
+		ui.space(ui.SPACE_2)
+		if ui.disabled(saving) {
+			label := i18n.tr("Prompt")
+			switch e.action {
+			case "code": label = i18n.tr("Script")
+			case "shell": label = i18n.tr("Command")
+			}
+			info_line(app, "###sc_edit_content_label", label, em)
+			ui.space(ui.SPACE_1)
+			ui.a11y({name = label})
+			style: ui.Style_Mod
+			if e.action != "prompt" { style.font = app.mono }
+			ui.next({width = ui.fill(), height = ui.px(math.round(em * 7))})
+			res: ui.Edit_Result
+			if ui.style(style) { res = ui.text_edit("###sc_edit_content", &e.content, {wrap = true, tab_indents = e.action == "code"}) }
+			if e.fresh { ui.set_focus(res.box.key); e.fresh = false }
+			ui.space(ui.SPACE_2)
+			automation_when_modes("###sc_edit_mode", &e.mode, ui.fill(), em)
+			ui.space(ui.SPACE_2)
+			m := WHEN_MODES[e.mode]
+			unit := e.zone != "" && e.mode != .In ?e.zone: i18n.tr(m.unit)
+			field_line("###sc_edit_schedule", &e.schedule, m.hint, em, label = i18n.tr("Schedule"), unit = unit)
+			if e.action != "prompt" {
+				ui.space(ui.SPACE_2)
+				field_line("###sc_edit_timeout", &e.timeout, i18n.tr("No limit"), em, label = i18n.tr("Timeout"))
+			}
+		}
+		if e.problem != "" || remote.failed(&e.save) {
+			ui.space(ui.SPACE_2)
+			info_line(app, "###sc_edit_failed", e.problem != "" ?e.problem: e.save.message, em, ui.hue(.Red))
+		}
+	}
+	ui.space(ui.SPACE_2)
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###sc_edit_buttons") {
+		ui.spacer(ui.fill())
+		if ui.button("sc_edit_cancel", i18n.tr("Cancel"), o = {disabled = saving}).clicked { automation_edit_end(e) }
+		if ready {
+			ui.space(ui.SPACE_2)
+			if ui.button("sc_edit_save", i18n.tr("Save"), lucide.CHECK, {intent = .Success, disabled = saving, busy = saving}).clicked {
+				automation_edit_submit(app)
+			}
+		}
+	}
+	ui.space(ui.SPACE_2)
+}

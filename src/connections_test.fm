@@ -31,6 +31,53 @@ live_another :: proc(app: ^App, i: int) -> ^Conn {
 }
 
 @(test)
+scratch_session_stays_on_its_server_after_a_switch :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app := live_bench()
+	a   := app.conn
+	scratch_create(app)
+	loc := bench_take(t, .Scratch_Location)
+
+	b := live_another(app, 1)
+	composer_set(&main_pane(app).composer, "Second server draft")
+	bench_answer(app, loc, 200, `{"directory":"/scratch/42"}`)
+	made := bench_take(t, .Scratch_Created)
+	testing.expect_value(t, made.conn, a)
+	testing.expect_value(t, app.conn, b)
+
+	world_show(app, a)
+	bench_answer(app, made, 200, `{"data":{"id":"scratch"}}`)
+	nav_apply(app)
+	testing.expect_value(t, main_pane(app).chat.id, "")
+	testing.expect(t, !a.scratch_pending)
+	refreshed := bench_take(t, .Sessions)
+	testing.expect_value(t, refreshed.conn, a)
+	bench_answer(app, refreshed, 200, `{"data":[{"id":"scratch","directory":"/scratch/42"}]}`)
+	testing.expect(t, find_session(app, "scratch") != nil)
+
+	world_show(app, b)
+	testing.expect_value(t, ui.text_edit_string(&main_pane(app).composer.area), "Second server draft")
+	testing.expect(t, find_session(app, "scratch") == nil)
+	bench_clear(app)
+}
+
+@(test)
+scratch_session_cannot_continue_on_a_replacement_connection :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app := live_bench()
+	a   := app.conn
+	scratch_create(app)
+	loc := bench_take(t, .Scratch_Location)
+	conn_disconnect(app, a)
+	b := live_another(app, 0)
+	bench_answer(app, loc, 200, `{"directory":"/scratch/42"}`)
+	testing.expect_value(t, app.conn, b)
+	testing.expect_value(t, bench_count(.Scratch_Created), 0)
+	testing.expect(t, scratch_can_create(app))
+	bench_clear(app)
+}
+
+@(test)
 a_background_connection_follows_its_events_and_answers :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := live_bench()

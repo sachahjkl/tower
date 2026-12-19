@@ -1,0 +1,174 @@
+#module tower
+
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:sync"
+#import "std:testing"
+#import "trame:png"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+ASSET_TEST_BLOB :: "blob_0123456789ab0123456789ABCD"
+ASSET_TEST_CONTENT :: "/api/experimental/blob/" + ASSET_TEST_BLOB + "/content"
+ASSET_TEST_EMPTY :: `{"data":[],"cursor":{"next":null}}`
+
+@(test)
+session_assets_pages_keep_their_filter_and_reject_stale_replies :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "ses_assets")
+	a := &pane.chat.assets
+
+	assets_ask(app, pane)
+	old := bench_take(t, .Session_Assets)
+	testing.expect_value(t, old.path, "/api/experimental/session/ses_assets/asset?order=desc&limit=24")
+	assets_filter(app, pane, .Document)
+	document := bench_take(t, .Session_Assets)
+	testing.expect(t, strings.has_suffix(document.path, "&type=document"))
+	bench_answer(app, old, 503, `{"message":"off"}`)
+	testing.expect_value(t, a.state, Assets_State.Loading)
+	bench_answer(app, document, 200, `{"data":[{"id":"asset_doc","sessionID":"ses_assets","messageID":"msg_doc","type":"document","name":"report.pdf","mime":"application/pdf","environmentID":"local","path":"/work/report.pdf"}],"cursor":{"next":"a+/="}}`)
+	if !testing.expect_value(t, len(a.rows), 1) do return
+	testing.expect_value(t, a.rows[0].read, download_read_path("", "/work/report.pdf"))
+	assets_page_move(app, pane, true)
+	page := bench_take(t, .Session_Assets)
+	testing.expect(t, strings.has_suffix(page.path, "&type=document&cursor=a%2B%2F%3D"))
+	bench_answer(app, page, 200, ASSET_TEST_EMPTY)
+	testing.expect_value(t, a.state, Assets_State.Ready)
+	testing.expect_value(t, a.next, "")
+	assets_page_move(app, pane, false)
+	back := bench_take(t, .Session_Assets)
+	testing.expect_value(t, back.path, "/api/experimental/session/ses_assets/asset?order=desc&limit=24&type=document")
+
+	open_chat(app, "ses_other")
+	assets_ask(app, pane)
+	next := bench_take(t, .Session_Assets)
+	bench_answer(app, back, 200, ASSET_TEST_EMPTY)
+	testing.expect_value(t, pane.chat.assets.state, Assets_State.Loading)
+	bench_answer(app, next, 200, ASSET_TEST_EMPTY)
+	testing.expect_value(t, pane.chat.assets.kind, Asset_Type.All)
+	testing.expect_value(t, pane.chat.assets.state, Assets_State.Ready)
+}
+
+@(test)
+session_assets_recover_from_errors_and_invalidate_index_updates :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app  := bench_new()
+	pane := main_pane(app)
+	open_chat(app, "ses_assets")
+	a := &pane.chat.assets
+	assets_ask(app, pane)
+	bench_answer(app, bench_take(t, .Session_Assets), 503, `{"message":"off"}`)
+	testing.expect_value(t, a.state, Assets_State.Failed)
+	testing.expect(t, strings.contains(a.error, "session_asset"))
+	assets_ask(app, pane)
+	inflight := bench_take(t, .Session_Assets)
+	bench_event(app, `{"type":"session.asset.added","data":{"sessionID":"ses_elsewhere"}}`)
+	testing.expect(t, !a.dirty)
+	bench_event(app, `{"type":"session.asset.added","data":{"sessionID":"ses_assets"}}`)
+	testing.expect(t, a.dirty)
+	bench_answer(app, inflight, 200, ASSET_TEST_EMPTY)
+	testing.expect_value(t, a.state, Assets_State.Idle)
+	assets_ask(app, pane)
+	bench_answer(app, bench_take(t, .Session_Assets), 200, `{"data":[{"id":"paired","sessionID":"ses_assets","messageID":"msg_paired","type":"audio","environmentID":"remote-1","path":"/work/clip.ogg"}],"cursor":{}}`)
+	if !testing.expect_value(t, len(a.rows), 1) do return
+	testing.expect_value(t, a.rows[0].read, "")
+	bench_event(app, `{"type":"session.revert.staged","data":{"sessionID":"ses_assets"}}`)
+	testing.expect_value(t, a.state, Assets_State.Idle)
+}
+
+@(test)
+session_assets_isolate_equal_session_ids_across_servers :: proc(t: ^testing.T) {
+	_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+	app   := bench_new()
+	first := app.conn
+	_ = collections.append(&app.live, first)
+	pane := main_pane(app)
+	open_chat(app, "ses_same")
+	assets_ask(app, pane)
+	prior := bench_take(t, .Session_Assets)
+
+	second := bench_conn(app)
+	world_new(app, second)
+	pane_enter(app, main_pane(app), "ses_same")
+	assets_ask(app, main_pane(app))
+	shown := bench_take(t, .Session_Assets)
+	bench_answer(app, prior, 200, `{"data":[{"id":"first_file","sessionID":"ses_same","messageID":"msg_first","type":"video"}],"cursor":{}}`)
+	testing.expect_value(t, main_pane(app).chat.assets.state, Assets_State.Loading)
+	testing.expect_value(t, len(main_pane(app).chat.assets.rows), 0)
+	bench_answer(app, shown, 200, ASSET_TEST_EMPTY)
+	testing.expect_value(t, main_pane(app).chat.assets.state, Assets_State.Ready)
+
+	world_show(app, first)
+	if !testing.expect_value(t, len(main_pane(app).chat.assets.rows), 1) do return
+	testing.expect_value(t, main_pane(app).chat.assets.rows[0].message, "msg_first")
+}
+
+@(test)
+session_assets_tab_previews_a_blob_and_jumps_to_an_unloaded_message :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			rgba   := [4]u8 {200, 30, 20, 255}
+			data   := png.encode(rgba, 1, 1, allocator = context.temp_allocator)
+			c, f   := dl_fake_conn(app, string(data))
+			to_slice(app.servers)[c.server].local = false
+			pane   := main_pane(app)
+			pane.chat.older = "outside"
+			assets_toggle(app)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return bench_count(.Session_Assets) == 1 }, "Assets asks for the first page")
+			body := fmt.temp(`{{"data":[{{"id":"image","sessionID":"{}","messageID":"msg_asset_source","type":"image","mime":"image/png","blobID":"{}","path":"/work/picture.png"}}],"cursor":{{"next":null}}}}`, BENCH_CHAT_ID, ASSET_TEST_BLOB)
+			bench_answer(app, bench_take(t, .Session_Assets), 200, body)
+			session.wait_box(s, "asset_thumbnail")
+			sync.lock(&f.lock)
+			testing.expect_value(t, f.paths.count, 1)
+			if f.paths.count == 1 { testing.expect_value(t, to_slice(f.paths)[0], ASSET_TEST_CONTENT) }
+			sync.unlock(&f.lock)
+			session.click(s, "asset_thumbnail")
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return image_view_shown((^App)(s.user)) }, "Assets opens the image viewer")
+			ui.view_close(&app.program_views, IMAGE_VIEW)
+
+			session.resize(s, {590, s.win.size.y})
+			session.wait_idle(s)
+			testing.expect_value(t, s.win.size.x, 590)
+			testing.expect(t, session_view_active(app, ASSETS_VIEW), "Assets remains visible at 590 px")
+			filter := session.get(s, "asset_type")
+			testing.expect(t, filter.rect.min.x >= 0 && filter.rect.max.x <= 590, "the filter fits at 590 px")
+			session.click_at(s, session.center(filter))
+			session.click_at(s, session.center(session.wait_text(s, "Images")))
+			filtered := bench_take(t, .Session_Assets)
+			if !testing.expect(t, strings.has_suffix(filtered.path, "&type=image"), "the filter sends an image request at 590 px") do return
+			bench_answer(app, filtered, 200, body)
+			session.wait_box(s, "asset_thumbnail")
+			testing.expect(t, session_view_active(app, ASSETS_VIEW), "the filtered list stays in the Assets panel")
+			testing.expect_value(t, session.get(s, "cur", within = session.get(s, "asset_type")).text, "Images")
+
+			list     := session.get(s, "assets_list")
+			download := session.get(s, "asset_download", within = list)
+			source   := session.get(s, "asset_source", within = list)
+			testing.expectf(t, download.rect.min.x >= list.rect.min.x && download.rect.max.x <= source.rect.min.x && source.rect.max.x <= min(list.rect.max.x, 590),
+				"row actions fit without overlap at 590 px: Download {}, Go to message {}, list {}", download.rect, source.rect, list.rect)
+			session.click_at(s, session.center(download))
+			if !testing.expect(t, ui.file_dialog_shown(&app.state), "Download opens the save dialog at 590 px") do return
+			session.wait_text(s, "Download picture.png")
+			session.key(s, .Escape)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return !ui.file_dialog_shown(s.state) }, "the save dialog closes")
+			testing.expect(t, session_view_active(app, ASSETS_VIEW), "cancelling Save returns to the Assets panel")
+			session.wait_box(s, "asset_source")
+			session.click(s, "asset_source")
+			older := bench_take(t, .Older)
+			testing.expect(t, strings.has_suffix(older.path, "&cursor=outside"))
+			bench_answer(app, older, 200, `{"data":[{"id":"msg_asset_source","type":"user","text":"The source of the asset"}],"cursor":{"next":null}}`)
+			restoring, ok := pane.view.chat_scroll.(Scroll_Restoring)
+			testing.expect(t, ok && restoring.msg == "msg_asset_source")
+			testing.expect_value(t, pane.chat.assets.source, "")
+			session.resize(s, BENCH_SIZE)
+			session.wait_idle(s)
+			testing.expect(t, session_view_active(app, ASSETS_VIEW), "Assets remains visible after widening again")
+			testing.expect_value(t, session.get(s, "cur", within = session.get(s, "asset_type")).text, "Images")
+		})
+}

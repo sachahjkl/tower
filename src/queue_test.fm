@@ -937,61 +937,65 @@ statistics_do_not_block_the_keys :: proc(t: ^testing.T) {
 	testing.expect(t, command_keyed(app, command_find("session.new")))
 }
 
-@(private = "file")
-CONTEXT :: `{"data":[
-	{"id":"m0","type":"model-switched","time":{"created":1}},
-	{"id":"u","type":"user","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","time":{"created":1},"files":[{"data":"AAAA","mime":"image/png","name":"a.png","source":{"type":"inline"}}]},
-	{"id":"m1","type":"assistant","agent":"build","model":{"id":"mod","providerID":"p"},"time":{"created":2},
-	 "tokens":{"input":3000,"output":10,"reasoning":0,"cache":{"read":7000,"write":0}},
-	 "content":[{"type":"reasoning","text":"bbbbbbbb"},{"type":"text","text":"cccc"},
-	            {"type":"tool","id":"t","name":"read","time":{"created":2},"state":{"status":"completed","input":{"filePath":"a.txt"},"content":[{"type":"text","text":"dddd"}]}}]},
-	{"id":"i","type":"idle","outcome":"succeeded","time":{"created":3}}
-]}`
+context_fixture :: proc(id: string) -> string {
+	body, _ := strings.replace(`{"data":{"sessionID":"fixture","throughSeq":7,"compacted":false,"compactionCount":0,
+		"estimatedTotal":4200,"window":{"measured":3700,"limit":10000,"compactionTrigger":8500,"lastOutput":10,"lastReasoning":0},
+		"cache":{"last":{"input":3700,"cacheRead":0,"cacheWrite":0},"session":{"input":3700,"cacheRead":0,"cacheWrite":0},"misses":1},
+		"media":{"count":0,"bytes":0,"dims":[]},"prompt":{"source":"live","system":[],"tools":[]},"steps":[],
+		"buckets":[{"id":"chat","tokens":1000,"count":3,"items":[
+			{"id":"a","label":"First prompt","tokens":200,"chars":700},
+			{"id":"b","label":"Answer","tokens":600,"chars":2100}]},
+			{"id":"files","tokens":3200,"count":1,"items":[{"id":"c","label":"test.txt","tokens":3200,"chars":3200}]}]}}`, "fixture", id, 1, context.temp_allocator)
+	return body
+}
 
 @(test)
-the_context_says_what_fills_it :: proc(t: ^testing.T) {
+statistics_context_reports_the_servers_measurements_and_attribution :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := bench_new()
 	show(app, "s")
 	stats_open(app)
 	r := bench_take(t, .Context)
-	testing.expect_value(t, r.path, "/api/session/s/context")
-	bench_answer(app, r, 200, CONTEXT)
-	x := &app.stats.session_context
-	testing.expect_value(t, x.total, 10000)
-	testing.expect_value(t, x.model, "mod")
-	testing.expect(t, x.groups.count >= 4)
-	testing.expect_value(t, to_slice(x.groups)[0].name, "Attached files") // (the largest first)
-	sum   := 0.0
-	found := false
-
-	for g in to_slice(x.groups) {
-		sum += g.tokens
-		if g.name == "Tool: read" {
-			found = true
-			testing.expect_value(t, to_slice(g.items)[0].name, "a.txt")
-			testing.expect(t, strings.contains(to_slice(g.items)[0].text, "dddd"), "what it read can be read")
-		}
-	}
-
-	testing.expect(t, found)
-	testing.expect_value(t, sum + x.unlisted, 10000)
+	testing.expect_value(t, r.path, "/api/experimental/session/s/context/usage?topItems=12")
+	testing.expect_value(t, app.stats.context_read.state, remote.State.Loading)
+	bench_answer(app, r, 200, context_fixture("s"))
+	u := app.stats.session_context.usage
+	if !testing.expect(t, u != nil) do return
+	testing.expect_value(t, u.measured, 3700)
+	testing.expect_value(t, u.limit, 10000)
+	testing.expect_value(t, u.compaction_trigger.? or_else 0, 8500)
+	if !testing.expect_value(t, len(u.buckets), 2) do return
+	testing.expect_value(t, u.buckets[0].id, "files")
+	testing.expect_value(t, u.buckets[0].tokens, 3200)
+	testing.expect_value(t, u.buckets[1].count, 3)
+	testing.expect_value(t, u.buckets[1].items[0].label, "Answer")
+	testing.expect_value(t, u.buckets[1].items[0].tokens, 600)
 }
 
 @(test)
-estimates_never_add_up_to_more_than_the_step_sent :: proc(t: ^testing.T) {
+statistics_context_shows_errors_and_retries :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := bench_new()
 	show(app, "s")
 	stats_open(app)
-	bench_answer(app, bench_take(t, .Context), 200, `{"data":[{"id":"m","type":"assistant","model":{"id":"x"},"tokens":{"input":2,"cache":{"read":0}},"content":[{"type":"text","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}`)
-	x := &app.stats.session_context
-	testing.expect_value(t, to_slice(x.groups)[0].tokens, 2)
-	testing.expect_value(t, x.unlisted, 0)
+	bench_answer(app, bench_take(t, .Context), 404, `{"message":"Context usage unavailable"}`)
+	testing.expect_value(t, app.stats.context_read.state, remote.State.Refused)
+	testing.expect_value(t, app.stats.context_read.message, "Context usage unavailable")
+	context_ask(app)
+	bench_answer(app, bench_take(t, .Context), 200, context_fixture("wrong"))
+	testing.expect_value(t, app.stats.context_read.state, remote.State.Failed)
+	context_ask(app)
+	bench_answer(app, bench_take(t, .Context), 200, `{"data":{"sessionID":"s","window":{"measured":0,"limit":0},"buckets":[]}}`)
+	testing.expect_value(t, app.stats.context_read.state, remote.State.Ready)
+	u := app.stats.session_context.usage
+	if !testing.expect(t, u != nil) do return
+	testing.expect_value(t, u.measured, 0)
+	testing.expect_value(t, u.limit, 0)
+	testing.expect(t, u.compaction_trigger == nil && len(u.buckets) == 0)
 }
 
 @(test)
-the_context_is_read_when_a_step_ends_and_only_with_the_panel_open :: proc(t: ^testing.T) {
+statistics_context_is_read_after_a_step_and_only_while_open :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := bench_new()
 	show(app, "s")
@@ -1002,16 +1006,16 @@ the_context_is_read_when_a_step_ends_and_only_with_the_panel_open :: proc(t: ^te
 	bench_clear(app)
 	bench_event(app, STEP)
 	testing.expect(t, ui.deferred_in_ms(&app.cx.due[.Context]) > 0, "a wake is due")
-	testing.expect_value(t, bench_count(.Context), 0) // (once, a little after)
+	testing.expect_value(t, bench_count(.Context), 0)
 	bench_clock += CONTEXT_DEBOUNCE_MS + 1
 	deferred_tick(app)
 	testing.expect_value(t, bench_count(.Context), 1)
 	deferred_tick(app)
-	testing.expect_value(t, bench_count(.Context), 1) // (nothing at rest)
+	testing.expect_value(t, bench_count(.Context), 1)
 }
 
 @(test)
-the_panel_follows_the_session_shown :: proc(t: ^testing.T) {
+statistics_context_follows_the_session_shown :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := bench_new()
 	show(app, "a")
@@ -1019,24 +1023,54 @@ the_panel_follows_the_session_shown :: proc(t: ^testing.T) {
 	old := bench_take(t, .Context)
 	show(app, "b")
 	stats_follow(app)
-	testing.expect(t, strings.contains(bench_take(t, .Context).path, "/session/b/"))
-	bench_answer(app, old, 200, CONTEXT)
-	testing.expect_value(t, app.stats.session_context.groups.count, 0) // (an earlier session's says nothing here)
+	current := bench_take(t, .Context)
+	testing.expect(t, strings.contains(current.path, "/session/b/"))
+	bench_answer(app, current, 200, context_fixture("b"))
+	bench_answer(app, old, 200, context_fixture("a"))
+	testing.expect_value(t, app.stats.session_context.session, "b")
+	testing.expect_value(t, app.stats.context_read.state, remote.State.Ready)
 	stats_follow(app)
 	testing.expect_value(t, bench_count(.Context), 0)
 }
 
 @(test)
-leaving_a_server_closes_the_panel :: proc(t: ^testing.T) {
+statistics_context_discards_old_workspace_and_refresh_replies :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := bench_new()
+	show(app, "s")
+	c := &main_pane(app).chat
+	c.have_self, c.self.directory, c.self.project = true, "/before", "p"
+	stats_open(app)
+	old := bench_take(t, .Context)
+	c.self.directory = "/after"
+	bench_answer(app, old, 200, context_fixture("s"))
+	testing.expect(t, app.stats.session_context.usage == nil)
+	stats_follow(app)
+	testing.expect_value(t, app.stats.session_context.directory, "/after")
+	bench_answer(app, bench_take(t, .Context), 200, context_fixture("s"))
+	context_ask(app)
+	testing.expect(t, remote.shows(&app.stats.context_read), "refresh keeps the reading for this workspace")
+	older_refresh := bench_take(t, .Context)
+	context_ask(app)
+	bench_answer(app, bench_take(t, .Context), 200, context_fixture("s"))
+	bench_answer(app, older_refresh, 500, `{}`)
+	testing.expect_value(t, app.stats.context_read.state, remote.State.Ready)
+}
+
+@(test)
+statistics_context_leaving_a_server_closes_the_panel :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := bench_new()
 	show(app, "a")
 	stats_open(app)
-	bench_answer(app, bench_take(t, .Context), 200, CONTEXT)
+	bench_answer(app, bench_take(t, .Context), 200, context_fixture("a"))
+	context_ask(app)
+	pending := bench_take(t, .Context)
 	stats_forget(app)
+	bench_answer(app, pending, 200, context_fixture("a"))
 	testing.expect(t, !app.stats.open)
 	testing.expect(t, !ui.view_is_open(&app.program_views, STATS_VIEW))
-	testing.expect_value(t, app.stats.session_context.groups.count, 0)
+	testing.expect(t, app.stats.session_context.usage == nil)
 	testing.expect_value(t, app.stats.context_read.state, remote.State.Idle)
 }
 

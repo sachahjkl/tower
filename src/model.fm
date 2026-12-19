@@ -72,6 +72,7 @@ Part :: struct {
 	stream:        Input_Stream, // the input's fragments as they came, before the call
 	stream_well:   Well_Kept, // what the well made of the streamed text
 	output:        string, // (set by tool_set_output: what is read of it goes with it)
+	full_output_path: string,
 	read_source:   ^Read_Source,
 	read_numbered: bool,
 	moved_shell:   string, // the server's command the output says the call went on as ("... (shell ID: sh_...)")
@@ -201,6 +202,7 @@ Chat :: struct {
 	subs:     Sub_Index, // what the conversation says of its sub-agents
 	running:  Sub_Running, // which sub-agents run now
 	media:    Media_List,
+	assets:   Session_Assets,
 	execute_turn_diff:  Execute_Turn_Diff,
 	execute_highlights: collections.Map(rawptr, Execute_Highlight),
 	mail_from: collections.Map(string, Mail_Peer), // incoming mail id to its sender
@@ -248,6 +250,7 @@ Permission :: struct {
 }
 
 chat_destroy :: proc(c: ^Chat) {
+	assets_clear(&c.assets)
 	execute_turn_diff_clear(&c.execute_turn_diff)
 	if m := c.memory; m != nil {
 		mem.growing_arena_destroy(&m.media)
@@ -1201,13 +1204,14 @@ message_from_json :: proc(it: json.Value, a: Allocator) -> Message {
 				} else {
 					tool_set_input(&part, (json.path(st, "input") or_else nil), a)
 				}
-				tool_set_meta(&part, (json.path(st, "metadata") or_else nil), a)
+				meta := json.path(st, "metadata") or_else nil
+				tool_set_meta(&part, meta, a)
 				part.started_ms = json.number(p, "time", "created")
 				part.ended_ms   = json.number(p, "time", "completed")
 				if part.status == .Error {
-					tool_set_output(&part, error_text((json.path(st, "error") or_else nil)), a)
+					tool_set_output(&part, error_text((json.path(st, "error") or_else nil)), a, meta)
 				} else {
-					tool_set_output(&part, content_text(json.array(st, "content")), a)
+					tool_set_output(&part, content_text(json.array(st, "content")), a, meta)
 					content_files(&part, json.array(st, "content"), a)
 				}
 			} else {
@@ -1446,8 +1450,9 @@ tool_set_meta :: proc(p: ^Part, meta: json.Value, a: Allocator, at: Seq = 0) {
 }
 
 // What a call handed back, and the server's command it names when it went on in the background: read here once, not at each build.
-tool_set_output :: proc(p: ^Part, output: string, a: Allocator) {
+tool_set_output :: proc(p: ^Part, output: string, a: Allocator, metadata: json.Value = nil) {
 	p.output = (strings.clone(output, a) or_else "")
+	p.full_output_path = (strings.clone(tool_output_path(p.output, metadata, execute = p.tool_name == "execute"), a) or_else "")
 	if p.tool_name == "execute" || mail_action(p.tool_name) != .None { p.mail_receipt = mail_receipt(strings.trim_space(p.output)) }
 	p.read_source   = nil
 	p.read_numbered = tool_kind(p.tool_name) == .Read && read_has_source(p) && read_lines_in(p.output)
@@ -1598,11 +1603,13 @@ messages_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	chat_load(app, pane, v, false, r.asked_at)
 	if first { chat_scroll_event(pane, Scroll_Signal.Snap) } // (followed: shown at its bottom in the very frame it arrives)
 	chat_scroll_restore_check(app, pane)
+	assets_source_follow(app, pane)
 }
 
 messages_on_fail :: proc(app: ^App, r: ^Request, f: Failure, _: string) -> (told: bool) {
 	pane := req_pane(app, r)
 	pane.chat.loading = false
+	assets_source_follow(app, pane, failed = true)
 	if !pane.chat.loaded {
 		chat_scroll_event(pane, Scroll_Signal.Restore_End) // Nothing was read to restore.
 	}
@@ -1613,8 +1620,10 @@ messages_on_fail :: proc(app: ^App, r: ^Request, f: Failure, _: string) -> (told
 older_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
 	pane := req_pane(app, r)
 	if newer(pane.chat.revert_seq, r.asked_at) do return
+	stalled := pane.chat.assets.source != "" && pane.chat.older == json.text(v, "cursor", "next")
 	chat_load(app, pane, v, true) // (Scroll_Older_Page: a way back under way gets a whole wait again)
 	chat_scroll_restore_check(app, pane)
+	assets_source_follow(app, pane, failed = stalled)
 }
 
 // The page before the first message was not read: said where it would have been.
@@ -1623,6 +1632,7 @@ older_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (told: b
 	if r.gen != pane.chat.gen || r.tag != pane.chat.id || newer(pane.chat.revert_seq, r.asked_at) { return false }
 	pane.chat.loading_older = false
 	pane.chat.older_failed  = ui.now_ms()
+	assets_source_follow(app, pane, failed = true)
 	chat_scroll_event(pane, Scroll_Signal.Restore_End) // (the place it would go back to is on that page: the view is the reader's again)
 	return false
 }
@@ -1792,7 +1802,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			// the stored page: the stream only gave the pieces
 			for &pane, i in app.panes { if pane_is_shown(app, i) && pane.chat.id == sid { load_messages(app, &pane, sid) } }
 
-			stats_context_soon(app)
+			stats_context_soon(app, sid)
 			if kind == "session.execution.failed" { effect_toast(app, .Bad, run_failure_text(ev, app.prefs.clock24)) }
 		}
 		refresh_soon(app)
@@ -1878,6 +1888,8 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 		mcp_event_add(app, d, json.number(ev, "created"))
 	case "artifact.updated":
 		artifacts_changed(app)
+	case "session.asset.added", "session.asset.updated", "session.asset.removed":
+		return shown && assets_changed(app, sid)
 	case "plugin.updated":
 		plugins_changed(app)
 		// (opencode 2.4: the plugins load after the server answers, and the lists it gave may be empty or partial until then)
@@ -1890,8 +1902,10 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 	case "integration.updated", "credential.updated", "credential.switched":
 		integrations_changed(app)
 	case "session.revert.staged":
+		if shown { _ = assets_changed(app, sid) }
 		panes_self_read(app, sid)
 	case "session.revert.committed", "session.revert.cleared":
+		if shown { _ = assets_changed(app, sid) }
 		revert_gone(app, sid)
 		if kind == "session.revert.committed" {
 			recent_chat_invalidate(app, sid)
@@ -2088,10 +2102,11 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		p       := tool_part(c, assistant(c, mid), json.text(d, "id"))
 		p.status = .Done
 		p.done   = true
-		tool_set_output(p, content_text(json.array(d, "content")), a)
+		meta := json.path(d, "metadata") or_else nil
+		tool_set_output(p, content_text(json.array(d, "content")), a, meta)
 		content_files(p, json.array(d, "content"), a)
 		p.ended_ms = json.number(ev, "created")
-		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a, c.seq)
+		tool_set_meta(p, meta, a, c.seq)
 		// (a sub-agent's call that ends launched its child, or handed back its result: which calls launch is read again)
 		if p.sub_session != "" { subs_changed(c); children_soon(app) }
 		output_view_part_changed(app, p)
@@ -2099,8 +2114,9 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		p       := tool_part(c, assistant(c, mid), json.text(d, "id"))
 		p.status = .Error
 		p.done   = true
-		tool_set_meta(p, (json.path(d, "metadata") or_else nil), a, c.seq)
-		tool_set_output(p, error_text((json.path(d, "error") or_else nil)), a)
+		meta := json.path(d, "metadata") or_else nil
+		tool_set_meta(p, meta, a, c.seq)
+		tool_set_output(p, error_text((json.path(d, "error") or_else nil)), a, meta)
 		if p.sub_session != "" { subs_changed(c) } // (it launched nothing: its child is not awaited)
 		output_view_part_changed(app, p)
 	case "session.step.ended", "session.step.failed":
@@ -2118,13 +2134,13 @@ pane_event :: proc(app: ^App, pane: ^Chat_Pane, kind, sid: string, d, ev: json.V
 		m.cache_read = json.number(d, "tokens", "cache", "read")
 		m.completed  = json.number(ev, "created") // (the server's time.completed is this event's time)
 		step_speed_set(m)
-		stats_context_soon(app)
+		stats_context_soon(app, sid)
 	case "session.compaction.ended":
 		if id := json.text(d, "id"); id != "" && find_message(c, id) == nil {
 			_ = collections.append(&c.messages, Message {id = (strings.clone(id, a) or_else ""), kind = .Compaction, created = json.number(ev, "created"), touched = c.seq})
 			chat_changed(c)
 		}
-		stats_context_soon(app)
+		stats_context_soon(app, sid)
 	case "session.usage.updated":
 		c.cost       = json.number(d, "cost")
 		c.tokens_in  = json.number(d, "tokens", "input")

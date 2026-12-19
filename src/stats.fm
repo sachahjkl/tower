@@ -1,8 +1,5 @@
-// The Statistics panel: a view (STATS_VIEW), at first a tab of the stack the Preview is in, opened by the header's token pill. It follows the
-// session shown, live, on what the stream says. Its figures; what fills its context against the
-// model's window (GET /api/session/:id/context, read again when a step ends: the server gives the messages, not their sizes, so sizes are
-// estimated from their text and scaled to what the last step really sent); its pace; what the loaded messages did (tools, models); its
-// sub-agents; and the project's totals from the server (GET /api/experimental/session/stats?project=..&tools=detail).
+// Statistics combines session totals, context usage from OpenCode, and rankings from the loaded messages.
+// Project totals come from a separate request so they can load independently.
 #module tower
 
 #import "std:collections"
@@ -109,27 +106,6 @@ Project_Stats :: struct {
 	from, to: f64,
 }
 
-// A part of the context: the tool calls of one tool, the answers, the prompts. Everything in it lives in Stats_Context's arena.
-Ctx_Item :: struct {
-	key, name: string,
-	text:      string, // what can be read of it ("": nothing, an image)
-	tokens:    f64,
-}
-
-Ctx_Group :: struct {
-	name:   string,
-	tokens: f64,
-	items:  collections.Array(Ctx_Item), // the largest first
-}
-
-Stats_Context :: struct {
-	arena:    mem.Growing_Arena,
-	session:  string, // whose it is (owned)
-	groups:   collections.Array(Ctx_Group), // the largest first
-	total:    f64, // what the last step sent the model (0: no step yet)
-	unlisted: f64, // ... of which no message says: the instructions, the tools' descriptions
-	model:    string, // what that step ran on
-}
 
 // The Statistics panel of the session shown: whether it is open, its width, the project's totals, the context, the figures of
 // the loaded messages, and their readings.
@@ -165,6 +141,7 @@ stats_close :: proc(app: ^App) {
 		return
 	}
 	app.stats.open = false
+	context_clear(app)
 	ui.view_close(&app.program_views, STATS_VIEW)
 	host.host_settle(&app.window)
 }
@@ -173,6 +150,7 @@ stats_toggle :: proc(app: ^App) {
 	if app.stats.owner != nil { stats_open(app); return }
 	result        := ui.view_toggle(&app.program_views, STATS_VIEW, app, owner = &app.state)
 	app.stats.open = result != .Closed
+	if result == .Closed { context_clear(app) }
 	if result == .Opened {
 		stats_ask(app)
 		context_ask(app)
@@ -205,11 +183,13 @@ stats_ask :: proc(app: ^App) {
 stats_follow :: proc(app: ^App) {
 	pane := stats_pane(app)
 	if pane_project(app, pane) != app.stats.project.project { stats_ask(app) }
-	if app.stats.session_context.session != pane.chat.id { context_ask(app) }
+	if !context_target_current(app) { context_ask(app) }
 }
 
 // Its world leaves the screen (servers module FEATURE_HIDE): the panel is the screen's.
-stats_hide :: proc(app: ^App) { if app.stats.open { stats_close(app) } }
+stats_hide :: proc(app: ^App) {
+	if app.stats.open { stats_close(app) }
+}
 
 stats_forget :: proc(app: ^App) {
 	app.stats.input      = {}
@@ -220,140 +200,8 @@ stats_forget :: proc(app: ^App) {
 	ps^ = {}
 	remote.reset(&app.stats.read)
 	context_clear(app)
-	remote.reset(&app.stats.context_read)
 }
 
-@(private = "file")
-context_clear :: proc(app: ^App) {
-	x := &app.stats.session_context
-	mem.growing_arena_destroy(&x.arena)
-	delete(x.session)
-	x^ = {}
-}
-
-// What the model has in front of it. (A step ended, the stream came back, Try again.) What is shown stays until the answer, unless it
-// is of another session.
-context_ask :: proc(app: ^App) {
-	pane := stats_pane(app)
-	x    := &app.stats.session_context
-	id   := pane.chat.id
-	if x.session != id {
-		context_clear(app)
-		x.session = (strings.clone(id, context.allocator) or_else "")
-		remote.reset(&app.stats.context_read)
-	}
-	if id == "" do return
-	remote.begin(&app.stats.context_read)
-	request(app, .Context, "GET", fmt.temp("/api/session/{}/context", id), tag = id, reading = &app.stats.context_read)
-}
-
-// The stream has no event for it: a step that ended is when the context changed. Nothing is read while the panel is closed.
-stats_context_soon :: proc(app: ^App) {
-	if app.stats.open { ui.deferred_ask(&app.cx.due[.Context], CONTEXT_DEBOUNCE_MS, CONTEXT_DEBOUNCE_MS * DEFERRED_MOST) }
-}
-
-@(private = "file")
-context_add :: proc(x: ^Stats_Context, group, name, text, key: string, tokens: f64) {
-	a := arena_alloc(&x.arena)
-	g: ^Ctx_Group
-
-	for &o in to_slice(x.groups) { if o.name == group { g = &o; break } }
-
-	if g == nil {
-		_ = collections.append(&x.groups, Ctx_Group {name = (strings.clone(group, a) or_else ""), items = collections.array_make(Ctx_Item, allocator = a)})
-		g = &to_slice(x.groups)[x.groups.count - 1]
-	}
-	g.tokens += tokens
-	_         = collections.append(&g.items, Ctx_Item {(strings.clone(key, a) or_else ""), (strings.clone(ellipsize(name, CTX_ITEM_CHARS), a) or_else ""), (strings.clone(text, a) or_else ""), tokens})
-}
-
-// A text's size, estimated.
-@(private = "file")
-tokens_of :: proc(s: string) -> f64 { return f64(len(s)) / CTX_BYTES_PER_TOKEN }
-
-@(private = "file")
-context_message :: proc(x: ^Stats_Context, m: json.Value) {
-	id := json.text(m, "id")
-	text_part :: proc(x: ^Stats_Context, group, t, key: string) {
-		if t != "" { context_add(x, group, preview_text(t), t, key, tokens_of(t)) }
-	}
-	switch json.text(m, "type") {
-	case "user":
-		text_part(x, i18n.tr("Your prompts"), json.text(m, "text"), id)
-
-		for f, i in to_slice(json.array(m, "files")) {
-			key   := fmt.temp("{}_f{}", id, i)
-			name  := json.text(f, "name") != "" ?json.text(f, "name"): "attachment"
-			image := strings.has_prefix(json.text(f, "mime"), "image/")
-			context_add(x, i18n.tr("Attached files"), name, "", key, image ?CTX_IMAGE_TOKENS: f64(len(json.text(f, "data"))) * 0.75 / CTX_BYTES_PER_TOKEN)
-		}
-	case "synthetic", "system":
-		text_part(x, i18n.tr("Notes to the model"), json.text(m, "text"), id)
-	case "skill":
-		context_add(x, i18n.tr("Skills"), json.text(m, "name"), json.text(m, "text"), id, tokens_of(json.text(m, "text")))
-	case "shell":
-		t := fmt.temp("$ {}\n{}", json.text(m, "command"), json.text(m, "output", "output"))
-		context_add(x, i18n.tr("Shell commands"), json.text(m, "command"), t, id, tokens_of(t))
-	case "compaction":
-		text_part(x, i18n.tr("Summary of what came before"), json.text(m, "summary"), id)
-	case "assistant":
-		for p, i in to_slice(json.array(m, "content")) {
-			key := fmt.temp("{}_{}", id, i)
-			switch json.text(p, "type") {
-			case "text": text_part(x, i18n.tr("Answers"), json.text(p, "text"), key)
-			case "reasoning": text_part(x, i18n.tr("Reasoning"), json.text(p, "text"), key)
-			case "tool":
-				st   := (json.path(p, "state") or_else nil)
-				name := json.text(p, "name")
-				call: Part
-				call.tool_name = name
-				tool_set_input(&call, (json.path(st, "input") or_else nil), context.temp_allocator)
-				out := json.text(st, "status") == "error" ?error_text((json.path(st, "error") or_else nil)): content_text(json.array(st, "content"))
-				t   := fmt.temp("{}\n\n{}", call.input, out)
-				context_add(x, fmt.temp(i18n.tr("Tool: {}"), name), call.subject != "" ?call.subject: name, t, key, tokens_of(t))
-			}
-		}
-
-		used := json.number(m, "tokens", "input") + json.number(m, "tokens", "cache", "read")
-		if used > 0 {
-			x.total = used
-			x.model = (strings.clone(json.text(m, "model", "id"), arena_alloc(&x.arena)) or_else "")
-		}
-	}
-}
-
-// The answer replaces what was read. Sizes are in proportion to the text, and together never more than what the step really sent.
-context_load :: proc(app: ^App, session: string, v: json.Value) {
-	x := &app.stats.session_context
-	mem.growing_arena_destroy(&x.arena)
-	delete(x.session)
-	x^       = {session = (strings.clone(session, context.allocator) or_else "")}
-	_        = arena_init_growing(&x.arena)
-	x.groups = collections.array_make(Ctx_Group, allocator = arena_alloc(&x.arena))
-
-	for m in to_slice(json.array(v, "data")) { context_message(x, m) }
-
-	sum := 0.0
-
-	for g in to_slice(x.groups) { sum += g.tokens }
-
-	if x.total > 0 && sum > x.total {
-		k := x.total / sum
-
-		for &g in to_slice(x.groups) {
-			g.tokens *= k
-
-			for &it in to_slice(g.items) { it.tokens *= k }
-		}
-
-		sum = x.total
-	}
-	x.unlisted = max(x.total - sum, 0)
-
-	for &g in to_slice(x.groups) { slice.sort_by(to_slice(g.items), proc(a, b: Ctx_Item) -> bool { return a.tokens > b.tokens }) }
-
-	slice.sort_by(to_slice(x.groups), proc(a, b: Ctx_Group) -> bool { return a.tokens > b.tokens })
-}
 
 stats_load :: proc(app: ^App, v: json.Value) {
 	ps := &app.stats.project
@@ -435,8 +283,6 @@ Local_Stats :: struct {
 	models:       collections.Array(Model_Count),
 	active_ms:    f64, // sum of the steps' durations
 	out_tokens:   f64,
-	last_context: f64, // the input of the last step (its prompt, cache included): the context it filled
-	last_model:   string,
 	first, last:  f64,
 }
 
@@ -490,7 +336,6 @@ local_stats_of :: proc(c: ^Chat, a: Allocator) -> (l: Local_Stats) {
 			l.steps += 1
 			if m.completed > m.created && m.created > 0 { l.active_ms += m.completed - m.created }
 			l.out_tokens += m.tokens_out
-			if m.tokens_in + m.cache_read > 0 { l.last_context = m.tokens_in + m.cache_read; l.last_model = m.model }
 			name := m.model != "" ?m.model: "?"
 			mc: ^Model_Count
 
@@ -690,10 +535,9 @@ stats_body :: proc(app: ^App, s: ^Session_Info, em: f32) {
 		if logo_of(app, "###lg", project_logo(app, pane_project(app, pane)), math.round(em * 1.8)) { ui.space(ui.SPACE_2) }
 		text("t", s != nil && s.title != "" ?s.title: i18n.tr("Session"), ui.theme_color("bright text"), ui.Style_Mod {font_size = math.round(em * FS_TITLE)}, ui.fill())
 	}
-	totals       := stats_totals(c, s)
-	used, window := context_used(app, c, l)
-	stats_figures(totals, used, window, em)
-	stats_context(app, used, window, em)
+	totals := stats_totals(c, s)
+	stats_figures(totals, em)
+	stats_context(app, em)
 	input_chart(app, em)
 	stats_tokens(totals, em)
 	stats_time(c, s, l, now, app.prefs.clock24, em)
@@ -716,17 +560,6 @@ stats_totals :: proc(c: ^Chat, s: ^Session_Info) -> (t: Totals) {
 	return
 }
 
-// The context filled, and the model's window (0: not known). The server's word for it first, what the loaded messages say else.
-@(private = "file")
-context_used :: proc(app: ^App, c: ^Chat, l: ^Local_Stats) -> (used, window: f64) {
-	x     := &app.stats.session_context
-	used   = x.total > 0 ?x.total: l.last_context
-	model := x.model != "" ?x.model: l.last_model != "" ?l.last_model: c.model
-
-	for m in to_slice(app.models) { if m.id == model { window = m.ctx_len; break } }
-
-	return
-}
 
 // Near full is the one thing here that a colour has to say.
 @(private = "file")
@@ -735,16 +568,12 @@ context_color :: proc(t: f32) -> Color {
 }
 
 @(private = "file")
-stats_figures :: proc(t: Totals, used, window: f64, em: f32) {
+stats_figures :: proc(t: Totals, em: f32) {
 	tin, tout, reas, cread, cost := t.tin, t.tout, t.reas, t.cread, t.cost
 	plain := ui.theme_color("text")
 	ui.space(ui.SPACE_3)
 	ui.next({width = ui.fill(), height = ui.children_sum(), gap = {em * ui.SPACE_2, em * ui.SPACE_3}})
 	if ui.flow({ em * ui.SPACE_2, em * ui.SPACE_3 }, "###figures") {
-		if used > 0 && window > 0 {
-			share := f32(used / window)
-			figure("###f0", i18n.percent(f64(share)), i18n.tr("context"), context_color(share), em)
-		}
 		figure("###f1", kfmt(tin + cread), i18n.tr("tokens in"), plain, em)
 		figure("###f2", kfmt(tout), i18n.tr("tokens out"), plain, em)
 		figure("###f3", kfmt(reas), i18n.tr("reasoning"), plain, em)
@@ -754,77 +583,15 @@ stats_figures :: proc(t: Totals, used, window: f64, em: f32) {
 	}
 }
 
-// One colour, fainter from the largest part to the smallest: the bar says how much, the list says what.
-@(private = "file")
-context_shade :: proc(i: int) -> Color {
-	return ui.with_alpha(ui.hue(.Accent), max(CTX_SHADE_FIRST - f32(i) * CTX_SHADE_STEP, CTX_SHADE_LAST))
-}
-
-@(private = "file")
-Bar_Part :: struct { share: f32, color: Color }
-
-@(private = "file")
-Stacked_Bar :: struct { parts: []Bar_Part }
-
-@(private = "file")
-stacked_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
-	d := (^Stacked_Bar)(user)
-	s := ui.scale()
-	r := b.rect
-	h := r.max.y - r.min.y
-	draw_well(dc, r, h * 0.5, ui.theme_color("well"))
-	room := r.max.x - r.min.x - 2 * s
-	x    := r.min.x + s
-
-	for p in d.parts {
-		w := room * clamp(p.share, 0, 1)
-		if w < 1 do continue
-		draw.rect(dc, {{x, r.min.y + s}, {min(x + w - s, r.max.x - s), r.max.y - s}}, p.color, s)
-		x += w
-	}
-}
-
-// What fills the context as parts of a bar as long as the model's window.
-@(private = "file")
-context_bar :: proc(app: ^App, used, window: f64, em: f32) {
-	x     := &app.stats.session_context
-	whole := window > 0 ?window: used
-	parts := collections.array_make(Bar_Part, allocator = context.temp_allocator)
-	rest  := 0.0
-
-	for g, i in to_slice(x.groups) {
-		if i < CTX_BAR_PARTS { _ = collections.append(&parts, Bar_Part { f32(g.tokens / whole), context_shade(i) }) } else { rest += g.tokens }
-	}
-
-	if rest > 0 { _ = collections.append(&parts, Bar_Part { f32(rest / whole), context_shade(CTX_BAR_PARTS) }) }
-	if x.unlisted > 0 { _ = collections.append(&parts, Bar_Part { f32(x.unlisted / whole), ui.theme_color("faint text") }) }
-	if x.groups.count == 0 && x.unlisted == 0 { _ = collections.append(&parts, Bar_Part { f32(used / whole), ui.theme_color("weak text") }) } // (only its total is known)
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * 0.75))})
-	b       := ui.build_box({}, "###ctx_bar")
-	d       := ui.frame_new(Stacked_Bar)
-	d.parts  = to_slice(parts)
-	b.custom = stacked_draw
-	b.custom_user = d
-}
-
-// A square of a part's colour.
-@(private = "file")
-swatch :: proc(color: Color, em: f32) {
-	side := math.round(em * 0.6)
-	ui.next({width = ui.px(side), height = ui.px(side)})
-	b       := ui.build_box({}, "###sw")
-	d       := ui.frame_new(Color)
-	d^       = color
-	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) { draw.rect(dc, b.rect, (^Color)(user)^, 2 * ui.scale()) }
-	b.custom_user = d
-}
 
 // A line of the list. `key` "": nothing opens. True when clicked.
 @(private = "file")
-context_line :: proc(app: ^App, id, name, size, key: string, indent: f32, shade: Maybe(Color), em: f32) -> bool {
+context_line :: proc(app: ^App, id, name, size, key: string, indent: f32, em: f32) -> bool {
 	opens := key != ""
+	expanded := opens && context_open(app, key)
 	ui.next({width = ui.fill(), height = ui.px(em * 1.55), axis = .X, cross = .Center, cursor = opens ? .Hand: .Arrow})
-	b := ui.build_box(opens ? {.Clickable}: {}, id)
+	b := ui.build_box(opens ? {.Clickable, .Focusable, .Draw_Focus_Ring}: {}, id)
+	if opens { ui.a11y_set(b, { role = .Button, .name, value = size, .expanded }) }
 	b.custom = proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 		if b.hot_t > FADE_VISIBLE { draw.rect(dc, b.rect, { 1, 1, 1, 0.035 * b.hot_t }) } // (square: a row)
 	}
@@ -832,13 +599,9 @@ context_line :: proc(app: ^App, id, name, size, key: string, indent: f32, shade:
 	if ui.parent(b) {
 		ui.spacer(ui.px(em * (ui.SPACE_1 + indent)))
 		if opens {
-			glyph(context_open(app, key) ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em)
+			glyph(expanded ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ui.theme_color("faint text"), math.round(em * ICON_TINY), em)
 		} else {
 			ui.space(ui.SPACE_4)
-		}
-		if c, has := shade.?; has {
-			swatch(c, em)
-			ui.space(ui.SPACE_2)
 		}
 		text("n", name, ui.theme_color("text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)}, ui.fill())
 		ui.space(ui.SPACE_2)
@@ -857,58 +620,70 @@ context_flip :: proc(app: ^App, key: string) {
 	_  = collections.set(&app.expanded, k, !(collections.get(&app.expanded, k) or_else false))
 }
 
-// The parts, the largest first, each opened in place on what it holds, each of those on its text.
 @(private = "file")
-context_list :: proc(app: ^App, used: f64, em: f32) {
-	x     := &app.stats.session_context
-	whole := max(used, 1)
-	token_size :: proc(tokens, whole: f64) -> string {
-		if the_app.stats.width <= ui.font_size() * STATS_STACK_EM { return fmt.temp("~{}", kfmt(tokens)) } // (the name needs the room)
-		return fmt.temp("~{}  {}", kfmt(tokens), i18n.percent(f64(tokens / whole)))
+context_bucket_name :: proc(id: string) -> string {
+	switch id {
+	case "codemode": return i18n.tr("Code Mode")
+	case "files": return i18n.tr("Files")
+	case "shell": return i18n.tr("Shell commands")
+	case "agents": return i18n.tr("Sub-agents")
+	case "media": return i18n.tr("Media")
+	case "compaction": return i18n.tr("Compaction")
+	case "notices": return i18n.tr("Notices")
+	case "skills": return i18n.tr("Skills")
+	case "agents_global": return i18n.tr("Global instructions")
+	case "agents_local": return i18n.tr("Workspace instructions")
+	case "mcp": return i18n.tr("MCP")
+	case "cm_catalog": return i18n.tr("Code Mode tool catalog")
+	case "baseline": return i18n.tr("Baseline")
+	case "reasoning": return i18n.tr("Reasoning")
+	case "chat": return i18n.tr("Conversation")
 	}
+	return id
+}
 
-	for &g, i in to_slice(x.groups) {
-		key  := fmt.temp("ctxg_{}", g.name)
-		name := g.items.count > 1 ?fmt.temp("{}  ({})", g.name, g.items.count): g.name
-		if context_line(app, fmt.temp("###cg{}", i), name, token_size(g.tokens, whole), key, 0, context_shade(min(i, CTX_BAR_PARTS)), em) { context_flip(app, key) }
-		if !context_open(app, key) do continue
+@(private = "file")
+context_list :: proc(app: ^App, usage: ^Context_Usage, em: f32) {
+	for b in usage.buckets {
+		id  := fmt.temp("ctx_bucket_{}", b.id)
+		key := len(b.items) > 0 ?id: ""
+		if context_line(app, fmt.temp("###{}", id), context_bucket_name(b.id), fmt.temp("{}", b.tokens), key, 0, em) { context_flip(app, key) }
+		if key == "" || !context_open(app, key) do continue
 
-		for &it, k in to_slice(g.items) {
-			if k == CTX_ITEMS_SHOWN {
-				info_line(app, fmt.temp("###cm{}", i), fmt.temp(i18n.tr(g.items.count - CTX_ITEMS_SHOWN, "… and {} more", "… and {} more"), g.items.count - CTX_ITEMS_SHOWN), em, ui.theme_color("faint text"))
-				break
-			}
-			item_key := it.text != "" ?fmt.temp("ctxi_{}", it.key): ""
-			if context_line(app, fmt.temp("###ci{}_{}", i, k), it.name, fmt.temp("~{}", kfmt(it.tokens)), item_key, 1, nil, em) { context_flip(app, item_key) }
-			if item_key != "" && context_open(app, item_key) {
-				mono_well(fmt.temp("###cw{}_{}", i, k), it.text, em, CTX_OPEN_LINES, surface = .None)
-				ui.space(ui.SPACE_1)
-			}
+		for item, j in b.items {
+			label := item.label != "" ?item.label: i18n.tr("Unnamed contributor")
+			context_line(app, fmt.temp("###{}_item_{}", id, j), label, fmt.temp("{}", item.tokens), "", ui.SPACE_2, em)
 		}
-	}
-
-	if x.unlisted > 0 {
-		context_line(app, "###cu", i18n.tr("Instructions and tool definitions"), token_size(x.unlisted, whole), "", 0, ui.theme_color("faint text"), em)
+		if listed := u64(len(b.items)); b.count > listed {
+			more := b.count - listed
+			info_line(app, fmt.temp("###{}_more", id), fmt.temp(i18n.tr(int(more), "… and {} more", "… and {} more"), more), em, ui.theme_color("faint text"))
+		}
 	}
 }
 
-// The context the last step filled, against the model's window, and what fills it.
 @(private = "file")
-stats_context :: proc(app: ^App, used, window: f64, em: f32) {
+stats_context :: proc(app: ^App, em: f32) {
 	heading(i18n.tr("Context"), em, .Cyan)
-	if used > 0 {
-		t := f32(window > 0 ?used / window: 0)
-		wrapped("###ctx", window > 0 ?fmt.temp("{}  ·  {} / {}", i18n.percent(f64(t)), kfmt(used), kfmt(window)): fmt.temp(i18n.tr("{}  (the model's window is not listed)"), kfmt(used)), context_color(t), em)
+	if !read_shown(app, "###ctxl", &app.stats.context_read, em, context_ask) do return
+	u := app.stats.session_context.usage
+	if u == nil do return
+	plain := ui.theme_color("text")
+	if u.limit > 0 {
+		share := f64(u.measured) / f64(u.limit)
+		color := context_color(f32(share))
+		wrapped("###ctx", fmt.temp(i18n.tr("{} / {} tokens measured · {}"), u.measured, u.limit, i18n.percent(share)), color, em)
 		ui.space(ui.SPACE_1)
-		context_bar(app, used, window, em)
-		ui.space(ui.SPACE_2)
+		meter("###ctx_bar", f32(share), color, em)
 	} else {
-		info_line(app, "###ctxn", i18n.tr("Not known yet (no step in the loaded messages, or the model's window is not listed)."), em, ui.theme_color("faint text"))
+		wrapped("###ctx", fmt.temp(i18n.tr("{} tokens measured · limit unknown"), u.measured), plain, em)
 	}
-	if read_shown(app, "###ctxl", &app.stats.context_read, em, context_ask) {
-		context_list(app, used, em)
-		ui.space(ui.SPACE_1)
-		info_line(app, "###ctxh", i18n.tr("The last step's total is the server's. It gives the messages, not their sizes: the parts are estimated from their text, the rest is what no message says. Near the top, opencode compacts the conversation."), em)
+	if trigger, ok := u.compaction_trigger.?; ok {
+		wrapped("###ctx_trigger", fmt.temp(i18n.tr("Compaction threshold: {} tokens"), trigger), plain, em)
+	}
+	if len(u.buckets) > 0 {
+		ui.space(ui.SPACE_2)
+		info_line(app, "###ctx_attribution", i18n.tr("Token attribution by category. Expand a category to see its top contributors."), em, ui.theme_color("faint text"))
+		context_list(app, u, em)
 	}
 }
 
@@ -1059,5 +834,3 @@ stats_project :: proc(app: ^App, now: f64, em: f32) {
 // What the answers to its requests do (net module REQ_FACTS)
 
 stats_on_ok :: proc(app: ^App, _: ^Request, v: json.Value) { stats_load(app, v) }
-
-context_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) { context_load(app, r.tag, v) }

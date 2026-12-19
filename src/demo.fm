@@ -9,7 +9,7 @@
 fmt :: #import "std:format"
 #import "std:log"
 #import "std:strings"
-#import "trame:ui"
+tk_http :: #import "trame:http"
 
 TOWER_DEMO :: #config(TOWER_DEMO, false)
 
@@ -20,12 +20,12 @@ DEMO_NOW :: 1795788000000.0
 
 	// What the demo feeds: all but what needs a socket (the terminals, the agents' browser tools) and the pairing.
 	// (Written explicitly rather than `BACKEND_ALL - {...}` because Formula 0.6.2 constant-folds bit_set subtraction to 0.)
-	DEMO_CAPS :: Backend_Caps {.Sessions, .Prompt, .Permissions, .Questions, .Agents, .Models, .Commands, .Children, .Info,
+	DEMO_CAPS :: Backend_Caps {.Sessions, .Scratch, .Prompt, .Permissions, .Questions, .Agents, .Models, .Commands, .Children, .Info,
 		.Server_Config, .Projects, .Statistics, .Jobs, .Goal, .Fork, .Move, .Export, .Automations,
-		.Artifacts, .Plugins, .Integrations, .Files, .Mentions, .Revert, .Queue, .Viewed, .Rename, .Archive, .Delete, .Compact,
+		.Artifacts, .Session_Assets, .Plugins, .Integrations, .Files, .Mentions, .Revert, .Queue, .Viewed, .Rename, .Archive, .Delete, .Compact,
 		.Attachments, .Approval}
 
-	DEMO_TRANSPORT := Transport {call = demo_call, fetch = demo_fetch, close = demo_close}
+	DEMO_TRANSPORT := Transport {call = demo_call, fetch = demo_fetch, receive = demo_receive, receive_inline = demo_receive, close = demo_close}
 
 	// The sessions the pictures show (src/demo/sessions.json).
 	DEMO_TOUR :: "ses_demo_tour"
@@ -47,9 +47,12 @@ DEMO_NOW :: 1795788000000.0
 	EMPTY_PAGE :: `{"data":[],"cursor":{"next":""}}`
 	EMPTY_LIST :: `{"data":[]}`
 	DEMO_SESSIONS :: #load("demo/sessions.json", string)
+	DEMO_AUTOMATIONS :: #load("demo/automations.json", string)
+	DEMO_OPENAPI :: `{"paths":{"/api/experimental/automation/{automationID}":{"patch":{"operationId":"experimental.automation.update"}}}}`
+	DEMO_ASSETS :: #load("demo/session_assets.json", string)
 
 	// First match wins: a route with a query before the same path without one.
-	@(rodata) DEMO_ROUTES := [46]Demo_Route {
+	@(rodata) DEMO_ROUTES := [52]Demo_Route {
 		{"GET", "/api/session", "parentID=", 200, "", demo_children},
 		{"GET", "/api/session", "", 200, DEMO_SESSIONS, nil},
 		{"GET", "/api/session/active", "", 200, #load("demo/active.json", string), nil},
@@ -64,7 +67,7 @@ DEMO_NOW :: 1795788000000.0
 		{"GET", "/api/session/ses_demo_sub_docs/message", "", 200, #load("demo/sub_docs.json", string), nil},
 		{"GET", "/api/session/ses_demo_sub_fixture/message", "", 200, #load("demo/sub_fixture.json", string), nil},
 		{"GET", "/api/session/*/message", "", 200, EMPTY_PAGE, nil},
-		{"GET", "/api/session/*/context", "", 200, #load("demo/tour.json", string), nil},
+		{"GET", "/api/experimental/session/*/context/usage", "", 200, "", demo_context_usage},
 		{"GET", "/api/session/ses_demo_sub_docs/permission", "", 200, #load("demo/permission_docs.json", string), nil},
 		{"GET", "/api/session/*/permission", "", 200, EMPTY_LIST, nil},
 		{"GET", "/api/session/ses_demo_release/form", "", 200, #load("demo/form_release.json", string), nil},
@@ -77,7 +80,14 @@ DEMO_NOW :: 1795788000000.0
 		{"GET", "/api/info", "", 200, #load("demo/info.json", string), nil},
 		{"GET", "/api/project", "", 200, #load("demo/projects.json", string), nil},
 		{"GET", "/api/experimental/session/stats", "", 200, #load("demo/stats.json", string), nil},
-		{"GET", "/api/experimental/automation", "", 200, #load("demo/automations.json", string), nil},
+		{"GET", "/api/experimental/automation", "sessionID=", 200, "", demo_session_automations},
+		{"GET", "/api/experimental/automation", "", 200, DEMO_AUTOMATIONS, nil},
+		{"GET", "/api/experimental/automation/*", "", 200, "", demo_automation},
+		{"GET", "/api/experimental/session/ses_demo_media/asset", "type=", 200, "", demo_assets},
+		{"GET", "/api/experimental/session/ses_demo_media/asset", "", 200, DEMO_ASSETS, nil},
+		{"GET", "/api/experimental/session/*/asset", "", 200, EMPTY_PAGE, nil},
+		{"GET", "/api/experimental/blob/blob_000000000022demoTideChart1/content", "", 200, #load("demo/tide-chart.png", string), nil},
+		{"GET", "/api/experimental/blob/blob_000000000020demoTideChart0/content", "", 200, #load("demo/tide-chart-before.png", string), nil},
 		{"GET", "/api/experimental/job", "", 200, EMPTY_LIST, nil},
 		{"GET", "/api/integration", "", 200, #load("demo/integrations.json", string), nil},
 		{"GET", "/api/credential", "", 200, EMPTY_LIST, nil},
@@ -95,7 +105,7 @@ DEMO_NOW :: 1795788000000.0
 		{"GET", "/api/provider", "", 200, EMPTY_LIST, nil},
 		{"GET", "/api/skill", "", 200, EMPTY_LIST, nil},
 		{"POST", "/api/rpc/opencode.goal/get", "", 200, `{"output":null}`, nil},
-		{"GET", "/openapi.json", "", 200, `{"paths":{}}`, nil}, // (no experimental route: what needs one stays off)
+		{"GET", "/openapi.json", "", 200, DEMO_OPENAPI, nil},
 	}
 
 	// The route of a request (nil: none).
@@ -131,11 +141,11 @@ DEMO_NOW :: 1795788000000.0
 		return body == "" ?404: r.status, body
 	}
 
-	// The sessions of the list whose `key` is `value`, each as written there. (Temp.)
+	// The records whose `key` is `value`. (Temp.)
 	@(private = "file")
-	demo_sessions_where :: proc(key, value: string) -> collections.Array(string) {
+	demo_records_where :: proc(data, key, value: string) -> collections.Array(string) {
 		out    := collections.array_make(string, allocator = context.temp_allocator)
-		v, err := json.parse(transmute([]u8)(DEMO_SESSIONS), allocator = context.temp_allocator)
+		v, err := json.parse(transmute([]u8)(data), allocator = context.temp_allocator)
 		if err.kind != .None do return out
 
 		for it in to_slice(json.array(v, "data")) {
@@ -149,8 +159,20 @@ DEMO_NOW :: 1795788000000.0
 	// GET /api/session/<id>: its line of the list.
 	@(private = "file")
 	demo_self :: proc(path, _: string) -> string {
-		found := demo_sessions_where("id", path[strings.last_index_byte(path, '/') + 1:])
+		found := demo_records_where(DEMO_SESSIONS, "id", path[strings.last_index_byte(path, '/') + 1:])
 		return found.count == 1 ?fmt.temp(`{{"data":{}}}`, to_slice(found)[0]): ""
+	}
+
+	@(private = "file")
+	demo_context_usage :: proc(path, _: string) -> string {
+		_, _, tail := strings.partition(path, "/api/experimental/session/")
+		id, _, _ := strings.partition(tail, "/")
+		if id == DEMO_TOUR do return #load("demo/context_usage.json", string)
+		return fmt.temp(`{{"data":{{"sessionID":{},"throughSeq":0,"compacted":false,"compactionCount":0,"estimatedTotal":0,
+			"window":{{"measured":0,"limit":0,"lastOutput":0,"lastReasoning":0}},
+			"cache":{{"last":{{"input":0,"cacheRead":0,"cacheWrite":0}},"session":{{"input":0,"cacheRead":0,"cacheWrite":0}},"misses":0}},
+			"media":{{"count":0,"bytes":0,"dims":[]}},"prompt":{{"source":"estimated","system":[],"tools":[]}},"buckets":[],"steps":[]}}}}`,
+			json.quote(id, context.temp_allocator) or_else `""`)
 	}
 
 	// GET /api/session?parentID=<id>: the sub-agents of a session.
@@ -158,8 +180,32 @@ DEMO_NOW :: 1795788000000.0
 	demo_children :: proc(_, query: string) -> string {
 		_, _, parent := strings.partition(query, "parentID=")
 		if i := strings.index_byte(parent, '&'); i >= 0 { parent = parent[:i] }
-		found := demo_sessions_where("parentID", parent)
+		found := demo_records_where(DEMO_SESSIONS, "parentID", parent)
 		return fmt.temp(`{{"data":[{}]}}`, (strings.join(to_slice(found), ",", context.temp_allocator) or_else ""))
+	}
+
+	@(private = "file")
+	demo_session_automations :: proc(_, query: string) -> string {
+		_, _, session := strings.partition(query, "sessionID=")
+		if i := strings.index_byte(session, '&'); i >= 0 { session = session[:i] }
+		found := demo_records_where(DEMO_AUTOMATIONS, "sessionID", session)
+		return fmt.temp(`{{"data":[{}]}}`, (strings.join(to_slice(found), ",", context.temp_allocator) or_else ""))
+	}
+
+	@(private = "file")
+	demo_automation :: proc(path, _: string) -> string {
+		found := demo_records_where(DEMO_AUTOMATIONS, "id", path[strings.last_index_byte(path, '/') + 1:])
+		return found.count == 1 ?fmt.temp(`{{"data":{}}}`, to_slice(found)[0]): ""
+	}
+
+	@(private = "file")
+	demo_assets :: proc(_, query: string) -> string {
+		_, _, kind := strings.partition(query, "type=")
+		if i := strings.index_byte(kind, '&'); i >= 0 { kind = kind[:i] }
+		if kind == "" do return DEMO_ASSETS
+		rows := demo_records_where(DEMO_ASSETS, "type", kind)
+
+		return fmt.temp(`{{"data":[{}],"cursor":{{"next":null}}}}`, strings.join(to_slice(rows), ",", context.temp_allocator) or_else "")
 	}
 
 	@(private = "file")
@@ -177,20 +223,30 @@ DEMO_NOW :: 1795788000000.0
 	}
 
 	@(private = "file")
+	demo_receive :: proc(_: ^Conn, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop) -> Receive_Answer {
+		if stop != nil && stop.asked.load(.Acquire) do return {err = .Stopped}
+		status, body := demo_answer("GET", path)
+		if status >= 200 && status < 300 && body != "" {
+			size := i64(len(body))
+			_ = on_part(user, {bytes = transmute([]u8) body, .status, received = size, length = size})
+		}
+		return {.status}
+	}
+
+	@(private = "file")
 	demo_close :: proc(_: ^Conn) {}
 
 	demo_conn_make :: proc(app: ^App) -> ^Conn {
 		return conn_make(app, {}, DEMO_TRANSPORT, CONN_WORKERS, caps = DEMO_CAPS)
 	}
 
-	// (The interface's thread, the connection just made the App's.) Its pins, then the stream up, as an agent's connection
-	// says it: there is no stream to wait for.
+	// The demo already runs on the interface thread. There is no stream to wait for.
 	demo_start :: proc(app: ^App, c: ^Conn) {
 		pinned := DEMO_PINNED
 
 		for id in pinned { session_pin(app, id, true) }
 
-		ui.post(&app.state, proc(data: rawptr, word: u64) { conn_stream_up((^Conn)(data)) }, c)
+		conn_stream_up(c)
 	}
 
 }

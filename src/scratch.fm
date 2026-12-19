@@ -1,0 +1,65 @@
+#module tower
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "trame:ui"
+i18n :: #import "trame:i18n"
+
+scratch_can_create :: proc(app: ^App) -> bool {
+	return app.conn != nil && online(app) && !app.conn.scratch_pending &&
+		!app.continuity.preparing && !app.continuity.quiesced
+}
+
+scratch_create :: proc(app: ^App) {
+	if !scratch_can_create(app) || !caps_has(app, .Scratch) do return
+	app.conn.scratch_pending = true
+	request(app, .Scratch_Location, "POST", "/api/experimental/location/scratch", out = app.shown_seq + 1)
+}
+
+@(private = "file")
+scratch_still_here :: proc(app: ^App, r: ^Request) -> bool {
+	return app.visiting == nil && r.out == app.shown_seq + 1 &&
+		r.pane == app.main_slot && r.gen == main_pane(app).chat.gen
+}
+
+scratch_location_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	dir := json.text(v, "directory")
+	if ui.file_path_root(dir, server_path_separator(dir)) == 0 || strings.index_byte(dir, 0) >= 0 {
+		answer_failed(app, r, .Unreadable, i18n.tr("Unreadable answer"))
+		return
+	}
+	if app.continuity.preparing || app.continuity.quiesced {
+		_ = scratch_on_fail(app, r, .Refused, i18n.later("The replacement window is still synchronizing."))
+		return
+	}
+	// A second request records the current chat generation. It cannot inherit permission to open after navigation.
+	show := scratch_still_here(app, r) ?r.out: 0
+	request(app, .Scratch_Created, "POST", "/api/session", new_session_body(app, dir), out = show, conn = r.conn)
+}
+
+scratch_created_on_ok :: proc(app: ^App, r: ^Request, v: json.Value) {
+	id := json.text(v, "data", "id")
+	if id == "" {
+		answer_failed(app, r, .Unreadable, i18n.tr("Unreadable answer"))
+		return
+	}
+	r.conn.scratch_pending = false
+	refresh_sessions(app)
+	if scratch_still_here(app, r) { open_root(app, id) }
+}
+
+scratch_on_fail :: proc(app: ^App, r: ^Request, _: Failure, message: string) -> bool {
+	r.conn.scratch_pending = false
+	if r.kind == .Scratch_Created { refresh_sessions(app) } // The server can finish creation before the reply is lost.
+	if app.visiting == nil {
+		if r.kind == .Scratch_Location {
+			ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Could not create the scratch directory: {}"), message))
+		} else {
+			ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("Could not create the scratch session: {}"), message))
+		}
+	}
+	return true
+}
+
+scratch_on_left :: proc(_: ^App, r: ^Request) { r.conn.scratch_pending = false }

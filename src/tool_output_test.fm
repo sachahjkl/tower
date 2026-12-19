@@ -1,0 +1,93 @@
+#module tower
+
+#import "std:encoding/json"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+tool_output_cut_note :: proc(t: ^testing.T) {
+	path :: "/srv/OpenCode Data/tool-output/tool_29007098d001AeXgxtrE3MNiJc"
+	win  :: `C:\Users\Tower Test\data\shell\project\sh_29007098d001AeXgxtrE3MNiJc.out`
+	note :: "\n\n[lines 1001-2000 of 3000 cut (10 KB); full output saved to " + path + "]\n\n"
+	other :: "[5 KB cut; full output saved to " + win + "]"
+	empty :: "[line 1 of 1 cut (1 byte); full output saved to " + path + "]"
+
+	testing.expect_value(t, tool_output_path("head" + note + "tail", nil), path)
+	testing.expect_value(t, tool_output_path(other + "\r\n\r\ntail", nil), win)
+	testing.expect_value(t, tool_output_path(empty, nil), path)
+	testing.expect_value(t, tool_output_path("[part of line 1 of 1 cut (2.1 MB); full output saved to " + path + "]", nil), path)
+
+	for output in [empty + "\n" + other, "quoted: " + empty, empty + " trailing text",
+		"[line 1 of 1 cut (1 byte); full output could not be saved: ENOSPC]",
+		"[line 2 of 1 cut (1 byte); full output saved to " + path + "]",
+		"[lines 2-1 of 4 cut (4 bytes); full output saved to " + path + "]",
+		"[part of 1 MB cut; full output saved to " + path + "]",
+		"[4 GB cut; full output saved to " + path + "]",
+		"[4 bytes cut; full output saved to /]",
+		"[4 bytes cut; full output saved to /srv/../tool-output/tool_29007098d001AeXgxtrE3MNiJc]",
+		"[4 bytes cut; full output saved to tool-output/tool_29007098d001AeXgxtrE3MNiJc]",
+		"[4 bytes cut; full output saved to https://example.test" + path + "]",
+		"[4 bytes cut; full output saved to /etc/passwd]",
+		"[4 bytes cut; full output saved to " + path + "\x00]",
+		"[4 bytes cut; full output saved to " + path,
+	] { testing.expect_value(t, tool_output_path(output, nil), "") }
+
+	meta, _ := json.parse(transmute([]u8)(`{"truncated":true,"outputPath":"` + path + `"}`), allocator = context.temp_allocator)
+	testing.expect_value(t, tool_output_path("", meta), path)
+	data :: `{"output":"truncated","fullOutputPath":"/srv/shell/proj/sh_29007098d001AeXgxtrE3MNiJc.out","truncated":true}`
+	testing.expect_value(t, tool_output_path(data, nil, execute = true), "/srv/shell/proj/sh_29007098d001AeXgxtrE3MNiJc.out")
+	bad_data :: `{"output":"truncated","fullOutputPath":"/etc/passwd","truncated":true}`
+	testing.expect_value(t, tool_output_path(bad_data, nil, execute = true), "")
+}
+
+@(test)
+tool_output_menu_reads_origin :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+		{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+		app, s := bench_app(t, turns = 1)
+		pane   := main_pane(app)
+		line   :: "Only the originating server has this output.\n"
+		bytes  := strings.repeat(line, ui.FILE_PREVIEW_BYTES / len(line) + 10, context.temp_allocator) or_else ""
+		origin, f := dl_fake_conn(app, bytes)
+		detail_load_page(t, app, s, `{"data":[{"id":"retained","type":"assistant","content":[
+			{"type":"tool","id":"shell","name":"shell","state":{"status":"completed","input":{"command":"printf"},"content":[{"type":"text","text":"head\n\n[5 KB cut; full output saved to /srv/shell/project/sh_29007098d001AeXgxtrE3MNiJc.out]\n\ntail"}]}},
+			{"type":"tool","id":"run","name":"execute","state":{"status":"completed","content":[{"type":"text","text":"[line 1 of 1 cut (5 KB); full output saved to /srv/tool-output/tool_29007098d001AeXgxtrE3MNiJc]"}],"metadata":{"toolCalls":[{"tool":"search","status":"completed","metadata":{"truncated":true,"outputPath":"/srv/tool-output/tool_29007098d001AeXgxtrE3MNiJc"}}]}}},
+			{"type":"tool","id":"search_failed","name":"search","state":{"status":"completed","content":[{"type":"text","text":"[4 KB cut; full output could not be saved: ENOSPC]"}]}}
+		]}]}`)
+		testing.expect(t, !ui.view_is_open(&app.program_views, FILE_LINK_VIEW), "a tool result does not open the reader")
+		testing.expect_value(t, f.given.load(.Acquire), 0)
+		ctx_open(app, .Tool, "retained", 2, pane = pane)
+		session.wait_idle(s)
+		testing.expect(t, session.find_text(s, "Open full output") == nil, "a failed save has no action")
+		session.key(s, .Escape)
+		ctx_open(app, .Tool, "retained", 1, pane = pane)
+		session.wait_text(s, "Open full output")
+		session.key(s, .Escape)
+		ctx_open(app, .Tool, "retained", pane = pane, child = "run_action_0")
+		session.wait_text(s, "Open full output")
+		session.key(s, .Escape)
+		bench_event(app, `{"type":"session.tool.input.started","data":{"sessionID":"ses_detail","assistantMessageID":"live","id":"search","name":"search"}}`)
+		bench_event(app, `{"type":"session.tool.success","data":{"sessionID":"ses_detail","assistantMessageID":"live","id":"search","content":[],"metadata":{"truncated":true,"outputPath":"/srv/tool-output/tool_29007098d001AeXgxtrE3MNiJc"}}}`)
+		ctx_open(app, .Tool, "live", pane = pane)
+		session.wait_text(s, "Open full output")
+		session.key(s, .Escape)
+		ctx_open(app, .Tool, "retained", 0, pane = pane)
+		session.wait_text(s, "Open full output")
+		testing.expect_value(t, f.given.load(.Acquire), 0)
+		_, other := dl_fake_conn(app, "wrong server")
+		session.click_text(s, "Open full output")
+		session.wait_text(s, "Preview shows the start of the file")
+		testing.expect_value(t, app.file_preview.target.server, origin.number)
+		testing.expect_value(t, file_link_read_path(app.file_preview.target), "/api/fs/read/sh_29007098d001AeXgxtrE3MNiJc.out?location[directory]=%2Fsrv%2Fshell%2Fproject")
+		testing.expect_value(t, app.file_preview.status, File_Link_Status.Text)
+		testing.expect(t, app.file_preview.truncated)
+		if text := app.file_preview.text; testing.expect(t, text != nil) {
+			testing.expect_value(t, strings.count(string(to_slice(text.bytes)), line), ui.FILE_PREVIEW_LINES - 1)
+		}
+		testing.expect_value(t, other.given.load(.Acquire), 0)
+	})
+}

@@ -10,6 +10,7 @@
 #import "std:encoding/json"
 #import "std:strings"
 #import "std:testing"
+#import "trame:ui"
 
 #if TOWER_DEMO || #config(TEST, false) {
 
@@ -28,12 +29,19 @@
 		app     := bench_new()
 		app.conn = conn_make(app, {}, DEMO_TRANSPORT, 0, &bench_pool_ms, caps = DEMO_CAPS)
 		_        = collections.append(&bench_conns, app.conn)
+		previous_app := the_app
+		the_app = app
+		defer { the_app = previous_app }
 		demo_unanswered.store(0, .Release)
 		settle :: proc(app: ^App) { for _ in 0..<8 { bench_pump(); bench_drain(app) } }
 
 		app.link = .Connecting
-		stream_up(app)
+		holders := app.conn.holders
+		demo_start(app, app.conn)
+		testing.expect_value(t, app.link, Conn_State.Online)
 		settle(app)
+		testing.expect_value(t, app.conn.holders, holders)
+		testing.expect(t, command_enabled(app, command_find("session.scratch")), "Home can offer a scratch session")
 		testing.expect_value(t, app.sessions.count, 11)
 		testing.expect(t, app.models.count > 0, "the models are read")
 
@@ -44,9 +52,49 @@
 			settle(app)
 		}
 
+		open_chat(app, "ses_demo_media")
+		settle(app)
+		pane := main_pane(app)
+		assets_ask(app, pane)
+		settle(app)
+		testing.expect_value(t, len(pane.chat.assets.rows), 6)
+		assets_filter(app, pane, .Image)
+		settle(app)
+		if testing.expect_value(t, len(pane.chat.assets.rows), 2) {
+			for row in pane.chat.assets.rows {
+				status, image := demo_answer("GET", row.read)
+				testing.expect_value(t, status, 200)
+				testing.expect(t, strings.has_prefix(image, "\x89PNG"), row.name)
+			}
+		}
+
 		open_chat(app, DEMO_TOUR)
 		settle(app)
 		testing.expect(t, main_pane(app).chat.messages.count > 0, "the tour has its conversation")
+		stats_open(app)
+		settle(app)
+		if usage := app.stats.session_context.usage; testing.expect(t, usage != nil) {
+			testing.expect_value(t, usage.measured, 34860)
+		}
+
+		automations_open(app, DEMO_WORK)
+		settle(app)
+		scheduled := to_slice(app.cx.automations.list)
+		if testing.expect_value(t, len(scheduled), 3) {
+			testing.expect_value(t, scheduled[1].name, "Morning tides")
+			testing.expect_value(t, scheduled[2].what, "$ pytest -q")
+			testing.expect(t, scheduled[0].editable)
+			automation_edit_open(app, scheduled[0].id)
+			settle(app)
+			edit := &app.cx.automations.edit
+			testing.expect_value(t, edit.name, "Station coverage check")
+			testing.expect_value(t, edit.mode, When_Mode.Cron)
+			testing.expect_value(t, ui.line_edit_string(&edit.timeout), "10 minutes")
+			testing.expect(t, strings.contains(ui.text_edit_string(&edit.content), "Review station coverage."))
+		}
+		automations_open(app, DEMO_TOUR)
+		settle(app)
+		testing.expect_value(t, app.cx.automations.list.count, 0)
 		testing.expect_value(t, demo_unanswered.load(.Acquire), 0)
 	}
 
