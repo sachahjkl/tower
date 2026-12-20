@@ -4,6 +4,17 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.115.0] - 2026-12-20 11:41
+
+### Added
+- **Open full tool output.** Open retained shell, Code Mode, and other tool output from its context menu.
+- **Edit session automations**: Change an existing schedule, prompt, command or script in place. Set or remove its timeout where supported.
+- **New scratch session**: Start a session on the selected OpenCode server without a project. The server keeps its working directory.
+
+### Changed
+- **Session files.** Browse files from the server index alongside attachments and links from the conversation. Filter by type, preview images, download files or return to their source messages.
+- **Statistics puts context first.** The gauge marks the compaction threshold when available. Compare usage, threshold and model limit in three aligned rows. Expand a category to see what uses the most tokens. Session activity and input history appear below.
+
 ## [0.114.3] - 2026-12-18 20:50
 
 ### Fixed
@@ -2574,6 +2585,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.115.0]: https://github.com/sachahjkl/tower/releases/tag/v0.115.0
 [0.114.3]: https://github.com/sachahjkl/tower/releases/tag/v0.114.3
 [0.114.2]: https://github.com/sachahjkl/tower/releases/tag/v0.114.2
 [0.114.1]: https://github.com/sachahjkl/tower/releases/tag/v0.114.1
