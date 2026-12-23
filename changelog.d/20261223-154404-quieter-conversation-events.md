@@ -1,3 +1,3 @@
 type: Fixed
 
-**Readable conversation events**: Clock reminders show UTC with seconds. Hover to see local time, or expand to read the original markup. Other tagged events show a short title and preview. Hover for the original event name, or expand to read the attributes and body.
+**Readable conversation events**: Clock reminders show UTC with seconds. Hover for local time, or expand for the original markup. Other tagged events show a title and preview. Hover for a structured view of the event type, attributes and body.

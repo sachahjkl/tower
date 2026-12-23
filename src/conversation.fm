@@ -10,6 +10,7 @@ fmt :: #import "std:format"
 #import "std:math"
 #import "std:strings"
 #import "trame:draw"
+#import "trame:font"
 #import "trame:timefmt"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
@@ -463,7 +464,7 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 			open := part_open(app, m.id)
 			if copy_fold(t, m.id, open) {
 				defer copy_unfold(t, open)
-				copy_box(t, m.event_inspection)
+				if m.event_hover != nil { copy_box(t, m.event_hover.clock_details) }
 				copy_box(t, m.text)
 			}
 		} else if m.event_body != "" || m.event_attributes != "" {
@@ -592,10 +593,11 @@ clock_event :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
 		glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ink, math.round(em * ICON_TINY))
 		ui.space(ui.ICON_GAP)
 	}
-	if ui.hovered_box_for(head) {
-		if ui.tooltip() { ui.tooltip_text(m.event_inspection) }
+	event_hover_tooltip(app, head, m.event_hover, em)
+	if open {
+		details := m.event_hover != nil ?m.event_hover.clock_details: ""
+		event_details("clock_details", details, "clock_raw", m.text, em)
 	}
-	if open { event_details("clock_details", m.event_inspection, "clock_raw", m.text, em) }
 	ui.space(ui.SPACE_1)
 }
 
@@ -672,8 +674,100 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 		}
 		ui.space(ui.ICON_GAP)
 	}
-	if tagged && ui.hovered_box_for(head) {
-		if ui.tooltip() { ui.tooltip_text(label_safe(m.event_inspection)) }
+	if tagged { event_hover_tooltip(app, head, m.event_hover, em) }
+}
+
+@(private = "file")
+event_hover_tooltip :: proc(app: ^App, head: ^ui.Box, hover: ^Event_Hover, em: f32) {
+	if hover == nil || !ui.hovered_box_for(head) do return
+	if ui.tooltip_near(head.rect) {
+		panel    := ui.parent_box()
+		is_clock := hover.local_clock != ""
+		width    := max(1, min(math.round(em * (is_clock ?21: 29)), panel.parent.size.x - 2 * math.ceiling(ui.scale())))
+		pad      := min(math.round(em), math.floor(width / 12))
+		ink      := ui.readable(ui.theme_color("text"), panel.bg, READABLE_TEXT)
+		muted    := ui.readable(ui.theme_color("weak text"), panel.bg, READABLE_TEXT)
+		accent   := ui.readable(ui.hue(.Accent), panel.bg, READABLE_TEXT)
+		bold     := ui.styled_face(app.font, true, false)
+		small    := math.round(em * FS_SMALL)
+		inner    := width - 2 * pad
+		ui.next({width = ui.px(width), height = ui.children_sum(), axis = .X})
+		if ui.row(id = "###event_hover") {
+			ui.spacer(ui.px(pad))
+			ui.next({width = ui.px(inner), height = ui.children_sum(), axis = .Y})
+			if ui.column(id = "###event_hover_content") {
+				ui.spacer(ui.px(pad))
+				ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.65)), axis = .X, cross = .Center})
+				if ui.row(.Center, id = "###event_hover_heading") {
+					icon := is_clock ?lucide.CLOCK_4: lucide.RADIO
+					ui.next({width = ui.px(math.round(em * 1.35)), height = ui.pct(1), font = app.icons, font_size = math.round(em * 1.2), fg = accent, text_pad = 0, text_align = .Center})
+					ui.build_box({.Draw_Text, .No_Text_Trunc}, fmt.temp("{}###event_hover_icon", icon))
+					ui.space(ui.SPACE_2)
+					title := is_clock ?i18n.tr("Time reminder"): hover.title
+					text("event_hover_title", title, ink, {font = bold, font_size = math.round(em * 1.12)}, ui.fill())
+				}
+				if is_clock {
+					ui.space(ui.SPACE_2)
+					ui.next({font = app.mono_bold, font_size = math.round(em * 1.8), fg = ink, text_pad = 0})
+					ui.paragraph(fmt.temp("{}###event_hover_clock", hover.local_clock), selectable = false)
+					ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.4)), axis = .X, cross = .Center})
+					if ui.row(.Center, id = "###event_hover_local_date") {
+						text("event_hover_date", hover.local_date, muted, {font = app.mono, font_size = small})
+						ui.space(ui.SPACE_3)
+						text("event_hover_offset", hover.utc_offset, muted, {font = app.mono, font_size = small}, ui.fill())
+					}
+				} else if hover.body != "" {
+					ui.space(ui.SPACE_2)
+					ui.next({fg = ink, font_size = math.round(em * FS_NOTE), text_pad = 0})
+					ui.paragraph(fmt.temp("{}###event_hover_body", label_safe(hover.body)), selectable = false)
+				}
+				ui.space(ui.SPACE_3)
+				event_hover_rows(app, hover, inner, small, muted, ink)
+				ui.spacer(ui.px(pad))
+			}
+			ui.spacer(ui.px(pad))
+		}
+	}
+}
+
+@(private = "file")
+event_hover_rows :: proc(app: ^App, hover: ^Event_Hover, width, size: f32, muted, ink: Color) {
+	type_label   := i18n.tr("Event type")
+	server_label := i18n.tr("Server created (UTC)")
+	label_width  := ui.text_width(app.font, size, type_label)
+	if hover.server_time != "" { label_width = max(label_width, ui.text_width(app.font, size, server_label)) }
+
+	for field in hover.attributes { label_width = max(label_width, ui.text_width(app.font, size, field.label)) }
+
+	label_width = min(math.ceiling(label_width), width * 0.42)
+	bold       := ui.styled_face(app.font, true, false)
+
+	for field, i in hover.attributes {
+		event_hover_row(app, fmt.temp("event_hover_attribute_label_{}", i), field.label, fmt.temp("event_hover_attribute_value_{}", i), field.value, label_width, size, muted, ink, bold)
+		ui.space(ui.SPACE_1)
+	}
+
+	if hover.more_attributes {
+		ui.next({font_size = size, fg = muted, text_pad = 0})
+		ui.paragraph("…###event_hover_more", selectable = false)
+		ui.space(ui.SPACE_1)
+	}
+	if server := hover.server_time; server != "" {
+		event_hover_row(app, "event_hover_server_label", server_label, "event_hover_server", server, label_width, size, muted, ink, app.mono)
+		ui.space(ui.SPACE_1)
+	}
+	event_hover_row(app, "event_hover_type_label", type_label, "event_hover_type", hover.name, label_width, size, muted, ink, app.mono)
+}
+
+@(private = "file")
+event_hover_row :: proc(app: ^App, label_id, label, value_id, value: string, label_width, size: f32, muted, ink: Color, face: font.Font_Id) {
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	if ui.row(id = fmt.temp("###{}_row", value_id)) {
+		ui.next({width = ui.px(label_width), font = app.font, font_size = size, fg = muted, text_pad = 0})
+		ui.paragraph(fmt.temp("{}###{}", label_safe(label), label_id), selectable = false)
+		ui.space(ui.SPACE_3)
+		ui.next({width = ui.fill(), font = face, font_size = size, fg = ink, text_pad = 0})
+		ui.paragraph(fmt.temp("{}###{}", label_safe(value), value_id), selectable = false)
 	}
 }
 

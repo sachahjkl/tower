@@ -1,22 +1,37 @@
 #module tower
 
 fmt :: #import "std:format"
+#import "std:collections"
 #import "std:memory"
 #import "std:strings"
 time :: #import "std:temporal"
 i18n :: #import "trame:i18n"
 #import "trame:timefmt"
 
+EVENT_HOVER_MAX_ATTRIBUTES :: 3
+
+Event_Hover_Attribute :: struct { label, value: string }
+
+Event_Hover :: struct {
+	title, name, body: string,
+	attributes:        []Event_Hover_Attribute,
+	more_attributes:   bool,
+	local_date, local_clock, utc_offset, server_time: string,
+	clock_details: string,
+}
+
 // Prepare readable attributes while validating the opening tag. Keep the values and body as given.
-synthetic_envelope :: proc(raw: string) -> (name, attributes, body: string) {
+synthetic_envelope :: proc(raw: string) -> (name, attributes, body: string, preview: []Event_Hover_Attribute, more: bool) {
 	s := strings.trim_space(raw)
 	if len(s) < 3 || s[0] != '<' || !event_letter(s[1]) do return
 	i := 2
 
 	for i < len(s) && event_name_byte(s[i]) { i += 1 }
 
-	tag   := s[1:i]
-	lines := strings.builder_make(allocator = context.temp_allocator)
+	tag    := s[1:i]
+	lines  := strings.builder_make(allocator = context.temp_allocator)
+	fields := collections.array_make(Event_Hover_Attribute, allocator = context.temp_allocator)
+	more_attributes := false
 
 	for i < len(s) && s[i] != '>' {
 		if !event_space(s[i]) do return
@@ -50,10 +65,16 @@ synthetic_envelope :: proc(raw: string) -> (name, attributes, body: string) {
 		label := synthetic_event_title(key, context.temp_allocator)
 		if label == "" { label = key }
 		if strings.builder_len(&lines) != 0 { _ = strings.builder_write_byte(&lines, '\n') }
-		_, _ = strings.builder_write_string(&lines, label)
-		_, _ = strings.builder_write_string(&lines, ": ")
-		_, _ = strings.builder_write_string(&lines, s[value_start:i])
-		i   += 1
+		_, _   = strings.builder_write_string(&lines, label)
+		_, _   = strings.builder_write_string(&lines, ": ")
+		value := s[value_start:i]
+		_, _   = strings.builder_write_string(&lines, value)
+		if fields.count < EVENT_HOVER_MAX_ATTRIBUTES {
+			_ = collections.append(&fields, Event_Hover_Attribute {label, value})
+		} else {
+			more_attributes = true
+		}
+		i += 1
 	}
 
 	if i >= len(s) do return
@@ -64,7 +85,7 @@ synthetic_envelope :: proc(raw: string) -> (name, attributes, body: string) {
 		if content[j] != '<' || j + 1 >= len(content) do continue
 		rest := content[j + 1:]
 		if rest[0] == '/' && len(rest) == len(tag) + 2 && rest[1:len(rest) - 1] == tag && rest[len(rest) - 1] == '>' {
-			return tag, strings.to_string(&lines), content[:j]
+			return tag, strings.to_string(&lines), content[:j], to_slice(fields), more_attributes
 		}
 		if event_letter(rest[0]) || rest[0] == '/' || rest[0] == '!' || rest[0] == '?' do return
 	}
@@ -120,32 +141,41 @@ automatic_clock_time :: proc(raw: string) -> (stamp: string, seconds: i64) {
 }
 
 @(private = "file")
-clock_inspection_stamp :: proc(seconds: i64, offset_minutes: int) -> string {
+clock_hover_parts :: proc(seconds: i64, offset_minutes: int, a: Allocator = context.temp_allocator) -> (date, clock: string) {
 	local := seconds + i64(offset_minutes) * 60
 	year, month, day := time.date(time.instant_from_unix_seconds(local))
-	clock := timefmt.clock(f64(local) * 1000, 0, {seconds = true})
-	return fmt.temp("{:04}-{:02}-{:02} {}", year, int(month), day, clock)
+	date  = fmt.to_string("{:04}-{:02}-{:02}", year, int(month), day, allocator = a)
+	clock = timefmt.clock(f64(local) * 1000, 0, {seconds = true}, allocator = a)
+	return
 }
 
-clock_event_inspection :: proc(at: i64, created: f64, offset: int = timefmt.local_offset_minutes(), a: Allocator = context.temp_allocator) -> string {
-	event  := fmt.temp(i18n.tr("Event type: {}"), "current_time_reminder")
-	zone   := fmt.temp("UTC{}{:02}:{:02}", offset < 0 ?"-": "+", abs(offset) / 60, abs(offset) % 60)
-	local  := fmt.temp(i18n.tr("Local time: {} ({})"), clock_inspection_stamp(at, offset), zone)
-	server := server_created_inspection(created, except_ms = at * 1000)
-	return fmt.to_string("{}\n{}{}{}", event, local, server == "" ?"": "\n", server, allocator = a)
+clock_event_hover :: proc(at: i64, created: f64, offset: int = timefmt.local_offset_minutes(), a: Allocator = context.temp_allocator) -> ^Event_Hover {
+	hover := memory.new(Event_Hover, a) or_else nil
+	if hover == nil do return nil
+	hover.name = "current_time_reminder"
+	hover.local_date, hover.local_clock = clock_hover_parts(at, offset, a)
+	hover.utc_offset  = fmt.to_string("UTC{}{:02}:{:02}", offset < 0 ?"-": "+", abs(offset) / 60, abs(offset) % 60, allocator = a)
+	hover.server_time = server_created_hover(created, except_ms = at * 1000, a = a)
+	event  := fmt.temp(i18n.tr("Event type: {}"), hover.name)
+	stamp  := fmt.temp("{} {}", hover.local_date, hover.local_clock)
+	local  := fmt.temp(i18n.tr("Local time: {} ({})"), stamp, hover.utc_offset)
+	server := ""
+	if hover.server_time != "" { server = fmt.temp("\n{}", fmt.temp(i18n.tr("Server created (UTC): {}"), hover.server_time)) }
+	hover.clock_details = fmt.to_string("{}\n{}{}", event, local, server, allocator = a)
+	return hover
 }
 
 @(private = "file")
-server_created_inspection :: proc(created: f64, except_ms: i64 = 0) -> string {
+server_created_hover :: proc(created: f64, except_ms: i64 = 0, a: Allocator = context.temp_allocator) -> string {
 	if !(created > 0 && created < 253402300800000 && i64(created) != except_ms) do return ""
-	stamp := clock_inspection_stamp(i64(created) / 1000, 0)
-	if fraction := i64(created) % 1000; fraction != 0 { stamp = fmt.temp("{}.{:03}", stamp, fraction) }
-	return fmt.temp(i18n.tr("Server created (UTC): {}"), stamp)
+	date, clock := clock_hover_parts(i64(created) / 1000, 0)
+	if fraction := i64(created) % 1000; fraction != 0 { return fmt.to_string("{} {}.{:03}", date, clock, fraction, allocator = a) }
+	return fmt.to_string("{} {}", date, clock, allocator = a)
 }
 
 // Keep hover text short even if the body contains a log or a long attribute value.
 @(private = "file")
-event_inspection_excerpt :: proc(raw: string, bytes, max_lines: int) -> string {
+event_hover_excerpt :: proc(raw: string, bytes, max_lines: int, a: Allocator) -> string {
 	text  := strings.trim_space(raw)
 	end   := min(len(text), bytes)
 	lines := 1
@@ -156,17 +186,27 @@ event_inspection_excerpt :: proc(raw: string, bytes, max_lines: int) -> string {
 		lines += 1
 	}
 
-	if end == len(text) do return text
+	if end == len(text) do return strings.clone(text, a) or_else ""
 
 	for end > 0 && text[end] & 0xC0 == 0x80 { end -= 1 }
 
-	return fmt.temp("{}…", strings.trim_right_space(text[:end]))
+	return fmt.to_string("{}…", strings.trim_right_space(text[:end]), allocator = a)
 }
 
-tagged_event_inspection :: proc(name, attributes, body: string, a: Allocator, created := 0.0) -> string {
-	label   := fmt.temp(i18n.tr("Event type: {}"), event_inspection_excerpt(name, 80, 1))
-	attrs   := event_inspection_excerpt(attributes, 160, 3)
-	preview := event_inspection_excerpt(body, 200, 3)
-	server  := server_created_inspection(created)
-	return fmt.to_string("{}{}{}{}{}{}{}", label, attrs == "" ?"": "\n", attrs, preview == "" ?"": "\n", preview, server == "" ?"": "\n", server, allocator = a)
+tagged_event_hover :: proc(name, title, body: string, attributes: []Event_Hover_Attribute, more: bool, created: f64, a: Allocator) -> ^Event_Hover {
+	hover := memory.new(Event_Hover, a) or_else nil
+	if hover == nil do return nil
+	hover.name        = event_hover_excerpt(name, 80, 1, a)
+	hover.title       = event_hover_excerpt(title, 96, 1, a)
+	hover.body        = event_hover_excerpt(body, 180, 3, a)
+	hover.server_time = server_created_hover(created, a = a)
+	hover.more_attributes = more
+	hover.attributes      = memory.make_slice(Event_Hover_Attribute, len(attributes), a) or_else nil
+
+	for &field, i in hover.attributes {
+		field.label = event_hover_excerpt(attributes[i].label, 36, 1, a)
+		field.value = event_hover_excerpt(attributes[i].value, 64, 2, a)
+	}
+
+	return hover
 }
