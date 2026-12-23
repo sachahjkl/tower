@@ -4,6 +4,12 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.115.1] - 2026-12-23 19:42
+
+### Fixed
+- **Markdown task lists.** Checkboxes show which tasks are complete. A link after a checkbox opens only when you click its label.
+- **Readable conversation events**: Clock reminders show UTC with seconds. Hover for local time, or expand for the original markup. Other tagged events show a title and preview. Hover for a structured view of the event type, attributes and body.
+
 ## [0.115.0] - 2026-12-20 11:41
 
 ### Added
@@ -2585,6 +2591,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.115.1]: https://github.com/sachahjkl/tower/releases/tag/v0.115.1
 [0.115.0]: https://github.com/sachahjkl/tower/releases/tag/v0.115.0
 [0.114.3]: https://github.com/sachahjkl/tower/releases/tag/v0.114.3
 [0.114.2]: https://github.com/sachahjkl/tower/releases/tag/v0.114.2
