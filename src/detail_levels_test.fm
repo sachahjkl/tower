@@ -48,6 +48,83 @@ event_hover_check :: proc(t: ^testing.T, s: ^session.Session) {
 }
 
 @(test)
+detail_tagged_event_between_clock_reminders :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s   := bench_app(t)
+			pane     := main_pane(app)
+			app.scale = 1.5
+			session.resize(s, {1380, 960})
+			pref_set(app, "appearance.mode", "dark")
+			session.move(s, {8, 8})
+			detail_load_page(t, app, s, `{"data":[
+				{"id":"answer","type":"assistant","agent":"build","model":{"id":"gpt-6.3-astra"},"content":[{"type":"text","text":"The checks passed. The preview is ready."}]},
+				{"id":"notice","type":"synthetic","text":"<preview_ready branch=\"main\">Three charts updated.\nThe preview includes the updated charts and their data tables.</preview_ready>"},
+				{"id":"clock","type":"synthetic","time":{"created":1798040180000},"text":"<current_time_reminder>It is 2026-12-23 15:36:17 UTC</current_time_reminder>"},
+				{"id":"ask","type":"user","text":"Check the release and build a preview."}
+			]}`)
+			bench_event(app, `{"type":"session.inbox.enqueued","data":{"sessionID":"ses_detail","inboxID":"live_clock","item":{"type":"synthetic","delivery":"steer","payload":{"text":"<current_time_reminder>It is 2026-12-23 15:36:25 UTC</current_time_reminder>"}}}}`)
+			session.wait_box(s, "n_live_clock")
+			session.wait_idle(s)
+			session.save_png(s, "event-tagged.png")
+			testing.expect(t, find_message(&pane.chat, "live_clock") != nil, "the live event reached the conversation")
+			clock := session.get(s, "n_clock")
+			testing.expect(t, session.find(s, "at", within = clock) == nil, "the envelope time appears only once")
+			testing.expect(t, session.find_text(s, "15:36:17 UTC") != nil && session.find_text(s, "15:36:25 UTC") != nil)
+			stamp, selectable := message_text(pane, 1, context.temp_allocator, false)
+			testing.expect(t, selectable && stamp == "2026-12-23 15:36:17 UTC")
+			testing.expect(t, session.find_text(s, "current_time_reminder") == nil)
+			testing.expect(t, session.find_text(s, "<preview_ready>") == nil)
+			testing.expect_value(t, session.get(s, "event_title").text, "Preview ready")
+			testing.expect(t, session.find_text(s, "Three charts updated.") != nil)
+			testing.expect(t, session.find(s, "event_body") == nil)
+			whole, ok := message_text(pane, 2, context.temp_allocator, true)
+			testing.expect(t, ok && strings.contains(whole, "updated charts"), "find sees the folded event")
+			session.hover(s, "n_clock")
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find_text(s, "current_time_reminder") != nil }, "clock event type on hover")
+			testing.expect(t, session.find_text(s, "Local time:") != nil)
+			testing.expect(t, session.find_text(s, "15:36:20") != nil)
+			session.save_png(s, "event-clock-hover.png")
+			session.click(s, "n_clock")
+			session.move(s, {8, 8})
+			session.wait_box(s, "clock_raw")
+			testing.expect(t, session.find(s, "clock_details") != nil)
+			session.wait_idle(s)
+			session.save_png(s, "event-clock-open.png")
+			raw, expanded := message_text(pane, 1, context.temp_allocator, false)
+			testing.expect(t, expanded && strings.contains(raw, "<current_time_reminder>It is 2026-12-23 15:36:17 UTC</current_time_reminder>"))
+			ui.set_focus(session.get(s, "n_clock").key)
+			session.key(s, .Return)
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find(s, "clock_raw") == nil }, "Enter closes the clock details")
+			session.hover(s, "n_notice")
+			session.wait_until(s, proc(s: ^session.Session) -> bool { return session.find_text(s, "preview_ready") != nil }, "event type on hover")
+			testing.expect(t, session.find_text(s, "updated charts") != nil)
+			testing.expect(t, session.find_text(s, "Branch: main") != nil)
+			session.save_png(s, "event-tagged-hover.png")
+			session.click(s, "n_notice")
+			session.wait_box(s, "event_body")
+			testing.expect(t, session.find(s, "event_attributes") != nil)
+			testing.expect(t, session.find_text(s, "Branch: main") != nil)
+			session.move(s, {8, 8})
+			session.wait_idle(s)
+			session.save_png(s, "event-tagged-open.png")
+			title_x := session.get(s, "event_title").rect.min.x
+			testing.expect_value(t, session.get(s, "event_attributes").rect.min.x, title_x)
+			testing.expect_value(t, session.get(s, "event_body").rect.min.x, title_x)
+			visible, copied := message_text(pane, 2, context.temp_allocator, false)
+			testing.expect(t, strings.contains(visible, "Branch: main"))
+			testing.expect(t, copied && strings.contains(visible, "updated charts") && !strings.contains(visible, "<preview_ready>"))
+			pref_set(app, "appearance.mode", "light")
+			app.scale = 1
+			session.resize(s, {590, 720})
+			session.wait_idle(s)
+			session.save_png(s, "event-tagged-narrow.png")
+			timestamp := session.get(s, "clock_time", within = session.get(s, "n_live_clock"))
+			testing.expect(t, timestamp.rect.max.x <= session.get(s, "n_live_clock").rect.max.x)
+		})
+}
+
+@(test)
 detail_event_and_message_dates :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}

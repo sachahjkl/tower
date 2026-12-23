@@ -73,6 +73,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   Switching sessions lands on the bottom at once. Scrolling up reads earlier messages by itself, a line
   showing the ones on their way if you get there first; Page Up and Page Down scroll it from anywhere, the arrows, Home and
   End when no field has the keyboard.
+- **Conversation events.** Hover over a clock reminder to see the local time. Click it to inspect the original message.
+  For other tagged events, hover to preview the details. Click to expand the full message and its attributes.
 - **Code Mode** shows individual actions under `execute`. Open **Full view** for the recorded source or diff.
   **View file** opens the current file. If a write has only a path, **Turn diff** shows all changes to that file
   during the same turn. Click a linked mail sender or recipient to open its session.

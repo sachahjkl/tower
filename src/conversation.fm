@@ -458,10 +458,19 @@ message_write :: proc(t: ^Copy_Text, pane: ^Chat_Pane, i: int) {
 			if m.mcp_data != "" { mono_well_text(t, m.mcp_data, TOOL_INPUT_LINES_MAX) }
 		} else if len(m.jobs) > 0 {
 			job_reports_text(t, app, m)
-		} else if m.event_body != "" {
+		} else if m.event_clock != "" {
+			copy_box(t, m.event_clock)
 			open := part_open(app, m.id)
 			if copy_fold(t, m.id, open) {
 				defer copy_unfold(t, open)
+				copy_box(t, m.event_inspection)
+				copy_box(t, m.text)
+			}
+		} else if m.event_body != "" || m.event_attributes != "" {
+			open := part_open(app, m.id)
+			if copy_fold(t, m.id, open) {
+				defer copy_unfold(t, open)
+				mail_body_text(t, m.event_attributes)
 				mail_body_text(t, m.event_body)
 			}
 		}
@@ -511,33 +520,94 @@ timeline_stamp :: proc(app: ^App, started: f64, elapsed: string, em, reserve: f3
 	return short
 }
 
-message_when :: proc(app: ^App, m: ^Message, em: f32, reserve: f32 = 1, elapsed: string = "", ink: Color = ui.theme_color("weak text")) {
+message_when :: proc(app: ^App, m: ^Message, em: f32, reserve: f32 = 1, elapsed: string = "", ink: Color = ui.theme_color("weak text"), show_tip := true) {
 	if m.created <= 0 do return
 	label := timeline_stamp(app, m.created, elapsed, em, reserve)
 	text("at", label, ink, ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_CAPTION)})
-	if ui.hovered_box_for(ui.parent_box().last) {
+	if show_tip && ui.hovered_box_for(ui.parent_box().last) {
 		if ui.tooltip() { ui.tooltip_text(fmt.temp("{}  {}", timefmt.date(m.created, timefmt.local_offset_minutes(), true), clock_text(m.created, app.prefs.clock24, true))) }
 	}
 }
 
+EVENT_ICON_WIDTH_EM :: 1.3
+
 event_message :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
+	if m.event_clock != "" { clock_event(app, pane, m, em); return }
 	body := m.event_body
-	if body == "" { note_line(app, m, em, lucide.ZAP, i18n.tr("synthetic message")); return }
+	if body == "" && m.event_title == "" { note_line(app, m, em, lucide.RADIO, i18n.tr("synthetic message")); return }
 	open   := part_open(app, m.id)
 	accent := m.event_sender != "" ?ui.hue(.Green): ui.theme_color("weak text")
 	// Keep the same header box: the scroll anchor points to it across a fold.
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y, radius = 0})
 	if ui.column(id = "###event_content") {
 		event_header(app, pane, m, em, open, accent)
-		if open { mail_body_view("event_body", body) }
+		if open {
+			if m.event_title != "" {
+				event_details("event_attributes", m.event_attributes, "event_body", body, em)
+			} else {
+				mail_body_view("event_body", body)
+			}
+		}
 	}
-	ui.space(ui.SPACE_2)
+	ui.space(m.event_sender != "" ?ui.SPACE_2: ui.SPACE_1)
+}
+
+@(private = "file")
+event_details :: proc(metadata_id, metadata, body_id, body: string, em: f32) {
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	if ui.row(id = "###event_details") {
+		ui.space(ui.SPACE_3)
+		ui.spacer(ui.px(em * EVENT_ICON_WIDTH_EM))
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+		if ui.column(id = "###event_details_text") {
+			if metadata != "" {
+				ui.next({font_size = math.round(em * FS_SMALL), fg = ui.theme_color("soft text"), text_pad = 0})
+				ui.paragraph(fmt.temp("{}###{}", label_safe(metadata), metadata_id))
+			}
+			if body != "" {
+				ui.next({text_pad = 0})
+				ui.paragraph(fmt.temp("{}###{}", label_safe(body), body_id))
+			}
+		}
+		ui.space(ui.SPACE_3)
+	}
+}
+
+@(private = "file")
+clock_event :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32) {
+	ink  := ui.theme_color("soft text")
+	open := part_open(app, m.id)
+	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center, cursor = .Hand, radius = 0})
+	ui.a11y({role = .Button, name = m.event_clock, expanded = open})
+	head := ui.build_box({.Clickable, .Focusable, .Hot_Within}, fmt.temp("###n_{}", m.id))
+	if ui.signal(head).clicked { part_toggle(app, pane, m.id, head) }
+	if ui.parent(head) {
+		ui.space(ui.SPACE_3)
+		glyph(lucide.CLOCK_4, ink, math.round(em * ICON_SMALL), width = em * EVENT_ICON_WIDTH_EM)
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.fill(), font = app.mono, font_size = math.round(em * FS_SMALL), fg = ink, text_pad = 0})
+		ui.paragraph(fmt.temp("{}###clock_time", m.event_clock))
+		ui.space(ui.SPACE_2)
+		glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ink, math.round(em * ICON_TINY))
+		ui.space(ui.ICON_GAP)
+	}
+	if ui.hovered_box_for(head) {
+		if ui.tooltip() { ui.tooltip_text(m.event_inspection) }
+	}
+	if open { event_details("clock_details", m.event_inspection, "clock_raw", m.text, em) }
+	ui.space(ui.SPACE_1)
 }
 
 event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bool, accent: Color) {
-	preview    := first_line(m.event_body)
+	tagged     := m.event_title != ""
+	preview    := m.event_preview
 	mail       := m.event_sender != ""
 	accessible := preview
+	if tagged {
+		accessible = m.event_title
+		if preview != "" { accessible = fmt.temp("{} · {}", accessible, preview) }
+	}
 	sender, project, recipient: string
 	if mail {
 		sender, project = mail_peer_label(app, pane, {m.event_sender, m.event_session})
@@ -546,18 +616,24 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 		if recipient == pane.chat.id { recipient = i18n.tr("This session") }
 		accessible = fmt.temp("{} → {} · {}", sender, recipient, preview)
 	}
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center, cursor = .Hand, radius = 0})
-	ui.a11y({role = .Button, name = accessible})
-	head := ui.build_box({.Clickable, .Focusable, .Hot_Within, .Draw_Background}, fmt.temp("###n_{}", m.id))
-	if ui.signal(head).clicked { part_toggle(app, pane, m.id, head) }
-	tint := head.hot_t * 0.09
+	can_open := m.event_body != "" || m.event_attributes != ""
+	flags: ui.Box_Flags
+	if can_open {
+		flags = {.Clickable, .Focusable, .Hot_Within}
+		ui.a11y({role = .Button, name = accessible})
+	}
+	if mail { flags += { .Draw_Background } }
+	ui.next({width = ui.fill(), height = ui.px(math.round(em * (mail ?2: 1.65))), axis = .X, cross = .Center, cursor = can_open ? .Hand: .Arrow, radius = 0})
+	head := ui.build_box(flags, fmt.temp("###n_{}", m.id))
+	if can_open && ui.signal(head).clicked { part_toggle(app, pane, m.id, head) }
+	head.bg = ui.theme_color("background")
 	if mail {
 		disclosure_header_corners(head, open)
-		tint = ui.face_step(ui.face_state(head), 0.09, 0.13)
+		tint   := ui.face_step(ui.face_state(head), 0.09, 0.13)
+		head.bg = ui.srgb_step(head.bg, accent, (open ?0.045: 0) + tint)
 	}
-	head.bg = ui.srgb_step(ui.theme_color("background"), accent, (open ?0.045: 0) + tint)
-	ink    := ui.readable(ui.theme_color("soft text"), head.bg, READABLE_TEXT)
-	mark   := ui.readable(accent, head.bg, READABLE_TEXT)
+	ink  := ui.readable(ui.theme_color("soft text"), head.bg, READABLE_TEXT)
+	mark := ui.readable(accent, head.bg, READABLE_TEXT)
 	if ui.parent(head) {
 		ui.space(ui.SPACE_3)
 		if mail {
@@ -574,17 +650,30 @@ event_header :: proc(app: ^App, pane: ^Chat_Pane, m: ^Message, em: f32, open: bo
 				text("recipient", ui.elide(app.mono, small, recipient, min(15 * em, head.size.x * 0.24)), ink, ui.Style_Mod {font = app.mono, font_size = small})
 			}
 		} else {
-			glyph(lucide.ZAP, ink, math.round(em * ICON_SMALL))
+			glyph(lucide.RADIO, mark, math.round(em * ICON_SMALL), width = em * EVENT_ICON_WIDTH_EM)
+			if tagged {
+				ui.space(ui.SPACE_2)
+				face  := ui.styled_face(app.font, true, false)
+				size  := math.round(em * FS_NOTE)
+				room  := head.size.x * (!open && preview != "" ?0.45: 0.72)
+				title := ui.elide(face, size, m.event_title, room)
+				text("event_title", title, ui.theme_color("text"), {font = face, font_size = size})
+			}
 		}
 		ui.space(ui.SPACE_3)
 		if open { ui.spacer(ui.fill()) } else {
 			text("preview", preview, ink, ui.Style_Mod {font_size = math.round(em * FS_NOTE)}, ui.fill())
 			if mail && m.created > 0 { ui.space(ui.SPACE_3) }
 		}
-		message_when(app, m, em, 12, ink = ink)
-		ui.space(ui.SPACE_2)
-		glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ink, math.round(em * ICON_TINY))
+		message_when(app, m, em, 12, ink = ink, show_tip = !tagged)
+		if can_open {
+			ui.space(ui.SPACE_2)
+			glyph(open ?lucide.CHEVRON_DOWN: lucide.CHEVRON_RIGHT, ink, math.round(em * ICON_TINY))
+		}
 		ui.space(ui.ICON_GAP)
+	}
+	if tagged && ui.hovered_box_for(head) {
+		if ui.tooltip() { ui.tooltip_text(label_safe(m.event_inspection)) }
 	}
 }
 

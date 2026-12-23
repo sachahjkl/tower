@@ -20,6 +20,20 @@ Use the same shape for the green fill and keyboard focus.
 Choose the text colours against the actual fill, including on hover.
 Keep the original payload in the message. Find can reveal the body while folded. Selection copies the visible body only.
 
+Classify other synthetic events when reading history or the live inbox, after dedicated handlers.
+Ignore whitespace around an exact automatic UTC clock reminder. Show its date, time, seconds and UTC beside a clock icon.
+Wrap the timestamp to keep it readable in narrow windows. Find and selection use the displayed timestamp.
+Hover to see the event type and local time. If the server's creation time differs, show it in UTC.
+Convert local time with Tower's cached current offset at ingestion. Show the offset because it can differ from the historical offset.
+Activate the clock row to read and select the timing details and exact original markup.
+Keep the original payload in the message. A timestamp with extra text, attributes or an invalid date stays on the event path.
+If an event has one matching tag pair, show its sentence-case name and first body line with a neutral event icon.
+In the expanded event, align the attributes and body with the title. Give each attribute a readable label and keep its value and order.
+Prepare the attribute text at ingestion. Find and selection use the same text that the event shows.
+Prepare a bounded tooltip at ingestion. Give the original event name and excerpts of the attributes and body.
+Use one tooltip for the whole header. The message's Copy action keeps its original payload.
+Plain events use the same icon. Leave ambiguous markup on the existing plain text path.
+
 The local date shares the time line with the clock and elapsed time. Keep the duration when the
 line narrows. The timestamp still gives the full date and time on hover.
 

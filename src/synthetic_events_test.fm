@@ -1,0 +1,157 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:encoding/json"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+
+CLOCK_EVENT_SAMPLE :: "<current_time_reminder>It is 2026-12-23 15:36:17 UTC</current_time_reminder>"
+
+@(private = "file")
+synthetic_event_json :: proc(t: ^testing.T, s: string) -> json.Value {
+	value, error := json.parse(transmute([]u8) s, allocator = context.temp_allocator)
+	testing.expectf(t, error.kind == .None, "invalid fixture: {}", s)
+	return value
+}
+
+@(test)
+synthetic_event_clock_variants :: proc(t: ^testing.T) {
+	tests := []struct { raw, clock: string } {
+		{CLOCK_EVENT_SAMPLE, "2026-12-23 15:36:17 UTC"},
+		{"<current_time_reminder>It is 2024-02-29 00:00:00 UTC</current_time_reminder>", "2024-02-29 00:00:00 UTC"},
+		{"<current_time_reminder>It is 2000-02-29 23:59:59 UTC</current_time_reminder>", "2000-02-29 23:59:59 UTC"},
+		{"<current_time_reminder>It is 1900-02-29 00:00:00 UTC</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-04-31 00:00:00 UTC</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-00-00 00:00:00 UTC</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-12-23 24:00:00 UTC</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-12-23 15:60:00 UTC</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-12-23 15:36:60 UTC</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-12-23T15:36:17Z</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-12-23 15:36:17 GMT</current_time_reminder>", ""},
+		{"<current_time_reminder>It is 2026-12-23 15:36:17 UTC. Check the calendar.</current_time_reminder>", ""},
+		{`<current_time_reminder source="manual">It is 2026-12-23 15:36:17 UTC</current_time_reminder>`, ""},
+		{fmt.temp("\n\t{}\r\n ", CLOCK_EVENT_SAMPLE), "2026-12-23 15:36:17 UTC"},
+		{"<current_time_reminder>\nIt is 2026-12-23 15:36:17 UTC\n</current_time_reminder>", ""},
+		{fmt.temp("{} trailing text", CLOCK_EVENT_SAMPLE), ""},
+		{fmt.temp("{}{}", CLOCK_EVENT_SAMPLE, CLOCK_EVENT_SAMPLE), ""},
+	}
+
+	for c in tests {
+		m := message_from_json(synthetic_event_json(t, fmt.temp(`{{"type":"synthetic","text":{:q}}}`, c.raw)), context.temp_allocator)
+		testing.expect_value(t, m.text, c.raw)
+		testing.expect_value(t, m.kind, Msg_Kind.Synthetic)
+		testing.expectf(t, m.event_clock == c.clock, "unexpected clock classification: {:q}", c.raw)
+	}
+
+	_, at := automatic_clock_time(CLOCK_EVENT_SAMPLE)
+	testing.expect_value(t, at, i64(1798040177))
+	current := clock_event_inspection(at, f64(at) * 1000, 60)
+	testing.expect_value(t, current, "Event type: current_time_reminder\nLocal time: 2026-12-23 16:36:17 (UTC+01:00)")
+	later := clock_event_inspection(at, f64(at) * 1000 + 25, 570)
+	testing.expect_value(t, later, "Event type: current_time_reminder\nLocal time: 2026-12-24 01:06:17 (UTC+09:30)\nServer created (UTC): 2026-12-23 15:36:17.025")
+	_, epoch := automatic_clock_time("<current_time_reminder>It is 1970-01-01 00:00:00 UTC</current_time_reminder>")
+	testing.expect_value(t, epoch, i64(0))
+	testing.expect(t, strings.contains(clock_event_inspection(epoch, 0, -30), "1969-12-31 23:30:00 (UTC-00:30)"))
+}
+
+@(test)
+synthetic_event_envelope_fallback :: proc(t: ^testing.T) {
+	raw :: `<DEPLOY_ready-now source="A > B" target_channel='preview &amp; test' note="  preserve spaces  ">
+  2 < 3
+Leave &amp; as given.
+</DEPLOY_ready-now>`
+	m := message_from_json(synthetic_event_json(t, fmt.temp(`{{"type":"synthetic","text":{:q}}}`, raw)), context.temp_allocator)
+	testing.expect_value(t, m.kind, Msg_Kind.Synthetic)
+	testing.expect_value(t, m.text, raw)
+	testing.expect_value(t, m.event_title, "Deploy ready now")
+	testing.expect_value(t, m.event_attributes, "Source: A > B\nTarget channel: preview &amp; test\nNote:   preserve spaces  ")
+	testing.expect_value(t, m.event_body, "\n  2 < 3\nLeave &amp; as given.\n")
+	testing.expect_value(t, m.event_preview, "2 < 3")
+	testing.expect(t, strings.has_prefix(m.event_inspection, "Event type: DEPLOY_ready-now\nSource: A > B"))
+	testing.expect(t, strings.contains(m.event_inspection, "2 < 3\nLeave &amp; as given."))
+	bounded := tagged_event_inspection("test_event", "One\nTwo\nThree\nFour", "First\nSecond\nThird\nFourth", context.temp_allocator)
+	testing.expect_value(t, bounded, "Event type: test_event\nOne\nTwo\nThree…\nFirst\nSecond\nThird…")
+
+	for plain in ([]string {
+			"An ordinary event\nwith two lines",
+			"before <preview_ready>open</preview_ready>",
+			"<preview_ready>open</preview_ready> after",
+			"<preview_ready>open",
+			"<preview_ready>open</mismatch>",
+			"<preview_ready/>",
+			"<preview_ready>first</preview_ready><preview_ready>second</preview_ready>",
+			"<preview_ready>first</preview_ready><other>second</other>",
+			"<preview_ready><other>open</other></preview_ready>",
+			`<background-result kind="hologram" id="x" state="completed">x</background-result>`,
+			`<preview_ready source="missing>open</preview_ready>`,
+			`<preview_ready source="one"channel="two">open</preview_ready>`,
+			`<preview_ready source=>open</preview_ready>`,
+		}) {
+		fallback := message_from_json(synthetic_event_json(t, fmt.temp(`{{"type":"synthetic","text":{:q}}}`, plain)), context.temp_allocator)
+		testing.expect_value(t, fallback.kind, Msg_Kind.Synthetic)
+		testing.expect_value(t, fallback.event_title, "")
+		testing.expect_value(t, fallback.event_attributes, "")
+		testing.expect_value(t, fallback.event_body, plain)
+		testing.expect_value(t, fallback.text, plain)
+	}
+}
+
+@(test)
+synthetic_event_leaves_user_and_assistant_text_alone :: proc(t: ^testing.T) {
+	for raw in ([]string { CLOCK_EVENT_SAMPLE, `<preview_ready source="somewhere">Open this</preview_ready>` }) {
+		user := message_from_json(synthetic_event_json(t, fmt.temp(`{{"type":"user","text":{:q}}}`, raw)), context.temp_allocator)
+		testing.expect_value(t, user.kind, Msg_Kind.User)
+		testing.expect_value(t, user.text, raw)
+		testing.expect_value(t, user.event_title, "")
+		testing.expect_value(t, user.event_clock, "")
+
+		assistant := message_from_json(synthetic_event_json(t, fmt.temp(`{{"type":"assistant","content":[{{"type":"text","text":{:q}}}]}}`, raw)), context.temp_allocator)
+		testing.expect_value(t, assistant.kind, Msg_Kind.Assistant)
+		testing.expect_value(t, assistant.parts.count, 1)
+		testing.expect_value(t, string(to_slice(to_slice(assistant.parts)[0].text)), raw)
+		testing.expect_value(t, assistant.event_title, "")
+		testing.expect_value(t, assistant.event_clock, "")
+	}
+}
+
+@(test)
+synthetic_event_history_and_inbox :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	previous_app := the_app
+	the_app       = app
+	defer { the_app = previous_app }
+	pane := main_pane(app)
+	open_chat(app, "clock-chat")
+	bench_clear(app)
+	chat_load(app, pane, synthetic_event_json(t, fmt.temp(`{{"data":[{{"id":"stored","type":"synthetic","text":{:q}}}]}}`, CLOCK_EVENT_SAMPLE)), false)
+	bench_event(app, `{"type":"session.inbox.enqueued","data":{"sessionID":"clock-chat","inboxID":"live","item":{"type":"synthetic","delivery":"steer","payload":{"text":"<current_time_reminder>It is 2026-12-23 15:36:17 UTC</current_time_reminder>"}}}}`)
+
+	for id, i in ([]string { "stored", "live" }) {
+		m := find_message(&pane.chat, id)
+		testing.expect(t, m != nil && m.kind == .Synthetic && m.text == CLOCK_EVENT_SAMPLE)
+		visible, ok := message_text(pane, i, context.temp_allocator, false)
+		testing.expect(t, ok)
+		testing.expect_value(t, visible, "2026-12-23 15:36:17 UTC")
+	}
+
+	clock_whole, found_clock := message_text(pane, 0, context.temp_allocator, true)
+	testing.expect(t, found_clock && strings.has_suffix(clock_whole, CLOCK_EVENT_SAMPLE))
+	testing.expect(t, strings.contains(clock_whole, "Local time: "))
+	message_reveal(pane, 0, strings.index_string(clock_whole, CLOCK_EVENT_SAMPLE))
+	clock_visible, copied_clock := message_text(pane, 0, context.temp_allocator, false)
+	testing.expect(t, copied_clock)
+	testing.expect_value(t, clock_visible, clock_whole)
+
+	bench_event(app, `{"type":"session.inbox.enqueued","data":{"sessionID":"clock-chat","inboxID":"deploy","item":{"type":"synthetic","delivery":"steer","payload":{"text":"<preview_ready branch=\"main\" source='A > B'>Three charts updated.</preview_ready>"}}}}`)
+	visible, copied := message_text(pane, 2, context.temp_allocator, false)
+	testing.expect(t, !copied && visible == "")
+	whole, found := message_text(pane, 2, context.temp_allocator, true)
+	testing.expect(t, found)
+	testing.expect_value(t, whole, "Branch: main\nSource: A > B\nThree charts updated.")
+	message_reveal(pane, 2, 0)
+	visible, copied = message_text(pane, 2, context.temp_allocator, false)
+	testing.expect(t, copied)
+	testing.expect_value(t, visible, whole)
+}
