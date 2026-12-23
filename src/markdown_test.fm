@@ -1,11 +1,66 @@
 #module tower
 
 #import "std:os"
-// The Markdown of the answers, what Tower adds to the toolkit's markdown package: its diagrams. (The blocks, their cache,
-// the tables and the lists are tested in the toolkit: tests/markdown.)
-
+#import "std:strings"
 #import "std:testing"
 #import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+markdown_task_link_only_covers_its_label :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s   := bench_app(t)
+			app.scale = 1.5
+			session.resize(s, {1530, 960})
+			pref_set(app, "appearance.mode", "dark")
+			session.move(s, {8, 8})
+			detail_load_page(t, app, s, `{"data":[
+				{"id":"tasks","type":"assistant","agent":"build","model":{"id":"gpt-6.3-astra"},"content":[{"type":"text","text":"## Your to-do list\n\n### Today\n\n- [ ] **Check the delivery.** Another attempt is scheduled. [Email](https://example.org/mail)\n- [x] **File the receipts.** [Folder](https://example.org/files)\n\n### This week\n\n- [ ] **Review the expense claims.** Check both months.\n  - [October](https://example.org/oct)\n  - [November](https://example.org/nov)\n- [X] **Send the report.**"}]}
+			]}`)
+			session.wait_box(s, "tasks_0_b2")
+			session.wait_idle(s)
+			session.save_png(s, "task-links.png")
+			bold, sentence, email: bool
+
+			for r in ui.box_rich_runs(session.get(s, "tasks_0_b2")) {
+				if r.text == "Check the delivery." { bold = r.bold && r.link == "" }
+				if strings.contains(r.text, "Another attempt") { sentence = !r.bold && r.link == "" }
+				if r.link != "" {
+					testing.expect_value(t, r.text, "Email")
+					email = r.link == "https://example.org/mail"
+				}
+			}
+
+			testing.expect(t, bold && sentence && email, "the task, sentence and email keep separate styles and targets")
+			copied, ok := message_text(main_pane(app), 0, context.temp_allocator, true)
+			testing.expect(t, ok && strings.contains(copied, "[ ] Check the delivery. Another attempt is scheduled. Email"))
+			testing.expect(t, strings.contains(copied, "[x] File the receipts.") && strings.contains(copied, "[X] Send the report."))
+			testing.expect(t, !strings.contains(copied, "**") && strings.contains(copied, "November"))
+			// Only the label at the end of the line has a link menu.
+			item   := session.get(s, "tasks_0_b2")
+			runs   := ui.box_rich_runs(item)
+			ctx    := ui.Rich_Context {fonts = s.state.fonts, base_font = item.font, base_size = item.font_size}
+			layout := ui.rich_layout(runs, ctx, item.size.x - 2 * item.text_pad, allocator = context.temp_allocator)
+			start  := item.rect.min.x + item.text_pad
+			line_y := session.center(item).y
+			if !testing.expect_value(t, len(layout.lines), 1) do return
+			email_x := start + layout.lines[0].width - item.font_size
+			session.click_at(s, {start + item.font_size, line_y}, .Right)
+			testing.expect(t, app.ctx_menu.target.kind == .Message && app.ctx_menu.target.link == "")
+			session.key(s, .Escape)
+			session.click_at(s, {email_x, line_y}, .Right)
+			testing.expect_value(t, app.ctx_menu.target.link, "https://example.org/mail")
+			session.key(s, .Escape)
+			session.move(s, {8, 8})
+			pref_set(app, "appearance.mode", "light")
+			app.scale = 1
+			session.resize(s, {645, 780})
+			session.wait_idle(s)
+			session.save_png(s, "task-links-narrow.png")
+		})
+}
 
 // A gantt chart in seconds since 1970 (dateFormat X), as a model writes the timing of its calls, is a diagram.
 @(test)

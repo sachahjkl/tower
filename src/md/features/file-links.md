@@ -3,6 +3,8 @@
 A file link names a file on the conversation's server. Resolve it from the pane's folder and capture its connection
 when the person clicks. Never substitute the active server after the click, or read a remote path from the local disk.
 The menu copies the original target, including escapes. The read uses the decoded path.
+In a task list, only the link label opens the target. Trame owns the read-only checkbox and the inline formatting.
+Keep the task text selectable so a click beside the link cannot open a file or a web page.
 Trame parses Markdown images. Show the picture in the reply and its selectable caption below it.
 Resolve image paths on the same connection as file links. Load visible images on a worker with bounded reads.
 For automatic local reads, require the resolved file to stay inside the session folder.
