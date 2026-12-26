@@ -22,8 +22,11 @@ toolkit's. A local terminal is the toolkit's `trame:terminal` (its src/md/featur
   (`keeps_press_when_covered`), clipboard copy (`on_copy`), focus history (`on_focus`), and the context menu (`on_menu`).
 - **The socket, the reconnect and the size request stay Tower's.** A remote shell has no child and no pseudo-terminal
   here: `trame:terminal`'s `Terminal` (a child on `trame:pty`, its threads) does not fit it.
+- **Code and terminals share one embedded font.** Use Trame's Rysana Mono data and derive bold from its weight axis.
+  Keep the code and terminal font preferences independent. Disable Rysana Mono's contextual alternates in terminals.
+  They can make punctuation look different when a color change splits a text run.
 - **The terminal font shares the settings font picker.** Trame owns its layout and search, so the control aligns
-  with the other font settings. Tower supplies the built-in Fira Mono as the default and lists monospace families first.
+  with the other font settings. Tower lists monospace families first.
 - **A live update uses the local journal.** The server can discard output that the client already put in its grid.
   The replacement uses the server only for the tail. See [live-update.md](live-update.md) for the handoff.
 

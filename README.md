@@ -63,8 +63,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
 
 ## What it does
 
-- **A typeface of its own**, built into the program: Hanken Grotesk for the interface, Newsreader for the answers, DM Mono
-  for code, Fira Mono for the shells. Settings > Appearance goes back to the system's faces. Below 150 % text is smoothed per colour stripe of the screen's
+- **Built-in fonts**: Hanken Grotesk for the interface, Newsreader for the answers, and Rysana Mono for code and
+  terminals. Choose other fonts in Settings > Appearance. Below 150 % text is smoothed per colour stripe of the screen's
   pixels, on Windows and on Linux, as the system says; Text smoothing chooses RGB, BGR or grey.
 - **Sessions** grouped by project folder, with the project's logo; search; running ones lit; sub-agents nested under
   the session that launched them (the active ones counted and shown first).
@@ -290,5 +290,7 @@ Both are shortcuts of `towertool build`: every step is a command of `tools/tower
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Hanken Grotesk, Newsreader, DM Mono and Fira Mono: SIL Open Font License, see `assets/fonts/*-LICENSE.txt`. Lucide's icons (trame's `lucide`): ISC, see `ext/trame/src/lucide/LICENSE.txt`.
+MIT, see [LICENSE](LICENSE). Hanken Grotesk, Newsreader and Rysana Mono use the SIL Open Font License.
+See `assets/fonts/*-LICENSE.txt` and `ext/trame/src/font/data/RysanaMono-LICENSE.txt`. Lucide's icons use the ISC license.
+See `ext/trame/src/lucide/LICENSE.txt`.
 Tower is a client for opencode ([opencode.ai](https://opencode.ai)).
