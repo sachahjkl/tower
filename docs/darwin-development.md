@@ -1,0 +1,45 @@
+# Tower on macOS
+
+The development build targets Apple Silicon and macOS 13 or later. It uses Trame's AppKit window and Metal renderer.
+Build on macOS with the pinned Formula compiler, Xcode Command Line Tools, and the Rust and Zig tools required by Trame.
+Set the deployment target for native dependencies as well as the final link.
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=13.0
+mkdir -p build
+formula build --target darwin --os-minimum "$MACOSX_DEPLOYMENT_TARGET" --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/towertool -o build/towertool.o
+clang -arch arm64 -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" build/towertool.o -framework AppKit -framework QuartzCore -lobjc -o build/towertool
+./build/towertool build debug
+./build/tower --version
+```
+
+The build command verifies the application's version before it returns success. Trame selects the application frameworks
+and builds the native text, Mermaid, WebP and VT archives for arm64. Use `towertool test --build-only` to compile the
+application tests. The Linux and Windows screenshot, live review and distribution commands are absent on macOS.
+
+## Profile and connection
+
+- Tower puts navigation in the title bar. To use a separate title bar, select **The system's title bar** in Settings.
+- Tower keeps its preferences, server list and other profile files in `~/Library/Application Support/FromentSoftware/Tower`.
+  Trame places the state in its `state` subfolder and the cache in `~/Library/Caches/FromentSoftware/Tower`.
+- Use an isolated `HOME` and XDG directories for development tests. One Tower process at a time can open a given profile.
+  A second launch of the same profile forwards display options and brings the existing window forward.
+  Use a separate profile for a run with connection overrides or hidden checks. `--status` and `--quit` are unavailable.
+- Select a saved server, or pass `--url` for the server to consult. Local discovery uses OpenCode's XDG state and
+  configuration paths, with the defaults `~/.local/state/opencode` and `~/.config/opencode`.
+- Trame handles HTTP, HTTPS and server events. On macOS its WebSocket client connects only to plain IPv4 loopback.
+  Use the literal `127.0.0.1` for a local OpenCode connection that needs VT or Tower's client-MCP tools.
+  A remote or TLS connection can still read sessions and files, but it does not expose a server PTY or client-MCP link.
+- Trame owns local file dialogs, Finder actions and the pasteboard. Hex discovery reads its local API registration from
+  `~/Library/Application Support/hex/local-api.json` when dictation is enabled.
+
+## Integration limits
+
+- Links open externally. The embedded Preview, its browser tools, and opening a local terminal in a session folder are unavailable.
+- The private ACP agent service needs an upstream file lock implementation that excludes other processes and releases
+  the lock on exit. Tower does not start that service on macOS.
+- Trame has no macOS keychain backend for Tower's saved passwords. Saved passwords use the existing private file
+  fallback. Pass a password for the current run if it must stay out of that file.
+- Tower has no classic installer, older-install adoption, built-in restart, or executable replacement on macOS.
+  Quit and relaunch the binary manually.
+- macOS system notifications and Dock progress, badges and attention are unavailable. Tower can show in-app notices.

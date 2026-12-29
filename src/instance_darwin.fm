@@ -1,0 +1,242 @@
+#module tower
+
+#import "std:memory"
+#import "std:os"
+path :: #import "std:path"
+#import "std:strings"
+#import "std:sync"
+#import "trame:cli"
+#import "trame:fsx"
+#import "trame:instance"
+#import "trame:host"
+#import "trame:platform"
+#import "trame:tasks"
+#import "trame:ui"
+fmt :: #import "std:format"
+
+// Launches can arrive before AppKit opens the window. Bound the backlog without holding up the listener.
+@(private = "file") LAUNCH_QUEUE_CAPACITY :: 32
+// One unit of launch work per frame lets a large attachment list share the window with input.
+@(private = "file") LAUNCH_FRAME_BUDGET :: 1
+
+@(private = "file")
+Darwin_Launches :: struct {
+	queue:  ui.Post_Queue,
+	server: ^instance.Server,
+	active: ^Darwin_Launch_Request,
+}
+
+// Only the process's main window serves launches.
+@(private = "file") darwin_launches: Darwin_Launches
+
+@(private = "file")
+Darwin_Launch_Request :: struct {
+	app:     ^App,
+	message: string,
+	options: Cli_Options,
+	next_attachment: int,
+	origin: File_Pick_Origin,
+	pane:   ^Chat_Pane,
+	pane_generation: u64,
+}
+
+// Launch Services can add a process serial as the first argument. Leave other arguments for cli.check.
+darwin_launch_arguments :: proc(args: []string) -> []string {
+	PROCESS_SERIAL_PREFIX :: "-psn_"
+	if len(args) == 0 || !strings.has_prefix(args[0], PROCESS_SERIAL_PREFIX) do return args
+	high, _, low := strings.partition(args[0][len(PROCESS_SERIAL_PREFIX):], "_")
+
+	for part in ([]string { high, low }) {
+		if part == "" do return args
+
+		for digit in transmute([]u8) part { if digit < '0' || digit > '9' do return args }
+	}
+
+	return args[1:]
+}
+
+darwin_local_service_hint :: proc(address: string) -> string {
+	return fmt.temp("Waiting for OpenCode at {}. Start the local service or select another server.", address)
+}
+
+// The same folder must have one writer, even across debug and release builds.
+darwin_instance_options :: proc(directory: string) -> instance.Instance_Options {
+	return {name = instance.key("tower", directory)}
+}
+
+// Only these display options are valid in a launch message. Do not interpret relative paths against the owner's folder.
+darwin_display_valid :: proc(args: []string) -> bool {
+	if _, _, stop := cli.check({}, OPTIONS, args); stop do return false
+
+	for argument in args {
+		name, _, value := strings.partition(argument, "=")
+		if strings.index_byte(argument, '\x00') >= 0 do return false
+		switch name {
+		case "--session", "--search", "--find", "--settings", "--add-server":
+		case "--image", "--attach", "--diff":
+			if !path.is_absolute(value) do return false
+		case: return false
+		}
+	}
+
+	return true
+}
+
+darwin_launch_message :: proc(options: Cli_Options) -> []byte {
+	words := instance_display_words(options)
+	if !darwin_display_valid(words) do return nil
+	return instance.launch_encode({args = words})
+}
+
+@(private = "file")
+Darwin_Claim :: struct {
+	app:     ^App,
+	options: Cli_Options,
+	outcome: instance.Outcome,
+	error:   string,
+}
+
+darwin_instance_start :: proc(app: ^App, options: Cli_Options) {
+	claim := Darwin_Claim {.app, .options}
+	if !tasks.run_startup(darwin_instance_claim, &claim) { claim.error = "Cannot start the profile ownership worker." }
+	if claim.error != "" {
+		startup_fail(APP_TITLE, claim.error)
+		os.exit(1)
+	}
+	if claim.outcome == .Forwarded { os.exit(0) }
+	ui.post_queue_set_owner(&darwin_launches.queue, sync.current_thread_id())
+}
+
+@(private = "file")
+darwin_instance_claim :: proc(data: rawptr) {
+	claim     := (^Darwin_Claim)(data)
+	directory := config_dir()
+	if directory == "" || !fsx.private_dir(directory) {
+		claim.error = "Cannot open the private Tower profile folder."
+		return
+	}
+	profile, error := os.canonical_path(directory, context.temp_allocator)
+	if error != .None {
+		claim.error = "Cannot resolve the Tower profile folder."
+		return
+	}
+	options     := darwin_instance_options(profile)
+	private_run := instance_own_run(claim.options)
+	message     := transmute([]byte) string(instance.MESSAGE_PING)
+	if private_run {
+		NO_RETRY :: -1 // A private run needs an unused profile. Do not retry if the owner is starting or closing.
+		options.wait_ms = NO_RETRY
+	} else {
+		message = darwin_launch_message(claim.options)
+		if message == nil {
+			claim.error = "Cannot resolve the launch paths."
+			return
+		}
+	}
+	outcome, owner := instance.acquire(options, message)
+	claim.outcome   = outcome
+	if outcome == .Forwarded && !private_run do return
+	if outcome != .First {
+		claim.error = private_run ?"This run needs an unused Tower profile. Close the other window or use a separate profile.": "Cannot reach the Tower profile owner. Close the other window or check access to the profile."
+		return
+	}
+	// A private run keeps the claim until exit. It never accepts another process's launch.
+	if private_run do return
+	launches := &darwin_launches
+	heap     := os.heap_allocator()
+	ui.post_queue_init(&launches.queue, LAUNCH_QUEUE_CAPACITY, .Fail, platform.wake_signal)
+	if launches.queue.slots != nil {
+		launches.server = instance.serve_start(owner, darwin_instance_message, claim.app, heap)
+	} else {
+		instance.owner_stop(&owner)
+	}
+	if launches.server == nil { claim.error = "Cannot start the Tower profile listener." }
+}
+
+@(private = "file")
+darwin_instance_message :: proc(user: rawptr, message: []byte) {
+	app  := (^App)(user)
+	heap := os.heap_allocator()
+	text := strings.clone(string(message), heap) or { return }
+	launch, valid := instance.launch_decode(transmute([]byte) text)
+	if !valid || launch.token != "" || !darwin_display_valid(launch.args) {
+		delete(text, heap)
+		return
+	}
+	request := memory.new(Darwin_Launch_Request, heap) or {
+		delete(text, heap)
+		return
+	}
+	_ctx := context; _ctx.allocator = heap; context = _ctx
+	request^ = {.app, message = text, options = cli_read(launch.args)}
+	if !ui.post_queue_push(&darwin_launches.queue, darwin_launch_apply, request) {
+		darwin_launch_discard(request, 0)
+	}
+}
+
+@(private = "file")
+darwin_launch_discard :: proc(data: rawptr, _: u64) {
+	request := (^Darwin_Launch_Request)(data)
+	if request == nil do return
+	heap := os.heap_allocator()
+	delete(request.options.attach, heap)
+	delete(request.options.prefs, heap)
+	delete(request.message, heap)
+	memory.free(request, heap)
+}
+
+@(private = "file")
+darwin_launch_apply :: proc(data: rawptr, _: u64) {
+	request := (^Darwin_Launch_Request)(data)
+	app     := request.app
+	options := request.options
+	options.attach = nil
+	if options.session != "" { open_root(app, options.session) }
+	cli_show(app, options)
+	platform.raise_window(app.win)
+	host.host_settle(&app.window)
+	if len(request.options.attach) == 0 {
+		darwin_launch_discard(request, 0)
+		return
+	}
+	request.origin = file_pick_origin(app)
+	request.pane   = main_pane(app)
+	request.pane_generation = request.pane.chat.gen
+	darwin_launches.active  = request
+}
+
+darwin_instance_window_ready :: proc(app: ^App) {
+	launches := &darwin_launches
+	if launches.server == nil do return
+	ui.post_queue_set_wake_user(&launches.queue, platform.wake_handle(app.win))
+	if ui.post_queue_pending(&launches.queue) { platform.wake(app.win) }
+}
+
+darwin_launch_frame :: proc(app: ^App) {
+	launches := &darwin_launches
+	if request := launches.active; request != nil {
+		current := file_pick_current(app, request.origin) && request.pane == main_pane(app) &&
+		request.pane.chat.gen == request.pane_generation
+		if current {
+			attach_path(app, request.pane, request.options.attach[request.next_attachment])
+			request.next_attachment += 1
+		} else {
+			ui.announce(&app.announcer, .Warn, "The conversation changed before Tower finished attaching the files.")
+		}
+		if !current || request.next_attachment == len(request.options.attach) {
+			launches.active = nil
+			darwin_launch_discard(request, 0)
+		}
+	} else {
+		_, _ = ui.post_queue_drain(&launches.queue, LAUNCH_FRAME_BUDGET)
+	}
+	if launches.active != nil || ui.post_queue_pending(&launches.queue) { host.host_settle(&app.window) }
+}
+
+darwin_instance_window_closed :: proc() {
+	launches := &darwin_launches
+	ui.post_queue_set_wake_user(&launches.queue, nil)
+	ui.post_queue_close(&launches.queue)
+	darwin_launch_discard(launches.active, 0)
+	launches.active = nil
+}

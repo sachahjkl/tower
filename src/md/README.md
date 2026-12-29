@@ -56,6 +56,8 @@ purpose, the decisions, what was refused.
 
 ## File Index
 
+- [infrastructure/darwin.md](infrastructure/darwin.md): AppKit startup, profile ownership and transport limits.
+
 - [features/live-update.md](features/live-update.md): session ownership and recovery across a live update
 
 - [infrastructure/startup-io.md](infrastructure/startup-io.md): transfer loaded stores to the first window without reading files on its thread.

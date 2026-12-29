@@ -41,7 +41,7 @@ MODEL_POPUP_ROWS_PREF :: "composer.model_picker_rows"
 MODEL_POPUP_ROWS_DEFAULT :: 4
 MODEL_POPUP_ROWS_MAX :: 30
 
-ZOOM_EPSILON :: 0.001
+ZOOM\ _EPSILON :: 0.001
 SLIDER_EPSILON :: 1e-4
 TOAST_TITLE_CHARS :: 60
 SETTINGS_ROW_H_EM :: 2.2
@@ -149,7 +149,7 @@ Prefs :: struct {
 	start:         string,
 	show_fps:      bool,
 	throbber:      string,
-	tower_tools:   bool,
+	tower\ _tools: bool,
 	browser_tools: bool,
 	experimental:  bool,
 	acp_v2:        bool, // advanced.acp_v2: request ACP v2 in initialize (falls back to v1)
@@ -175,7 +175,9 @@ prefs_register :: proc(p: ^config.Prefs) {
 	d.values = {{"rendering.blur_sigma_limit", "6"}}
 	// (update.channel: a choice of the releases' channels)
 	d.update_channels, d.update_channel_labels = UPDATE_CHANNEL_NAMES[:], UPDATE_CHANNEL_LABELS[:]
-	prefs_page.standard_register(p, prefs_page.STANDARD_ALL, d)
+	standard := prefs_page.STANDARD_ALL
+	#if target.OS == .Darwin { standard -= { .Update } }
+	prefs_page.standard_register(p, standard, d)
 	config.register(p, PREF_DEFS)
 	prefs_page.changelog_register(p) // (the version last started: What's new after an update)
 
@@ -199,6 +201,11 @@ prefs_load :: proc(app: ^App, file: string) {
 		config.load_file(&app.cfg_prefs, file, .User)
 		config.user_writer_start(&app.prefs_writer, &app.cfg_prefs, file)
 	}
+
+	// AppKit needs the final title bar setting to choose the first content rectangle.
+	for spec in app.cli.prefs {
+		if eq := strings.index_byte(spec, '='); eq > 0 { config.set_from_string(&app.cfg_prefs, spec[:eq], spec[eq + 1:], .Command_Line) }
+	}
 }
 
 PARTIAL_REDRAW_PREF :: "rendering.partial_redraw"
@@ -213,10 +220,6 @@ prefs_partial_redraw_default :: proc(prefs: ^config.Prefs, adapter: render.Adapt
 }
 
 prefs_init :: proc(app: ^App) {
-	for spec in app.cli.prefs { // --pref name=value (a value out of range or unknown: the preference keeps its own)
-		if eq := strings.index_byte(spec, '='); eq > 0 { config.set_from_string(&app.cfg_prefs, spec[:eq], spec[eq + 1:], .Command_Line) }
-	}
-
 	// the language, once general.language is read (the file and --pref) and before any text is shown; not in a test (no
 	// file): its texts are the English keys, whatever the system's language
 	if app.prefs_file != "" { prefs_page.language_start(&app.cfg_prefs, PROGRAM_CATALOGUES) }
@@ -300,7 +303,7 @@ prefs_refresh :: proc(app: ^App) {
 	s.browser_tools = config.bool_of(p, "browser.tools")
 	s.experimental  = config.bool_of(p, "advanced.experimental")
 	s.acp_v2        = config.bool_of(p, "advanced.acp_v2")
-	s.system_title  = config.bool_of(p, "window.system_title")
+	s.system_title  = config.bool_of(p, prefs_page.SYSTEM_TITLE_PREF)
 	app.announcer.mode = prefs_page.announce_mode(p)
 	s.new_sessions     = approval_of_pref(config.string_of(p, "permission.new_sessions"))
 	title_apply(app)
@@ -403,14 +406,16 @@ notify_finished :: proc(app: ^App, key, sid, outcome: string) {
 	if mode == "system" && !front && notify_system(app, key, sid, word, "") { return }
 	kind: ui.Toast_Kind = outcome == "failed" ? .Bad: outcome == "interrupted" ? .Warn: .Good
 	toast_session(app, kind, sid, word, "")
-	if mode != "toast" && !front { flash_taskbar(app) }
+	#if target.OS == .Windows {
+		if mode != "toast" && !front { flash_taskbar(app) }
+	}
 }
 
 // A session waits for you (a permission, a question) while the window is not in front: `what` and `detail` (what it asks).
 // `key`: the wait's entry of what was missed: its answer closes the notification.
 notify_waiting :: proc(app: ^App, key, sid, what, detail: string) {
 	if !app.prefs.notify_perm || window_in_front(app) do return
-	flash_taskbar(app)
+	#if target.OS == .Windows { flash_taskbar(app) }
 	if app.prefs.notify != "system" do return
 	notify_system(app, key, sid, what, detail)
 }
@@ -877,7 +882,7 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 			options.monospace    = true
 		},
 		page_foot = settings_page_foot,
-		licence = licence_page(app), install = &app.install, diagnostics = prefs_page.diagnostics_of(&app.window),
+		licence = licence_page(app), install = target.OS == .Darwin ? nil: &app.install, diagnostics = prefs_page.diagnostics_of(&app.window),
 		changelog = &app.changelog, // (What's new: CHANGELOG.md as a page of the settings)
 		views     = &app.program_views, // (the Window page: how far the bottom panel goes across, the views' layout)
 	}

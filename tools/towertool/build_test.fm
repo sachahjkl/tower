@@ -24,18 +24,17 @@ full_test_environment_drops_inherited_filters :: proc(t: ^testing.T) {
 the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	o := build_options()
 
-	for system in ([2]target.Os { .Linux, .Windows }) {
+	for system in ([]target.Os { .Linux, .Windows, .Darwin }) {
 		steps := toolbox.check_steps(o, system)
 		want  := toolbox.Check_Steps {.Changelog, .Scopes, .Catalogues, .Notices, .Formula_Check, .Tool, .Tests, .Release_Build}
 		testing.expectf(t, want <= steps, "{}: the check lost {}", int(system), int(transmute(u16)(want - steps)))
 	}
 
 	testing.expect(t, .Check_Windows in toolbox.check_steps(o, .Linux))
-	// (no macOS code; the Rust library carries the toolkit's crates, which the toolkit then does not build)
-	testing.expect(t, .Check_Darwin not_in toolbox.check_steps(o, .Linux))
-	testing.expect(t, o.native_carried)
+	testing.expect(t, .Check_Darwin in toolbox.check_steps(o, .Linux))
+	testing.expect_value(t, o.native_carried, target.OS != .Darwin)
 	testing.expect(t, .Launcher in toolbox.check_steps(o, .Windows))
-	testing.expect(t, o.prepare != nil)
+	testing.expect_value(t, o.prepare != nil, target.OS != .Darwin)
 	paths := collections.array_make(string, allocator = context.temp_allocator)
 
 	for p in o.tests { _ = collections.append(&paths, p.path) }
@@ -51,9 +50,11 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", true), "-extra-linker-flags:" + toolbox.LINUX_LINK + " -s")
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", false), "-extra-linker-flags:" + toolbox.LINUX_LINK)
 
-	for d in ([]string { "-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP=true", "-define:IMAGE_WEBP_NATIVE_LINK=false", "-define:FONT_NATIVE_LINK=false" }) {
+	for d in ([]string { "-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP_NATIVE_LINK=false", "-define:FONT_NATIVE_LINK=false" }) {
 		testing.expectf(t, slice.contains(o.defines, d), "{} on every system", d)
 	}
+
+	testing.expect(t, slice.contains(toolbox.project_defines(o.project, target.OS), "IMAGE_WEBP=true"))
 
 	for linked in ([2]bool { true, false }) {
 		defines := toolbox.project_defines(o.project, .Windows, linked = linked)
@@ -73,12 +74,28 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expectf(t, len(tests) >= 700, "discovers all src @(test) procedures (got {})", len(tests))
 }
 
+@(test)
+tower_darwin_link_plan_uses_trame_archives_and_macos_frameworks :: proc(t: ^testing.T) {
+	project := tower_project()
+	plan := toolbox.formula_build_plan({
+			pkg = "src", out = OUT_DEFAULT, target = "darwin",
+			defines = toolbox.project_defines(project, .Darwin), link_native = true, link_vt = .Vt in project.features,
+		})
+
+	for argument in ([]string {
+			"arm64", "-mmacosx-version-min=" + toolbox.DARWIN_MINIMUM_VERSION, "AppKit", "Metal", "QuartzCore",
+			toolbox.DARWIN_NATIVE_DIR + "/" + toolbox.DARWIN_NATIVE_LIB, toolbox.DARWIN_NATIVE_DIR + "/" + toolbox.DARWIN_VT_LIB,
+		}) {
+		testing.expectf(t, slice.contains(plan.link_cmd, argument), "macOS link command lacks {}", argument)
+	}
+}
+
 CHANGELOG_SAMPLE :: "# Changelog\r\n\r\n## [0.2.0] - 2026-01-02\r\n\r\n### Added\r\n- **Two**\r\n\r\n## [0.1.0] - 2026-01-01\r\n\r\n### Added\r\n- **One**\r\n\r\n[0.2.0]: https://x\r\n"
 
 @(test)
 the_notes_say_where_it_runs :: proc(t: ^testing.T) {
-	root := fmt.temp("{}/towertool_notes_{}", shots_temp_root(), os.pid())
-	_     = os.make_directory_all(root)
+	root, err := os.make_directory_temp("", "towertool-notes-*", context.temp_allocator)
+	if !testing.expect_value(t, err, os.Error.None) do return
 	defer _ = os.remove_all(root)
 	changelog := fmt.temp("{}/CHANGELOG.md", root)
 	_ = os.write_entire_file(changelog, transmute([]byte) string(CHANGELOG_SAMPLE))
@@ -87,34 +104,36 @@ the_notes_say_where_it_runs :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(notes, "### Added\n- **Two**\n\n**Windows 10 and 11 (x64)**"))
 }
 
-@(test)
-the_scroll_goes_towards_the_text :: proc(t: ^testing.T) {
-	testing.expect_value(t, scroll_notches(10), 1)
-	testing.expect_value(t, scroll_notches(-10), -1)
-	testing.expect_value(t, scroll_notches(360), 3)
-	testing.expect_value(t, scroll_notches(100000), SCROLL_MOST)
-}
-
-@(test)
-the_pictures_of_a_run :: proc(t: ^testing.T) {
-	pictures       := PICTURES
-	all, here_only := 0, 0
-
-	for p in pictures {
-		if wanted(p, nil) { all += 1 }
-		if _, has := p.system.?; has { here_only += 1 }
+#if target.OS != .Darwin {
+	@(test)
+	the_scroll_goes_towards_the_text :: proc(t: ^testing.T) {
+		testing.expect_value(t, scroll_notches(10), 1)
+		testing.expect_value(t, scroll_notches(-10), -1)
+		testing.expect_value(t, scroll_notches(360), 3)
+		testing.expect_value(t, scroll_notches(100000), SCROLL_MOST)
 	}
 
-	// (the Linux picture is taken on Linux alone)
-	testing.expect_value(t, all, target.OS == .Linux ?len(pictures): len(pictures) - here_only)
-	testing.expect(t, !wanted({name = "x", system = target.OS == .Linux ? .Windows: .Linux}, nil))
-	only := []string {"palette"}
-	testing.expect(t, wanted({name = "palette"}, only))
-	testing.expect(t, !wanted({name = "find"}, only))
-	seen := collections.map_make(string, bool, allocator = context.temp_allocator)
+	@(test)
+	the_pictures_of_a_run :: proc(t: ^testing.T) {
+		pictures       := PICTURES
+		all, here_only := 0, 0
 
-	for p in pictures {
-		testing.expectf(t, !(collections.get(&seen, p.name) or_else {}), "{} twice: the second would overwrite the first", p.name)
-		_ = collections.set(&seen, p.name, true)
+		for p in pictures {
+			if wanted(p, nil) { all += 1 }
+			if _, has := p.system.?; has { here_only += 1 }
+		}
+
+		// (the Linux picture is taken on Linux alone)
+		testing.expect_value(t, all, target.OS == .Linux ?len(pictures): len(pictures) - here_only)
+		testing.expect(t, !wanted({name = "x", system = target.OS == .Linux ? .Windows: .Linux}, nil))
+		only := []string {"palette"}
+		testing.expect(t, wanted({name = "palette"}, only))
+		testing.expect(t, !wanted({name = "find"}, only))
+		seen := collections.map_make(string, bool, allocator = context.temp_allocator)
+
+		for p in pictures {
+			testing.expectf(t, !(collections.get(&seen, p.name) or_else {}), "{} twice: the second would overwrite the first", p.name)
+			_ = collections.set(&seen, p.name, true)
+		}
 	}
 }

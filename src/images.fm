@@ -5,6 +5,7 @@
 // the image (image_copy).
 #module tower
 
+#import "base:target"
 #import "std:collections"
 #import "std:memory"
 fmt :: #import "std:format"
@@ -125,7 +126,7 @@ picture_failed_words :: proc(p: ^pictures.Picture) -> string {
 
 // A copy for the clipboard: the file decoded whole on the chores (heap; copy_job_free).
 @(private = "file")
-Copy_Job :: struct { app: ^App, ref: Image_Ref, img: image.Image, ok: bool }
+Copy_Job :: struct { app: ^App, ref: Image_Ref, image: platform.Clipboard_Image, readable: bool }
 
 // The image's pixels on the system's clipboard, at the size of its file. (The cache's textures are scaled down, and the
 // GPU's are not read back: the file is decoded again whole, on the chores.)
@@ -139,15 +140,23 @@ image_copy :: proc(app: ^App, ref: Image_Ref) {
 			h := os.heap_allocator()
 			bytes, owned := image_bytes(j.ref, h)
 			defer if owned { delete(bytes, h) }
-			j.img, _, j.ok = image.decode(bytes, h)
+			img, _, ok := image.decode(bytes, h)
+			j.readable  = ok && img.width > 0 && img.height > 0
+			j.image     = {rgba = img.pixels, size = {img.width, img.height}}
+			#if target.OS == .Darwin {
+				// AppKit only needs the PNG. The window pump must not encode it.
+				if j.readable { j.image.png = platform.png_encode(j.image, h) }
+				image.destroy(&img, h)
+				j.image.rgba = nil
+			}
 		}, proc(data: rawptr, _: u64) {
 			j := (^Copy_Job)(data)
 			defer copy_job_free(j)
-			app  := j.app
-			w, h := j.img.width, j.img.height
+			app := j.app
 			switch {
-			case !j.ok || w == 0 || h == 0: ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be copied: it is unreadable"))
-			case !platform.clipboard_set_later(app.win, {image = {rgba = j.img.pixels, size = {w, h}}}): ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be copied"))
+			case !j.readable: ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be copied: it is unreadable"))
+			case (len(j.image.rgba) == 0 && len(j.image.png) == 0) || !platform.clipboard_set_later(app.win, {image = j.image}):
+				ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be copied"))
 			}
 		}, job, copy_job_free)
 }
@@ -156,7 +165,8 @@ image_copy :: proc(app: ^App, ref: Image_Ref) {
 copy_job_free :: proc(data: rawptr) {
 	j := (^Copy_Job)(data)
 	h := os.heap_allocator()
-	image.destroy(&j.img, h)
+	delete(j.image.rgba, h)
+	delete(j.image.png, h)
 	image_ref_delete(&j.ref, h)
 	memory.free(j, h)
 }
@@ -549,7 +559,7 @@ viewer_counter :: proc(app: ^App, l: ^Media_List, em: f32, room: f32 = -1) {
 
 VIEWER_CARD_W_EM :: 34 // a video's card, or a picture that cannot be read
 VIEWER_CARD_H_EM :: 20
-VIEWER_SIDE_EM :: 3 // the column of a side's step button
+VIEWER_SIDE\ _EM :: 3 // the column of a side's step button
 
 // A video, or a picture of the walk that cannot be read: its name, what can be done or why not, between the side buttons.
 // Play uses the file action because the toolkit has no video player.
@@ -600,8 +610,8 @@ viewer_card :: proc(v: ^ui.View, app: ^App, it: ^Media_Item, l: ^Media_List, why
 
 image_view_shown :: proc(app: ^App) -> bool { return ui.view_is_open(&app.program_views, IMAGE_VIEW) }
 
-VIEWER_PAD_EM :: 0.5 // around the picture (the edges' grips are there)
-VIEWER_BAR_EM :: 2.6 // the size and the buttons, under the picture (the name is the header's)
+VIEWER_PAD\ _EM :: 0.5 // around the picture (the edges' grips are there)
+VIEWER_BAR\ _EM :: 2.6 // the size and the buttons, under the picture (the name is the header's)
 VIEWER_MIN_W_EM :: 26 // its least before a bar was laid out (then viewer_bar_need's measure, if wider, is the least)
 VIEWER_MIN_H_EM :: 8.5 // the header, the bar and room for the picture
 VIEWER_SCALE_MIN :: 0.2 // the smallest viewer, of the most the window gives a picture (conversation.image_viewer_size)

@@ -1,0 +1,34 @@
+# Darwin startup and consultation
+
+Tower opens a Trame AppKit window and draws with Metal on Apple Silicon. Keep the normal server and transcript paths.
+Do not treat the absence of a local integration as the absence of a remote OpenCode connection.
+Build and verification commands are in [Darwin development](../../../docs/darwin-development.md).
+
+Use one title bar for navigation and window controls. Apply the saved preference and command-line overrides before creating the window.
+Switching styles after creation changes the first content rectangle. Leave window controls and their placement to Trame.
+The installed application must open without a profile or server, show its own window and exit on a normal quit request.
+Record only that window, including the frame, on the isolated Mac runner.
+
+Tower's profile lives in Trame's Application Support layout. OpenCode uses XDG paths for its own service files.
+Hex uses the platform's application data layout. These paths belong to different programs.
+
+The profile needs one writer until its stores close. Name Trame's native instance from the canonical profile path.
+Start the listener before opening a window. Decode and validate launches on its worker. Post owned requests to the window
+and apply them at a bounded rate. Bring the window forward even when a launch has no options.
+Keep ownership until process exit so a slow store writer cannot overlap its replacement. Trame cleans up the old socket
+when the next owner starts. Its acknowledgement confirms receipt, even if Tower's display queue is full or closed.
+Keep connection overrides and test launches private. They take the same profile name without publishing a listener.
+Keep the saved server selection when Finder opens Tower without arguments. Explain how to start OpenCode when its local
+service does not answer, and leave the other server tabs available.
+
+Resolve local attachment paths and inspect the descriptor actually opened. If either check fails, refuse the read.
+Keep document reads on existing workers. Let Trame own the pasteboard and Finder.
+Encode copied images and diagrams on their workers. Trame's Darwin window pump receives the encoded PNG.
+Trame still copies native pasteboard data and converts TIFF there. Moving that work requires a toolkit API that queues
+owned clipboard buffers and decodes pasted image data off the window pump.
+
+Use the toolkit's HTTP, SSE and WebSocket capabilities as published. Keep VT and client MCP on plain IPv4 loopback.
+Keep HTTP and SSE on other origins. Do not create a remote PTY when the WebSocket client cannot attach to it.
+Replace the origin check with a toolkit capability query when one exists.
+The embedded browser needs a toolkit WebView backend. The local ACP bridge needs a real cross-process lease.
+The app must not replace its executable, adopt an older install, or present the classic installer on Darwin.

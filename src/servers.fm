@@ -3,6 +3,7 @@
 //: switching to a live one shows its world as it is; to another, it connects and reads everything.
 #module tower
 
+#import "base:target"
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:math"
@@ -113,11 +114,12 @@ servers_init :: proc(app: ^App) {
 		_ = collections.append(&app.servers, Server {name = (strings.clone(i18n.later("Command line"), context.allocator) or_else ""), argv = true})
 		app.server = app.servers.count - 1
 	} else if last := settings_get(app, "server"); last != "" {
-		for s, i in to_slice(app.servers) { if s.name == last { app.server = i } }
+		for s, i in to_slice(app.servers) { if s.name == last && (s.command == "" || LOCAL_AGENT_SUPPORTED) { app.server = i } }
 	}
-	if to_slice(app.servers)[app.server].hidden { app.server = server_first_visible(app) }
+	selected := to_slice(app.servers)[app.server]
+	if selected.hidden || (!LOCAL_AGENT_SUPPORTED && selected.command != "") { app.server = server_first_visible(app) }
 	if name := app.cli.server; name != "" { // --server=<name>: that one at start, shown again if it was hidden
-		for &s, i in to_slice(app.servers) { if s.name == name { app.server = i; s.hidden = false } }
+		for &s, i in to_slice(app.servers) { if s.name == name && (s.command == "" || LOCAL_AGENT_SUPPORTED) { app.server = i; s.hidden = false } }
 	}
 }
 
@@ -125,14 +127,21 @@ servers_init :: proc(app: ^App) {
 servers_visible :: proc(app: ^App) -> []int {
 	out := collections.array_make(int, app.servers.count, context.temp_allocator)
 
-	for s, i in to_slice(app.servers) { if !s.hidden { _ = collections.append(&out, i) } }
+	for s, i in to_slice(app.servers) {
+		if !s.hidden && (s.command == "" || LOCAL_AGENT_SUPPORTED) { _ = collections.append(&out, i) }
+	}
 
 	return to_slice(out)
 }
 
 server_first_visible :: proc(app: ^App) -> int {
-	for s, i in to_slice(app.servers) { if !s.hidden do return i }
+	for s, i in to_slice(app.servers) {
+		if !s.hidden && (s.command == "" || LOCAL_AGENT_SUPPORTED) do return i
+	}
 
+	#if !LOCAL_AGENT_SUPPORTED {
+		for s, i in to_slice(app.servers) { if s.local do return i }
+	}
 	return 0
 }
 
@@ -401,6 +410,9 @@ server_name :: proc(app: ^App) -> string { return app.server >= 0 && app.server 
 // `again`: its live connection is dropped first, with its world (Try again, a new address or password).
 server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 	if i < 0 || i >= app.servers.count do return
+	#if !LOCAL_AGENT_SUPPORTED {
+		if to_slice(app.servers)[i].command != "" do return
+	}
 	// (a server shown has its tab: a hidden one asked for comes back, hidden-servers.md)
 	if to_slice(app.servers)[i].hidden { to_slice(app.servers)[i].hidden = false; servers_save(app) }
 	app.connect_seq += 1
@@ -470,7 +482,18 @@ server_connect_now :: proc(app: ^App, i: int) {
 
 @(private = "file")
 continuity_make_connection :: proc(app: ^App, s: Server, key: string) -> ^Conn {
-	if s.command == "" do return conn_make(app, http_init(s.url, "opencode", s.password), HTTP_TRANSPORT, CONN_WORKERS)
+	if s.command == "" {
+		http := http_init(s.url, "opencode", s.password)
+		transport, caps := HTTP_TRANSPORT, BACKEND_ALL
+		#if target.OS == .Darwin {
+			if !darwin_socket_origin_supported(http.base) {
+				transport.ws_open = nil
+				caps -= {.Shells}
+			}
+		}
+		return conn_make(app, http, transport, CONN_WORKERS, caps = caps)
+	}
+	#if !LOCAL_AGENT_SUPPORTED { return nil }
 	if !app.continuity.preparing do return acp_client_make(app, s)
 	record := acp_transfer_find(&app.continuity.manifest, key)
 	if record == nil do return nil
@@ -724,7 +747,7 @@ link_word :: proc(app: ^App) -> string {
 	return ""
 }
 
-SERVER_MENU_KEY :: "server_menu"
+SERVER_MENU\   _KEY :: "server_menu"
 SERVER_TAB_MENU_KEY :: "server_tab_menu"
 
 // A tab per server, at the top of the sidebar: the toolkit's Underline tabs (ui.tabs_ex) over the sidebar's ground; a click on
@@ -884,7 +907,7 @@ server_menu :: proc(app: ^App, key: string, em: f32) {
 		for s, i in to_slice(app.servers) {
 			if s.hidden { hidden += 1; continue }
 			label := fmt.temp("{}   {}###srv{}", label_safe(i18n.tr(s.name)), label_safe(s.command != "" ?s.command: s.url), i)
-			if ui.menu_item(label, "", i == app.server, icon = s.command != "" ?lucide.BOT: lucide.SERVER).clicked && i != app.server { server_connect(app, i) }
+			if ui.menu_item(label, "", i == app.server, icon = s.command != "" ?lucide.BOT: lucide.SERVER, disabled = s.command != "" && !LOCAL_AGENT_SUPPORTED).clicked && i != app.server { server_connect(app, i) }
 		}
 
 		// (a hidden server shown again: chosen here, it comes back to the tabs and connects)
@@ -899,7 +922,9 @@ server_menu :: proc(app: ^App, key: string, em: f32) {
 		}
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }
-		if ui.menu_item(i18n.tr("Add an agent…"), icon = lucide.BOT).clicked { agent_edit_open(app, -1) }
+		#if LOCAL_AGENT_SUPPORTED {
+			if ui.menu_item(i18n.tr("Add an agent…"), icon = lucide.BOT).clicked { agent_edit_open(app, -1) }
+		}
 		cur := app.server >= 0 && app.server < app.servers.count ?to_slice(app.servers)[app.server]: Server {local = true}
 		if cur.command != "" {
 			if ui.menu_item(i18n.tr("Edit this agent…"), icon = lucide.PENCIL).clicked { agent_edit_open(app, app.server) }

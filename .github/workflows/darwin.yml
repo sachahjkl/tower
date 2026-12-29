@@ -1,0 +1,82 @@
+name: Apple Silicon
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: darwin-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compiler:
+    name: Cross-compile Formula
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: sachahjkl/deployment-actions/.github/actions/setup-nix@942e4fcca1f1b13e99c3338903e95fa75ddec9b1 # v6.2.0
+      - uses: ./ext/trame/.github/actions/build-formula-darwin
+        with:
+          trame: ext/trame
+
+  mac:
+    name: Build, install and test Tower
+    needs: compiler
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./ext/trame/.github/actions/setup-formula-darwin
+      - uses: ./ext/trame/.github/actions/build-app-darwin
+        id: app
+        with:
+          program: tower
+      - uses: ./ext/trame/.github/actions/package-darwin
+        timeout-minutes: 20
+        with:
+          executable: build/tower
+          name: Tower
+          id: software.froment.tower
+          version: ${{ steps.app.outputs.version }}
+          icon: assets/logo.png
+          launch-test: --version
+          window-test: "true"
+          window-screenshot: "true"
+      - name: Keep the installed window with its AppKit frame
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tower-window
+          path: build/macos/window.png
+          if-no-files-found: error
+      - name: Check Launch Services, instance handoff and socket availability
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          ./build/towertool test darwin_ | tee "$RUNNER_TEMP/launch.log"
+          grep -Fx 'PASS 5 FAIL 0 TOTAL 5' "$RUNNER_TEMP/launch.log"
+      - name: Check the native and integrated title bars
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          FORMULA_TEST_FILTER=the_system_title_bar_by_choice ./build/test_src | tee "$RUNNER_TEMP/title.log"
+          grep -Fx 'PASS 1 FAIL 0 TOTAL 1' "$RUNNER_TEMP/title.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tower-darwin-arm64
+          path: build/macos/Tower.dmg
+          if-no-files-found: error

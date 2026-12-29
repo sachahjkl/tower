@@ -33,6 +33,11 @@ toolkit's (`trame:instance`, `setup.Setup_Options.running` and `quit`; trame's `
 
 ## Subtle points
 
+- On Darwin, release and debug builds share ownership when they share the profile folder. Explicit run overrides
+  and hidden checks need an unused profile. Tower never forwards their connection options.
+- On Darwin, use Trame's length-prefixed launch message. Validate the display options and absolute paths on the
+  instance worker before the window receives them. A folder passed through `--attach` keeps its path in the prompt.
+
 - The name is taken before the log starts and before the window opens: a start that hands over writes nothing and shows
   nothing. It is served only once `app_init` made the posts' queue; a second start that comes before waits (`wait_ms`).
 - Ordinary restarts launch `App.exe` after the old window releases the instance name.

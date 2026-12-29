@@ -1,5 +1,7 @@
 #module towertool
 
+#import "base:target"
+
 #import "std:collections"
 // The program's faces:
 //   fonts_check <program>                       every font of assets/fonts is in the program, byte for byte (exit code 1 if one is not)
@@ -35,85 +37,87 @@ run_fonts_check :: proc(args: []string) -> cli.Exit {
 	return toolbox.ended(missing == 0)
 }
 
-// ui: the interface; prose: the answers, when it is another family; mono: code, paths and figures.
-@(private = "file")
-Proposal :: struct { id, ui, prose, mono: string, mono_bold: int }
+#if target.OS != .Darwin {
+	// ui: the interface; prose: the answers, when it is another family; mono: code, paths and figures.
+	@(private = "file")
+	Proposal :: struct { id, ui, prose, mono: string, mono_bold: int }
 
-@(private = "file")
-PROPOSALS :: [6]Proposal {
-	{id = "actuel"},
-	{id = "etabli", ui = "ibm-plex-sans", mono = "ibm-plex-mono"},
-	{id = "space", ui = "space-grotesk", mono = "space-mono"},
-	{id = "chivo", ui = "chivo", mono = "chivo-mono"},
-	{id = "lecture", ui = "hanken-grotesk", prose = "newsreader", mono = "dm-mono", mono_bold = 500},
-	{id = "terminal", ui = "jetbrains-mono", mono = "jetbrains-mono"},
-}
-
-// A face of Fontsource into `file` (kept when it is there). Its size; 0 for an italic the family does not have (the upright serves).
-@(private = "file")
-fetch_face :: proc(family: string, weight: int, style, file: string) -> (size: int, ok: bool) {
-	if data, found := read_bytes(context.temp_allocator, file); found { return len(data), true }
-	url := fmt.temp("https://cdn.jsdelivr.net/fontsource/fonts/{}@latest/latin-{}-{}.ttf", family, weight, style)
-	code, curl_code := toolbox.capture({"curl", "-sSL", "-o", file, "-w", "%{http_code}", url})
-	if strings.trim_space(code) == "404" && style == "italic" { _ = os.remove(file); return 0, true }
-	if curl_code != 0 || strings.trim_space(code) != "200" { _ = os.remove(file); _ = os.write_standard_error(fmt.temp("{}: {}\n", url, code)); return 0, false }
-	data, rok := read_bytes(context.temp_allocator, file)
-	return len(data), rok
-}
-
-run_font_proposals :: proc(args: []string) -> cli.Exit {
-	only, toolkit, exe := "", "", ""
-
-	for i := 0; i < len(args); i += 1 {
-		switch {
-		case args[i] == "--only" && i + 1 < len(args): i += 1; only = args[i]
-		case args[i] == "--toolkit" && i + 1 < len(args): i += 1; toolkit = args[i]
-		case args[i] == "--exe" && i + 1 < len(args): i += 1; exe = args[i]
-		case: _ = os.write_standard_error(fmt.temp("font_proposals: what is {}?\n", args[i])); return .Usage
-		}
+	@(private = "file")
+	PROPOSALS :: [6]Proposal {
+		{id = "actuel"},
+		{id = "etabli", ui = "ibm-plex-sans", mono = "ibm-plex-mono"},
+		{id = "space", ui = "space-grotesk", mono = "space-mono"},
+		{id = "chivo", ui = "chivo", mono = "chivo-mono"},
+		{id = "lecture", ui = "hanken-grotesk", prose = "newsreader", mono = "dm-mono", mono_bold = 500},
+		{id = "terminal", ui = "jetbrains-mono", mono = "jetbrains-mono"},
 	}
 
-	wanted    := (strings.split(only, ",", context.temp_allocator) or_else nil)
-	proposals := PROPOSALS
+	// A face of Fontsource into `file` (kept when it is there). Its size; 0 for an italic the family does not have (the upright serves).
+	@(private = "file")
+	fetch_face :: proc(family: string, weight: int, style, file: string) -> (size: int, ok: bool) {
+		if data, found := read_bytes(context.temp_allocator, file); found { return len(data), true }
+		url := fmt.temp("https://cdn.jsdelivr.net/fontsource/fonts/{}@latest/latin-{}-{}.ttf", family, weight, style)
+		code, curl_code := toolbox.capture({"curl", "-sSL", "-o", file, "-w", "%{http_code}", url})
+		if strings.trim_space(code) == "404" && style == "italic" { _ = os.remove(file); return 0, true }
+		if curl_code != 0 || strings.trim_space(code) != "200" { _ = os.remove(file); _ = os.write_standard_error(fmt.temp("{}: {}\n", url, code)); return 0, false }
+		data, rok := read_bytes(context.temp_allocator, file)
+		return len(data), rok
+	}
 
-	for p in proposals {
-		if only != "" {
-			listed := false
+	run_font_proposals :: proc(args: []string) -> cli.Exit {
+		only, toolkit, exe := "", "", ""
 
-			for w in wanted { listed ||= w == p.id }
-
-			if !listed do continue
-		}
-		out   := fmt.temp("build/font_proposals/{}", p.id)
-		fonts := fmt.temp("{}/fonts", out)
-		if !make_folder(fonts) do return .Failed
-		total := 0
-		if p.ui != "" {
-			Role :: struct { name, family: string }
-			roles := collections.array_make(Role, allocator = context.temp_allocator)
-			_ = collections.append(&roles, Role {"ui", p.ui}); _ = collections.append(&roles, Role {"mono", p.mono})
-			if p.prose != "" { _ = collections.append(&roles, Role { "prose", p.prose }) }
-
-			for r in collections.to_slice(&roles) {
-				bold  := r.name == "mono" ? (p.mono_bold != 0 ?p.mono_bold: 700): 600
-				faces := [4]struct { weight: int, style, suffix: string } { { 400, "normal", "" }, { bold, "normal", "-bold" }, { 400, "italic", "-italic" }, { bold, "italic", "-bold-italic" } }
-
-				for f, i in faces {
-					if r.name == "mono" && i >= 2 do break // (code has no italic of its own here)
-					size, ok := fetch_face(r.family, f.weight, f.style, fmt.temp("{}/{}{}.ttf", fonts, r.name, f.suffix))
-					if !ok do return .Failed
-					total += size
-				}
+		for i := 0; i < len(args); i += 1 {
+			switch {
+			case args[i] == "--only" && i + 1 < len(args): i += 1; only = args[i]
+			case args[i] == "--toolkit" && i + 1 < len(args): i += 1; toolkit = args[i]
+			case args[i] == "--exe" && i + 1 < len(args): i += 1; exe = args[i]
+			case: _ = os.write_standard_error(fmt.temp("font_proposals: what is {}?\n", args[i])); return .Usage
 			}
 		}
-		shots := collections.array_make(string, allocator = context.temp_allocator)
-		_ = collections.append(&shots, "--out"); _ = collections.append(&shots, out); _ = collections.append(&shots, "--only"); _ = collections.append(&shots, "conversation,subagents,settings")
-		if p.ui != "" { _ = collections.append(&shots, "--font-dir"); _ = collections.append(&shots, fonts) }
-		if toolkit != "" { _ = collections.append(&shots, "--toolkit"); _ = collections.append(&shots, toolkit) }
-		if exe != "" { _ = collections.append(&shots, "--exe"); _ = collections.append(&shots, exe) }
-		if run_shots(collections.to_slice(&shots)) != .Done do return .Failed
-		_ = os.write_standard_output(fmt.temp("{}: {} KiB of faces (Latin only)\n", p.id, (total + 512) / 1024))
-	}
 
-	return .Done
+		wanted    := (strings.split(only, ",", context.temp_allocator) or_else nil)
+		proposals := PROPOSALS
+
+		for p in proposals {
+			if only != "" {
+				listed := false
+
+				for w in wanted { listed ||= w == p.id }
+
+				if !listed do continue
+			}
+			out   := fmt.temp("build/font_proposals/{}", p.id)
+			fonts := fmt.temp("{}/fonts", out)
+			if !make_folder(fonts) do return .Failed
+			total := 0
+			if p.ui != "" {
+				Role :: struct { name, family: string }
+				roles := collections.array_make(Role, allocator = context.temp_allocator)
+				_ = collections.append(&roles, Role {"ui", p.ui}); _ = collections.append(&roles, Role {"mono", p.mono})
+				if p.prose != "" { _ = collections.append(&roles, Role { "prose", p.prose }) }
+
+				for r in collections.to_slice(&roles) {
+					bold  := r.name == "mono" ? (p.mono_bold != 0 ?p.mono_bold: 700): 600
+					faces := [4]struct { weight: int, style, suffix: string } { { 400, "normal", "" }, { bold, "normal", "-bold" }, { 400, "italic", "-italic" }, { bold, "italic", "-bold-italic" } }
+
+					for f, i in faces {
+						if r.name == "mono" && i >= 2 do break // (code has no italic of its own here)
+						size, ok := fetch_face(r.family, f.weight, f.style, fmt.temp("{}/{}{}.ttf", fonts, r.name, f.suffix))
+						if !ok do return .Failed
+						total += size
+					}
+				}
+			}
+			shots := collections.array_make(string, allocator = context.temp_allocator)
+			_ = collections.append(&shots, "--out"); _ = collections.append(&shots, out); _ = collections.append(&shots, "--only"); _ = collections.append(&shots, "conversation,subagents,settings")
+			if p.ui != "" { _ = collections.append(&shots, "--font-dir"); _ = collections.append(&shots, fonts) }
+			if toolkit != "" { _ = collections.append(&shots, "--toolkit"); _ = collections.append(&shots, toolkit) }
+			if exe != "" { _ = collections.append(&shots, "--exe"); _ = collections.append(&shots, exe) }
+			if run_shots(collections.to_slice(&shots)) != .Done do return .Failed
+			_ = os.write_standard_output(fmt.temp("{}: {} KiB of faces (Latin only)\n", p.id, (total + 512) / 1024))
+		}
+
+		return .Done
+	}
 }

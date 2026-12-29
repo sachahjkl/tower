@@ -1,0 +1,70 @@
+#+build darwin
+#module tower
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:testing"
+#import "trame:cli"
+#import "trame:instance"
+
+@(test)
+darwin_finder_launch_keeps_only_tower_arguments :: proc(t: ^testing.T) {
+	SERIAL :: "-psn_0_12345" // A Launch Services process serial, not a Tower option.
+	FRAMES :: 2 // Two passes cover the initial frame and a subsequent hidden frame.
+	args := darwin_launch_arguments({SERIAL})
+	testing.expect_value(t, len(args), 0)
+	_, _, empty_stops := cli.check({}, all_options(), args)
+	testing.expect(t, !empty_stops)
+	args = darwin_launch_arguments({SERIAL, fmt.temp("--frames={}", FRAMES)})
+	testing.expect_value(t, cli_read(args).frames, FRAMES)
+
+	for unsupported in ([]string { "-psn_fake", "--setup", "--unknown", "document.txt" }) {
+		args = darwin_launch_arguments({SERIAL, unsupported})
+		_, code, stop := cli.check({}, all_options(), args)
+		testing.expect(t, stop)
+		testing.expect_value(t, code, cli.Exit.Usage)
+	}
+}
+
+@(test)
+darwin_instance_paths_belong_to_the_launcher :: proc(t: ^testing.T) {
+	directory, error := os.working_directory(context.temp_allocator)
+	if !testing.expect_value(t, error, os.Error.None) do return
+	document      := "notes with\nnewlines.txt"
+	folder        := "project/"
+	options       := Cli_Options {image = "picture.png", attach = {document, folder}, diff = "changes.diff", settings = true}
+	launch, valid := instance.launch_decode(darwin_launch_message(options))
+	if !testing.expect(t, valid && darwin_display_valid(launch.args)) do return
+	got := cli_read(launch.args)
+	ATTACHMENTS :: 2 // Keep both a document and a folder, in the order given.
+	if !testing.expect_value(t, len(got.attach), ATTACHMENTS) do return
+	testing.expect_value(t, got.attach[0], pjoin({directory, document}))
+	testing.expect_value(t, got.attach[1], pjoin({directory, folder}))
+	testing.expect_value(t, got.image, pjoin({directory, options.image}))
+	testing.expect_value(t, got.diff, pjoin({directory, options.diff}))
+	testing.expect(t, got.settings)
+}
+
+@(test)
+darwin_instance_accepts_empty_launches_and_rejects_non_display_options :: proc(t: ^testing.T) {
+	launch, valid := instance.launch_decode(darwin_launch_message({}))
+	testing.expect(t, valid && darwin_display_valid(launch.args) && len(launch.args) == 0)
+
+	for refused in ([]string { "--url=http://user:secret@example.invalid", "--password=secret", "--server=saved", "--setup",
+			"--attach=relative.txt", "--image=/valid\x00truncated", "--add-server=yes", "--search", "--version"}) {
+		testing.expect(t, !darwin_display_valid({refused}), refused)
+	}
+
+	launch, valid = instance.launch_decode(darwin_launch_message({url = "http://user:secret@example.invalid", password = "secret", server = "saved"}))
+	testing.expect(t, valid && len(launch.args) == 0, "Connection credentials must not appear in the payload.")
+}
+
+@(test)
+darwin_instance_names_follow_the_profile :: proc(t: ^testing.T) {
+	primary   := darwin_instance_options("/isolated/tower/primary")
+	duplicate := darwin_instance_options("/isolated/tower/primary")
+	other     := darwin_instance_options("/isolated/tower/other")
+	testing.expect(t, primary.name != "" && other.name != "")
+	testing.expect_value(t, primary.name, duplicate.name)
+	testing.expect(t, primary.name != other.name)
+}

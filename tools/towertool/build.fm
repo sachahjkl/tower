@@ -3,6 +3,7 @@
 // The program's build, test and check commands over Formula + Trame.
 // On Linux, Tower links Trame's prebuilt libtrame_native.a (text, mermaid, webp) and libghostty-vt.a (no Cargo build).
 // On Windows, Tower builds native/tower_native (WebView2, text, mermaid, webp) and links it with libghostty-vt.
+// On macOS, Trame builds the application with its own native archives and Apple's SDK.
 
 #import "base:target"
 #import "std:collections"
@@ -19,9 +20,9 @@ toolbox :: #import "trame:toolbox"
 
 EXE :: toolbox.EXE_SUFFIX
 TRAME_DEFAULT :: toolbox.TRAME_DEFAULT
-OUT_DEFAULT :: "build/tower" + EXE
+OUT\ _DEFAULT :: "build/tower" + EXE
 
-NATIVE_DIR :: "native"
+NATIVE\     _DIR :: "native"
 TRAME_NATIVE_DIR :: TRAME_DEFAULT + "/native"
 NATIVE_OUT :: "build/native"
 SETUP_FILE :: "src/setup.fm"
@@ -49,11 +50,13 @@ TOWER_I18N := toolbox.I18n_Catalogues {dirs = TOWER_I18N_DIRS[:], folder = "i18n
 build_options :: proc() -> toolbox.Build_Options {
 	p := tower_project()
 	if out := os.get_env("OUT", context.temp_allocator); out != "" { p.program = out }
-	return {
+	options := toolbox.Build_Options {
 		project = p, changelog_command = tk_changelog.command(p), tests = TOWER_TESTS[:], tool = TOWER_TOOL,
 		catalogues = TOWER_I18N, notices = true, prepare = prepare_native,
 		iterate = .Dev, fresh = true,
 	}
+	#if target.OS == .Darwin { options.prepare = nil }
+	return options
 }
 
 @(private = "file")
@@ -107,14 +110,6 @@ run_check :: proc(args: []string) -> cli.Exit {
 	return toolbox.ended(tower_check(build_options()))
 }
 
-lucide_subset_abs :: proc() -> string {
-	if !os.exists(toolbox.LUCIDE_SUBSET_FILE) do return ""
-	abs, err := os.absolute_path(toolbox.LUCIDE_SUBSET_FILE, context.temp_allocator)
-	if err != .None do return ""
-	slashed, _ := strings.replace_all(abs, "\\", "/", context.temp_allocator)
-	return slashed
-}
-
 tower_extra_libs :: proc(p: toolbox.Project) -> []string {
 	#if target.OS == .Windows {
 		dedup := toolbox.vt_dedup_copy(NATIVE_LIB)
@@ -137,28 +132,38 @@ tower_prepare :: proc(o: toolbox.Build_Options, release: bool = false) -> bool {
 		linux_p.native_carried = false
 		linux_p.features      += {.Webp}
 		if !toolbox.build_native(linux_p, release) do return false
-	} else {
+	} else #if target.OS == .Windows {
 		if !toolbox.build_native(p, release) do return false
 		if !prepare_native(p) do return false
 		if !toolbox.vt_dedup(p) do return false
+	} else {
+		if !toolbox.build_native(p, release) do return false
 	}
 	_ = os.make_directory_all(toolbox.BUILD_DIR)
 	return true
 }
 
 tower_build :: proc(o: toolbox.Build_Options, release: bool = false, debug: bool = false) -> bool {
+	#if target.OS == .Darwin {
+		if !toolbox.program_build(o, release, debug) do return false
+		version      := toolbox.project_version(o.project)
+		text, status := toolbox.capture({o.program, "--version"}, {echo = true})
+		if status == 0 && version != "" && strings.trim_space(text) == fmt.temp("{} {}", o.name, version) do return true
+		_ = os.write_standard_error(fmt.temp("build: {} --version did not report {} {}\n", o.program, o.name, version))
+		return false
+	}
 	mode       := release ?toolbox.Build_Mode.Release: debug ?toolbox.Build_Mode.Debug: o.iterate
 	dist_native = release
 	if !tower_prepare(o, mode == .Release) do return false
 	p      := o.project
-	lucide := lucide_subset_abs()
+	lucide := toolbox.lucide_subset_path()
 	if .Lucide_Subset in p.features && lucide == "" {
 		_ = os.write_standard_error(fmt.to_string("build: the Lucide subset ({}) is not there\n", toolbox.LUCIDE_SUBSET_FILE, allocator = context.allocator))
 		return false
 	}
 	out        := p.program
 	fresh_path := ""
-	old_path   := ""
+	old\ _path := ""
 	if o.fresh {
 		dir := "."
 		if i := strings.last_index_any(p.program, "/\\"); i > 0 { dir = p.program[:i] }
@@ -346,6 +351,9 @@ tower_check :: proc(o: toolbox.Build_Options, build_only := false) -> bool {
 	// 7. formula check for Windows from non-Windows
 	#if target.OS != .Windows {
 		if !toolbox.check_windows(p) do return false
+	}
+	#if target.OS != .Darwin {
+		if !toolbox.check_darwin(p) do return false
 	}
 	// 8. formula check of towertool
 	if !toolbox.formula_check({ pkg = TOWER_TOOL, collections = cols }, { echo = true }) { return false }

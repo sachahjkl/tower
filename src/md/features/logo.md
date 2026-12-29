@@ -3,7 +3,8 @@
 The program's logo is drawn by its tool (`towertool logo`, `tools/towertool/logo.fm`, `logo_tower.fm`) with trame:paint,
 in the suite's machined family: a dark tile with a lit rim, brushed silver, one warm peach accent. The files every
 program makes of its logo (the sizes, the `.ico`, the project's picture) are the toolkit's (`toolbox.write_logo`);
-`site/img/logo.png` is a copy of `assets/logo.png`.
+`site/img/logo.png` is a copy of `assets/logo.png`. Use a 1024-pixel master for the 512-point Retina icon.
+Keep the same drawing resolution for the smaller icons so their edges stay unchanged.
 
 ## Tower
 
