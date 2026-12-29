@@ -1,13 +1,181 @@
 #module tower
 
+#import "base:target"
 #import "std:collections"
 #import "std:os"
 #import "std:strings"
 #import "std:testing"
 fmt :: #import "std:format"
+#import "trame:platform"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
+
+@(test)
+drop_offer_terminal_drop_keeps_active_replacement :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			win    := app.win
+			pane   := main_pane(app)
+			at     := session.center(session.get(s, "composer"))
+			notes  := session.out_path(s, "drop-notes.txt")
+			report := session.out_path(s, "drop-report.pdf")
+			if !testing.expect_value(t, fixture_write(t, notes, transmute([]u8) "Notes"), .None) do return
+			defer { _ = os.remove(notes) }
+			if !testing.expect_value(t, fixture_write(t, report, transmute([]u8) "%PDF-1.6"), .None) do return
+			defer { _ = os.remove(report) }
+
+			first       := platform.Drag_Data {files = collections.array_make(string, allocator = context.temp_allocator), text = "fallback"}
+			replacement := platform.Drag_Data {files = collections.array_make(string, allocator = context.temp_allocator)}
+			_ = collections.append(&first.files, notes)
+			_ = collections.append(&replacement.files, report)
+			if !testing.expect(t, platform.drop_inject(win, .Drop_Enter, at, &first), "the first enter queues") do return
+			terminal := platform.drop_data(win).offer
+			if !testing.expect(t, platform.drop_inject(win, .Drop, at), "the first drop queues") do return
+			if !testing.expect(t, platform.drop_inject(win, .Drop_Enter, at, &replacement), "the replacement enter queues") do return
+			active := platform.drop_data(win).offer
+			if !testing.expect(t, platform.drop_inject(win, .Drop_Over, at), "the replacement hover queues") do return
+			session.frame(s)
+			testing.expect(t, platform.drop_data(win, terminal) == nil, "the terminal offer is released")
+			testing.expect(t, active != terminal && platform.drop_active(win, active) && platform.drop_has_files(win, active),
+				"the replacement offer stays active with its file")
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return main_pane((^App)(s.user)).composer.attachments.count == 1
+				}, "the first offer attaches its file")
+			files := to_slice(pane.composer.attachments)
+			if !testing.expect_value(t, len(files), 1) do return
+			testing.expect_value(t, files[0].name, "drop-notes.txt")
+			testing.expect_value(t, files[0].uri, "data:text/plain;base64,Tm90ZXM=")
+
+			if !testing.expect(t, platform.drop_inject(win, .Drop, at), "the replacement drop queues") do return
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return main_pane((^App)(s.user)).composer.attachments.count == 2
+				}, "the replacement attaches only after its drop")
+			files = to_slice(pane.composer.attachments)
+			if !testing.expect_value(t, len(files), 2) do return
+			testing.expect_value(t, files[0].name, "drop-notes.txt")
+			testing.expect_value(t, files[1].name, "drop-report.pdf")
+			testing.expect_value(t, files[1].uri, "data:application/pdf;base64,JVBERi0xLjY=")
+		})
+}
+
+@(test)
+drop_offer_files_advance_in_order_while_replacement_can_cancel :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			at     := session.center(session.get(s, "composer"))
+			FIRST_OFFER_FILES :: 2 // The first offer must advance to a second file.
+			names := [FIRST_OFFER_FILES + 1]string {"drop-first.txt", "drop-second.txt", "drop-later.txt"}
+			paths: [len(names)]string
+			defer { for path in paths { if path != "" { _ = os.remove(path) } } }
+
+			for name, index in names {
+				path := session.out_path(s, name)
+				if !testing.expect_value(t, fixture_write(t, path, transmute([]u8) name), .None) do return
+				paths[index] = path
+			}
+
+			first := platform.Drag_Data {files = collections.array_make(string, allocator = context.temp_allocator)}
+			_      = collections.append_slice(&first.files, paths[:FIRST_OFFER_FILES])
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop_Enter, at, &first)) do return
+			offer := platform.drop_data(app.win).offer
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop, at)) do return
+
+			replacement := platform.Drag_Data {files = collections.array_make(string, allocator = context.temp_allocator)}
+			_ = collections.append(&replacement.files, session.out_path(s, "drop-cancelled.txt"))
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop_Enter, at, &replacement)) do return
+			active := platform.drop_data(app.win).offer
+
+			// Deliver the terminal event before draining any worker replies.
+			attach_drop_event(app, {kind = .Drop, pos = at, drop_offer = offer, drop_allowed = {.Copy}})
+			testing.expect_value(t, pane.composer.attaching.count, 1)
+			testing.expect(t, composer_held(app, pane), "the composer waits for the offer")
+			testing.expect(t, platform.drop_active(app.win, active), "the replacement remains active")
+			attach_drop_event(app, {kind = .Drop, pos = at, drop_offer = active, drop_allowed = {.Copy}})
+			testing.expect(t, platform.drop_active(app.win, active), "a nonterminal offer cannot be delivered")
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop_Leave, at)) do return
+			attach_drop_event(app, {kind = .Drop_Leave, pos = at, drop_offer = active, drop_allowed = {.Copy}})
+			testing.expect(t, platform.drop_data(app.win, active) == nil, "the cancelled offer is released")
+
+			later := platform.Drag_Data {files = collections.array_make(string, allocator = context.temp_allocator)}
+			_      = collections.append_slice(&later.files, paths[FIRST_OFFER_FILES:])
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop_Enter, at, &later)) do return
+			offer = platform.drop_data(app.win).offer
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop, at)) do return
+			attach_drop_event(app, {kind = .Drop, pos = at, drop_offer = offer, drop_allowed = {.Copy}})
+			testing.expect_value(t, pane.composer.attaching.count, 1)
+
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					app := (^App)(s.user)
+					return !composer_held(app, main_pane(app))
+				}, "both completed offers finish")
+			files := to_slice(pane.composer.attachments)
+			if !testing.expect_value(t, len(files), len(names)) do return
+
+			for file, index in files { testing.expect_value(t, file.name, names[index]) }
+
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+		})
+}
+
+@(test)
+drop_offer_discards_ineligible_and_stale_delivery :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, s := bench_app(t, draw_frames = false)
+			pane   := main_pane(app)
+			at     := session.center(session.get(s, "composer"))
+			file   := session.out_path(s, "drop-stale.txt")
+			if !testing.expect_value(t, fixture_write(t, file, transmute([]u8) "stale"), .None) do return
+			defer { _ = os.remove(file) }
+			data := platform.Drag_Data {files = collections.array_make(string, allocator = context.temp_allocator), text = "not a paste"}
+			_     = collections.append(&data.files, file)
+
+			// The overlay can open after hover, before a queued drop is delivered.
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop_Enter, at, &data)) do return
+			offer := platform.drop_data(app.win).offer
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop, at)) do return
+			app.about_open = true
+			attach_drop_event(app, {kind = .Drop, pos = at, drop_offer = offer, drop_allowed = {.Copy}})
+			app.about_open = false
+			testing.expect(t, platform.drop_data(app.win, offer) == nil, "the refused offer is released")
+			testing.expect_value(t, pane.composer.attaching.count, 0)
+
+			#if target.OS == .Darwin {
+				if !testing.expect(t, platform.drop_inject(app.win, .Drop_Enter, at, &data, allowed = { .Move })) do return
+				offer = platform.drop_data(app.win).offer
+				if !testing.expect(t, platform.drop_inject(app.win, .Drop, at, allowed = { .Move })) do return
+				attach_drop_event(app, {kind = .Drop, pos = at, drop_offer = offer, drop_allowed = {.Move}})
+				testing.expect(t, platform.drop_data(app.win, offer) == nil, "the Move-only offer is released")
+				testing.expect_value(t, pane.composer.attaching.count, 0)
+
+				text := platform.Drag_Data {text = data.text}
+				if !testing.expect(t, platform.drop_inject(app.win, .Drop_Enter, at, &text)) do return
+				offer = platform.drop_data(app.win).offer
+				if !testing.expect(t, platform.drop_inject(app.win, .Drop, at)) do return
+				attach_drop_event(app, {kind = .Drop, pos = at, drop_offer = offer, drop_allowed = {.Copy}})
+				testing.expect(t, platform.drop_data(app.win, offer) == nil, "the text offer is released")
+				testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+			}
+
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop_Enter, at, &data)) do return
+			offer = platform.drop_data(app.win).offer
+			if !testing.expect(t, platform.drop_inject(app.win, .Drop, at)) do return
+			attach_drop_event(app, {kind = .Drop, pos = at, drop_offer = offer, drop_allowed = {.Copy}})
+			if !testing.expect_value(t, pane.composer.attaching.count, 1) do return
+			// The same slot now represents a different visit to the same conversation.
+			pane.chat.gen += 1
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return main_pane((^App)(s.user)).composer.attaching.count == 0
+				}, "the stale attachment job finishes")
+			testing.expect_value(t, pane.composer.attachments.count, 0)
+			testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "")
+		})
+}
 
 @(test)
 composer_attachment_names_fit_after_resize :: proc(t: ^testing.T) {

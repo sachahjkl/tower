@@ -9,6 +9,9 @@ Switching styles after creation changes the first content rectangle. Leave windo
 The installed application must open without a profile or server, show its own window and exit on a normal quit request.
 Record only that window, including the frame, on the isolated Mac runner.
 Use the Metal device for offscreen checks too. Metal has no software adapter.
+The connected-view check runs offscreen on Darwin and Linux. It gives Tower a temporary profile and a password-free
+IPv4 loopback server on an ephemeral port. The worker serves the existing synthetic session fixtures over HTTP and
+holds the event stream open through the menu check. This exercises the real transport without starting OpenCode.
 The composer attaches dropped files. It accepts a copy and never asks Finder to remove the originals.
 
 The application menu and the command palette use the same commands. Keep AppKit's standard window and editing items.
@@ -23,8 +26,11 @@ Hex uses the platform's application data layout. These paths belong to different
 The profile needs one writer until its stores close. Name Trame's native instance from the canonical profile path.
 Start the listener before opening a window. Decode and validate launches on its worker. Post owned requests to the window
 and apply them at a bounded rate. Bring the window forward even when a launch has no options.
-Keep ownership until process exit so a slow store writer cannot overlap its replacement. Trame cleans up the old socket
-when the next owner starts. Its acknowledgement confirms receipt, even if Tower's display queue is full or closed.
+When the main loop ends, stop accepting new launches before closing the display queue.
+Keep the profile lock while the stores finish writing. Keep the host and its borrowed wake alive until the listener stops.
+The listener worker discards queued launches and any unfinished attachment request. Release the profile after the
+stores and log close. If a store worker fails to stop in time, keep ownership until process exit.
+Trame acknowledges receipt. A full queue or a launch already in progress when the window closes can prevent display.
 Keep connection overrides and test launches private. They take the same profile name without publishing a listener.
 Keep the saved server selection when Finder opens Tower without arguments. Explain how to start OpenCode when its local
 service does not answer, and leave the other server tabs available.

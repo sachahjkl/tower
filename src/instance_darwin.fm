@@ -40,21 +40,6 @@ Darwin_Launch_Request :: struct {
 	pane_generation: u64,
 }
 
-// Launch Services can add a process serial as the first argument. Leave other arguments for cli.check.
-darwin_launch_arguments :: proc(args: []string) -> []string {
-	PROCESS_SERIAL_PREFIX :: "-psn_"
-	if len(args) == 0 || !strings.has_prefix(args[0], PROCESS_SERIAL_PREFIX) do return args
-	high, _, low := strings.partition(args[0][len(PROCESS_SERIAL_PREFIX):], "_")
-
-	for part in ([]string { high, low }) {
-		if part == "" do return args
-
-		for digit in transmute([]u8) part { if digit < '0' || digit > '9' do return args }
-	}
-
-	return args[1:]
-}
-
 darwin_local_service_hint :: proc(address: string) -> string {
 	return fmt.temp("Waiting for OpenCode at {}. Start the local service or select another server.", address)
 }
@@ -144,9 +129,10 @@ darwin_instance_claim :: proc(data: rawptr) {
 	if private_run do return
 	launches := &darwin_launches
 	heap     := os.heap_allocator()
-	ui.post_queue_init(&launches.queue, LAUNCH_QUEUE_CAPACITY, .Fail, platform.wake_signal)
+	ui.post_queue_init(&launches.queue, LAUNCH_QUEUE_CAPACITY, .Fail, platform.wake_signal,
+		on_drop = darwin_launch_discard, allocator = heap)
 	if launches.queue.slots != nil {
-		launches.server = instance.serve_start(owner, darwin_instance_message, claim.app, heap)
+		launches.server = instance.serve_start(owner, darwin_instance_message, claim.app, heap, on_stop = darwin_launch_cleanup)
 	} else {
 		instance.owner_stop(&owner)
 	}
@@ -233,10 +219,37 @@ darwin_launch_frame :: proc(app: ^App) {
 	if launches.active != nil || ui.post_queue_pending(&launches.queue) { host.host_settle(&app.window) }
 }
 
-darwin_instance_window_closed :: proc() {
+darwin_instance_close_launches :: proc(app: ^App) {
 	launches := &darwin_launches
+	if launches.server == nil do return
+	instance.serve_closing_begin(launches.server)
 	ui.post_queue_set_wake_user(&launches.queue, nil)
 	ui.post_queue_close(&launches.queue)
+
+	// AppKit can paint during the final event pump. Do not reenter Tower after its last frame.
+	platform.wait_deadline_clear(&app.gfx)
+
+	for window := app.gfx.hosts; window != nil; window = window.next { window.win.on_frame = nil }
+}
+
+@(private = "file")
+darwin_launch_cleanup :: proc(_: rawptr) {
+	launches := &darwin_launches
+	ui.post_queue_destroy(&launches.queue)
 	darwin_launch_discard(launches.active, 0)
 	launches.active = nil
+}
+
+darwin_instance_stop :: proc(app: ^App) {
+	launches := &darwin_launches
+	if launches.server == nil do return
+	stop: instance.Stop
+	instance.serve_stop_begin(launches.server, &stop)
+	launches.server = nil
+	// The stop flag does not wake AppKit. Check it at least once per frame interval.
+	STOP_POLL_MILLISECONDS :: 16
+
+	for !instance.serve_stop_done(&stop) {
+		_ = platform.poll_events(app.win, wait = true, timeout_ms = STOP_POLL_MILLISECONDS)
+	}
 }

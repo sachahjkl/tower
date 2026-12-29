@@ -1,0 +1,229 @@
+#+build linux, darwin
+#module tower
+
+#import "base:target"
+fmt :: #import "std:format"
+#import "std:memory"
+address :: #import "std:net/address"
+wire :: #import "std:net/http"
+#import "std:net/socket"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+#import "std:testing"
+thread :: #import "std:threads"
+#import "trame:testkit"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+#if #config(TEST, false) {
+
+	// Leave time for the loaded view and its menu even on a slow runner.
+	@(private = "file") CONNECTED_FIXTURE_LIMIT :: 60 * time.Second
+
+	@(private = "file") CONNECTED_FIXTURE_ENV: [8]string: [
+		"HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+		"no_proxy",
+	]
+
+	@(private = "file")
+	Connected_Fixture :: struct {
+		test:     ^testing.T,
+		root:     string,
+		url:      string,
+		saved:    [len(CONNECTED_FIXTURE_ENV)]struct { value: string, present: bool },
+		changed:  int,
+		listener: socket.Tcp_Listener,
+		port:     u16,
+		worker:   ^thread.Thread,
+		stop:     Atomic(bool),
+		failed:   Atomic(bool),
+	}
+
+	@(private = "file")
+	connected_fixture_prepare :: proc(data: rawptr) {
+		fixture := (^Connected_Fixture)(data)
+		t       := fixture.test
+		heap    := os.heap_allocator()
+		working, working_error := os.working_directory(context.temp_allocator)
+		if !testing.expect_value(t, working_error, os.Error.None) do return
+		root, create_error := os.make_directory_temp(pjoin({working, "build"}), "tower-connected-*", heap)
+		if !testing.expect_value(t, create_error, os.Error.None) do return
+		fixture.root = root
+
+		for name, index in CONNECTED_FIXTURE_ENV {
+			value := "127.0.0.1"
+			// Darwin's libcurl gives no_proxy precedence over inherited proxy settings.
+			if name != "no_proxy" {
+				value = pjoin({root, name})
+				if !testing.expect_value(t, os.make_directory(value), os.Error.None) do return
+			}
+			fixture.saved[index].value, fixture.saved[index].present = os.lookup_env(name, heap)
+			fixture.changed = index + 1
+			if !testing.expect_value(t, os.set_env(name, value), os.Error.None) do return
+		}
+
+		expected: string
+		#if target.OS == .Darwin {
+			expected = pjoin({root, "HOME", "Library", "Application Support", "FromentSoftware", "Tower"})
+		} else {
+			expected = pjoin({root, "XDG_CONFIG_HOME", "FromentSoftware", "Tower"})
+		}
+		if !testing.expect_value(t, config_dir(), expected) do return
+
+		listener, listen_error := socket.tcp_listen({address = address.IP4_LOOPBACK, port = 0})
+		if !testing.expect_value(t, listen_error, socket.Socket_Error.None) do return
+		fixture.listener         = listener
+		endpoint, address_error := socket.tcp_local_address(listener)
+		ipv4, is_ipv4 := endpoint.address.(address.Ip4)
+		if !testing.expect_value(t, address_error, socket.Socket_Error.None) ||
+		!testing.expect(t, is_ipv4 && ipv4 == address.IP4_LOOPBACK && endpoint.port != 0, "bound only to IPv4 loopback") ||
+		!testing.expect_value(t, socket.listener_set_nonblocking(&fixture.listener, true), socket.Socket_Error.None) do return
+		fixture.port = endpoint.port
+	}
+
+	@(private = "file")
+	connected_fixture_cleanup :: proc(data: rawptr) {
+		fixture := (^Connected_Fixture)(data)
+		fixture.stop.store(true, .Release)
+		if fixture.worker != nil { thread.join(fixture.worker); thread.destroy(fixture.worker) }
+		socket.listener_close(&fixture.listener)
+		t := fixture.test
+		testing.expect(t, !fixture.failed.load(.Acquire), "the loopback exchange completed without a malformed or authenticated request")
+
+		for index in 0..<fixture.changed {
+			name  := CONNECTED_FIXTURE_ENV[index]
+			saved := fixture.saved[index]
+			error := os.unset_env(name) if !saved.present else os.set_env(name, saved.value)
+			testing.expect_value(t, error, os.Error.None)
+			delete(saved.value, os.heap_allocator())
+		}
+
+		if fixture.root != "" { testing.expect_value(t, os.remove_all(fixture.root), os.Error.None) }
+		delete(fixture.root, os.heap_allocator())
+		delete(fixture.url, os.heap_allocator())
+		memory.free(fixture, os.heap_allocator())
+	}
+
+	@(private = "file")
+	connected_fixture_answer :: proc(client: socket.Tcp_Stream, events: ^socket.Tcp_Stream) -> bool {
+		// All requests of this view, including the goal RPC, fit in one small buffer.
+		REQUEST_BYTES :: 4096
+		REQUEST_HEADERS :: 24
+		// A stalled peer must not delay cleanup or hold up the other requests.
+		IO_LIMIT :: time.Second
+		buffer: [REQUEST_BYTES]u8
+		headers: [REQUEST_HEADERS]wire.Header
+		used    := 0
+		started := time.monotonic_now()
+
+		if socket.tcp_set_nonblocking(client, false) != .None ||
+		socket.tcp_set_timeout(client, IO_LIMIT) != .None do return false
+
+		for used < len(buffer) && time.monotonic_since(started) < IO_LIMIT {
+			count, read_error := socket.tcp_read(client, buffer[used:])
+			if read_error != .None || count <= 0 do return false
+			used += count
+			if !strings.contains(string(buffer[:used]), "\r\n\r\n") do continue
+			request, parse_error := wire.parse_request(buffer[:used], headers)
+			if parse_error == .Incomplete do continue
+			if parse_error != .None do return false
+
+			for header in request.headers {
+				if strings.ascii_equal_fold(header.name, "Authorization") do return false
+			}
+
+			if request.method == .Get && request.target == "/api/event" {
+				if events.handle.open do return false
+				// Leave the socket open so the application stays online while it renders the view.
+				CONNECTED_EVENT :: "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" +
+				"data: {\"type\":\"server.connected\",\"properties\":{}}\n\n"
+				if socket.tcp_write_all(client, transmute([]u8) string(CONNECTED_EVENT)) != .None do return false
+				events^ = client
+				return true
+			}
+
+			status, body := demo_answer(wire.method_name(request.method), request.target)
+			response := fmt.temp("HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+				status, len(body), body)
+			return socket.tcp_write_all(client, transmute([]u8) response) == .None
+		}
+
+		return false
+	}
+
+	@(private = "file")
+	connected_fixture_serve :: proc(fixture: ^Connected_Fixture) {
+		// A bounded poll lets cleanup join the worker even if no client connects.
+		STOP_INTERVAL :: 50 * time.Millisecond
+		started := time.monotonic_now()
+		events: socket.Tcp_Stream
+		defer socket.listener_close(&fixture.listener)
+		defer socket.tcp_close(&events)
+
+		for !fixture.stop.load(.Acquire) && time.monotonic_since(started) < CONNECTED_FIXTURE_LIMIT {
+			ready, poll_error := socket.poll_readable(fixture.listener, STOP_INTERVAL)
+			if poll_error != .None { fixture.failed.store(true, .Release); return }
+			if !ready || fixture.stop.load(.Acquire) do continue
+			client, _, accept_error := socket.tcp_accept_nonblocking(fixture.listener)
+			if accept_error == .Would_Block do continue
+			if accept_error != .None { fixture.failed.store(true, .Release); return }
+			ok := connected_fixture_answer(client, &events)
+			if !events.handle.open || client.handle.raw != events.handle.raw { socket.tcp_close(&client) }
+			memory.free_all(context.temp_allocator)
+			if !ok { fixture.failed.store(true, .Release); return }
+		}
+	}
+
+	@(test)
+	connected_view_over_loopback :: proc(t: ^testing.T) {
+		unwatched.run(t, proc(t: ^testing.T) {
+				fixture := memory.new(Connected_Fixture, os.heap_allocator()) or_else nil
+				if !testing.expect(t, fixture != nil, "allocate the loopback fixture") do return
+				fixture.test = t
+				// The attached session and app clean up first, while their profile and peer still exist.
+				testing.cleanup(t, connected_fixture_cleanup, fixture)
+				if !testkit.run_worker(t, connected_fixture_prepare, fixture) || fixture.port == 0 do return
+
+				// One turn is enough to start the offscreen harness before replacing its in-memory world.
+				INITIAL_TURNS :: 1
+				app, view := bench_app(t, turns = INITIAL_TURNS)
+				if view == nil do return
+				fixture.worker = thread.create_and_start_with_poly_data(fixture, connected_fixture_serve)
+				if !testing.expect(t, fixture.worker != nil, "start the loopback worker") do return
+
+				SERVER_NAME :: "Loopback fixture"
+				fixture.url = fmt.to_string("http://127.0.0.1:{}", fixture.port, allocator = os.heap_allocator())
+				#if target.OS == .Darwin {
+					// Disable the frame-count override so the URL is what makes this a private run.
+					testing.expect(t, instance_own_run({url = fixture.url, frames = -1}), "a URL override selects a private run")
+				}
+				to_slice(app.servers)[0] = Server {name = SERVER_NAME, url = fixture.url}
+				server_connect(app, 0)
+				testing.expect_value(t, app.link, Conn_State.Connecting)
+
+				// Leave time for the network workers without relying on fixed frame counts.
+				VIEW_LIMIT :: 10 * time.Second
+				session.wait_until(view, proc(view: ^session.Session) -> bool {
+						app := (^App)(view.user)
+						return online(app) && find_session(app, DEMO_TOUR) != nil
+					}, "the event stream and the session list", VIEW_LIMIT)
+				last_draw := app.r.present.drawn
+				open_chat(app, DEMO_TOUR)
+				session.wait_until(view, proc(view: ^session.Session) -> bool {
+						chat := &main_pane((^App)(view.user)).chat
+						return chat.id == DEMO_TOUR && chat.loaded &&
+						session.find_text(view, "The parser tests and the docs are still running.") != nil
+					}, "the tour transcript from the HTTP response", VIEW_LIMIT)
+				testing.expect(t, app.r.present.drawn != last_draw, "Tower drew the transcript offscreen")
+
+				session.click(view, "srv_menu")
+				testing.expect(t, ui.menu_is_open(SERVER_MENU_KEY), "the connected server menu opened")
+				session.click_text(view, "Add a server…")
+				testing.expect(t, ui.view_is_open(&app.program_views, SERVER_VIEW) && app.server_edit.index == -1, "the menu opens the add-server dialog")
+				testing.expect(t, online(app), "the event stream remains connected")
+			})
+	}
+
+}

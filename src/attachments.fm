@@ -4,6 +4,7 @@
 // can read on its own machine.
 #module tower
 
+#import "base:target"
 #import "std:collections"
 #import "std:memory"
 #import "std:encoding/json"
@@ -33,22 +34,29 @@ Attachment :: struct {
 // A file on its way to a composer: read, typed and encoded on a thread of its own, its attachment posted back (attach_done).
 // A file of megabytes takes longer to read and encode than a frame lasts. Its memory is the heap's on both sides.
 Attach_Job :: struct {
-	app:       ^App,
-	selection: bool,
-	origin:    File_Pick_Origin,
-	gen:       u64,
-	route:     string, // server read route (owned); empty for a local file
-	pane:      int, // the slot of the pane whose composer it was asked from (the panes never move: chat pane module)
-	chat:      string, // the session whose composer it goes to ("": the home page's) (owned)
-	path:      string, // the file to read ("": `data` or `image` is given) (owned)
-	name:      string, // (owned)
-	mime:      string, // of `data` (a literal); a file's: by its extension and its bytes (attach_mime)
-	data:      []u8, // (owned)
-	image:     platform.Clipboard_Image, // pasted: encoded as PNG first (owned)
-	decode:    string, // `data` is a clipboard's image of this type (BMP, a DIB): decoded, then encoded as PNG (owned)
-	source:    Image_Ref, // the image viewer's original file (owned)
-	conn:      ^Conn, // the source composer's connection, held until the job finishes
-	checks:    collections.Array(Attach_Check),
+	app:         ^App,
+	selection:   bool,
+	origin:      File_Pick_Origin,
+	gen:         u64,
+	route:       string, // server read route (owned); empty for a local file
+	pane:        int, // the slot of the pane whose composer it was asked from (the panes never move: chat pane module)
+	chat:        string, // the session whose composer it goes to ("": the home page's) (owned)
+	path:        string, // the file to read ("": `data` or `image` is given); borrowed from drop for a file drop
+	name:        string, // owned unless borrowed from a dropped path
+	mime:        string, // of `data` (a literal); a file's: by its extension and its bytes (attach_mime)
+	data:        []u8, // (owned)
+	image:       platform.Clipboard_Image, // pasted: encoded as PNG first (owned)
+	decode:      string, // `data` is a clipboard's image of this type (BMP, a DIB): decoded, then encoded as PNG (owned)
+	source:      Image_Ref, // the image viewer's original file (owned)
+	conn:        ^Conn, // the source composer's connection, held until the job finishes
+	checks:      collections.Array(Attach_Check),
+	drop:        platform.Drop_Batch,
+	drop_window: ^platform.Window,
+	drop_path:   int,
+	drop_next:   ^Attach_Job,
+	drop_tail:   ^Attach_Job, // the active job alone owns and appends to the queue
+	drop_link:   ^ui.Task_Box,
+	drop_started: bool,
 	// what came of it
 	outcome: Attach_Outcome,
 	uri:     string, // the data URL (owned)
@@ -72,20 +80,44 @@ Attach_Outcome :: enum u8 {
 
 // Whether a file for the composer shown is still being read: it does not send yet (composer_held), what it sends would
 // leave the file behind.
-attaching :: proc(_: ^App, pane: ^Chat_Pane) -> bool {
-	for job in to_slice(pane.composer.attaching) { if job.chat == pane.chat.id do return true }
+attaching :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	for job in to_slice(pane.composer.attaching) {
+		if job.drop_window == nil {
+			if job.chat == pane.chat.id do return true
+		} else {
+			// A later offer can still apply when the active offer belongs to an earlier visit.
+			newest := job.drop_tail != nil ?job.drop_tail: job
+			if attach_drop_matches(newest, app, pane) do return true
+		}
+	}
 
 	return false
+}
+
+@(private = "file")
+attach_capture :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job) -> bool {
+	job.app  = app
+	job.pane = pane_index(app, pane)
+	job.chat = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
+	return job.chat == pane.chat.id
+}
+
+@(private = "file")
+attach_register :: proc(pane: ^Chat_Pane, job: ^Attach_Job) -> bool {
+	if collections.append(&pane.composer.attaching, job) != .None do return false
+	app := job.app
+	intrinsics.atomic_add(&app.pending, 1)
+	return true
 }
 
 // `job` goes to the chores, for the composer shown.
 @(private = "file")
 attach_start :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job) {
-	job.app  = app
-	job.pane = pane_index(app, pane)
-	job.chat = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
-	_        = collections.append(&pane.composer.attaching, job)
-	intrinsics.atomic_add(&app.pending, 1)
+	if !attach_capture(app, pane, job) || !attach_register(pane, job) {
+		if job.conn != nil { conn_release(app, job.conn) }
+		attach_job_free(job)
+		return
+	}
 	if !ui.chore_submit(attach_run, job) {
 		job.outcome = .Failed
 		attach_done(job, 0)
@@ -123,6 +155,10 @@ attach_run :: proc(data: rawptr) {
 	job := (^Attach_Job)(data)
 	h   := os.heap_allocator()
 	defer memory.free_all(context.temp_allocator)
+	if job.drop_window != nil {
+		job.drop_started = true
+		job.name         = base_name(job.path)
+	}
 	switch {
 	case job.source.key != 0:
 		bytes, owned := image_bytes(job.source, h)
@@ -183,7 +219,7 @@ attach_run :: proc(data: rawptr) {
 	}
 	delete(job.data, h)
 	job.data = nil
-	attach_post(job)
+	if job.drop_window == nil { attach_post(job) }
 }
 
 @(private = "file")
@@ -197,8 +233,11 @@ attach_post :: proc(job: ^Attach_Job) {
 attach_job_free :: proc(job: ^Attach_Job) {
 	h := os.heap_allocator()
 	delete(job.chat, h)
-	delete(job.path, h)
-	delete(job.name, h)
+	if job.drop.data.offer == 0 {
+		delete(job.path, h)
+		delete(job.name, h)
+	}
+	platform.drop_batch_destroy(&job.drop)
 	delete(job.data, h)
 	delete(job.uri, h)
 	delete(job.decode, h)
@@ -212,10 +251,33 @@ attach_job_free :: proc(job: ^Attach_Job) {
 	memory.free(job, h)
 }
 
+@(private = "file")
+attach_dispose :: proc(job: ^Attach_Job) {
+	data := &job.drop.data
+	if job.drop_next != nil || (data.files.count != 0 && data.file_bytes == nil) || data.custom.count != 0 {
+		// Native Darwin file offers are packed. Other transports can supply allocations per entry.
+		app_chore(job.app, proc(data: rawptr) { attach_free_chain((^Attach_Job)(data)) }, job)
+	} else {
+		attach_job_free(job)
+	}
+}
+
+@(private = "file")
+attach_free_chain :: proc(head: ^Attach_Job) {
+	job := head
+
+	for job != nil {
+		next := job.drop_next
+		attach_job_free(job)
+		job = next
+	}
+}
+
 // On the interface's thread: the attachment goes to the composer of its session, or what is said of the file.
 @(private = "file")
 attach_done :: proc(data: rawptr, _: u64) {
-	job     := (^Attach_Job)(data)
+	job := (^Attach_Job)(data)
+	if job.drop_window != nil { attach_drop_done(job); return }
 	app     := job.app
 	current := !job.selection || file_pick_current(app, job.origin)
 	conn    := job.conn
@@ -246,7 +308,12 @@ attach_done :: proc(data: rawptr, _: u64) {
 	if !current || (job.selection && (pane.chat.gen != job.gen || pane.chat.id != job.chat)) { return }
 
 	if duplicate do return
+	attach_apply(job, pane)
+}
 
+@(private = "file")
+attach_apply :: proc(job: ^Attach_Job, pane: ^Chat_Pane) {
+	app := job.app
 	switch job.outcome {
 	case .Attached:
 		a      := Attachment {name = (strings.clone(job.name, context.allocator) or_else ""), uri = job.uri, size = job.size}
@@ -278,7 +345,7 @@ attach_done :: proc(data: rawptr, _: u64) {
 attach_finish :: proc(job: ^Attach_Job) {
 	intrinsics.atomic_sub(&job.app.pending, 1)
 	if job.conn != nil { conn_release(job.app, job.conn) }
-	attach_job_free(job)
+	attach_dispose(job)
 }
 
 // Only a comparison against an attachment still in the destination draft counts.
@@ -408,22 +475,147 @@ attach_picked_file :: proc(app: ^App, pane: ^Chat_Pane, path, dir: string, remot
 // A drag over the window from another program: files, an image or text it carries go to the composer of the pane under the
 // pointer (a dialog open over it refuses the drop).
 attach_drop_event :: proc(app: ^App, e: platform.Event) {
-	pane := pane_at(app, e.pos != {}?e.pos: app.state.mouse)
+	offer := e.drop_offer
+	if offer == 0 do return
 	#partial switch e.kind {
 	case .Drop_Enter, .Drop_Over:
-		platform.drop_set_effect(app.win, overlay_open(app) ? nil: platform.Drop_Effect.Copy)
-	case .Drop_Leave:
-		platform.drop_data_release(app.win)
-	case .Drop:
-		defer platform.drop_data_release(app.win)
-		d := platform.drop_data(app.win)
-		if d == nil || overlay_open(app) do return
+		accept := !overlay_open(app)
+		#if target.OS == .Darwin {
+			accept = accept && platform.Drop_Effect.Copy in e.drop_allowed && platform.drop_has_files(app.win, offer)
+		}
+		platform.drop_set_effect(app.win, accept ?platform.Drop_Effect.Copy: nil, offer)
+	case .Drop_Leave, .Drop:
+		if platform.drop_data(app.win, offer) == nil do return
+		job := memory.new(Attach_Job, os.heap_allocator()) or_else nil
+		if job == nil do return
+		job.app  = app
+		job.drop = platform.drop_data_take(app.win, offer, include_leave = e.kind == .Drop_Leave)
+		defer if job != nil { attach_dispose(job) }
+		if job.drop.data.offer == 0 || e.kind == .Drop_Leave || overlay_open(app) do return
+		d := &job.drop.data
+		#if target.OS == .Darwin {
+			if !(platform.Drop_Effect.Copy in e.drop_allowed) || d.files.count == 0 do return
+		}
+		pane := pane_at(app, e.pos != {}?e.pos: app.state.mouse)
 		switch {
-		case d.files.count > 0: for p in to_slice(d.files) { attach_path(app, pane, p) }
+		case d.files.count > 0:
+			if !attach_drop_here(app, pane) do return
+			if attach_drop_enqueue(app, pane, job) { job = nil }
 		case len(d.image) > 0: attach_bytes(app, pane, d.image, "image/png", fmt.temp("dropped-{}.png", attach_number(app, pane)))
 		case d.text != "": composer_insert(&pane.composer, d.text)
 		}
 	}
+}
+
+@(private = "file")
+attach_drop_enqueue :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job) -> bool {
+	job.drop_window     = app.win
+	job.origin, job.gen = file_pick_origin(app), pane.chat.gen
+	if !attach_capture(app, pane, job) do return false
+
+	for active in to_slice(pane.composer.attaching) {
+		if active.drop_window == nil do continue
+		tail := active.drop_tail != nil ?active.drop_tail: active
+		tail.drop_next, active.drop_tail = job, job
+		return true
+	}
+
+	if !attach_register(pane, job) do return false
+	attach_drop_done(job)
+	return true
+}
+
+@(private = "file")
+attach_drop_here :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
+	if !pane_is_shown(app, pane_index(app, pane)) || pane_window(app, pane) != &app.state do return false
+	if pane == btw_pane(app) do return view_state(app, BTW_VIEW) == &app.state
+	if pane == swarm_pane(app) do return view_state(app, SWARM_VIEW) == &app.state
+	return true
+}
+
+@(private = "file")
+attach_drop_matches :: proc(job: ^Attach_Job, app: ^App, pane: ^Chat_Pane) -> bool {
+	return app.visiting == nil && app.win == job.drop_window && file_pick_current(app, job.origin) &&
+	pane.chat.gen == job.gen && pane.chat.id == job.chat
+}
+
+@(private = "file")
+attach_drop_current :: proc(job: ^Attach_Job, pane: ^Chat_Pane) -> bool {
+	app := job.app
+	return attach_drop_matches(job, app, pane) && !overlay_open(app) && attach_drop_here(app, pane)
+}
+
+@(private = "file")
+attach_drop_done :: proc(job: ^Attach_Job) {
+	pane := &job.app.panes[job.pane]
+	if attach_drop_current(job, pane) {
+		if job.drop_path != 0 { attach_apply(job, pane) }
+		if attach_drop_submit(job) do return
+	}
+	attach_drop_finish(job)
+}
+
+// Remove a stale job from its own pane even when its world is parked.
+@(private = "file")
+attach_drop_entry :: proc(job: ^Attach_Job) -> (^collections.Array(^Attach_Job), int) {
+	app  := job.app
+	list := &app.panes[job.pane].composer.attaching
+	if index, found := slice.linear_search(collections.to_slice(list), job); found do return list, index
+
+	for conn in to_slice(app.live) {
+		if conn.world == nil do continue
+		list = &conn.world.panes[job.pane].composer.attaching
+		if index, found := slice.linear_search(collections.to_slice(list), job); found do return list, index
+	}
+
+	return nil, 0
+}
+
+@(private = "file")
+attach_drop_finish :: proc(job: ^Attach_Job) {
+	list, index := attach_drop_entry(job)
+	if list == nil { attach_finish(job); return }
+	next := job.drop_next
+	if next != nil {
+		app := job.app
+		list.data[index] = next
+		if job.drop_tail != next { next.drop_tail = job.drop_tail }
+		job.drop_next = nil
+		attach_dispose(job)
+		// Post from a worker so the interface never waits for the post queue.
+		next.drop_link = ui.task_link(&app.state)
+		app_chore(app, attach_drop_resume, next)
+		return
+	}
+	collections.ordered_remove(list, index)
+	attach_finish(job)
+}
+
+@(private = "file")
+attach_drop_resume :: proc(data: rawptr) {
+	job  := (^Attach_Job)(data)
+	link := job.drop_link
+	job.drop_link, job.drop_started = nil, true
+	ui.task_link_post(link, attach_done, job, attach_drop_lost)
+	ui.task_link_release(link)
+}
+
+@(private = "file")
+attach_drop_lost :: proc(data: rawptr) {
+	job := (^Attach_Job)(data)
+	// On submission refusal the caller still owns the job. A started task is lost only when delivery ends.
+	if job.drop_started { attach_free_chain(job) }
+}
+
+// The attachment entry stays in place between files. Refusal cancels this offer without walking its paths.
+@(private = "file")
+attach_drop_submit :: proc(job: ^Attach_Job) -> bool {
+	if job.drop_path == job.drop.data.files.count do return false
+	job.path       = to_slice(job.drop.data.files)[job.drop_path]
+	job.drop_path += 1
+	job.outcome, job.mime = .Attached, ""
+	job.drop_started      = false
+	return ui.task(&job.app.state, attach_run, attach_done, job, attach_drop_lost)
 }
 
 // What the composer's paste takes besides text (the toolkit's paste: files win, then text, then an image, so a
