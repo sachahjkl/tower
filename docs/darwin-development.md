@@ -20,6 +20,8 @@ application tests. The Linux and Windows screenshot, live review and distributio
 ## Profile and connection
 
 - Tower puts navigation in the title bar. To use a separate title bar, select **The system's title bar** in Settings.
+- Use the macOS menu bar to start a session, add a server, switch panels or open Settings.
+  Press **⌘,** for Settings or **⌘K** for the command palette.
 - Tower keeps its preferences, server list and other profile files in `~/Library/Application Support/FromentSoftware/Tower`.
   Trame places the state in its `state` subfolder and the cache in `~/Library/Caches/FromentSoftware/Tower`.
 - Use an isolated `HOME` and XDG directories for development tests. One Tower process at a time can open a given profile.

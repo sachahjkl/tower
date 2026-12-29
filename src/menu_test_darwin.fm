@@ -1,0 +1,68 @@
+#module tower
+
+#import "std:os"
+#import "std:testing"
+#import "trame:host"
+#import "trame:platform"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+macos_menu_follows_the_command_table :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, view := bench_app(t, draw_frames = false)
+			session.wait_idle(view)
+			items: [len(DARWIN_MENU)]platform.Menu_Command
+			model := darwin_menu_model(app, &items)
+			seen_settings, seen_palette, seen_home, seen_toggle: bool
+
+			for item in model {
+				switch item.command {
+				case "app.settings": seen_settings = item.menu == .Application && item.key == "," && item.mods == {.Ctrl}
+				case DARWIN_PALETTE: seen_palette = item.menu == .View && item.key == "k"
+				case "nav.home": seen_home = item.menu == .Go && item.key == "" // Command-H hides the application.
+				case "view.subagents": seen_toggle = item.checked == (app.prefs.subagents == "flat")
+				case "app.quit", "app.about": testing.expect(t, false, "AppKit already provides this command")
+				case:
+				}
+			}
+
+			testing.expect(t, seen_settings && seen_palette && seen_home && seen_toggle)
+			testing.expect(t, !app.chrome.native_menu && session.find(view, "appmenu") != nil)
+			ui.keymap_bind(&app.keymap, "session.new", {{{.J, {.Ctrl}}, {.K, {.Ctrl}}}})
+
+			for item in darwin_menu_model(app, &items) {
+				if item.command == "session.new" { testing.expect_value(t, item.key, "") }
+			}
+
+			testing.expect(t, !darwin_menu_choose(app, "missing"))
+			before := app.prefs.subagents == "flat"
+			if !testing.expect(t, darwin_menu_choose(app, "view.subagents")) do return
+			testing.expect_value(t, app.prefs.subagents == "flat", before)
+			commands_apply(app)
+			testing.expect_value(t, app.prefs.subagents == "flat", !before)
+		})
+}
+
+@(test)
+macos_menu_replaces_the_button_after_installation :: proc(t: ^testing.T) {
+	// Only the Mac desktop job opts into creating a hidden AppKit window.
+	if os.get_env("TOWER_TEST_APPKIT_MENU", context.temp_allocator) != "1" do return
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			app, view := bench_app(t, draw_frames = false)
+			win       := platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, integrated_title = true)
+			if !testing.expect(t, win != nil) do return
+			defer platform.destroy_window(win)
+			items: [len(DARWIN_MENU)]platform.Menu_Command
+			app.chrome.native_menu = platform.set_menu_commands(win, darwin_menu_model(app, &items))
+			if !testing.expect(t, app.chrome.native_menu) do return
+			host.host_settle(&app.window)
+			session.wait_idle(view)
+			testing.expect(t, session.find(view, "appmenu") == nil)
+			testing.expect(t, session.find(view, "nav_back") != nil)
+			_ = os.write_standard_output("Tower: AppKit accepted the menu and the title bar kept navigation without the menu button.\n")
+		})
+}

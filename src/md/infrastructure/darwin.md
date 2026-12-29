@@ -8,6 +8,14 @@ Use one title bar for navigation and window controls. Apply the saved preference
 Switching styles after creation changes the first content rectangle. Leave window controls and their placement to Trame.
 The installed application must open without a profile or server, show its own window and exit on a normal quit request.
 Record only that window, including the frame, on the isolated Mac runner.
+Use the Metal device for offscreen checks too. Metal has no software adapter.
+The composer attaches dropped files. It accepts a copy and never asks Finder to remove the originals.
+
+The application menu and the command palette use the same commands. Keep AppKit's standard window and editing items.
+Do not bind a shortcut that AppKit already owns. A two-chord binding must remain a sequence.
+Hide the menu button only after the window accepts the native menu. Offscreen sessions keep the button.
+Drain menu choices and second launches after the platform poll. A wake consumed by the poll must deliver its work in that frame.
+Check the current command state again before dispatch. A change of session can invalidate an open menu.
 
 Tower's profile lives in Trame's Application Support layout. OpenCode uses XDG paths for its own service files.
 Hex uses the platform's application data layout. These paths belong to different programs.

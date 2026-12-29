@@ -1,0 +1,113 @@
+#module tower
+
+#import "std:collections"
+#import "std:strings"
+#import "trame:i18n"
+#import "trame:platform"
+#import "trame:ui"
+
+// The order within each group is the order in the menu bar. AppKit supplies the standard items.
+@(private)
+Darwin_Menu_Entry :: struct {
+	group: platform.Menu_Group,
+	id:    string,
+}
+
+@(private) DARWIN_PALETTE :: "window.palette" // Trame owns the palette shortcut outside Tower's registry.
+
+@(private)
+DARWIN_MENU := Darwin_Menu_Entry.[
+	{.Application, "app.settings"},
+	{.File, "session.new"},
+	{.File, "session.scratch"},
+	{.File, "app.add_server"},
+	{.View, DARWIN_PALETTE},
+	{.View, "app.refresh"},
+	{.View, "session.stats"},
+	{.View, "session.media"},
+	{.View, "swarm.open"},
+	{.View, "swarm.panel"},
+	{.View, "view.notices"},
+	{.View, "view.subagents"},
+	{.Go, "nav.back"},
+	{.Go, "nav.forward"},
+	{.Go, "nav.home"},
+	{.Help, "app.help"},
+]
+
+@(private)
+darwin_menu_shortcut :: proc(item: ^platform.Menu_Command, command: ui.Command) {
+	bindings := ui.command_keys_in_effect(command)
+	if len(bindings) == 0 || bindings[0].chords[1].key != .None do return
+	chord := bindings[0].chords[0]
+	if .Ctrl not_in chord.mods do return
+	if chord.key != .Comma && (chord.key < .A || chord.key > .Z) do return
+	// AppKit handles application visibility, window management, editing and Quit before Tower receives input.
+	if chord.mods == { .Ctrl } {
+		switch chord.key {
+		case .H, .M, .W, .Q, .Z, .X, .C, .V, .A: return
+		case:
+		}
+	}
+	if chord.mods == { .Ctrl, .Alt } && chord.key == .H do return
+	if chord.mods == { .Ctrl, .Shift } && chord.key == .Z do return
+	item.key  = strings.to_lower(platform.key_english(chord.key), context.temp_allocator) or_else ""
+	item.mods = chord.mods
+}
+
+@(private)
+darwin_menu_model :: proc(app: ^App, items: ^[len(DARWIN_MENU)]platform.Menu_Command) -> []platform.Menu_Command {
+	count := 0
+
+	for entry in DARWIN_MENU {
+		item := platform.Menu_Command {menu = entry.group, command = entry.id}
+		command: ui.Command
+		if entry.id == DARWIN_PALETTE {
+			command       = ui.palette_command()
+			item.title    = i18n.tr("Command palette…")
+			item.disabled = ui.file_dialog_shown(&app.state)
+		} else {
+			actions := &app.palette.actions
+			index   := collections.get(&actions.index, entry.id) or_continue
+			command  = actions.table[index]
+			state   := actions.state(app, index)
+			if state.hidden do continue
+			item.title = i18n.tr(command.label)
+			if entry.id == "app.settings" { item.title = i18n.tr("Settings…") }
+			if entry.id == "session.stats" { item.title = i18n.tr("Statistics panel") }
+			item.checked  = state.checked
+			item.disabled = state.disabled || state.reason != "" || !command_keyed(app, &COMMANDS[index])
+		}
+		darwin_menu_shortcut(&item, command)
+		items^[count] = item
+		count        += 1
+	}
+
+	return items^[:count]
+}
+
+darwin_menu_publish :: proc(app: ^App) {
+	if app.win.offscreen do return
+	items: [len(DARWIN_MENU)]platform.Menu_Command
+	app.chrome.native_menu = platform.set_menu_commands(app.win, darwin_menu_model(app, &items))
+}
+
+@(private)
+darwin_menu_choose :: proc(app: ^App, id: string) -> bool {
+	if id == DARWIN_PALETTE {
+		if ui.file_dialog_shown(&app.state) do return false
+		palette_show(app)
+		return true
+	}
+	index := collections.get(&app.palette.actions.index, id) or_return
+	if !command_keyed(app, &COMMANDS[index]) do return false
+	return ui.command_run(&app.palette.actions, id)
+}
+
+darwin_menu_input :: proc(app: ^App) {
+	for {
+		id := platform.take_menu_command(app.win, context.temp_allocator)
+		if id == "" do break
+		_ = darwin_menu_choose(app, id)
+	}
+}
