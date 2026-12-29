@@ -12,7 +12,7 @@ Use the Metal device for offscreen checks too. Metal has no software adapter.
 The composer attaches dropped files. It accepts a copy and never asks Finder to remove the originals.
 
 The application menu and the command palette use the same commands. Keep AppKit's standard window and editing items.
-Do not bind a shortcut that AppKit already owns. A two-chord binding must remain a sequence.
+Give Trame the window's keymap outside the build. It omits AppKit shortcuts and keeps two-chord bindings as sequences.
 Hide the menu button only after the window accepts the native menu. Offscreen sessions keep the button.
 Drain menu choices and second launches after the platform poll. A wake consumed by the poll must deliver its work in that frame.
 Check the current command state again before dispatch. A change of session can invalidate an open menu.
