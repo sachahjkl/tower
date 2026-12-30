@@ -9,6 +9,9 @@ time :: #import "std:temporal"
 #import "trame:testkit"
 
 // The shell stands in for ssh. It never runs the discovery command or reads a home directory.
+// Port 28894 checks that forwarding preserves the registered port. The secret tests argument isolation.
+// Exit codes 7 through 10 mark credential exposure, missing SSH options, incorrect discovery and incorrect forwarding.
+// The option scan leaves the last two arguments: the destination and the remote command.
 FAKE_SSH :: `case " $* " in
     *"secret"*) exit 7 ;;
     *" -T "*" BatchMode=yes "*" StrictHostKeyChecking=yes "*" ExitOnForwardFailure=yes "*) ;;
@@ -28,6 +31,9 @@ case "$forward" in 127.0.0.1:[0-9]*:127.0.0.1:28894) ;; *) exit 10 ;; esac
 if [ "$1" = wrong ]; then printf 'secret\n'; exit 0; fi
 exec sh -c "$2"`
 
+// Check that the registration supplies HTTP Basic authentication for opencode:secret.
+SSH_FIXTURE_AUTHORIZATION :: "Basic b3BlbmNvZGU6c2VjcmV0"
+
 SSH_Test_Call :: struct {
 	tunnel: ^SSH_Tunnel,
 	port:   int,
@@ -36,7 +42,7 @@ SSH_Test_Call :: struct {
 
 ssh_test_call :: proc(call: ^SSH_Test_Call) {
 	h, ready := ssh_route_with(call.tunnel, "ssh fixture", {"sh", "-c", FAKE_SSH, "ssh"})
-	call.ok   = ready && h.tunnel == nil && h.auth == "Basic b3BlbmNvZGU6c2VjcmV0" && strings.has_prefix(h.base, "http://127.0.0.1:")
+	call.ok   = ready && h.tunnel == nil && h.auth == SSH_FIXTURE_AUTHORIZATION && strings.has_prefix(h.base, "http://127.0.0.1:")
 	if call.ok {
 		_, port, valid := split_url(h.base)
 		call.port       = int(port)
@@ -61,11 +67,13 @@ ssh_tunnel_share_restart_and_stop :: proc(t: ^testing.T) {
 			original, ready := ssh_route_with(&tunnel, "ssh fixture", {"false"})
 			testing.expect(t, ready)
 			testing.expect(t, os.process_kill(&tunnel.client.child) == .None)
-			state, _ := os.process_wait(&tunnel.client.child, time.Second)
+			// Confirm that the old child has exited before asking the route to restart.
+			KILLED_FIXTURE_EXIT_TIMEOUT :: time.Second
+			state, _ := os.process_wait(&tunnel.client.child, KILLED_FIXTURE_EXIT_TIMEOUT)
 			testing.expect(t, state.exited)
 			ssh_test_call(&a)
 			testing.expect(t, a.ok && ssh_client_alive(&tunnel.client))
-			testing.expect(t, original.auth == "Basic b3BlbmNvZGU6c2VjcmV0")
+			testing.expect(t, original.auth == SSH_FIXTURE_AUTHORIZATION)
 			ssh_tunnel_stop(&tunnel)
 			_, after := ssh_route_with(&tunnel, "ssh fixture", {"false"})
 			testing.expect(t, !after)
@@ -87,10 +95,12 @@ ssh_tunnel_requires_ready_marker :: proc(t: ^testing.T) {
 @(test)
 ssh_tunnel_bounds_unresponsive_client :: proc(t: ^testing.T) {
 	_ = testkit.run_worker(t, proc(data: rawptr) {
+			// Give the silent child multiple polling intervals without waiting for normal route setup.
+			SILENT_FIXTURE_TIMEOUT :: 100 * time.Millisecond
 			t := (^testing.T)(data)
 			tunnel: SSH_Tunnel
 			defer ssh_tunnel_destroy(&tunnel)
-			deadline := time.monotonic_advance(time.monotonic_now(), 100 * time.Millisecond)
+			deadline := time.monotonic_advance(time.monotonic_now(), SILENT_FIXTURE_TIMEOUT)
 			_, ok    := ssh_exchange(&tunnel, {"sh", "-c", "read line", "ssh"}, {"fixture"}, "", deadline)
 			testing.expect(t, !ok && !tunnel.client.active)
 		}, t)
@@ -99,8 +109,11 @@ ssh_tunnel_bounds_unresponsive_client :: proc(t: ^testing.T) {
 @(test)
 ssh_tunnel_discovery_reuses_remote_service :: proc(t: ^testing.T) {
 	_ = testkit.run_worker(t, proc(data: rawptr) {
+			// Allow the fixture shell to start on a loaded test host.
+			DISCOVERY_FIXTURE_TIMEOUT :: 2 * time.Second
 			t := (^testing.T)(data)
 			// Shell functions keep the discovery script away from the real CLI and filesystem.
+			// Exit codes 2 and 3 mark an unexpected CLI command and a read outside the fixture path.
 			fixture :: `HOME=/fixture
 XDG_STATE_HOME=/fixture/state
 status=$1
@@ -119,10 +132,11 @@ cat() {
 `
 			tunnel: SSH_Tunnel
 			defer ssh_tunnel_destroy(&tunnel)
+			// An existing service on a nonstandard port must be reused. A stopped service must start.
 			statuses := []string {"http://127.0.0.1:28894", "stopped"}
 
 			for status in statuses {
-				deadline  := time.monotonic_advance(time.monotonic_now(), 2 * time.Second)
+				deadline  := time.monotonic_advance(time.monotonic_now(), DISCOVERY_FIXTURE_TIMEOUT)
 				reply, ok := ssh_exchange(&tunnel, {"sh", "-c", fixture + SSH_DISCOVER, "ssh", status}, {"fixture"}, "", deadline)
 				testing.expect(t, ok && reply == (status == "stopped" ?"yes": "no"))
 			}

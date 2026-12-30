@@ -7,16 +7,21 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:text/ascii"
 
+// Classification and parsing must agree on where the SSH prefix ends.
+SSH_PREFIX :: "ssh"
+
 // Keep malformed SSH attempts out of HTTP address normalization.
 ssh_address :: proc(value: string) -> bool {
 	s := strings.trim_space(value)
-	return len(s) >= 3 && ascii.equal_fold(s[:3], "ssh") &&
-	(len(s) == 3 || s[3] <= ' ' || s[3] == ':' || s[3] == '/')
+	return len(s) >= len(SSH_PREFIX) && ascii.equal_fold(s[:len(SSH_PREFIX)], SSH_PREFIX) &&
+	(len(s) == len(SSH_PREFIX) || s[len(SSH_PREFIX)] <= ' ' || s[len(SSH_PREFIX)] == ':' || s[len(SSH_PREFIX)] == '/')
 }
 
 // Quotes group path components. Backslashes belong to the path, including on Windows.
 ssh_words :: proc(s: string) -> []string {
-	words := collections.array_make(string, 8, context.temp_allocator)
+	// Reserve room for common commands with several option tokens and a destination.
+	INITIAL_WORD_CAPACITY :: 8
+	words := collections.array_make(string, INITIAL_WORD_CAPACITY, context.temp_allocator)
 	bytes := collections.array_make(u8, len(s), context.temp_allocator)
 	i     := 0
 
@@ -43,12 +48,14 @@ ssh_words :: proc(s: string) -> []string {
 }
 
 ssh_port :: proc(s: string) -> bool {
+	// TCP ports occupy an unsigned 16-bit field.
+	MAXIMUM_TCP_PORT :: 65_535
 	port := 0
 
 	for b in transmute([]u8) s {
 		if b < '0' || b > '9' do return false
 		port = port * 10 + int(b - '0')
-		if port > 65535 do return false
+		if port > MAXIMUM_TCP_PORT do return false
 	}
 
 	return port > 0
@@ -118,10 +125,14 @@ ssh_setting :: proc(s: string) -> bool {
 }
 
 ssh_parse :: proc(value: string) -> (args: []string, ok: bool) {
-	if !ssh_address(value) || ascii.index_any_byte(value, "\x7f", below = ' ') >= 0 do return
+	// ASCII DEL is outside the range of control bytes below space.
+	ASCII_DELETE :: "\x7f"
+	// Reserve room for connection options and the destination before the array grows.
+	INITIAL_ARGUMENT_CAPACITY :: 8
+	if !ssh_address(value) || ascii.index_any_byte(value, ASCII_DELETE, below = ' ') >= 0 do return
 	input := strings.trim_space(value)
-	s     := input[3:]
-	out   := collections.array_make(string, 8, context.temp_allocator)
+	s     := input[len(SSH_PREFIX):]
+	out   := collections.array_make(string, INITIAL_ARGUMENT_CAPACITY, context.temp_allocator)
 	if !strings.has_prefix(s, "://") {
 		if !strings.has_prefix(s, " ") do return
 		words := ssh_words(s)

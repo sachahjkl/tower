@@ -16,11 +16,20 @@ time :: #import "std:temporal"
 #import "trame:process"
 
 SSH_Tunnel :: struct {
-	lock: sync.Mutex,
-	stopped, failure: int,
-	failed_at:        time.Monotonic_Instant,
-	client: SSH_Client,
-	route:  Http,
+	lock:      sync.Mutex,
+	stopped:   int,
+	failure:   SSH_Tunnel_Failure,
+	failed_at: time.Monotonic_Instant,
+	client:    SSH_Client,
+	route:     Http,
+}
+
+// Name the stage that failed so a later diagnostic can report it without the worker lock.
+SSH_Tunnel_Failure :: enum int {
+	None         = 0,
+	Connect      = 1,
+	Registration = 2,
+	Forward      = 3,
 }
 
 SSH_Client :: struct {
@@ -59,21 +68,27 @@ ssh_tunnel_stop :: proc(t: ^SSH_Tunnel) {
 ssh_tunnel_error :: proc(t: ^SSH_Tunnel) -> string {
 	if t == nil do return ""
 	switch intrinsics.atomic_load(&t.failure) {
-	case 1: return i18n.later("Cannot connect over SSH. Check the address, host key and SSH agent.")
-	case 2: return i18n.later("Cannot read the remote OpenCode service registration.")
-	case 3: return i18n.later("Cannot open the SSH port forward.")
+	case .Connect: return i18n.later("Cannot connect over SSH. Check the address, host key and SSH agent.")
+	case .Registration: return i18n.later("Cannot read the remote OpenCode service registration.")
+	case .Forward: return i18n.later("Cannot open the SSH port forward.")
+	case .None:
 	}
 	return ""
 }
 
+// Bound the wait to reap a killed client on both normal close and exchange failure.
+SSH_KILLED_CLIENT_WAIT :: time.Second
+
 ssh_client_close :: proc(c: ^SSH_Client) {
+	// Closing stdin lets the remote holder exit without a kill on the normal path.
+	CLIENT_EXIT_GRACE :: 150 * time.Millisecond
 	if !c.active do return
 	_         = os.close(c.input)
 	_         = os.close(c.output)
-	state, _ := os.process_wait(&c.child, 150 * time.Millisecond)
+	state, _ := os.process_wait(&c.child, CLIENT_EXIT_GRACE)
 	if !state.exited {
 		_    = os.process_kill(&c.child)
-		_, _ = os.process_wait(&c.child, time.Second)
+		_, _ = os.process_wait(&c.child, SSH_KILLED_CLIENT_WAIT)
 	}
 	_  = os.process_close(&c.child)
 	c^ = {}
@@ -97,6 +112,16 @@ ssh_client_alive :: proc(c: ^SSH_Client) -> bool {
 
 // The remote command is constant. Only OpenSSH sees the parsed destination and options.
 ssh_exchange :: proc(t: ^SSH_Tunnel, executable, args: []string, forward: string, deadline: time.Monotonic_Instant) -> (reply: string, ok: bool) {
+	// Bound stdout to a small registration or a ready marker.
+	REPLY_BUFFER_BYTES :: 16_384
+	// Recheck cancellation and the deadline without spinning while the pipe is idle.
+	IDLE_POLL_INTERVAL :: 10 * time.Millisecond
+	// Allow 8 seconds for setup. Probe every 15 seconds and stop after two unanswered probes.
+	// OpenSSH uses the first value, so explicit options precede these defaults.
+	CONNECT_TIMEOUT :: "ConnectTimeout=8"
+	KEEPALIVE_INTERVAL :: "ServerAliveInterval=15"
+	KEEPALIVE_PROBE_LIMIT :: "ServerAliveCountMax=2"
+
 	cmd := collections.array_make(string, allocator = context.temp_allocator)
 	_    = collections.append_slice(&cmd, executable)
 	_ = collections.append_slice(&cmd, []string {"-T", "-S", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -105,9 +130,8 @@ ssh_exchange :: proc(t: ^SSH_Tunnel, executable, args: []string, forward: string
 		_ = collections.append(&cmd, "-L")
 		_ = collections.append(&cmd, forward)
 	}
-	// OpenSSH uses the first value. Explicit timeouts take precedence over our defaults.
 	_ = collections.append_slice(&cmd, args[:len(args) - 1])
-	_ = collections.append_slice(&cmd, []string {"-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"})
+	_ = collections.append_slice(&cmd, []string {"-o", CONNECT_TIMEOUT, "-o", KEEPALIVE_INTERVAL, "-o", KEEPALIVE_PROBE_LIMIT})
 	_ = collections.append(&cmd, args[len(args) - 1])
 	_ = collections.append(&cmd, forward == "" ?SSH_DISCOVER_COMMAND: SSH_HOLD)
 	reader, writer, err := process.pipe()
@@ -125,11 +149,11 @@ ssh_exchange :: proc(t: ^SSH_Tunnel, executable, args: []string, forward: string
 	defer if !ok || forward == "" {
 		if !child.exited {
 			_    = os.process_kill(&child)
-			_, _ = os.process_wait(&child, time.Second)
+			_, _ = os.process_wait(&child, SSH_KILLED_CLIENT_WAIT)
 		}
 		_ = os.process_close(&child)
 	}
-	buf: [16384]u8
+	buf: [REPLY_BUFFER_BYTES]u8
 	used := 0
 
 	for intrinsics.atomic_load(&t.stopped) == 0 && time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
@@ -153,7 +177,7 @@ ssh_exchange :: proc(t: ^SSH_Tunnel, executable, args: []string, forward: string
 			if forward != "" || !state.success do return
 			return strings.clone(string(buf[:used]), context.temp_allocator) or_else "", true
 		}
-		threads.sleep(10 * time.Millisecond)
+		threads.sleep(IDLE_POLL_INTERVAL)
 	}
 
 	return
@@ -184,6 +208,13 @@ ssh_tunnel_route :: proc(t: ^SSH_Tunnel, address: string) -> (route: Http, ok: b
 }
 
 ssh_route_with :: proc(t: ^SSH_Tunnel, address: string, executable: []string) -> (route: Http, ok: bool) {
+	// Workers queued behind the same failed attempt must not each start a new one.
+	FAILURE_RETRY_DELAY :: time.Second
+	// Discovery, service startup and forwarding share one deadline.
+	ROUTE_SETUP_TIMEOUT :: 30 * time.Second
+	// OpenSSH binds after the temporary listener closes. Retry a lost port race once.
+	FORWARD_ATTEMPTS :: 2
+
 	// A request arena can disappear while another worker still uses the tunnel.
 	ctx := context
 	ctx.allocator = os.heap_allocator()
@@ -192,27 +223,25 @@ ssh_route_with :: proc(t: ^SSH_Tunnel, address: string, executable: []string) ->
 	defer sync.mutex_unlock(&t.lock)
 	if intrinsics.atomic_load(&t.stopped) != 0 do return
 	if !ssh_client_alive(&t.client) {
-		// Workers queued behind the same failed attempt must not each start a new one.
-		if intrinsics.atomic_load(&t.failure) != 0 && time.monotonic_since(t.failed_at) < time.Second do return
+		if intrinsics.atomic_load(&t.failure) != .None && time.monotonic_since(t.failed_at) < FAILURE_RETRY_DELAY do return
 		ssh_client_close(&t.client)
 		http_destroy(&t.route)
-		failure := 1
+		failure := SSH_Tunnel_Failure.Connect
 		defer {
-			if failure != 0 { t.failed_at = time.monotonic_now() }
+			if failure != .None { t.failed_at = time.monotonic_now() }
 			_ = intrinsics.atomic_exchange(&t.failure, failure)
 		}
 		args, parsed := ssh_parse(address)
 		if !parsed || len(args) == 0 do return
-		deadline    := time.monotonic_advance(time.monotonic_now(), 30 * time.Second)
+		deadline    := time.monotonic_advance(time.monotonic_now(), ROUTE_SETUP_TIMEOUT)
 		data, found := ssh_exchange(t, executable, args, "", deadline)
 		if !found do return
-		failure = 2
+		failure = .Registration
 		port, password, valid := ssh_registration(data)
 		if !valid do return
-		failure = 3
+		failure = .Forward
 
-		// OpenSSH binds after the temporary listener closes. Retry a lost port race once.
-		for _ in 0..<2 {
+		for _ in 0..<FORWARD_ATTEMPTS {
 			if intrinsics.atomic_load(&t.stopped) != 0 || time.monotonic_diff(time.monotonic_now(), deadline) <= 0 do return
 			local := ssh_local_port()
 			if local == 0 do return
@@ -220,13 +249,13 @@ ssh_route_with :: proc(t: ^SSH_Tunnel, address: string, executable: []string) ->
 			_, ready := ssh_exchange(t, executable, args, forward, deadline)
 			if ready && ssh_client_alive(&t.client) {
 				t.route = http_init(fmt.temp("http://127.0.0.1:{}", local), "opencode", password)
-				failure = 0
+				failure = .None
 				break
 			}
 			ssh_client_close(&t.client)
 		}
 
-		if failure != 0 do return
+		if failure != .None do return
 	}
 	if intrinsics.atomic_load(&t.stopped) != 0 do return
 	route.base = strings.clone(t.route.base, context.temp_allocator) or { return }
