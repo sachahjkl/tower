@@ -58,6 +58,62 @@ about twice as long, its caches cold and the clock down: that is the machine, no
 The sampler is not free: under it `find` read 91 ms and `search` 7 ms where they take 41 and 2.6. Read its shares, not its times, and
 take times with it off.
 
+## Short input replay at 1× and 2×
+
+`retina_input_replay_bench` runs one offscreen Tower window with the synthetic conversation and session list.
+It needs no server, agent, or personal profile. It measures three cases independently:
+
+| Case | Input in each measured frame | Check after the frame |
+|---|---|---|
+| `pointer` | Move between the menu button and the Tower home link | The expected control takes hover |
+| `menu_hover` | Move between Home, Refresh, and Settings in the open Tower menu | The expected menu row takes hover |
+| `type_empty` | Insert `x` or press Backspace | The composer keeps focus and has the expected text and caret |
+
+In the Apple Silicon workflow, select `input_replay` for a manual run. It runs both scales with and without drawing.
+For a local run, build the optimized replay with `./build/towertool test --build-input-replay`.
+Use the development shell on Linux. On Apple Silicon, follow [Darwin development](darwin-development.md).
+
+Set `VK_DRIVER_FILES` to the lavapipe ICD on Linux for a software-rendered run.
+Use a new private profile for each run. Run this block from the repository root:
+
+```sh
+(
+  set -eu
+  umask 077
+  profile=$(mktemp -d "$PWD/build/replay-profile.XXXXXX")
+  unset DISPLAY WAYLAND_SOCKET WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS FORMULA_TEST_TRAP SSH_AUTH_SOCK
+  export HOME="$profile/home" TMPDIR="$profile/tmp" XDG_RUNTIME_DIR="$profile/run"
+  export CFFIXED_USER_HOME="$HOME"
+  export XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
+  export XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state"
+  mkdir -p "$HOME" "$TMPDIR" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" \
+    "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+  export FORMULA_TEST_FILTER=retina_input_replay_bench
+  export TOWER_BENCH_REPLAY_SCALE=2 TOWER_BENCH_DRAFT_DRAW=true
+  export TOWER_BENCH_DRAFT_FRAMES=40 TOWER_BENCH_TURNS=150 TOOLKIT_CPU_SHADOW=0
+  ./build/input-replay > "$profile/replay.log" 2>&1 || { cat "$profile/replay.log"; exit 1; }
+  cat "$profile/replay.log"
+  grep -Fx 'PASS 1 FAIL 0 TOTAL 1' "$profile/replay.log"
+)
+```
+
+| Variable | Default | What it changes |
+|---|---:|---|
+| `TOWER_BENCH_REPLAY_SCALE` | 1 | `1` for 1600 × 1000 pixels or `2` for 3200 × 2000 pixels. Both use a 1600 × 1000 logical viewport. |
+| `TOWER_BENCH_DRAFT_DRAW` | true | Set to `false` to skip drawing and submission. A graphics device is still required. |
+| `TOWER_BENCH_DRAFT_FRAMES` | 60 effective | Clamp the request to 40–60 input frames per case. |
+| `TOWER_BENCH_TURNS` | 150 | Synthetic transcript length. |
+| `TOOLKIT_CPU_SHADOW` | 0 | On Linux, set this to `1` to request a second drawing pass on the CPU. Check the header for its actual state. |
+
+The header reports the adapter, physical size, scale, and draw mode. Each case reports p50 and p95 in milliseconds.
+Frame time covers `session.frame`, including `host.host_frame`. The other columns isolate build, draw-list creation, and renderer submission.
+The `gpu` column comes from the shared report. This replay does not enable GPU timing.
+The draw call range counts GPU draws per frame. On Metal, every drawn frame must issue at least one draw call.
+Builds per frame counts repeat builds inside the same call. Setup, menu opening and dismissal, and checks stay outside the samples.
+There are no timing thresholds. The run does not measure native input delivery, system menus, the compositor, or display scanout.
+To distinguish build cost from drawing cost, compare draw on and off at the same scale on the same adapter.
+Metal and lavapipe numbers do not isolate an operating system effect.
+
 ## Typing into a long draft
 
 Build the benchmark with `--define TOWER_BENCH=true`. Set `FORMULA_TEST_FILTER=composer_typing_bench` before running it.

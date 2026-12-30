@@ -159,7 +159,7 @@ bench_sessions :: proc() -> string {
 // does, on the heap (the test's allocator tracks each allocation: slower, and the App keeps what it made until it ends).
 // Layout-only tests keep the graphics device for texture uploads.
 @(private)
-bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, window: ^platform.Window = nil) -> (app: ^App, s: ^session.Session) {
+bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, window: ^platform.Window = nil, check_first_frame := false) -> (app: ^App, s: ^session.Session) {
 	caller\ _temp := context.temp_allocator
 	setup\  _temp := memory.growing_arena_make(os.heap_allocator())
 	defer memory.destroy(&setup_temp)
@@ -209,6 +209,17 @@ bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, wind
 	_ctx_restore := context; _ctx_restore.temp_allocator = caller_temp; context = _ctx_restore
 	renderer := draw_frames ? & app.r: nil
 	s         = session.attach(t, { win = app.win, state = &app.state, .renderer, user = app, frame = proc(user: rawptr) { frame((^App)(user)) }, allocator = context.allocator })
+	if check_first_frame {
+		// A cold atlas can use Slug only on the first frame. A later capture misses a failed command.
+		session.frame(s)
+		#if target.OS == .Darwin {
+			stats := render.frame_stats(&app.r)
+			_      = os.write_standard_output(fmt.temp("Tower: Metal first frame: {} batches, {} draw_calls, {} Slug instances\n", stats.batches, stats.draw_calls, stats.slug_insts))
+			testing.expect(t, stats.draw_calls > 0, "Metal drew the first frame")
+		}
+		image := session.capture(s)
+		testing.expect(t, session.count_other(image, {}, {image.width, image.height}, session.pixel(image, 0, 0)) > 0, "the first frame has visible content")
+	}
 	// (the lazy column learns the heights of what it builds: the bottom settles in a few frames)
 	last_answer := fmt.temp("msg_msg_{}_a", turns - 1)
 	session.wait_until(s, last_answer, proc(s: ^session.Session, id: string) -> bool { return session.find(s, id) != nil }, "the last answer built")
@@ -490,7 +501,12 @@ bench_end :: proc(p: rawptr) {
 }
 
 @(private = "file")
-Bench_Case :: struct { name: string, build, draw, render, total, gpu: collections.Array(f64), builds, boxes: int }
+Bench_Case :: struct {
+	name: string,
+	build, draw, render, total, gpu: collections.Array(f64),
+	builds, boxes: int,
+	min_draw_calls, max_draw_calls: int,
+}
 
 // One frame of a case, its steps' times kept.
 @(private = "file")
@@ -506,6 +522,14 @@ bench_frame :: proc(s: ^session.Session, c: ^Bench_Case) {
 	_         = collections.append(&c.gpu, f64(render.gpu_ms(&app.r)))
 	c.builds += app.frame_times.builds
 	c.boxes   = ui.boxes_built(&app.state)
+	#if TOWER_BENCH {
+		if s.renderer != nil {
+			// A CPU copy can produce the same pixels without a single GPU draw call.
+			calls := render.frame_stats(s.renderer).draw_calls
+			c.min_draw_calls = calls if c.total.count == 1 else min(c.min_draw_calls, calls)
+			c.max_draw_calls = max(c.max_draw_calls, calls)
+		}
+	}
 }
 
 // The first turn of the conversation that shows at the view's top: its prompt or its answer reaches into the view. -1: none.
@@ -589,6 +613,121 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 				testing.expect_value(t, applied, frames)
 				testing.expect_value(t, ui.text_edit_string(area), frames % 2 == 0 ?seed: seed_with_key)
 			})
+	}
+
+	@(test)
+	retina_input_replay_bench :: proc(t: ^testing.T) {
+		unwatched.run(t, proc(t: ^testing.T) {
+				{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+				scale_text := os.get_env("TOWER_BENCH_REPLAY_SCALE", context.temp_allocator)
+				if scale_text == "" { scale_text = "1" }
+				scale, valid := strconv.parse_int(scale_text)
+				if !testing.expect(t, valid && (scale == 1 || scale == 2), "TOWER_BENCH_REPLAY_SCALE must be 1 or 2") do return
+				requested_frames := typing_bench_int(t, "TOWER_BENCH_DRAFT_FRAMES", TOWER_BENCH_DRAFT_FRAMES, 1)
+				MIN_FRAMES :: 40 // Keep two samples above the 95th percentile.
+				MAX_FRAMES :: 60 // Bound the cost of the full CPU pass at 2x.
+				frames      := clamp(requested_frames, MIN_FRAMES, MAX_FRAMES)
+				turns       := typing_bench_int(t, "TOWER_BENCH_TURNS", BENCH_TURNS, 1)
+				draw_frames := typing_bench_bool(t, "TOWER_BENCH_DRAFT_DRAW", TOWER_BENCH_DRAFT_DRAW)
+				app, view   := bench_app(t, draw_frames, turns)
+				session.set_dpi(view, f32(scale))
+				session.wait_idle(view)
+				testing.expect_value(t, view.win.size, BENCH_SIZE * scale)
+				testing.expect_value(t, view.win.dpi_scale, f32(scale))
+				_ = os.write_standard_output(fmt.temp("input replay: {} turns, draw: {}, renderer: {}, physical: {}x{}, scale: {}, TOOLKIT_CPU_SHADOW active: {}\n",
+						turns, draw_frames, render.adapter_description(&app.r), view.win.size.x, view.win.size.y, view.win.dpi_scale, app.r.cpu.shadow))
+
+				replay_hover(t, view, "pointer", frames, {session.get(view, "appmenu"), session.get(view, "home_link")})
+
+				session.click(view, "appmenu")
+				session.wait_idle(view)
+				if !testing.expect(t, ui.menu_is_open("app_menu") && view.state.menus.count == 1, "the Tower application menu opened") do return
+				panel := ui.box_of(view.state, view.state.menus.data[0].panel)
+				if !testing.expect(t, panel != nil, "the application menu has a panel") do return
+				labels := ["Home", "Refresh", "Settings…"]
+				rows: [len(labels)]^ui.Box
+
+				for label, index in labels {
+					box := ui.box_find(view.state, "", label, 0, panel)
+					if !testing.expectf(t, box != nil, "the application menu has a {:q} row", label) do return
+					rows[index] = session.acts_on(box)
+				}
+
+				replay_hover(t, view, "menu_hover", frames, rows)
+				testing.expect(t, ui.menu_is_open("app_menu"), "hover left the menu open")
+				session.key(view, .Escape)
+				testing.expect(t, !ui.menu_any_open(), "Escape closed the application menu")
+
+				session.click(view, "composer")
+				session.wait_idle(view)
+				area := &main_pane(app).composer.area
+				testing.expect_value(t, session.focused_name(view), "composer")
+				testing.expect_value(t, ui.text_edit_string(area), "")
+				typing := Bench_Case {name = "type_empty"}
+
+				for index in 0..<frames {
+					insert := index % 2 == 0
+					if insert {
+						session.event(view, {kind = .Text, text = 'x'})
+					} else {
+						session.event(view, {kind = .Key_Press, key = .Backspace})
+						session.event(view, {kind = .Key_Release, key = .Backspace})
+					}
+					bench_frame(view, &typing)
+					expected := insert ?"x": ""
+					testing.expect_value(t, ui.text_edit_string(area), expected)
+					testing.expect_value(t, area.cursor, len(expected))
+					testing.expect_value(t, session.focused_name(view), "composer")
+				}
+
+				replay_report(t, view, &typing, frames)
+			})
+	}
+
+	@(private = "file")
+	replay_hover :: proc(t: ^testing.T, view: ^session.Session, name: string, frames: int, targets: []^ui.Box) {
+		Target :: struct { key: ui.Key, position: [2]f32 }
+		points, err := memory.make_slice(Target, len(targets), context.temp_allocator)
+		if !testing.expect(t, err == .None, "allocate replay targets") do return
+
+		for box, index in targets {
+			if !testing.expectf(t, box != nil, "{} target {} exists", name, index) do return
+			points[index] = {box.key, session.center(box)}
+		}
+
+		// Prime the last target so that the first measured move also changes the hot box.
+		last := points[len(points) - 1]
+		session.move(view, last.position)
+		testing.expect_value(t, view.state.hot_key, last.key)
+		hover := Bench_Case {.name}
+
+		for index in 0..<frames {
+			point    := points[index % len(points)]
+			previous := view.state.hot_key
+			// session.move builds extra frames. Queue just the event to measure one frame.
+			view.pointer = point.position
+			session.event(view, {kind = .Mouse_Move, pos = point.position})
+			bench_frame(view, &hover)
+			testing.expectf(t, point.key != previous && view.state.hot_key == point.key,
+				"{} frame {} moved the hot box from {} to {} (expected {})", name, index, previous, view.state.hot_key, point.key)
+		}
+
+		replay_report(t, view, &hover, frames)
+	}
+
+	@(private = "file")
+	replay_report :: proc(t: ^testing.T, view: ^session.Session, samples: ^Bench_Case, frames: int) {
+		testing.expect_value(t, samples.total.count, frames)
+		testing.expectf(t, samples.builds >= frames, "{} built at least once per input", samples.name)
+		if view.renderer != nil {
+			_ = os.write_standard_output(fmt.temp("  {} draw_calls per frame: min {}, max {}\n", samples.name, samples.min_draw_calls, samples.max_draw_calls))
+			#if target.OS == .Darwin {
+				testing.expectf(t, samples.min_draw_calls > 0, "Metal must draw every {} frame", samples.name)
+			}
+		}
+		_ = os.write_standard_output(fmt.temp("  {} p95: frame {:.3f} ms  build {:.3f}  draw {:.3f}  render {:.3f}\n",
+				samples.name, bench_p95(samples.total), bench_p95(samples.build), bench_p95(samples.draw), bench_p95(samples.render)))
+		bench_report(samples)
 	}
 
 	@(private = "file")

@@ -9,6 +9,15 @@ Switching styles after creation changes the first content rectangle. Leave windo
 The installed application must open without a profile or server, show its own window and exit on a normal quit request.
 Record only that window, including the frame, on the isolated Mac runner.
 Use the Metal device for offscreen checks too. Metal has no software adapter.
+The short input replay uses the same synthetic Tower conversation on Metal and Vulkan. It needs no server or native
+input. Inject one pointer move or edit per measured frame. Check the hover target or the focused draft after each frame
+so a missed event cannot look fast. Use the offscreen application menu and exclude opening and closing it from the sample.
+Keep the logical viewport fixed when changing scale. A build-only run keeps the graphics device but skips drawing and submission.
+Metal must draw the conversation's shapes and text. A screenshot alone can pass when the CPU redraws the entire
+surface and Metal only copies it. Read back the first frame before the glyph atlas warms up. The first frame
+can use the Slug shader even when all later text uses the atlas. Record both counts and reject a uniform image.
+Check Trame's draw calls again on the loaded transcript. During an opt-in replay,
+check each drawn frame and report the minimum and maximum after the timer stops. Keep timing out of the pass criteria.
 The connected-view check runs offscreen on Darwin and Linux. It gives Tower a temporary profile and a password-free
 IPv4 loopback server on an ephemeral port. The worker serves the existing synthetic session fixtures over HTTP and
 holds the event stream open through the menu check. This exercises the real transport without starting OpenCode.
