@@ -1,0 +1,83 @@
+#module tower
+
+#import "std:math"
+#import "std:testing"
+#import "trame:draw"
+#import "trame:testkit/session"
+#import "trame:ui"
+
+@(test)
+tower_dialog_backdrop_blurs_only_the_background :: proc(t: ^testing.T) {
+	// The panel leaves room above it for the background samples and their blur kernel.
+	WINDOW :: [640, 480]
+	PANEL_WIDTH\  _EM :: 16.0
+	PANEL_HEIGHT\ _EM :: 8.0
+	REFERENCE_Y :: 60
+	// Sample inside the blur on both sides, then beyond it for the flat reference colors.
+	NEAR\ _EDGE :: 2
+	FAR\  _EDGE :: 48
+	// Allow backend rounding without accepting a change of only a few channel levels.
+	MIN_CHANGE :: 12
+
+	Scene :: struct {
+		views: ui.Views,
+		open:  bool,
+	}
+	contrast_edge :: proc(box: ^ui.Box, _: rawptr, drawing: ^draw.Context) {
+		left, right := box.rect, box.rect
+		left.max.x   = math.floor((box.rect.min.x + box.rect.max.x) * 0.5)
+		right.min.x  = left.max.x
+		draw.rect(drawing, left, BLACK)
+		draw.rect(drawing, right, WHITE)
+	}
+
+	scene: Scene
+	defer ui.views_destroy(&scene.views)
+	ui.view_register(&scene.views, "backdrop_probe", proc(_: ^ui.View, _: ^Scene) {
+			// A second edge in the dialog makes foreground blur or dimming visible.
+			ui.next({width = ui.fill(), height = ui.fill()})
+			ui.build_box({}, "###foreground_edge").custom = contrast_edge
+		}, {backdrop = view_backdrop, dialog = {width_em = PANEL_WIDTH_EM, height_em = PANEL_HEIGHT_EM, no_header = true}})
+	window := session.start(t, { size = WINDOW, user = &scene, build = proc(window: ^session.Session) {
+				scene := (^Scene)(window.user)
+				ui.next({width = ui.fill(), height = ui.fill()})
+				ui.build_box({}, "###background_edge").custom = contrast_edge
+				if scene.open {
+					ui.view_open(&scene.views, "backdrop_probe", scene)
+					scene.open = false
+				}
+			}})
+	theme_setup(window.state.theme)
+	session.frame(window)
+
+	background_edge := WINDOW.x / 2
+	before      := session.capture(window)
+	black       := session.Color {0, 0, 0, 255}
+	white       := session.Color {255, 255, 255, 255}
+	plain_dark  := session.pixel(before, background_edge - NEAR_EDGE, REFERENCE_Y)
+	plain_light := session.pixel(before, background_edge + NEAR_EDGE, REFERENCE_Y)
+	if !testing.expect(t, session.near(plain_dark, black) && session.near(plain_light, white), "the background starts with a sharp black-to-white edge") do return
+
+	scene.open = true
+	session.wait_until(window, proc(window: ^session.Session) -> bool {
+			panel := session.find(window, "modal_view_backdrop_probe")
+			return panel != nil && panel.transparency == 0
+		}, "the dialog to finish opening")
+	panel := session.get(window, "modal_view_backdrop_probe")
+	if !testing.expect(t, panel.rect.min.y > f32(REFERENCE_Y + FAR_EDGE), "background samples clear the panel and its shadow") do return
+
+	after        := session.capture(window)
+	far\  _dark  := int(session.pixel(after, background_edge - FAR_EDGE, REFERENCE_Y)[0])
+	near\ _dark  := int(session.pixel(after, background_edge - NEAR_EDGE, REFERENCE_Y)[0])
+	near\ _light := int(session.pixel(after, background_edge + NEAR_EDGE, REFERENCE_Y)[0])
+	far\  _light := int(session.pixel(after, background_edge + FAR_EDGE, REFERENCE_Y)[0])
+	testing.expectf(t, near_dark >= far_dark + MIN_CHANGE, "white spreads into black: edge {}, flat {}", near_dark, far_dark)
+	testing.expectf(t, near_light <= far_light - MIN_CHANGE, "black spreads into white: edge {}, flat {}", near_light, far_light)
+	testing.expectf(t, far_light <= int(plain_light[0]) - MIN_CHANGE, "the scrim dims flat white: before {}, after {}", plain_light[0], far_light)
+
+	foreground := session.get(window, "foreground_edge")
+	edge       := int(math.floor((foreground.rect.min.x + foreground.rect.max.x) * 0.5))
+	middle     := int((foreground.rect.min.y + foreground.rect.max.y) * 0.5)
+	testing.expect(t, session.near(session.pixel(after, edge - NEAR_EDGE, middle), black), "the foreground black stays sharp")
+	testing.expect(t, session.near(session.pixel(after, edge + NEAR_EDGE, middle), white), "the foreground white stays sharp and undimmed")
+}

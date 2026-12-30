@@ -188,6 +188,10 @@ the old process in charge.
 
 ## A dialog opens with its answer
 
+The backdrop mixes pixels across background edges before it darkens the scene.
+The dialog content stays sharp. An offscreen test draws a black-to-white edge behind the dialog and another inside it.
+Sample each side of both edges. A flat translucent veil darkens white but cannot spread light across the background edge.
+
 A dialog whose content comes from the server or a worker calls `ui.view_not_ready` while that answer is on its way. Its
 dialog stays unseen for 100 ms at most, then shows what it holds. It opens with what was read and at its size.
 Otherwise it shows "Reading…" and grows or swaps a moment later.
