@@ -34,14 +34,24 @@ application tests. The Linux and Windows screenshot, live review and distributio
   A remote or TLS connection can still read sessions and files, but it does not expose a server PTY or client-MCP link.
 - Trame owns local file dialogs, Finder actions and the pasteboard. Hex discovery reads its local API registration from
   `~/Library/Application Support/hex/local-api.json` when dictation is enabled.
+- Add a local ACP agent from the command palette. Its private service uses the current Tower executable and listens
+  only on IPv4 loopback. Install the agent separately.
 
 ## Integration limits
 
 - Links open externally. The embedded Preview, its browser tools, and opening a local terminal in a session folder are unavailable.
-- The private ACP agent service needs an upstream file lock implementation that excludes other processes and releases
-  the lock on exit. Tower does not start that service on macOS.
 - Trame has no macOS keychain backend for Tower's saved passwords. Saved passwords use the existing private file
   fallback. Pass a password for the current run if it must stay out of that file.
 - Tower has no classic installer, older-install adoption, built-in restart, or executable replacement on macOS.
   Quit and relaunch the binary manually.
 - macOS system notifications and Dock progress, badges and attention are unavailable. Tower can show in-app notices.
+
+## Check the local ACP bridge
+
+Use an Apple Silicon runner and a Formula build with the Darwin HTTP scheduler and ARM64 context switch.
+Set `HOME`, `TMPDIR` and the XDG directories to an isolated temporary tree.
+Run the linked arm64 application tests with `FORMULA_TEST_FILTER=acp_service_`. Require a positive pass count.
+The tests start a real private service and a fixture agent over its standard streams. They require no window or account.
+Repeat with `TOWER_ACP_TEST_APPLICATION` set to the absolute path of the signed release executable inside its bundle.
+This run starts that executable as the private service and keeps using the test binary as the fixture agent.
+Run `connected_view_over_loopback` separately. That offscreen test requires the Trame native archives and a Metal device.

@@ -1,0 +1,66 @@
+#+build linux, darwin
+#module tower
+
+#import "base:target"
+#import "trame:ui"
+
+#if target.OS == .Darwin || #config(TEST, false) {
+	CONNECTED_WINDOW_SESSION :: "ses_demo_tour"
+	CONNECTED_WINDOW_TITLE :: "Add a tide forecast command"
+	CONNECTED_WINDOW_PROMPT :: "Add a forecast command for the tide table."
+	CONNECTED_WINDOW_REPLY :: "The forecast command is ready."
+
+	connected_window_content :: proc(app: ^App) -> bool {
+		chat := &main_pane(app).chat
+		if !online(app) || chat.id != CONNECTED_WINDOW_SESSION || !chat.loaded do return false
+
+		// Cap the walk even if the build unexpectedly contains a much larger view.
+		BOX_VISITS :: 2048
+		title, prompt, reply := false, false, false
+		box      := app.state.root
+		entering := true
+
+		for _ in 0..<BOX_VISITS {
+			if box == nil do break
+			if entering && ui.box_current(&app.state, box) {
+				if box.name == "title" && box.parent != nil && box.parent.name == "title_b" &&
+				box.text == CONNECTED_WINDOW_TITLE {
+					title = connected_window_box_visible(box)
+				}
+				// Each fixture message is one unstyled line. Do not allocate a flattened rich paragraph.
+				words := box.text
+				if runs := ui.box_rich_runs(box); len(runs) == 1 { words = runs[0].text }
+				if words == CONNECTED_WINDOW_PROMPT { prompt = prompt || connected_window_box_visible(box) }
+				if words == CONNECTED_WINDOW_REPLY { reply = reply || connected_window_box_visible(box) }
+				if title && prompt && reply do return true
+			}
+			if entering && box.first != nil { box = box.first; continue }
+			if box.next != nil { box = box.next; entering = true; continue }
+			box      = box.parent
+			entering = false
+		}
+
+		return false
+	}
+
+	@(private = "file")
+	connected_window_box_visible :: proc(visible: ^ui.Box) -> bool {
+		// The normal title and conversation are shallow. Fail closed if their ancestry exceeds this bound.
+		CLIP_DEPTH :: 64
+		box  := visible
+		rect := box.rect
+		if rect.max.x <= rect.min.x || rect.max.y <= rect.min.y do return false
+
+		for _ in 0..<CLIP_DEPTH {
+			if box.transparency >= 1 do return false
+			if .Clip in box.flags || box.parent == nil {
+				clip := box.rect
+				if rect.min.x < clip.min.x || rect.min.y < clip.min.y || rect.max.x > clip.max.x || rect.max.y > clip.max.y do return false
+			}
+			box = box.parent
+			if box == nil do return true
+		}
+
+		return false
+	}
+}

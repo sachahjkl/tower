@@ -1,4 +1,115 @@
 #module tower
 
-// An empty host keeps the shared link actions on the system browser path.
-web_host_system :: proc() -> Web_Host { return {} }
+#import "trame:i18n"
+#import "trame:platform"
+
+// Keep AppKit's responder and WebKit's view on the window thread.
+web_host_system :: proc() -> Web_Host {
+	return {
+		available = platform.webview_available(),
+		callbacks_stop_on_close   = true,
+		reports_navigation_starts = true,
+		open = proc(_: ^App, view: ^Web_View, parent: ^platform.Window) -> rawptr {
+			native := platform.webview_open(parent, webview_darwin_event, view)
+			if native != nil { _ = platform.webview_set_shortcut(native, webview_darwin_shortcut) }
+			return native
+		},
+		close = proc(native: rawptr) { platform.webview_close((^platform.Webview)(native)) },
+		parent = proc(native: rawptr, window: ^platform.Window) {
+			view := (^platform.Webview)(native)
+			if !platform.webview_parent(view, window) { _ = platform.webview_parent(view, nil) }
+		},
+		navigate = proc(native: rawptr, address: string) {
+			view := (^platform.Webview)(native)
+			if len(address) > WEBVIEW_METADATA_LIMIT || !platform.webview_navigate(view, address) {
+				webview_darwin_event(view.user, {kind = .Failed, error = i18n.tr("WebKit refused this address")})
+			}
+		},
+		act = proc(native: rawptr, action: Web_Act) {
+			_ = platform.webview_act((^platform.Webview)(native), platform.Webview_Action(action))
+		},
+		can = proc(native: rawptr, action: Web_Act) -> bool {
+			return platform.webview_can((^platform.Webview)(native), platform.Webview_Action(action))
+		},
+		script = proc(native: rawptr, code: string, id: u64) {
+			view := (^platform.Webview)(native)
+			if !platform.webview_script(view, code, id) { webview_darwin_event(view.user, { kind = .Script, .id }) }
+		},
+		capture = proc(native: rawptr, id: u64) {
+			view := (^platform.Webview)(native)
+			if !platform.webview_capture(view, id) { webview_darwin_event(view.user, { kind = .Capture, .id }) }
+		},
+		place = proc(native: rawptr, x, y, width, height: int, visible: bool) {
+			platform.webview_place((^platform.Webview)(native), x, y, width, height, visible)
+		},
+		document_generation = proc(native: rawptr) -> u64 { return (^platform.Webview)(native).generation },
+	}
+}
+
+// Titles and addresses only feed Tower controls. Allow 64 KiB without copying arbitrarily large page strings.
+@(private = "file") WEBVIEW_METADATA_LIMIT :: 64 * 1024
+// Bound queued screenshot and script bytes before encoding browser tool replies.
+@(private = "file") WEBVIEW_REPLY_LIMIT :: 8 * 1024 * 1024
+// Leave space for several navigation bursts, while bounding work when a modal delays the drain.
+@(private = "file") WEBVIEW_EVENTS_LIMIT :: 64
+// Error text feeds one Preview label. Reject larger messages rather than cutting a UTF-8 character.
+@(private = "file") WEBVIEW_ERROR_BYTES :: 4096
+// Foundation reports a superseded or stopped load as this URL error.
+@(private = "file") WEBVIEW_URL_CANCELLED :: -999
+
+@(private)
+webview_darwin_shortcut :: proc(user: rawptr, event: platform.Event) -> bool {
+	view := (^Web_View)(user)
+	if view.gone || event.kind != .Key_Press || !event.super || event.physical_ctrl || event.mods != { .Ctrl } do return false
+	key: u64
+	switch event.key {
+	case .K: key = u64('K')
+	case .T: key = u64('T')
+	case .W: key = u64('W')
+	case: return false
+	}
+	if !event.repeat { web_event_add(view, .Key, key, nil, ctrl = true) }
+	return true
+}
+
+@(private)
+webview_darwin_event :: proc(user: rawptr, event: platform.Webview_Event) {
+	view := (^Web_View)(user)
+	if view.gone do return
+	if event.kind == .New_Window && (!event.ok || !event.source_main_frame || len(event.data) == 0 || len(event.data) > PREVIEW_POPUP_ADDRESS_LIMIT) do return
+	if view.events.count >= WEBVIEW_EVENTS_LIMIT {
+		if view.events.count == WEBVIEW_EVENTS_LIMIT {
+			reason := i18n.tr("Too many WebKit events")
+			web_event_add(view, .Failed, 0, transmute([]u8) reason)
+		}
+		return
+	}
+	switch event.kind {
+	case .Ready: web_event_add(view, .Ready, 0, nil)
+	case .Failed: web_event_add(view, .Failed, 0, transmute([]u8)(event.error))
+	case .Source:
+		address := event.data if len(event.data) <= WEBVIEW_METADATA_LIMIT else nil
+		web_event_add(view, .Source, 0, address)
+	case .Title:
+		if len(event.data) <= WEBVIEW_METADATA_LIMIT { web_event_add(view, .Title, 0, event.data) }
+	case .New_Window:
+		web_event_add(view, .New_Window, 0, event.data, generation = (^platform.Webview)(view.native).generation)
+	case .Nav_Start: web_event_add(view, .Nav_Start, event.id, nil)
+	case .Loaded:
+		if event.ok || (event.error_domain == "NSURLErrorDomain" && event.error_code == WEBVIEW_URL_CANCELLED) {
+			web_event_add(view, .Loaded, event.id, []u8 {u8(event.ok)})
+			return
+		}
+		reason := event.error
+		if reason == "" || len(reason) > WEBVIEW_ERROR_BYTES { reason = i18n.tr("WebKit could not load the page") }
+		payload: [1 + WEBVIEW_ERROR_BYTES]u8
+		copy(payload[1:], transmute([]u8) reason)
+		web_event_add(view, .Loaded, event.id, payload[:1 + len(reason)])
+	case .Script, .Capture:
+		if event.id == 0 do return // The console hook has no caller waiting for a result.
+		kind := Web_Event_Kind.Script if event.kind == .Script else .Capture
+		data := event.data if event.ok && len(event.data) <= WEBVIEW_REPLY_LIMIT - view.event_bytes else nil
+		if kind == .Script && len(data) == 0 { data = transmute([]u8) string("null") }
+		web_event_add(view, kind, event.id, data, generation = (^platform.Webview)(view.native).generation)
+	}
+}

@@ -1,0 +1,67 @@
+#module tower
+
+#import "std:collections"
+#import "std:os"
+#import "std:testing"
+#import "trame:platform"
+
+@(test)
+darwin_preview_callback_owns_borrowed_data_and_accepts_synchronous_ready :: proc(t: ^testing.T) {
+	app: App
+	allocator := os.heap_allocator()
+	view      := Web_View {app = &app, .allocator, events = {.allocator}}
+	defer {
+		web_events_drop(&view)
+		collections.destroy(&view.events)
+	}
+	webview_darwin_event(&view, {kind = .Ready, ok = true})
+	borrowed := [3]u8 {'o', 'l', 'd'}
+	webview_darwin_event(&view, {kind = .Title, data = borrowed[:], ok = true})
+	borrowed[0] = 'n'
+	error      := [7]u8 {'r', 'e', 'f', 'u', 's', 'e', 'd'}
+	webview_darwin_event(&view, {kind = .Loaded, id = 1, ok = false, error = string(error[:])})
+	error[0] = 'R'
+	events  := to_slice(view.events)
+	if !testing.expect_value(t, len(events), 3) do return
+	testing.expect_value(t, events[0].kind, Web_Event_Kind.Ready)
+	testing.expect_value(t, events[1].kind, Web_Event_Kind.Title)
+	testing.expect_value(t, string(events[1].data), "old")
+	testing.expect_value(t, events[2].kind, Web_Event_Kind.Loaded)
+	testing.expect_value(t, events[2].data[0], u8(0))
+	testing.expect_value(t, string(events[2].data[1:]), "refused")
+	view.gone = true
+	webview_darwin_event(&view, {kind = .Title, data = borrowed[:], ok = true})
+	testing.expect_value(t, view.events.count, 3)
+}
+
+@(test)
+darwin_preview_routes_commands_and_verified_popup_sources :: proc(t: ^testing.T) {
+	app: App
+	allocator := os.heap_allocator()
+	native: platform.Webview
+	view := Web_View {app = &app, .allocator, native = &native, events = {.allocator}}
+	defer {
+		web_events_drop(&view)
+		collections.destroy(&view.events)
+	}
+
+	press := platform.Event {kind = .Key_Press, key = .T, mods = {.Ctrl}, super = true}
+	testing.expect(t, webview_darwin_shortcut(&view, press))
+	press.repeat = true
+	testing.expect(t, webview_darwin_shortcut(&view, press), "consume a repeat without opening more tabs")
+	press.mods = {.Ctrl, .Shift}
+	testing.expect(t, !webview_darwin_shortcut(&view, press))
+	press.mods, press.key = {.Ctrl}, .C
+	testing.expect(t, !webview_darwin_shortcut(&view, press), "WebKit keeps the copy shortcut")
+	press.key, press.physical_ctrl = .T, true
+	testing.expect(t, !webview_darwin_shortcut(&view, press), "leave physical Control chords alone")
+
+	bytes := transmute([]u8) string("https://example.test/next")
+	webview_darwin_event(&view, {kind = .New_Window, data = bytes, ok = true})
+	webview_darwin_event(&view, {kind = .New_Window, data = bytes, ok = true, source_main_frame = true})
+	events := to_slice(view.events)
+	if !testing.expect_value(t, len(events), 2) do return
+	testing.expect(t, events[0].kind == .Key && events[0].id == u64('T') && events[0].ctrl)
+	testing.expect(t, events[1].kind == .New_Window && string(events[1].data) == string(bytes))
+	testing.expect_value(t, events[1].generation, Maybe(u64)(native.generation))
+}

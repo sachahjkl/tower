@@ -83,7 +83,7 @@ diagram_laid_out :: proc(app: ^App, code: string, chosen: ui.Diagram_Theme, dire
 	t, backed := diagram_look(app, chosen)
 	_    = collections.set(m, key, Diagram {pending = true, theme = t, .backed, used = app.state.build_index})
 	job := new_clone(Diagram_Layout {.key, code = (strings.clone(code, context.allocator) or_else ""), theme = t, .backed, .direction})
-	ui.task(&app.state, diagram_layout_work, diagram_layout_done, job, diagram_layout_lost)
+	if !ui.task(&app.state, diagram_layout_work, diagram_layout_done, job, diagram_layout_lost) { collections.remove(m, key) }
 	return nil
 }
 
@@ -437,18 +437,25 @@ diagram_copy_png :: proc(app: ^App, code: string, direction := mermaid.Direction
 	}
 	allocator := os.heap_allocator()
 	job       := memory.new(Diagram_Copy_Job, allocator) or { return }
+	link      := ui.task_link(&app.state)
+	reply     := ui.task_reply_reserve(link)
+	ui.task_link_release(link)
 	job^ = {
-		.app, link = ui.task_link(&app.state), code = strings.clone(code, allocator) or_else "",
+		.app, .reply, code = strings.clone(code, allocator) or_else "",
 		.theme, direction = layout, background = diagram_copy_background(theme, backed),
 		scale = DIAGRAM_COPY_SCALE * diagram_scale(ui.font_size()), fonts = {regular = app.font, bold = ui.styled_face(app.font, true, false)},
 	}
-	app_chore(app, diagram_copy_work, job)
+	if reply == nil || !app_chore(app, diagram_copy_work, job) {
+		if reply != nil { ui.task_reply_release(reply) }
+		diagram_copy_free(job)
+		ui.announce(&app.announcer, .Bad, i18n.tr("The diagram could not be copied"))
+	}
 }
 
 @(private = "file")
 Diagram_Copy_Job :: struct {
 	app:        ^App,
-	link:       ^ui.Task_Box,
+	reply:      ^ui.Task_Reply,
 	code:       string,
 	theme:      ui.Diagram_Theme,
 	direction:  mermaid.Direction,
@@ -475,9 +482,7 @@ diagram_copy_work :: proc(data: rawptr) {
 		}
 	}
 	svg.destroy(&doc)
-	link := job.link
-	ui.task_link_post(link, diagram_copy_done, job, diagram_copy_free)
-	ui.task_link_release(link)
+	_ = ui.task_reply_post(job.reply, diagram_copy_done, job, diagram_copy_free)
 }
 
 @(private = "file")

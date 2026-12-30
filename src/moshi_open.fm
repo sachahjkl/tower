@@ -36,6 +36,7 @@ Moshi_Visual_Job :: struct {
 	local:       bool,
 	path, title: string,
 	stop:        tk_http.Stop,
+	reply:       ^ui.Task_Reply,
 	finished:    Atomic(bool),
 	status:      Moshi_Visual_Status,
 	copy:        u64,
@@ -94,11 +95,15 @@ moshi_visual_start :: proc(app: ^App) {
 	load := &app.moshi_visual
 	if load.active != nil || load.pending == nil do return
 	load.active, load.pending = load.pending, nil
-	if !tasks.submit(&load.pool, moshi_visual_run, load.active) {
-		moshi_visual_job_free(load.active)
-		load.active = nil
-		moshi_visual_error(app, .Unread)
-	}
+	job      := load.active
+	link     := ui.task_link(&app.state)
+	job.reply = ui.task_reply_reserve(link)
+	ui.task_link_release(link)
+	if job.reply != nil && tasks.submit(&load.pool, moshi_visual_run, job) do return
+	if job.reply != nil { ui.task_reply_release(job.reply) }
+	moshi_visual_job_free(job)
+	load.active = nil
+	moshi_visual_error(app, .Unread)
 }
 
 moshi_visual_prepare :: proc(app: ^App) {
@@ -109,12 +114,12 @@ moshi_visual_prepare :: proc(app: ^App) {
 
 @(private = "file")
 moshi_visual_run :: proc(data: rawptr) {
-	j   := (^Moshi_Visual_Job)(data)
-	app := j.app
+	j := (^Moshi_Visual_Job)(data)
 	if !j.stop.asked.load(.Acquire) { j.status = moshi_visual_work(j) }
+	reply := j.reply
 	j.finished.store(true, .Release)
 	// The after-frame check runs after navigation has applied the new session.
-	_ = ui.post(&app.state, proc(_: rawptr, _: u64) {}, nil)
+	_ = ui.task_reply_post(reply, proc(_: rawptr, _: u64) {}, nil)
 }
 
 @(private = "file")

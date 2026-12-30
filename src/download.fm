@@ -43,6 +43,8 @@ Download_Note :: enum u8 { Off, Asking, Shown, Gone }
 
 Download :: struct {
 	app:   ^App,
+	link:  ^ui.Task_Box,
+	reply: ^ui.Task_Reply,
 	conn:  ^Conn, // held until its end (download_ended): it goes by the server it was asked of
 	n:     int, // its number in this run
 	name:  string, // the file's name (owned)
@@ -251,7 +253,11 @@ download_start :: proc(app: ^App, c: ^Conn, read, name, target: string, local :=
 				download_noted(user, 0, false)
 			}, d, 0) {d.note = .Off}
 	}
-	if !tasks.submit(&ds.pool, download_run, d) {
+	d.link  = ui.task_link(&app.state)
+	d.reply = ui.task_reply_reserve(d.link)
+	if d.reply == nil || !tasks.submit(&ds.pool, download_run, d) {
+		if d.reply != nil { ui.task_reply_release(d.reply) }
+		ui.task_link_release(d.link)
 		d.ended, d.why = .Failed, (strings.clone(i18n.tr("the download queue is unavailable"), h) or_else "")
 		download_ended(d, 0)
 	}
@@ -315,7 +321,8 @@ download_run :: proc(data: rawptr) {
 	download_wake(d)
 	d.ended = download_transfer(d)
 	memory.free_all(context.temp_allocator)
-	_ = ui.post(&d.app.state, download_ended, d)
+	ui.task_link_release(d.link)
+	_ = ui.task_reply_post(d.reply, download_ended, d)
 }
 
 // What a transfer's chunks share, on the request's thread.
@@ -331,7 +338,12 @@ Download_Sink :: struct {
 // the bytes of the step's end unshown while the server is silent: only the interface's own timer comes back for them.)
 @(private = "file")
 download_wake :: proc(d: ^Download) {
-	if !d.watched.exchange(true, .Acq_Rel) { _ = ui.post(&d.app.state, download_moved, d) }
+	if d.watched.exchange(true, .Acq_Rel) do return
+	if reply := ui.task_reply_reserve(d.link); reply != nil {
+		_ = ui.task_reply_post(reply, download_moved, d)
+	} else {
+		d.watched.store(false, .Release)
+	}
 }
 
 // The stream to the writer; the writer committed at a whole body, aborted on any other end.

@@ -19,15 +19,21 @@ thread :: #import "std:threads"
 
 #if #config(TEST, false) {
 
-	// Leave time for the loaded view and its menu even on a slow runner.
-	@(private = "file") CONNECTED_FIXTURE_LIMIT :: 60 * time.Second
+	// Cover Launch Services startup, Trame's ready deadline and normal quit on a slow runner.
+	@(private = "file") CONNECTED_FIXTURE_LIMIT :: 2 * time.Minute
+	// Match the tour's clock and list the latest message first, as the API does.
+	@(private = "file") CONNECTED_MESSAGES :: `{"data":[
+		{"id":"msg_fixture_reply","type":"assistant","finish":"succeeded","time":{"created":1795787820000,"completed":1795787880000},
+		 "content":[{"type":"text","text":"` + CONNECTED_WINDOW_REPLY + `"}]},
+		{"id":"msg_fixture_prompt","type":"user","time":{"created":1795787760000},"text":"` + CONNECTED_WINDOW_PROMPT + `"}
+	],"cursor":{"next":""}}`
 
 	@(private = "file") CONNECTED_FIXTURE_ENV: [8]string: [
 		"HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
 		"no_proxy",
 	]
 
-	@(private = "file")
+	@(private)
 	Connected_Fixture :: struct {
 		test:     ^testing.T,
 		root:     string,
@@ -39,16 +45,15 @@ thread :: #import "std:threads"
 		worker:   ^thread.Thread,
 		stop:     Atomic(bool),
 		failed:   Atomic(bool),
+		sent_messages: Atomic(bool),
 	}
 
-	@(private = "file")
+	@(private)
 	connected_fixture_prepare :: proc(data: rawptr) {
 		fixture := (^Connected_Fixture)(data)
 		t       := fixture.test
 		heap    := os.heap_allocator()
-		working, working_error := os.working_directory(context.temp_allocator)
-		if !testing.expect_value(t, working_error, os.Error.None) do return
-		root, create_error := os.make_directory_temp(pjoin({working, "build"}), "tower-connected-*", heap)
+		root, create_error := os.make_directory_temp("", "tower-connected-*", heap)
 		if !testing.expect_value(t, create_error, os.Error.None) do return
 		fixture.root = root
 
@@ -83,7 +88,7 @@ thread :: #import "std:threads"
 		fixture.port = endpoint.port
 	}
 
-	@(private = "file")
+	@(private)
 	connected_fixture_cleanup :: proc(data: rawptr) {
 		fixture := (^Connected_Fixture)(data)
 		fixture.stop.store(true, .Release)
@@ -107,7 +112,7 @@ thread :: #import "std:threads"
 	}
 
 	@(private = "file")
-	connected_fixture_answer :: proc(client: socket.Tcp_Stream, events: ^socket.Tcp_Stream) -> bool {
+	connected_fixture_answer :: proc(fixture: ^Connected_Fixture, client: socket.Tcp_Stream, events: ^socket.Tcp_Stream) -> bool {
 		// All requests of this view, including the goal RPC, fit in one small buffer.
 		REQUEST_BYTES :: 4096
 		REQUEST_HEADERS :: 24
@@ -131,7 +136,9 @@ thread :: #import "std:threads"
 			if parse_error != .None do return false
 
 			for header in request.headers {
-				if strings.ascii_equal_fold(header.name, "Authorization") do return false
+				if strings.ascii_equal_fold(header.name, "Authorization") ||
+				strings.ascii_equal_fold(header.name, "Proxy-Authorization") ||
+				strings.ascii_equal_fold(header.name, "Cookie") do return false
 			}
 
 			if request.method == .Get && request.target == "/api/event" {
@@ -144,16 +151,25 @@ thread :: #import "std:threads"
 				return true
 			}
 
-			status, body := demo_answer(wire.method_name(request.method), request.target)
+			status: int
+			body: string
+			path, query := wire.split_target(request.target)
+			messages    := request.method == .Get && path == "/api/session/" + CONNECTED_WINDOW_SESSION + "/message" &&
+			!strings.contains(query, "cursor=")
+			if messages { status, body = 200, CONNECTED_MESSAGES } else {
+				status, body = demo_answer(wire.method_name(request.method), request.target)
+			}
 			response := fmt.temp("HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
 				status, len(body), body)
-			return socket.tcp_write_all(client, transmute([]u8) response) == .None
+			if socket.tcp_write_all(client, transmute([]u8) response) != .None do return false
+			if messages { fixture.sent_messages.store(true, .Release) }
+			return true
 		}
 
 		return false
 	}
 
-	@(private = "file")
+	@(private)
 	connected_fixture_serve :: proc(fixture: ^Connected_Fixture) {
 		// A bounded poll lets cleanup join the worker even if no client connects.
 		STOP_INTERVAL :: 50 * time.Millisecond
@@ -169,7 +185,7 @@ thread :: #import "std:threads"
 			client, _, accept_error := socket.tcp_accept_nonblocking(fixture.listener)
 			if accept_error == .Would_Block do continue
 			if accept_error != .None { fixture.failed.store(true, .Release); return }
-			ok := connected_fixture_answer(client, &events)
+			ok := connected_fixture_answer(fixture, client, &events)
 			if !events.handle.open || client.handle.raw != events.handle.raw { socket.tcp_close(&client) }
 			memory.free_all(context.temp_allocator)
 			if !ok { fixture.failed.store(true, .Release); return }
@@ -202,6 +218,7 @@ thread :: #import "std:threads"
 				to_slice(app.servers)[0] = Server {name = SERVER_NAME, url = fixture.url}
 				server_connect(app, 0)
 				testing.expect_value(t, app.link, Conn_State.Connecting)
+				testing.expect(t, !connected_window_content(app), "a connecting frame is not ready")
 
 				// Leave time for the network workers without relying on fixed frame counts.
 				VIEW_LIMIT :: 10 * time.Second
@@ -210,12 +227,12 @@ thread :: #import "std:threads"
 						return online(app) && find_session(app, DEMO_TOUR) != nil
 					}, "the event stream and the session list", VIEW_LIMIT)
 				last_draw := app.r.present.drawn
-				open_chat(app, DEMO_TOUR)
+				testing.expect(t, !connected_window_content(app), "the connected session list is not ready")
+				open_chat(app, CONNECTED_WINDOW_SESSION)
 				session.wait_until(view, proc(view: ^session.Session) -> bool {
-						chat := &main_pane((^App)(view.user)).chat
-						return chat.id == DEMO_TOUR && chat.loaded &&
-						session.find_text(view, "The parser tests and the docs are still running.") != nil
-					}, "the tour transcript from the HTTP response", VIEW_LIMIT)
+						return connected_window_content((^App)(view.user))
+					}, "the title and both messages visible in the loaded transcript", VIEW_LIMIT)
+				testing.expect(t, fixture.sent_messages.load(.Acquire), "the transcript came from the loopback server")
 				testing.expect(t, app.r.present.drawn != last_draw, "Tower drew the transcript offscreen")
 
 				session.click(view, "srv_menu")

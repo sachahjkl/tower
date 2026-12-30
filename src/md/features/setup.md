@@ -21,6 +21,8 @@ are trame:setup's, held by `prefs_page.Install` (`app.install`). The program giv
   what the program does. The same fact twice on one screen is refused.
 - **No screen of the program's own.** A program draws its own only for another layout (`setup.start`); Tower
   needs none.
+- Keep a command-line Setup request until the main build. This gives the dialog the active view set when it opens,
+  even when the initial command line arrives before the first build.
 - **About modal.** "About Tower" (app menu and palette command `app.about`) opens the toolkit's `ui.about_modal`
   (`about_frame` in `src/setup.fm`) with the accented logo, version, toolkit version, MIT licence, built-in
   "What's new" action (jumping to the settings Changelog page), website and release notes links (routed through

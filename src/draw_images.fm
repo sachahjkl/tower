@@ -17,14 +17,17 @@ i18n :: #import "trame:i18n"
 // What the program holds of the drawings: a picture is being decoded for the editor (its button shows busy, and another
 // ask waits for nothing).
 Draw :: struct {
-	asking: bool,
-	key:    u64, // ... the picture's
+	asking:  bool,
+	key:     u64, // ... the picture's
+	editing: ^Draw_Job, // the callback is abandoned when the host closes
 }
 
 // A drawing on its way, from the decode of its picture to the attachment of its result (heap).
 @(private = "file")
 Draw_Job :: struct {
 	app:    ^App,
+	origin: File_Pick_Origin,
+	gen:    u64,
 	pane:   int, // the slot of the pane whose composer takes the result (the panes never move)
 	chat:   string, // that pane's session when it was asked (owned)
 	key:    u64, // the picture's key: an attachment of that composer with it is replaced
@@ -45,11 +48,15 @@ draw_io_hook: proc(what: string)
 // The editor on `ref`, once its pixels are decoded; its result to `pane`'s composer (`from_viewer`: asked from the viewer).
 draw_start :: proc(app: ^App, pane: ^Chat_Pane, ref: Image_Ref, from_viewer: bool) {
 	if app.draw.asking || ref.key == 0 || ref.data == "" do return
-	h       := os.heap_allocator()
-	j       := (memory.new(Draw_Job, h) or_else nil)
-	j^       = {.app, pane = pane_index(app, pane), chat = (strings.clone(pane.chat.id, h) or_else ""), key = ref.key, name = (strings.clone(ref.name != "" ?ref.name: "image", h) or_else ""), ref = image_ref_clone(ref, h), viewer = from_viewer}
-	app.draw = {asking = true, key = ref.key}
-	ui.task(&app.state, draw_decode, draw_decoded, j, draw_job_free)
+	h := os.heap_allocator()
+	j := (memory.new(Draw_Job, h) or_else nil)
+	if j == nil do return
+	j^ = {.app, origin = file_pick_origin(app), gen = pane.chat.gen,
+		pane = pane_index(app, pane), chat = (strings.clone(pane.chat.id, h) or_else ""), key = ref.key,
+		name = (strings.clone(ref.name != "" ?ref.name: "image", h) or_else ""), ref = image_ref_clone(ref, h), viewer = from_viewer}
+	if ui.task(&app.state, draw_decode, draw_decoded, j, draw_job_free) {
+		app.draw.asking, app.draw.key = true, ref.key
+	}
 }
 
 // Whether the picture `key` is being decoded for the editor (its button shows busy).
@@ -67,10 +74,11 @@ draw_decode :: proc(data: rawptr) {
 
 @(private = "file")
 draw_decoded :: proc(data: rawptr, _: u64) {
-	j       := (^Draw_Job)(data)
-	app     := j.app
-	app.draw = {}
-	h       := os.heap_allocator()
+	j   := (^Draw_Job)(data)
+	app := j.app
+	app.draw.asking, app.draw.key = false, 0
+	if !file_pick_current(app, j.origin) || app.panes[j.pane].chat.gen != j.gen { draw_job_free(j); return }
+	h := os.heap_allocator()
 	if !j.ok || j.img.width == 0 || j.img.height == 0 {
 		ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("{} cannot be drawn on: the image is unreadable"), j.name))
 		draw_job_free(j)
@@ -80,7 +88,9 @@ draw_decoded :: proc(data: rawptr, _: u64) {
 	opened := ui.mark_editor_dialog(&app.state, j.img.pixels, j.img.width, j.img.height, draw_options(), draw_done, j, fmt.temp(i18n.tr("Draw on {}"), j.name))
 	image.destroy(&j.img, h)
 	image_ref_delete(&j.ref, h)
-	if !opened {
+	if opened {
+		app.draw.editing = j
+	} else {
 		ui.announce(&app.announcer, .Bad, fmt.temp(i18n.tr("{} cannot be drawn on: the image is unreadable"), j.name))
 		draw_job_free(j)
 	}
@@ -104,7 +114,8 @@ draw_options :: proc() -> ui.Mark_Editor_Options {
 draw_done :: proc(rgba: []u8, size: [2]int, ok: bool, user: rawptr) {
 	j   := (^Draw_Job)(user)
 	app := j.app
-	if !ok {
+	app.draw.editing = nil
+	if !ok || !file_pick_current(app, j.origin) {
 		delete(rgba, os.heap_allocator())
 		draw_job_free(j)
 		return
@@ -112,10 +123,12 @@ draw_done :: proc(rgba: []u8, size: [2]int, ok: bool, user: rawptr) {
 	if j.viewer {
 		// (the person asks their question now: the prompt, where the picture goes)
 		if image_view_shown(app) { ui.view_close(&app.program_views, IMAGE_VIEW) }
-		app.panes[j.pane].composer.focus_next = true
+		if app.panes[j.pane].chat.gen == j.gen { app.panes[j.pane].composer.focus_next = true }
 	}
 	j.rgba, j.size = rgba, size
-	ui.task(&app.state, draw_encode, draw_encoded, j, draw_job_free)
+	if !ui.task(&app.state, draw_encode, draw_encoded, j, draw_job_free) {
+		ui.announce(&app.announcer, .Bad, i18n.tr("The drawing could not be saved"))
+	}
 }
 
 @(private = "file")
@@ -141,10 +154,11 @@ draw_encoded :: proc(data: rawptr, _: u64) {
 	j := (^Draw_Job)(data)
 	defer draw_job_free(j)
 	app := j.app
+	if !file_pick_current(app, j.origin) || (j.chat == "" && app.panes[j.pane].chat.gen != j.gen) do return
 	if j.uri == "" { ui.announce(&app.announcer, .Bad, i18n.tr("The drawing could not be saved")); return }
 	pane := &app.panes[j.pane]
 	stem := strings.trim_suffix(j.name, filepath.extension(j.name))
-	if pane.chat.id == j.chat {
+	if pane.chat.id == j.chat && pane.chat.gen == j.gen {
 		for &a in to_slice(pane.composer.attachments) {
 			if a.ref.key != j.key do continue
 			name := fmt.to_string("{}.png", stem, allocator = context.allocator)
@@ -158,6 +172,10 @@ draw_encoded :: proc(data: rawptr, _: u64) {
 	a    := Attachment {name = fmt.to_string("{}-marked.png", stem, allocator = context.allocator), uri = (strings.clone(j.uri, context.allocator) or_else ""), size = j.bytes}
 	a.ref = image_ref(a.uri, .Data_Url, "image/png", a.name)
 	composer_take(app, pane, j.chat, a, "")
+}
+
+draw_discard_dialog :: proc(app: ^App) {
+	if job := app.draw.editing; job != nil { draw_job_free(job); app.draw.editing = nil }
 }
 
 @(private = "file")

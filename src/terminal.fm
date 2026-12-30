@@ -486,12 +486,23 @@ terminals_renew :: proc(app: ^App) {
 
 @(private = "file")
 term_connect :: proc(app: ^App, t: ^Term, staging := false) {
-	if t.conn == nil { t.conn = (memory.new(Term_Conn, context.allocator) or_else nil) }
 	server := staging ?app.conn: t.server
-	if server.transport.ws_open == nil {
-		if staging { term_free(t); app.continuity.failed = true }
-		return
+	delivery: ^ui.Task_Box
+	if staging {
+		if server.transport.ws_open == nil {
+			term_free(t)
+			app.continuity.failed = true
+			return
+		}
+		delivery = ui.task_link(&app.state)
+		if delivery == nil {
+			app_chore(app, term_staging_discard, t)
+			continuity_terminal_refused(app, 0)
+			return
+		}
 	}
+	if t.conn == nil { t.conn = (memory.new(Term_Conn, context.allocator) or_else nil) }
+	if server.transport.ws_open == nil do return
 	job := (memory.new(Term_Thread, context.allocator) or_else nil)
 	job^ = {.app, conn = t.conn, .server,
 		id   = strings.clone(t.id, context.allocator) or_else "",
@@ -501,7 +512,7 @@ term_connect :: proc(app: ^App, t: ^Term, staging := false) {
 		t.app         = app
 		t.conn.cursor = t.applied_cursor
 		job.staging   = t
-		job.delivery  = ui.task_link(&app.state)
+		job.delivery  = delivery
 	}
 	conn_hold(job.server)
 	app_chore(app, term_connect_work, job)
@@ -754,6 +765,7 @@ continuity_terminals_start :: proc(app: ^App, record: ^Continuity_Manifest) -> b
 		terminal := t
 		t         = nil
 		term_connect(app, terminal, staging = true)
+		if app.continuity.failed do return false
 	}
 
 	return !app.continuity.failed
@@ -793,10 +805,9 @@ continuity_terminals_publish :: proc(app: ^App, record: ^Continuity_Manifest) {
 	}
 
 	if s.list.count > 0 { remote.settle(&s.read, .Ready, "") }
-	views      := &app.program_views
-	persistent := views.memory.persistent
-	views.memory.persistent = false
-	defer views.memory.persistent = persistent
+	views    := &app.program_views
+	previous := ui.views_set_persistence(views, false)
+	defer _ = ui.views_set_persistence(views, previous)
 
 	for saved in record.terminal_views {
 		if saved.id == TERMINAL_VIEW { transfer_layout_view(app, saved) }

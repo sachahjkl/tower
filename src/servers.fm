@@ -469,6 +469,7 @@ server_connect_now :: proc(app: ^App, i: int) {
 		if c == nil { app.continuity.failed = true; return }
 	}
 	c.server = i
+	c.connect_request = app.connect_seq
 	c.continuity.require_connected_event = app.continuity.preparing
 	world_new(app, c) // (the one shown stays live, parked: connections module)
 	server_shown(app, i)
@@ -484,13 +485,7 @@ server_connect_now :: proc(app: ^App, i: int) {
 continuity_make_connection :: proc(app: ^App, s: Server, key: string) -> ^Conn {
 	if s.command == "" {
 		http := http_init(s.url, "opencode", s.password)
-		transport, caps := HTTP_TRANSPORT, BACKEND_ALL
-		#if target.OS == .Darwin {
-			if !darwin_socket_origin_supported(http.base) {
-				transport.ws_open = nil
-				caps -= {.Shells}
-			}
-		}
+		transport, caps := server_http_transport(http.base)
 		return conn_make(app, http, transport, CONN_WORKERS, caps = caps)
 	}
 	#if !LOCAL_AGENT_SUPPORTED { return nil }
@@ -498,6 +493,17 @@ continuity_make_connection :: proc(app: ^App, s: Server, key: string) -> ^Conn {
 	record := acp_transfer_find(&app.continuity.manifest, key)
 	if record == nil do return nil
 	return acp_client_make(app, s, record.endpoint, record.generation)
+}
+
+server_http_transport :: proc(base: string) -> (transport: Transport, caps: Backend_Caps) {
+	transport, caps = HTTP_TRANSPORT, BACKEND_ALL
+	#if target.OS == .Darwin {
+		if !darwin_socket_origin_supported(base) {
+			transport.ws_open = nil
+			caps -= {.Shells}
+		}
+	}
+	return
 }
 
 @(private = "file")
@@ -678,8 +684,7 @@ server_dialogs_forget :: proc(app: ^App) {
 		pane.composer.fork_prompt = ""
 	}
 
-	app.opened_first  = false
-	app.start_session = ""
+	app.opened_first = false
 }
 
 // (What it owns, and then all of it.)

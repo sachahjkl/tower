@@ -28,12 +28,13 @@ Server_Thumbs :: struct {
 
 // One ask, from the interface to a worker and back.
 Server_Thumb :: struct {
-	app:   ^App,
-	conn:  ^Conn, // held until its answer
-	reply: ui.File_Reply,
-	read:  string, // the GET's path and query (heap)
-	side:  int,
-	stop:  tk_http.Stop, // asked by a server switch, or the program's end
+	app:        ^App,
+	conn:       ^Conn, // held until its answer
+	reply:      ui.File_Reply,
+	completion: ^ui.Task_Reply,
+	read:       string, // the GET's path and query (heap)
+	side:       int,
+	stop:       tk_http.Stop, // asked by a server switch, or the program's end
 	// written by its worker before it posts its answer
 	bytes:   collections.Array(u8), // (heap) what came, until the decode
 	too_big: bool,
@@ -66,8 +67,13 @@ server_thumbnail :: proc(src: ^ui.File_Source, path: string, px: int, reply: ui.
 	j  := (memory.new(Server_Thumb, h) or_else nil)
 	j^  = {.app, conn = c, .reply, read = (strings.clone(download_read_path(f.location, rel), h) or_else ""), side = max(px, 1)}
 	conn_hold(c)
-	_ = collections.append(&ts.jobs, j)
-	if !tasks.submit(&ts.pool, server_thumb_work, j) { server_thumb_done(j, 0) }
+	_     = collections.append(&ts.jobs, j)
+	link := ui.task_link(&app.state)
+	j.completion = ui.task_reply_reserve(link)
+	ui.task_link_release(link)
+	if j.completion != nil && tasks.submit(&ts.pool, server_thumb_work, j) do return
+	if j.completion != nil { ui.task_reply_release(j.completion) }
+	server_thumb_done(j, 0)
 }
 
 server_thumbs_prepare :: proc(app: ^App) {
@@ -82,12 +88,13 @@ server_thumbs_forget :: proc(app: ^App) {
 }
 
 // The program's end: every job stops, the workers are waited for within `bound`.
-server_thumbs_stop :: proc(app: ^App, bound := SERVER_THUMB_STOP_BOUND) {
+server_thumbs_stop :: proc(app: ^App, bound := SERVER_THUMB_STOP_BOUND) -> bool {
 	ts := &app.server_files.thumbs
-	if !ts.started do return
+	if !ts.started do return true
 	server_thumbs_forget(app)
-	_ = tasks.stop(&ts.pool, bound = bound)
+	if !tasks.stop(&ts.pool, bound = bound) do return false
 	ts.started = false
+	return true
 }
 
 ////////////////////////////////
@@ -107,7 +114,7 @@ server_thumb_work :: proc(data: rawptr) {
 	}
 	delete(j.bytes)
 	j.bytes = nil
-	_       = ui.post(&j.app.state, server_thumb_done, j)
+	_       = ui.task_reply_post(j.completion, server_thumb_done, j)
 }
 
 // One chunk kept; a body over the bound stops the request (its announced length at the first chunk).
@@ -152,7 +159,11 @@ server_thumb_done :: proc(data: rawptr, _: u64) {
 	for x, i in to_slice(ts.jobs) { if x == j { collections.unordered_remove(&ts.jobs, i); break } }
 
 	server_thumb_answer(j.reply, j.rgba, j.width, j.height)
-	conn_release(app, j.conn)
+	server_thumb_free(j)
+}
+
+server_thumb_free :: proc(j: ^Server_Thumb) {
+	conn_release(j.app, j.conn)
 	h := os.heap_allocator()
 	delete(j.read, h)
 	delete(j.rgba, h)

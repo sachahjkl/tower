@@ -1,0 +1,56 @@
+#module tower
+
+hex :: #import "std:encoding/base"
+fmt :: #import "std:format"
+address :: #import "std:net/address"
+#import "std:os"
+#import "std:path"
+#import "std:strings"
+#import "trame:tasks"
+
+@(private = "file")
+Installed_Window_Profile :: struct {
+	root: string,
+	ok:   bool,
+}
+
+installed_window_prepare :: proc(app: ^App, opts: Cli_Options) -> bool {
+	if os.get_env("TRAME_WINDOW_READY", context.temp_allocator) != "1" do return true
+	#if TOWER_DEMO { return false }
+	nonce := os.get_env("TRAME_WINDOW_TEST", context.temp_allocator)
+	// Match the nonce length used by Trame's window test.
+	NONCE_BYTES :: 16
+	decoded: [NONCE_BYTES]byte
+	value, nonce_error := hex.hex_decode_into(decoded, nonce)
+	if nonce_error != .None || len(value) != len(decoded) do return false
+
+	url, error := address.parse_url(opts.url)
+	if error != .None || url.port == 0 || opts.url != fmt.temp("http://127.0.0.1:{}", url.port) ||
+	opts.password != "" || opts.session != CONNECTED_WINDOW_SESSION || opts.frames >= 0 do return false
+
+	png  := os.get_env("TRAME_WINDOW_PNG", context.temp_allocator)
+	root := path.parent(png)
+	if !path.is_absolute(root) || !strings.has_prefix(path.base_name(root), "trame-window-") ||
+	path.base_name(png) != "window.png" do return false
+
+	profile := Installed_Window_Profile {.root}
+	if !tasks.run_startup(installed_window_profile, &profile) || !profile.ok do return false
+	app.installed_window_check = true
+	return true
+}
+
+@(private = "file")
+installed_window_profile :: proc(data: rawptr) {
+	profile := (^Installed_Window_Profile)(data)
+
+	for name in ([]string {
+			"HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+		}) {
+		folder := path.join(profile.root, name, allocator = context.temp_allocator)
+		if os.make_directory(folder) != .None || os.set_env(name, folder) != .None do return
+	}
+
+	// The LaunchServices environment can include a proxy.
+	if os.set_env("no_proxy", "127.0.0.1") != .None do return
+	profile.ok = true
+}

@@ -5,6 +5,7 @@
 // parked page goes on loading, and an agent can go on driving it.
 #module tower
 
+#import "base:target"
 #import "std:collections"
 #import "std:memory"
 host :: #import "trame:host"
@@ -29,17 +30,21 @@ Web_Host :: struct {
 	script:    proc(native: rawptr, code: string, id: u64),
 	capture:   proc(native: rawptr, id: u64),
 	place:     proc(native: rawptr, x, y, w, h: int, visible: bool),
+	callbacks_stop_on_close:   bool,
+	reports_navigation_starts: bool,
+	document_generation:       proc(native: rawptr) -> u64,
 }
 
-// What a view's callback is given: it knows its tab, whichever is shown when it comes. (Never freed: a script's answer may still come after
-// the view is closed, and it is small. `gone` says nobody listens, and `tab` is not to be followed then.)
+// WebView2 can still call the sink after close. Trame stops delivery before returning from close.
 Web_View :: struct {
-	app:    ^App,
-	tab:    ^Preview_Tab,
-	native: rawptr,
-	parent: ^platform.Window, // the window it is in (compared, never followed: that window may be gone)
-	events: collections.Array(Web_Event), // said since the last drain
-	gone:   bool,
+	app:         ^App,
+	tab:         ^Preview_Tab,
+	native:      rawptr,
+	parent:      ^platform.Window, // the window it is in (compared, never followed: that window may be gone)
+	events:      collections.Array(Web_Event), // said since the last drain
+	event_bytes: int,
+	allocator:   Allocator,
+	gone:        bool,
 }
 
 // The browsers of every session: what makes their web views, those alive, the browsers of the sessions not shown.
@@ -62,14 +67,20 @@ web_start :: proc(app: ^App, t: ^Preview_Tab) {
 	}
 	host := app.previews.host
 	if host.open == nil do return // (no window: nothing to put it in)
-	v := (memory.new(Web_View, context.allocator) or_else nil)
+	v := memory.new(Web_View, context.allocator) or { return }
 	v.app, v.tab = app, t
+	v.allocator, v.events.allocator = context.allocator, context.allocator
 	// The asynchronous controller creation must outlive a page window closed before Ready.
 	v.parent = app.win
 	v.native = host.open(app, v, v.parent)
 	if v.native == nil {
-		memory.free(v, context.allocator)
-		web_state_set(t, Web_Failed {(strings.clone(i18n.tr("the WebView2 runtime did not start"), context.allocator) or_else "")})
+		web_events_drop(v)
+		collections.destroy(&v.events)
+		memory.free(v, v.allocator)
+		why: string
+		#if target.OS == .Darwin { why = i18n.tr("WebKit did not start") }
+		else { why = i18n.tr("the WebView2 runtime did not start") }
+		web_state_set(t, Web_Failed {why = (strings.clone(why, context.allocator) or_else "")})
 		return
 	}
 	t.view = v
@@ -86,20 +97,26 @@ web_start :: proc(app: ^App, t: ^Preview_Tab) {
 
 // The view is destroyed, and what it would still say is dropped with it. (A view on its way closes itself when it comes: native.)
 web_close :: proc(app: ^App, t: ^Preview_Tab) {
+	if app.preview.popup.tab == t { preview_popup_clear(&app.preview) }
 	preview_file_fallback_clear(t)
 	preview_position_reset(t)
 	if t.resume == .Scrolling { preview_position_finish(t, false) }
 	t.awaiting_navigation, t.history.target = false, nil
+	t.navigation, t.loading = nil, false
+	delete(t.requested_url)
+	t.requested_url = ""
+	clear(&t.navs)
 	if v := t.view; v != nil {
 		browser_calls_end(app, v, "The page was closed before it answered.")
-		app.previews.host.close(v.native)
 		v.gone = true
+		app.previews.host.close(v.native)
 		web_events_drop(v)
-		delete(v.events)
+		collections.destroy(&v.events)
 
 		for w, i in to_slice(app.previews.views) { if w == v { collections.ordered_remove(&app.previews.views, i); break } }
 
 		t.view = nil
+		if app.previews.host.callbacks_stop_on_close { memory.free(v, v.allocator) }
 	}
 	web_state_set(t, nil)
 }
@@ -109,6 +126,7 @@ web_parent :: proc(t: ^Preview_Tab, w: ^platform.Window) {
 	v := t.view
 	if v == nil || v.parent == w do return
 	if _, coming := t.web.(Web_Creating); coming { return }
+	#if target.OS == .Darwin { web_hide(t) }
 	v.app.previews.host.parent(v.native, w)
 	v.parent = w
 }
@@ -127,7 +145,7 @@ web_navigate :: proc(app: ^App, t: ^Preview_Tab, url: string) -> (reached: strin
 	t.mapped = (strings.clone(from, context.allocator) or_else "")
 	t.asked  = true
 	if t.url == "" { t.url = (strings.clone(reached, context.allocator) or_else "") }
-	if t.view == nil { web_start(app, t) }
+	if _, failed := t.web.(Web_Failed); t.view == nil || failed { web_start(app, t) }
 	web_navigate_address(t, reached)
 	return
 }
@@ -136,6 +154,11 @@ web_navigate_address :: proc(t: ^Preview_Tab, address: string) {
 	if v := t.view; v != nil {
 		preview_position_reset(t)
 		t.awaiting_navigation = true
+		if v.app.previews.host.reports_navigation_starts {
+			url := strings.clone(address, context.allocator) or_else ""
+			delete(t.requested_url)
+			t.requested_url = url
+		}
 		v.app.previews.host.navigate(v.native, address)
 	}
 }
@@ -193,6 +216,7 @@ web_place :: proc(t: ^Preview_Tab, x, y, w, h: int, visible: bool) {
 
 // Out of sight, at a size a page can be read at: what is laid out at nothing has no element an agent could see.
 web_hide :: proc(t: ^Preview_Tab) {
+	t.page_shown = false
 	v := t.view
 	if v == nil do return
 	r := t.placed
@@ -261,9 +285,10 @@ preview_tab_add :: proc(app: ^App, p: ^Preview, front := true) -> ^Preview_Tab {
 }
 
 // Whether nothing was ever asked of it: what opens next may as well go here.
-preview_tab_blank :: proc(t: ^Preview_Tab) -> bool { return t.url == "" && !t.asked && t.navs.count == 0 }
+preview_tab_blank :: proc(t: ^Preview_Tab) -> bool { return t.url == "" && !t.asked && !preview_loading(t) }
 
 tab_leave :: proc(app: ^App, t: ^Preview_Tab) {
+	if app.preview.popup.tab == t { preview_popup_clear(&app.preview) }
 	preview_touch(app, t)
 	web_hide(t)
 	web_parent(t, app.win)
@@ -372,6 +397,7 @@ preview_dues :: proc(app: ^App) {
 			preview_page_focus(app, f)
 		}
 	}
+	preview_popup_follow(app)
 }
 
 ////////////////////////////////
@@ -490,7 +516,8 @@ preview_switch :: proc(app: ^App, key: string) {
 // What holds nothing is not kept: going through a hundred sessions leaves nothing behind.
 @(private = "file")
 preview_park :: proc(app: ^App) {
-	old   := &app.preview
+	old := &app.preview
+	preview_popup_clear(old)
 	holds := old.open
 
 	for t in to_slice(old.tabs) { holds ||= t.view != nil || t.url != "" }
@@ -540,7 +567,6 @@ preview_trim :: proc(app: ^App, keep: ^Preview_Tab) {
 
 		if oldest == nil do return
 		web_close(app, oldest)
-		clear(&oldest.navs)
 	}
 }
 

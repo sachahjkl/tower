@@ -16,6 +16,7 @@
 #module tower
 
 #import "std:collections"
+#import "std:memory"
 #import "std:os"
 fmt :: #import "std:format"
 filepath :: #import "std:path"
@@ -33,7 +34,8 @@ Stores :: struct {
 	servers:       store.Store,
 	pins: App_Store,
 	swarm_templates: App_Store,
-	drafts: store.Writer,
+	drafts:       store.Writer,
+	failure_link: Atomic(^ui.Task_Box),
 }
 
 // The interface owns these entries. The file worker receives copies.
@@ -128,9 +130,13 @@ stores_open :: proc(app: ^App) {
 
 // At the end: what was set last is on the disk when it returns (the process ends right after).
 stores_close :: proc(app: ^App, close_servers := true) {
+	palette_destroy(app)
+	stores_finish(app, close_servers)
+}
+
+stores_finish :: proc(app: ^App, close_servers: bool) {
 	st := &app.stores
 	app_store_close(&st.settings)
-	palette_destroy(app) // (the last palette writes the usage memory, the disk waited for; a test's: in memory)
 	prefs_page.changelog_destroy(&app.changelog)
 	store.close(&st.zooms)
 	store.close(&st.session_zooms)
@@ -139,22 +145,35 @@ stores_close :: proc(app: ^App, close_servers := true) {
 	app_store_close(&st.swarm_templates)
 	store.writer_close(&st.drafts)
 	missed_close(app)
+	// A detached server writer can still report failure after the rest of the profile closes.
+	if close_servers { ui.task_link_release(st.failure_link.exchange(nil, .Acq_Rel)) }
 }
+
+@(private = "file")
+Store_Failure :: struct { app: ^App, name: string }
 
 // On a store's worker: the interface says it.
 @(private = "file")
 store_failed :: proc(user: rawptr, path: string) {
-	app := (^App)(user)
-	// (the heap's on both sides: the worker's context and the interface's need not share an allocator)
-	name := (strings.clone(filepath.base_name(path), os.heap_allocator()) or_else "")
-	if !ui.post(&app.state, store_failed_say, raw_data(name), u64(len(name))) { delete(name, os.heap_allocator()) }
+	app   := (^App)(user)
+	reply := ui.task_reply_reserve(app.stores.failure_link.load(.Acquire))
+	if reply == nil do return
+	heap := os.heap_allocator()
+	note := memory.new(Store_Failure, heap) or { ui.task_reply_release(reply); return }
+	note^ = {.app, name = strings.clone(filepath.base_name(path), heap) or_else ""}
+	_ = ui.task_reply_post(reply, proc(data: rawptr, _: u64) {
+			note := (^Store_Failure)(data)
+			ui.announce(&note.app.announcer, .Bad, fmt.temp(i18n.tr("{} could not be saved"), note.name))
+			store_failure_free(note)
+		}, note, store_failure_free)
 }
 
 @(private = "file")
-store_failed_say :: proc(data: rawptr, word: u64) {
-	name := string(([^]u8)(data)[:int(word)])
-	ui.announce(&the_app.announcer, .Bad, fmt.temp(i18n.tr("{} could not be saved"), name))
-	delete(name, os.heap_allocator())
+store_failure_free :: proc(data: rawptr) {
+	note := (^Store_Failure)(data)
+	heap := os.heap_allocator()
+	delete(note.name, heap)
+	memory.free(note, heap)
 }
 
 ////////////////////////////////

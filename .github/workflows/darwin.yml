@@ -47,6 +47,8 @@ jobs:
           program: tower
       - uses: ./ext/trame/.github/actions/package-darwin
         timeout-minutes: 20
+        env:
+          TMPDIR: /tmp
         with:
           executable: build/tower
           name: Tower
@@ -56,51 +58,97 @@ jobs:
           launch-test: --version
           window-test: "true"
           window-screenshot: "true"
-      - name: Keep the installed window with its AppKit frame
+      - name: Build the native WebKit and loopback WSS tests
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          collections=(--collection trame=ext/trame/src --collection vendor=ext/trame/vendor)
+          formula --threads 2 build --target darwin --os-minimum "$MACOSX_DEPLOYMENT_TARGET" --emit obj --test \
+            "${collections[@]}" --define TRAME_DARWIN_DESKTOP_TEST=true ext/trame/src/platform -o build/test_webkit.o
+          clang -arch arm64 -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" build/test_webkit.o \
+            -framework AppKit -framework ApplicationServices -framework Carbon -framework CoreFoundation \
+            -framework CoreGraphics -framework ImageIO -framework QuartzCore -framework UniformTypeIdentifiers \
+            -framework UserNotifications -framework WebKit -lobjc -o build/test_webkit
+          formula --threads 2 build --target darwin --os-minimum "$MACOSX_DEPLOYMENT_TARGET" --emit obj --test \
+            "${collections[@]}" --define TRAME_DARWIN_WSS_TEST=true ext/trame/src/http -o build/test_wss.o
+          clang -arch arm64 -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" build/test_wss.o \
+            -framework CoreFoundation -framework Network -framework Security -o build/test_wss
+      - name: Run isolated Tower and native tests
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+
+          # Towertool builds before it runs these selections. Retain the build caches for those two commands.
+          tool_caches=(CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+            ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$HOME/Library/Caches/zig}")
+
+          isolated() (
+            # Keep socket paths short and use the same path spelling as AppKit.
+            umask 077
+            profile=$(mktemp -d /tmp/tower-ci.XXXXXXXX)
+            trap 'rm -rf -- "$profile"' EXIT
+            profile=$(cd -- "$profile" && pwd -P)
+            export HOME="$profile/home" CFFIXED_USER_HOME="$profile/home" TMPDIR="$profile/tmp"
+            export XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
+            export XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state" XDG_RUNTIME_DIR="$profile/run"
+            mkdir -p "$HOME" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+            export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
+            unset CARGO_HOME RUSTUP_HOME ZIG_GLOBAL_CACHE_DIR TRAME_DEVTOOLS TRAME_WINDOW_TEST TRAME_WINDOW_PNG TRAME_WINDOW_READY
+            unset FORMULA_TEST_FILTER FORMULA_TEST_TRAP TOWER_DEMO TOWER_TEST_APPKIT_MENU TOWER_TEST_BUNDLE TOWER_TEST_WINDOW_PNG
+            unset TOWER_ACP_TEST_APPLICATION TOWER_FAKE_ACP TOWER_FAKE_ACP_MARKER
+            "$@"
+          )
+
+          checked() {
+            local label=$1 expected=$2 log="$RUNNER_TEMP/$1.log"
+            shift 2
+            [[ "$expected" =~ ^[1-9][0-9]*$ ]]
+            printf '\n== %s ==\n' "$label"
+            isolated "$@" 2>&1 | tee "$log"
+            # The outer Formula runner reports after its test subprocesses finish.
+            awk -v expected="PASS $expected FAIL 0 TOTAL $expected" '
+              /^PASS [0-9]+ FAIL [0-9]+ TOTAL [0-9]+$/ { summary = $0 }
+              END {
+                if (summary == expected) exit 0
+                print "Expected " expected "; got " (summary == "" ? "no summary" : summary) > "/dev/stderr"
+                exit 1
+              }' "$log"
+          }
+
+          # This selection also verifies that Darwin rejects the unsupported --setup command.
+          checked darwin 13 env "${tool_caches[@]}" ./build/towertool test darwin_
+          checked connected 1 env FORMULA_TEST_FILTER=connected_view_over_loopback ./build/test_src
+          checked drops 3 env FORMULA_TEST_FILTER=drop_offer_ ./build/test_src
+          checked title 1 env FORMULA_TEST_FILTER=the_system_title_bar_by_choice ./build/test_src
+          checked menu 2 env FORMULA_TEST_FILTER=macos_menu_ TOWER_TEST_APPKIT_MENU=1 ./build/test_src
+          grep -F 'Tower: AppKit accepted the menu' "$RUNNER_TEMP/menu.log"
+
+          checked shutdown 1 env FORMULA_TEST_FILTER=instance_quit_closes_admission ./build/test_src
+          checked devtools 2 env FORMULA_TEST_FILTER=devtools_startup_ ./build/test_src
+          checked terminal 4 env FORMULA_TEST_FILTER=system_open_terminal_ ./build/test_src
+          checked attachments 2 env FORMULA_TEST_FILTER=launch_attachment_ ./build/test_src
+          checked preview-popup 1 env FORMULA_TEST_FILTER=preview_confirms_only_a_current_http_new_window_request ./build/test_src
+          checked websocket 3 env FORMULA_TEST_FILTER=http_websocket_ ./build/test_src
+          checked webkit 5 env FORMULA_TEST_FILTER=darwin_webview_ ./build/test_webkit
+          checked wss 1 env FORMULA_TEST_FILTER=darwin_wss_fixture_checks_upgrade_and_trust ./build/test_wss
+
+          checked acp 6 env FORMULA_TEST_FILTER=acp_service_ ./build/test_src
+          installed_app=build/macos/Tower.app
+          installed_binary="$PWD/$installed_app/Contents/MacOS/tower"
+          codesign --verify --strict "$installed_app"
+          checked installed-acp 1 env TOWER_ACP_TEST_APPLICATION="$installed_binary" \
+            FORMULA_TEST_FILTER=acp_service_preserves_refusal_and_cancels_the_active_turn ./build/test_src
+          checked installed-window 1 env "${tool_caches[@]}" \
+            ./build/towertool test --installed-window "$installed_app" build/macos/connected.png
+      - name: Keep the installed windows with their AppKit frames
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tower-window
-          path: build/macos/window.png
+          path: |
+            build/macos/window.png
+            build/macos/connected.png
           if-no-files-found: error
-      - name: Check Launch Services, instance handoff and socket availability
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          ./build/towertool test darwin_ 2>&1 | tee "$RUNNER_TEMP/launch.log"
-          grep -Fx 'PASS 5 FAIL 0 TOTAL 5' "$RUNNER_TEMP/launch.log"
-      - name: Check the connected view over loopback
-        timeout-minutes: 5
-        env:
-          FORMULA_TEST_FILTER: connected_view_over_loopback
-        run: |
-          set -euo pipefail
-          ./build/test_src 2>&1 | tee build/connected.log
-          grep -Fx 'PASS 1 FAIL 0 TOTAL 1' build/connected.log
-      - name: Keep consecutive drops separate in one event poll
-        timeout-minutes: 5
-        env:
-          FORMULA_TEST_FILTER: drop_offer_
-        run: |
-          set -euo pipefail
-          ./build/test_src 2>&1 | tee "$RUNNER_TEMP/drop-offer.log"
-          grep -Fx 'PASS 3 FAIL 0 TOTAL 3' "$RUNNER_TEMP/drop-offer.log"
-      - name: Check the native and integrated title bars
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          FORMULA_TEST_FILTER=the_system_title_bar_by_choice ./build/test_src 2>&1 | tee "$RUNNER_TEMP/title.log"
-          grep -Fx 'PASS 1 FAIL 0 TOTAL 1' "$RUNNER_TEMP/title.log"
-      - name: Check menu installation, the title bar and command dispatch
-        timeout-minutes: 10
-        env:
-          TOWER_TEST_APPKIT_MENU: "1"
-          FORMULA_TEST_FILTER: macos_menu_
-        run: |
-          set -euo pipefail
-          ./build/test_src 2>&1 | tee "$RUNNER_TEMP/menu.log"
-          grep -F 'Tower: AppKit accepted the menu' "$RUNNER_TEMP/menu.log"
-          grep -Fx 'PASS 2 FAIL 0 TOTAL 2' "$RUNNER_TEMP/menu.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tower-darwin-arm64

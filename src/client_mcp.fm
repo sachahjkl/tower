@@ -33,6 +33,7 @@ Mcp_Out :: struct {
 	socket:      u64,
 	text:        string, // (owned)
 	tool_result: bool,
+	browser_image: bool,
 }
 
 // The socket a message came by, where its answer goes.
@@ -76,9 +77,10 @@ Mcp_Link :: struct {
 	target_dir: string, // last folder received by the link worker (owned)
 	moved:      Atomic(u32), // incremented when dir changes or link is renewed
 	outbox:     ^Mcp_Out,
-	replies_pending: Atomic(int), // Accepted tool calls, including a response held by the socket thread.
-	caps_sent:       Backend_Caps, // UI thread: Backend_Caps last advertised in tools/list on caps_sock
-	caps_sock:       u64, // UI thread: socket serial for caps_sent (0: not listed on current socket)
+	replies\     _pending: Atomic(int), // Accepted tool calls, including a response held by the socket thread.
+	browser_image_pending: Atomic(bool), // Includes the image held by the sender.
+	caps_sent: Backend_Caps, // UI thread: Backend_Caps last advertised in tools/list on caps_sock
+	caps_sock: u64, // UI thread: socket serial for caps_sent (0: not listed on current socket)
 }
 
 @(private = "file")
@@ -188,7 +190,9 @@ mcp_link_flush :: proc(l: ^Mcp_Link, ws: ^tk_http.Socket, socket: u64) {
 	list := mcp_take_outbox(l)
 
 	for o := list; o != nil; o = o.next {
-		if o.socket == socket { _ = l.ws.send(ws, transmute([]u8) o.text) }
+		if o.socket != socket do continue
+		if o.browser_image && (l.socket.load(.Acquire) != socket || mcp_link_over(l)) do continue
+		_ = l.ws.send(ws, transmute([]u8) o.text)
 	}
 
 	mcp_free_outbox(list, l)
@@ -212,10 +216,12 @@ mcp_free_outbox :: proc(list: ^Mcp_Out, link: ^Mcp_Link = nil) {
 	count     := 0
 
 	for item := list; item != nil; {
-		next := item.next
+		next  := item.next
+		image := item.browser_image
 		if item.tool_result { count += 1 }
 		delete(item.text, allocator)
 		memory.free(item, allocator)
+		if image && link != nil { link.browser_image_pending.store(false, .Release) }
 		item = next
 	}
 
@@ -423,11 +429,24 @@ mcp_send :: proc(to: Mcp_To, text: string) -> bool {
 		log.warn("client_mcp: an answer for a socket gone was dropped")
 		return false
 	}
-	allocator  := os.heap_allocator()
-	item       := memory.new(Mcp_Out, allocator) or { return false }
-	item.text   = strings.clone(text, allocator) or { memory.free(item, allocator); return false }
-	item.socket = to.socket
+	allocator := os.heap_allocator()
+	item      := memory.new(Mcp_Out, allocator) or { return false }
+	item.text  = strings.clone(text, allocator) or { memory.free(item, allocator); return false }
+	if mcp_publish(to, item) do return true
+	mcp_free_outbox(item)
+	return false
+}
+
+// Takes the heap item only on success. A rejected item stays with its producer.
+mcp_publish :: proc(to: Mcp_To, item: ^Mcp_Out) -> bool {
+	l := to.link
+	if l == nil || l.socket.load(.Acquire) != to.socket do return false
+	item.socket      = to.socket
 	item.tool_result = to.tool_call
+	if item.browser_image {
+		if to.socket == 0 || l.stop.load(.Acquire) || l.conn == nil || conn_stopped(l.conn) do return false
+		l.browser_image_pending.store(true, .Release)
+	}
 	head := intrinsics.atomic_load(&l.outbox)
 	if item.tool_result { _ = l.replies_pending.add(1, .Acq_Rel) }
 
@@ -439,7 +458,8 @@ mcp_send :: proc(to: Mcp_To, text: string) -> bool {
 	}
 
 	item.next = nil
-	mcp_free_outbox(item, l)
+	if item.tool_result { _ = l.replies_pending.sub(1, .Acq_Rel) }
+	if item.browser_image { l.browser_image_pending.store(false, .Release) }
 	return false
 }
 
@@ -675,6 +695,7 @@ client_mcp_capture :: proc(c: ^Conn, server: Continuity_Server, links: ^collecti
 
 client_mcp_restore :: proc(app: ^App, links: []Continuity_Tool_Link) {
 	for conn in to_slice(app.live) {
+		if conn.transport.ws_open == nil do continue
 		server := to_slice(app.servers)[conn.server]
 		if !world_enter(app, conn) do continue
 

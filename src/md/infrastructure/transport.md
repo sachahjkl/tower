@@ -2,8 +2,8 @@
 
 Every call to the server goes through the toolkit's `trame:http` (`src/http.fm`): the requests, the event stream
 (`/api/event`) and the two WebSockets (a shell's `/api/pty/.../connect`, the browser tools' `client-mcp`).
-Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux. The toolkit's design is in its
-`src/md/features/streams.md`.
+Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux. On macOS, Trame uses system libcurl for
+HTTP and SSE and Network.framework for WSS. The toolkit's design is in its `src/md/features/streams.md`.
 
 ## Decisions
 
@@ -19,6 +19,13 @@ Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux. The
   what the toolkit has no Formula equivalent for (the toolkit's Rust crates, the WebView2 on Windows).
 - **The credentials are computed once.** `Http` holds the base address and the `Authorization` header (Basic, user
   `opencode`), built when a server is chosen. Threads read it and never change it.
+- **Select socket features from the configured address.** On macOS, offer remote shells and client MCP over WSS for
+  HTTPS addresses. For plain HTTP, offer those features only at `127.0.0.1`, the plain socket address Trame accepts.
+  Leave HTTP and SSE available when the address has no socket transport. Restore client MCP links only for connections
+  with a socket transport. Do not probe a socket on the interface thread.
+- **Use the configured origin for the WebSocket handshake.** Build the handshake URL from the server address and an
+  absolute path. Use WSS for HTTPS even when TLS or the upgrade fails. Let Trame verify the peer and refuse redirects
+  on Darwin. The HTTP proxy and any redirects remain the HTTP client's responsibility.
 - **A request is bounded as a whole: `REQUEST_TIMEOUT`, 3 minutes.** The old client bounded the wait for the answer
   (60 s) and the body (120 s) apart; 3 minutes covers the sum. A body is bounded by `REQUEST_MAX_BYTES` (256 MiB: a
   long session's export).

@@ -14,7 +14,8 @@ tk_http :: #import "trame:http"
 #import "trame:ui"
 
 Conn :: struct {
-	number:     u64,
+	number: u64,
+	connect_request: Maybe(u64),
 	app:        ^App, // (for its threads: the_app is the interface's)
 	http:       Http,
 	transport:  Transport,
@@ -36,7 +37,8 @@ Conn :: struct {
 	// What uses it, on the interface's thread only: the App while it is the one connected, each request until its answer ran, each
 	// thread that reads it until its last post ran. A thread lets go by a post: what it posted before, with this pointer in it, has run
 	// by then, and no newer Conn at the same address can be taken for it.
-	holders:    int,
+	holders: int,
+	refused_releases: Atomic(int), // Final posts that could not return their holds to the interface.
 	caps:       Backend_Caps, // what it feeds: opencode's server all, an ACP agent a part
 	acp:        ^Acp, // an ACP agent's process and its translation (nil: a server)
 	acp_client: ^Acp_Client,
@@ -141,12 +143,14 @@ conn_release :: proc(app: ^App, c: ^Conn) {
 	app_chore(app, conn_free_work, c)
 }
 
-// From a thread that held it: its posts run first (Conn.holders). A post refused (the program ends) keeps it.
+// From a thread that held it: its posts run first. A refusal keeps the hold but ends publication.
 conn_release_post :: proc(c: ^Conn) {
-	ui.post(&c.app.state, proc(data: rawptr, word: u64) {
+	if !ui.post(&c.app.state, proc(data: rawptr, _: u64) {
 			c := (^Conn)(data)
 			conn_release(c.app, c)
-		}, c)
+		}, c) {
+		_ = c.refused_releases.add(1, .Release)
+	}
 }
 
 // Its threads are told to stop: a server left, the window closed.
@@ -207,15 +211,16 @@ CHORE_SUBMISSIONS :: 128
 
 App_Chore :: struct { work: tasks.Work, data: rawptr }
 
-app_chore :: proc(app: ^App, work: tasks.Work, data: rawptr) {
+app_chore :: proc(app: ^App, work: tasks.Work, data: rawptr) -> bool {
 	pool := &app.cx.chores
 	#if #config(TEST, false) {
-		if pool.o.threads == 0 { work(data); return }
+		if pool.o.threads == 0 { work(data); return true }
 	}
 	app.live_update.chores_dirty = true
-	if app.cx.chores_pending.count == 0 && tasks.submit(pool, work, data) do return
-	_ = collections.append(&app.cx.chores_pending, App_Chore {work, data})
+	if app.cx.chores_pending.count == 0 && tasks.submit(pool, work, data) do return true
+	if collections.append(&app.cx.chores_pending, App_Chore { work, data }) != .None do return false
 	ui.wake_within(&app.state, 4)
+	return true
 }
 
 app_chores_submit_pending :: proc(app: ^App) {

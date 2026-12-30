@@ -136,7 +136,8 @@ App :: struct {
 	notices:      Notices, // settings module
 	missed:       Missed, // what the person missed: its log and its view
 	film:         Film, // film module
-	start_session: string,
+	launch_first, launch_last: ^Cli_Launch_Entry,
+	installed_window_check:    bool,
 	cli:        Cli_Options, // the command line, read once at start
 	cfg_prefs:  config.Prefs, // the preferences
 	prefs_file: string, // where they are saved ("": nowhere)
@@ -161,9 +162,11 @@ App :: struct {
 	devtools:        ^devtools.Server, // TRAME_DEVTOOLS=<port>: driven over the Chrome DevTools Protocol (the toolkit's trame cdp, or trame:cdp in towertool)
 	install:         prefs_page.Install, // the install: its offer, its dialog, the settings' Installation page
 	setup_offer:     bool,
+	setup_requested: bool,
 	about_open:      bool, // the toolkit's About modal (setup module about_frame)
 	crash_bar:       crash_bar.Bar, // the last session's crash, said in a bar under the title bar
 	quit: bool,
+	terminal_closing: Atomic(bool),
 	// the program's file as it started (heap): an update moves the running file aside (<exe>.old on Windows), after which the
 	// system names the moved one; Restart needs the place, which holds the new copy (the updater finds its own)
 	exe: string,
@@ -301,7 +304,14 @@ main_window_adopt :: proc(app: ^App) {
 	h.builds      = main_builds
 	h.hold        = proc(h: ^host.Host, size: draw.Vec2) -> int { return frame_held_ms((^App)(h.user), size) }
 	h.after_frame = main_after_frame
-	#if target.OS == .Darwin { darwin_menu_publish(app) }
+	#if target.OS == .Darwin {
+		if app.installed_window_check {
+			h.after_build = proc(h: ^host.Host) {
+				platform.window_test_ready(h.win, connected_window_content((^App)(h.user)))
+			}
+		}
+		darwin_menu_publish(app)
+	}
 }
 
 // How the frame is paced: the toolkit's pacer (on the cadence model). What matters most here is the resize step: a frame
@@ -360,10 +370,7 @@ main_input :: proc(h: ^host.Host, read: []platform.Event) -> []platform.Event {
 	events := live_update_filter_input(app, read)
 	if live_update_input_blocked(app) do return nil
 	if h.owner != nil do return term_events(app, &h.state, events) // (a view's window: its grids' keys, nothing of the main window's)
-	#if target.OS == .Darwin {
-		if !h.win.offscreen { darwin_launch_frame(app) }
-		darwin_menu_input(app)
-	}
+	#if target.OS == .Darwin { darwin_menu_input(app) }
 	theme_follow_system(app) // (the system went light or dark: an integer compared)
 	app.cx.shared_moved = false
 
@@ -518,6 +525,7 @@ main_after_frame :: proc(h: ^host.Host) {
 	output_views_tick(app)
 	web_events_drain(app) // (the one place: what the page said during the frame, a modal dialog's message loop included)
 	nav_apply(app)
+	cli_launch_frame(app)
 	if !live_update_input_blocked(app) { commands_apply(app) }
 	btw_detach_follow(app)
 	preview_follow(app)
@@ -696,21 +704,32 @@ POSTS_PER_BUILD :: 4000
 CHECK_FRAME_SLEEP_MS :: 50 // --frames=N
 ANIMATION_WAIT\  _MS :: 16 // the longest sleep while something pulses (33 made a stutter of what glides)
 
+@(private = "file")
+Startup_Load :: struct {
+	app: ^App,
+	chores_ready: bool,
+}
+
 // Store writers keep pointers into App. Load in place before any window can observe partial state.
+@(private = "file")
 startup_load :: proc(data: rawptr) {
-	app := (^App)(data)
-	_    = platform.dark_mode_preferred()
+	startup := (^Startup_Load)(data)
+	app     := startup.app
+	_        = platform.dark_mode_preferred()
 	stores_open(app)
 	servers_init(app)
 	prefs_load(app, prefs_path())
 	ui.views_init(&app.program_views, {path = views_path(app.prefs_file)})
+	// ui.init also asks for the pool. Start it here so that call only reads the pointer.
+	startup.chores_ready = ui.chores() != nil
+	if !startup.chores_ready do return
+	app.devtools, _ = devtools.start_prepare("opencode")
 }
 
 app_init :: proc(app: ^App) {
 	_ = platform.drop_target_enable(app.win, true)
 	#if target.OS == .Darwin { platform.drop_target_effects(app.win, { .Copy }) }
 	message_id_seed()
-	_ = ui.chores()
 	_ = platform.os_animations_enabled()
 	app.cx.theme.scheme = platform.color_scheme_serial()
 	app.exe = app.live_update.canonical
@@ -726,14 +745,17 @@ app_init :: proc(app: ^App) {
 	logo_load(app)
 	views_start(app) // (ui.init selected the state: the sidebar's owner)
 	palette_start(app) // (after the preferences: the settings source reads them)
-	// (the announcer: a refusal of the desktop when it follows general.menu or general.autostart is said, not only logged)
-	installation := setup_options()
-	installation.executable = app.exe
-	prefs_page.install_init(&app.install, &app.cfg_prefs, installation, &app.announcer)
-	prefs_page.install_vendor_mark(&app.install, &app.r, APP_PUBLISHER_MARK) // (the setup's "By" line, as the site's foot)
+	#if target.OS != .Darwin {
+		// The announcer reports failures to apply the desktop integration preferences.
+		installation := setup_options()
+		installation.executable = app.exe
+		prefs_page.install_init(&app.install, &app.cfg_prefs, installation, &app.announcer)
+		prefs_page.install_vendor_mark(&app.install, &app.r, APP_PUBLISHER_MARK)
+	}
 	licence_init(app)
 	zooms_load(app)
 	ui.post_configure(&app.state, capacity = POSTS_CAPACITY, overflow = .Block, per_build = POSTS_PER_BUILD, on_drop = on_drop)
+	app.stores.failure_link.store(ui.task_link(&app.state), .Release)
 	tasks.start(&app.cx.chores, {threads = CHORES_WORKERS, submission_capacity = CHORE_SUBMISSIONS})
 	file_link_preview_start(app)
 	downloads_prepare(app)
@@ -778,7 +800,7 @@ main :: proc() {
 	temp_arena := mem.growing_arena_make(os.heap_allocator())
 	defer mem.destroy(&temp_arena)
 	_ctx_temp := context; _ctx_temp.temp_allocator = mem.allocator(&temp_arena); context = _ctx_temp
-	#if target.OS != .Darwin { acp_service_entrypoint() }
+	#if LOCAL_AGENT_SUPPORTED { acp_service_entrypoint() }
 	app := (mem.new(App, context.allocator) or_else nil)
 	if app == nil do os.exit(1)
 	the_app    = app
@@ -827,7 +849,13 @@ main :: proc() {
 		if forwarded { os.exit(0) }
 		if owns { live_update_recover(&owner) }
 	}
-	#if target.OS == .Darwin { darwin_instance_start(app, opts) }
+	#if target.OS == .Darwin {
+		if !installed_window_prepare(app, opts) {
+			_ = os.write_standard_error("tower: Cannot isolate the ready-window launch\n")
+			os.exit(1)
+		}
+		darwin_instance_start(app, opts)
+	}
 	// (the files keep the technical name; their folders are the program's, in its vendor's; starts the early graphics device)
 	program := host.program_start({name = APP_SLUG, folder = APP_FOLDER, version = APP_VERSION, no_session = candidate}, os.heap_allocator())
 	_ctx_log := context; _ctx_log.logger = program.logger; context = _ctx_log
@@ -835,14 +863,19 @@ main :: proc() {
 
 	app.cli         = opts
 	app.setup_offer = target.OS != .Darwin && opts.command != .Setup && os.get_env("TOWER_NO_SETUP", context.temp_allocator) == ""
-	app.start_session = opts.session // --session=<id>: the session opened at start (else the latest)
-	app.scale         = opts.scale
+	app.scale       = opts.scale
 	app.seek_subagent = opts.seek_subagent // (the view follows the bottom: Chat_Scroll's zero state)
 	chat_home(app)
 
-	if !tasks.run_startup(startup_load, app) {
+	startup := Startup_Load {.app}
+	if !tasks.run_startup(startup_load, &startup) {
 		render.release_preloaded_device()
 		startup_fail(APP_TITLE, "Cannot start the settings worker")
+		os.exit(1)
+	}
+	if !startup.chores_ready {
+		render.release_preloaded_device()
+		startup_fail(APP_TITLE, "Cannot start the interface workers")
 		os.exit(1)
 	}
 
@@ -857,11 +890,13 @@ main :: proc() {
 	#if target.OS == .Darwin { integrated = !config.bool_of(&app.cfg_prefs, prefs_page.SYSTEM_TITLE_PREF) }
 	app.win = platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, transparent = true, integrated_title = integrated)
 	if app.win == nil {
+		shutdown_startup_failure(app)
 		render.release_preloaded_device()
 		startup_fail(APP_TITLE, "no window")
 		os.exit(1)
 	}
 	if !fonts_init(app) {
+		shutdown_startup_failure(app)
 		render.release_preloaded_device()
 		startup_fail(APP_TITLE, "no UI font")
 		os.exit(1)
@@ -871,6 +906,7 @@ main :: proc() {
 	}
 	if !render.init_window(&app.r, app.win, app.win.size, transparent = true) {
 		why := render.init_failure_text(&app.r, context.temp_allocator)
+		shutdown_startup_failure(app)
 		startup_fail(APP_TITLE, why != "" ?why: "no renderer")
 		os.exit(1)
 	}
@@ -885,7 +921,6 @@ main :: proc() {
 	}
 	app.previews.host = web_host_system()
 	platform.set_dark_title(app.win, !app.cx.theme.light)
-	app.devtools = devtools.start_from_env(app.win, "opencode")
 	main_window_adopt(app)
 	// Wayland needs to configure the toplevel before any buffer is attached.
 	app.window.no_picture = candidate
@@ -900,13 +935,18 @@ main :: proc() {
 
 	// the event stream: its first connection loads everything (stream_up)
 	if candidate {
-		if reason := transfer_state_restore(app, app.live_update.snapshot); reason != "" { live_update_refuse_startup(app, reason) }
+		if reason := transfer_state_restore(app, app.live_update.snapshot); reason != "" {
+			live_update_refuse_startup(app, reason)
+		}
 		render.set_fixed_surface(&app.r, platform.monitor_size(app.win))
-		if !live_services_prepare(app) { live_update_refuse_startup(app, "The service manifest did not validate") }
+		if !live_services_prepare(app) {
+			live_update_refuse_startup(app, "The service manifest did not validate")
+		}
 		if app.continuity.manifest.server_url != "" { server_connect(app, app.server, all = true) }
 	} else {
 		server_connect(app, app.server, all = true)
 	}
+	_ = devtools.start_from_env_async(app.devtools, app.win)
 
 	if frames := opts.frames; frames >= 0 { // --frames=N: N frames of the hidden window, then exit (a check that it runs)
 		first: time.Duration // from the start of main to the end of the first frame
@@ -918,10 +958,10 @@ main :: proc() {
 		}
 
 		_ = os.write_standard_output(fmt.temp("tower: {} frames, {} boxes, online={}, {} sessions, {} messages, first frame {:.1f} ms\n", frames, app.state.boxes_built, online(app), app.sessions.count, main_pane(app).chat.messages.count, time.duration_milliseconds(first)))
-		moshi_visual_stop(app)
-		md_images_stop(app)
-		stores_close(app)
-		host.program_end(&program)
+		if !app_shutdown(app, &program) {
+			_ = os.write_standard_error("tower: Cannot start a shutdown worker\n")
+			os.exit(1)
+		}
 		os.exit(0)
 	}
 
@@ -938,11 +978,14 @@ main :: proc() {
 	hosts := [1]^host.Host {&app.window}
 
 	for !app.quit && (!platform.is_closed(app.win) || app.window.close_asked != nil) {
-		if due, _ := host.hosts_due(hosts); !due {
+		launch_due := false
+		#if target.OS == .Darwin { launch_due = darwin_launch_pending() }
+		if due, _ := host.hosts_due(hosts); !due && !launch_due {
 			film_slow_tick(app)
 			host.hosts_wait(hosts)
 		}
 		frame(app) // (what it still owes goes down there: host_frame)
+		#if target.OS == .Darwin { darwin_launch_frame(app) }
 		receiving := app.live_update.receiving
 		live_update_tick(app)
 		if receiving && !app.live_update.receiving {
@@ -953,44 +996,9 @@ main :: proc() {
 		if !live_update_input_blocked(app) { placement_track(app) }
 	}
 
-	live_update_stop(app)
-	#if target.OS == .Darwin {
-		darwin_instance_close_launches(app)
-	} else {
-		// Restart releases the instance before it starts a replacement.
-		live_update_instance_stop(app)
-	}
-	// (after the last build: which views were open is written, their windows close)
-	hex_end(app)
-	session_drag_destroy(app)
-	markdown.diagrams_destroy(&app.equations)
-	ui.views_destroy(&app.program_views)
-	file_link_preview_stop(app)
-	moshi_visual_stop(app)
-	md_images_stop(app)
-	threads_stop(app)
-	updates_stop(app) // (before the state's posts close: no news after it)
-	downloads_stop(app) // (their temps removed: the window is gone, nothing waits on a frame)
-	server_files_end(app) // (the thumbnails' workers stop before the state's posts close)
-	if !app.live_update.transferred && app.cx.due[.Drafts].due_ms != 0 { drafts_save(app) }
-	config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
-	ui.post_close(&app.state)
-	chores_done := app_chores_finish(app)
-	stores_close(app, close_servers = chores_done) // (the server store still belongs to the chores on a timeout)
-	ui.keymap_destroy(&app.keymap) // (after the preferences' writer: the palette changes it no more)
-	zooms_destroy(app)
-	transfer_state_destroy(app)
-	sessions_end_all(app)
-	prefs_page.install_end(&app.install)
-	crash_bar.destroy(&app.crash_bar)
-	prefs_page.install_launch(&app.install) // (the window is gone: the installed copy the install's dialog opened starts)
-	app_launch_after(app)
-	delete(app.exe, os.heap_allocator())
-	host.program_end(&program)
-	#if target.OS == .Darwin {
-		_ctx_log.logger = {}; context = _ctx_log
-		// If chores timed out, process exit releases the claim after the last writer stops.
-		if chores_done { darwin_instance_stop(app) }
+	if !app_shutdown(app, &program) {
+		_ = os.write_standard_error("tower: Cannot start a shutdown worker\n")
+		os.exit(1)
 	}
 	os.exit(0)
 }
@@ -1001,7 +1009,7 @@ main_start_services :: proc(app: ^App) {
 	prefs_page.changelog_after_update(&app.changelog, &app.cfg_prefs, APP_VERSION, &app.announcer, proc(user: rawptr) {
 			settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
 		}, app)
-	prefs_page.install_offer(&app.install, &app.state, offer = app.setup_offer)
+	#if target.OS != .Darwin { prefs_page.install_offer(&app.install, &app.state, offer = app.setup_offer) }
 }
 
 // The window opens where it was, on the monitor it was on (set_placement brings it onto one that is there), unless --size asks

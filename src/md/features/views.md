@@ -72,6 +72,10 @@ window's full height. Tower keeps the toolkit's default; the person chooses othe
 
 ## The shells' strip
 
+When a window receives live terminals, restore their positions without saving a partial layout. Suspend persistence
+on the receiving views for that operation. Restore the previous policy even if persistence was already off. Trame
+continues to own the shared cache and any writes in progress.
+
 The shells' stack always has its `.Underline` tab strip (`tabs_always`, the frame's default tab style), one shell or
 several, as a terminal has: its tab says which shell it is, its "+" (`new_tab`, `i18n.later("New terminal")`) makes
 another, and each tab closes through its menu, Ctrl+W, or the stack's close button. Floating or in a window of its own,

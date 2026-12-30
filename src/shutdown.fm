@@ -1,0 +1,214 @@
+#module tower
+
+#import "base:target"
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+time :: #import "std:temporal"
+#import "std:threads"
+#import "trame:config"
+#import "trame:crash"
+#import "trame:devtools"
+#import "trame:host"
+#import "trame:instance"
+#import "trame:markdown"
+#import "trame:pictures"
+#import "trame:platform"
+#import "trame:prefs_page"
+#import "trame:tasks"
+#import "trame:ui"
+
+@(private = "file")
+Shutdown :: struct {
+	app:     ^App,
+	program: ^host.Program_Start,
+	storage: ui.Storage_Close,
+	app_chores_done, ui_chores_done: bool,
+	direct_posts_quiet: bool,
+}
+
+app_shutdown :: proc(app: ^App, program: ^host.Program_Start) -> bool {
+	if app.live_update.receiving {
+		#if LIVE_UPDATE_TEST { say("tower: candidate window closed before commit\n") }
+		live_update_exit_candidate(app)
+	}
+	shutdown := Shutdown {.app, .program}
+	#if target.OS == .Darwin { darwin_instance_close_launches() }
+
+	// No AppKit callback can build another frame once the final pump starts.
+	shutdown_close_posts(app)
+	devtools.stop_begin(app.devtools, &app.state)
+	#if target.OS != .Darwin { prefs_page.install_end_begin(&app.install) }
+
+	for window := app.gfx.hosts; window != nil; window = window.next {
+		ui.file_pickers_destroy_begin(&window.state, &shutdown.storage)
+	}
+
+	if !live_update_stop(app) {
+		_ = shutdown_run(shutdown_startup_workers, app)
+		return false
+	}
+	// A live update worker can change the listener until it has joined.
+	#if target.OS != .Darwin { instance.serve_closing_begin(app.instance_server) }
+
+	// Stop native callbacks before pumping AppKit. Keep the panels for the final layout save.
+	for app.previews.views.count > 0 {
+		view := app.previews.views.data[app.previews.views.count - 1]
+		web_close(app, view.tab)
+	}
+
+	threads_stop(app)
+	file_link_preview_clear(app)
+	file_link_free(&app.ctx_menu.target.file)
+	if !shutdown_run(shutdown_producers, &shutdown) {
+		_ = shutdown_run(shutdown_startup_workers, app)
+		return false
+	}
+
+	if shutdown.ui_chores_done {
+		session_drag_destroy(app)
+		markdown.diagrams_destroy(&app.equations)
+		ui.views_destroy_begin(&app.program_views, &shutdown.storage)
+		palette_destroy_begin(app, &shutdown.storage)
+	}
+	if shutdown.direct_posts_quiet {
+		pictures.cache_destroy(&app.pictures)
+		host.host_close(&app.window)
+		draw_discard_dialog(app)
+	} else {
+		// Destroying a detached view would also wait for any active font jobs on its State.
+		for window := app.gfx.hosts; window != nil; window = window.next {
+			if window.win != nil { platform.hide_window(window.win) }
+		}
+	}
+	return shutdown_run(shutdown_writes, &shutdown)
+}
+
+shutdown_close_posts :: proc(app: ^App) {
+	app.terminal_closing.store(true, .Release)
+	app.quit = true
+	platform.wait_deadline_clear(&app.gfx)
+
+	for window := app.gfx.hosts; window != nil; window = window.next {
+		if window.win != nil { window.win.on_frame = nil }
+		ui.post_close(&window.state)
+	}
+}
+
+shutdown_run :: proc(work: tasks.Work, data: rawptr) -> bool {
+	#if target.OS == .Darwin {
+		// Producer stops run in series. Allow time for them and for slow storage before the watchdog ends the process.
+		SHUTDOWN_PHASE_BOUND :: 40 * time.Second
+		return platform.run_shutdown(work, data, SHUTDOWN_PHASE_BOUND)
+	} else {
+		worker_context := context
+		worker_context.allocator = os.heap_allocator()
+		worker := threads.create_and_start_with_data(data, work, worker_context)
+		if worker == nil do return false
+		defer threads.destroy(worker)
+		threads.join(worker)
+		return threads.is_done(worker)
+	}
+}
+
+@(private = "file")
+shutdown_producers :: proc(data: rawptr) {
+	shutdown := (^Shutdown)(data)
+	app      := shutdown.app
+	scratch  := memory.growing_arena_make(os.heap_allocator())
+	defer memory.growing_arena_destroy(&scratch)
+	worker_context := context
+	worker_context.temp_allocator = memory.allocator(&scratch)
+	context = worker_context
+	shutdown_devtools_finish(app)
+	cli_launch_clear(app)
+	file_link_workers_stop(app)
+	moshi_visual_stop(app)
+	md_images_stop(app)
+	updates_stop(app)
+	downloads_stop(app)
+	server_files_end(app)
+	hex_end(app)
+	shutdown.app_chores_done    = app_chores_finish(app)
+	shutdown.ui_chores_done     = ui.chores_stop()
+	shutdown.direct_posts_quiet = shutdown.app_chores_done && shutdown.ui_chores_done && shutdown_direct_posts_quiet(app)
+
+	for window := app.gfx.hosts; window != nil; window = window.next {
+		if window == &app.window && !shutdown.direct_posts_quiet do continue
+		_ = ui.post_discard_closed(&window.state)
+	}
+}
+
+shutdown_startup_failure :: proc(app: ^App, state: ^ui.State = nil) {
+	if state != nil { shutdown_close_posts(app) }
+	devtools.stop_begin(app.devtools, state)
+	if !shutdown_run(shutdown_startup_workers, app) {
+		_ = os.write_standard_error("tower: Cannot start a shutdown worker\n")
+	}
+}
+
+@(private = "file")
+shutdown_startup_workers :: proc(data: rawptr) {
+	shutdown_devtools_finish((^App)(data))
+	_ = ui.chores_stop()
+}
+
+@(private = "file")
+shutdown_devtools_finish :: proc(app: ^App) {
+	devtools.stop_finish(app.devtools)
+	app.devtools = nil
+}
+
+@(private = "file")
+shutdown_direct_posts_quiet :: proc(app: ^App) -> bool {
+	if !instance.serve_closing_done(app.instance_server) || tasks.counts(&app.hex.service.control).threads != 0 ||
+	app.file_preview.started || app.markdown_images.started || app.moshi_visual.started ||
+	app.server_files.thumbs.started || tasks.counts(&app.downloads.pool).threads != 0 do return false
+
+	for conn in collections.to_slice(&app.cx.conns) {
+		// A live world owns one hold. Any other hold must have ended publication before we free the queue.
+		publishing_holds := conn.holders - conn.refused_releases.load(.Acquire)
+		if publishing_holds != 1 || (conn != app.conn && conn.world == nil) || conn.acp != nil || conn.acp_client != nil do return false
+	}
+
+	return true
+}
+
+@(private = "file")
+shutdown_writes :: proc(data: rawptr) {
+	shutdown := (^Shutdown)(data)
+	app      := shutdown.app
+	scratch  := memory.growing_arena_make(os.heap_allocator())
+	defer memory.growing_arena_destroy(&scratch)
+	worker_context := context
+	worker_context.temp_allocator = memory.allocator(&scratch)
+	context = worker_context
+	#if target.OS != .Darwin {
+		if shutdown.ui_chores_done { prefs_page.install_end_finish(&app.install) }
+	}
+	ui.storage_close_finish(&shutdown.storage)
+	if !app.live_update.transferred && app.cx.due[.Drafts].due_ms != 0 { drafts_save(app) }
+	config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
+	stores_finish(app, close_servers = shutdown.app_chores_done)
+	if !shutdown.direct_posts_quiet {
+		// A detached producer can still log. Clear the session marker while the profile is ours.
+		if shutdown.program.session { crash.end_session() }
+		#if target.OS == .Darwin {
+			darwin_instance_finish(release_profile = false)
+		} else {
+			if app.install.launch != "" || app.launch_after != "" || shutdown.program.restart {
+				_ = os.write_standard_error("tower: Cannot restart while shutdown work is active\n")
+			}
+		}
+		return
+	}
+	#if target.OS == .Darwin {
+		host.program_end(shutdown.program)
+		darwin_instance_finish(release_profile = true)
+	} else {
+		live_update_instance_stop(app)
+		prefs_page.install_launch(&app.install)
+		app_launch_after(app)
+		host.program_end(shutdown.program)
+	}
+}

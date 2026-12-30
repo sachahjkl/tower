@@ -1,0 +1,159 @@
+#module tower
+
+#import "base:target"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+time :: #import "std:temporal"
+#import "std:testing"
+#import "std:threads"
+tk_base :: #import "trame:base"
+#import "trame:devtools"
+#import "trame:host"
+#import "trame:instance"
+#import "trame:platform"
+#import "trame:prefs_page"
+#import "trame:testkit"
+#import "trame:ui"
+
+@(test)
+instance_quit_closes_admission_in_every_window :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	detached: host.Host
+	ui.post_configure(&detached.state)
+	defer ui.destroy(&detached.state)
+	app.gfx.hosts, detached.next = &detached, &app.window
+	defer { app.gfx.hosts = nil }
+
+	shutdown_close_posts(app)
+	instance_message(app, transmute([]u8) string(instance.MESSAGE_QUIT))
+	testing.expect(t, !ui.posts_pending(&app.state), "a late launcher cannot post Quit")
+	testing.expect(t, !ui.post(&detached.state, proc(_: rawptr, _: u64) {}), "a detached window also refuses posts")
+	testing.expect_value(t, ui.post_stats(&app.state).run, u64(0))
+}
+
+#if devtools.TRAME_DEVTOOLS {
+	@(test)
+	devtools_startup_failure_consumes_unsubmitted_and_refused_servers :: proc(t: ^testing.T) {
+		heap := os.heap_allocator()
+		app  := memory.new(App, heap) or { testing.expect(t, false, "allocate Tower"); return }
+		defer memory.free(app, heap)
+
+		for refuse in [false, true] {
+			if !testkit.run_worker(t, proc(data: rawptr) {
+					app := (^App)(data)
+					_    = ui.chores()
+					app.devtools, _ = devtools.start_prepare("Tower test")
+				}, app) do return
+			if !testing.expect(t, app.devtools != nil, "Tower owns the prepared server") do return
+			testing.expect_value(t, devtools.start_status(app.devtools), devtools.Start_Status.Pending)
+			if refuse {
+				// An incomplete window has no wake target. Refusal leaves the prepared server with Tower.
+				window: platform.Window
+				testing.expect_value(t, devtools.start_from_env_async(app.devtools, &window), devtools.Start_Status.Refused)
+			}
+			shutdown_startup_failure(app)
+			if !testing.expect(t, app.devtools == nil, "the shutdown worker consumed the server") do return
+		}
+	}
+
+	@(test)
+	devtools_startup_closes_after_async_submission :: proc(t: ^testing.T) {
+		heap := os.heap_allocator()
+		app  := memory.new(App, heap) or { testing.expect(t, false, "allocate Tower"); return }
+		defer memory.free(app, heap)
+		enabled := false
+		if !testkit.run_worker(t, proc(data: rawptr) {
+				(^bool)(data)^ = os.get_env("TRAME_DEVTOOLS", context.temp_allocator) != ""
+			}, &enabled) do return
+		if !testing.expect(t, !enabled, "unset TRAME_DEVTOOLS to run this offscreen test without a listener") do return
+		if !testkit.run_worker(t, proc(data: rawptr) {
+				app := (^App)(data)
+				_    = ui.chores()
+				app.devtools, _ = devtools.start_prepare("Tower test")
+			}, app) do return
+		// The wake target belongs to an offscreen window. No renderer or native view is needed.
+		app.win = platform.open_window_offscreen("Tower test", {1, 1})
+		defer platform.destroy_window(app.win)
+		if !testing.expect(t, app.win != nil) {
+			shutdown_startup_failure(app)
+			return
+		}
+		app.gfx.hosts = &app.window
+		ui.post_configure(&app.state)
+		defer ui.destroy(&app.state)
+
+		testing.expect_value(t, devtools.start_from_env_async(app.devtools, app.win), devtools.Start_Status.Pending)
+		shutdown_startup_failure(app, &app.state)
+		testing.expect(t, app.devtools == nil, "the shutdown worker consumed the submitted server")
+		testing.expect(t, !ui.post(&app.state, proc(_: rawptr, _: u64) {}), "the window stopped admitting posts")
+	}
+}
+
+#if target.OS != .Darwin {
+	@(test)
+	instance_shutdown_keeps_the_profile_with_a_direct_publisher :: proc(t: ^testing.T) {
+		{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+		app := bench_new()
+		app.gfx.hosts = &app.window
+		defer { app.gfx.hosts = nil }
+		program: host.Program_Start = {allocator = os.heap_allocator()}
+		options      := instance.Instance_Options {name = fmt.temp("shutdown-{}", os.pid()), wait_ms = -1}
+		first, owner := instance.acquire(options, nil)
+		if !testing.expect_value(t, first, instance.Outcome.First) do return
+		app.instance_server = instance.serve_start(owner, instance_message, app)
+		if !testing.expect(t, app.instance_server != nil) do return
+		defer live_update_instance_stop(app)
+
+		instance.serve_closing_begin(app.instance_server)
+		started := time.monotonic_now()
+		// Give the local listener time to retire, so only the transport hold can prevent release.
+		LISTENER_BOUND :: 3 * time.Second
+
+		for !instance.serve_closing_done(app.instance_server) {
+			if !testing.expect(t, time.monotonic_since(started) < LISTENER_BOUND, "listener did not close") do return
+			threads.yield()
+		}
+
+		conn_hold(app.conn)
+		prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options())
+		#if devtools.TRAME_DEVTOOLS {
+			app.devtools = devtools.start_local(nil)
+			if !testing.expect(t, app.devtools != nil) do return
+			// A nonzero key stands for a box highlighted in the live main state.
+			ui.set_inspected(&app.state, 1)
+		}
+		Check :: struct {
+			app:     ^App,
+			program: ^host.Program_Start,
+			ok:      bool,
+			blocking_calls: int,
+		}
+		check := Check {.app, program = &program}
+		// Mark a dedicated thread so later tests do not inherit an interface thread.
+		if !testing.expect(t, shutdown_run(proc(data: rawptr) {
+					check := (^Check)(data)
+					tk_base.interface_thread_mark()
+					before  := tk_base.blocking_count_here()
+					check.ok = app_shutdown(check.app, check.program)
+					check.blocking_calls = tk_base.blocking_count_here() - before
+				}, &check), "start the test interface thread") do return
+		if !testing.expect(t, check.ok, "shutdown workers ran") do return
+		testing.expect_value(t, check.blocking_calls, 0)
+		testing.expect(t, app.install.ending && app.install.prefs == nil && app.install.watch == 0, "Setup detached")
+		#if devtools.TRAME_DEVTOOLS {
+			testing.expect(t, app.state.inspected == 0, "DevTools detached from the main state")
+			testing.expect(t, app.devtools == nil, "the shutdown worker consumed the server")
+		}
+		second, other := instance.acquire(options, nil)
+		if second == .First { instance.owner_stop(&other) }
+		testing.expect_value(t, second, instance.Outcome.Unresponsive)
+		testing.expect(t, app.instance_server != nil, "the old profile is still claimed")
+
+		refused := ui.post_stats(&app.state).refused
+		conn_release_post(app.conn)
+		testing.expect_value(t, ui.post_stats(&app.state).refused, refused + 1)
+		testing.expect_value(t, app.conn.refused_releases.load(.Acquire), 1)
+	}
+}

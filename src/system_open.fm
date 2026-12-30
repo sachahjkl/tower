@@ -3,18 +3,22 @@
 // replaces it, so that a test never starts a program, a terminal or a browser on the person's desktop.
 #module tower
 
+#import "base:intrinsics"
 #import "base:target"
 
 #import "std:memory"
 #import "std:os"
+#import "std:path"
 #import "std:strings"
 #import "trame:desktop"
+#import "trame:tasks"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
 
 System_Open_Kind :: enum u8 { Url, Path, Reveal, Terminal }
 
-SYSTEM_TERMINAL_SUPPORTED :: target.OS != .Darwin
+// Bound the copy of the server's directory on the interface thread to one Linux path buffer.
+SYSTEM_TERMINAL_PATH_BYTES :: 4096
 
 // A test's: what would be opened, instead of the system (the tests' harness sets it: bench_new, bench_app). nil: the system.
 system_open_hook: proc(target: string, kind: System_Open_Kind)
@@ -30,7 +34,7 @@ system_open :: proc(target: string, kind := System_Open_Kind.Path) {
 	case .Url: ui.open(target, .Url)
 	case .Path: ui.open(target, .Path)
 	case .Reveal: ui.open(target, .Reveal)
-	case .Terminal: system_terminal_start(target)
+	case .Terminal: system_terminal_start(the_app, built_state(the_app), target)
 	}
 }
 
@@ -44,26 +48,78 @@ system_open_kind_of :: proc(k: ui.Open_Kind) -> System_Open_Kind {
 	return .Path
 }
 
-@(private = "file")
-Terminal_Start :: struct { dir: string, ok: bool }
+// Path syntax only. On Windows, a current-drive path or a network share does not name a local drive.
+system_terminal_available :: proc(dir: string) -> bool {
+	if dir == "" || len(dir) >= SYSTEM_TERMINAL_PATH_BYTES do return false
+	#if target.OS == .Windows {
+		return dir[0] != '/' && dir[0] != '\\' && path.is_absolute(dir)
+	} else #if target.OS == .Darwin || target.OS == .Linux {
+		return dir[0] == '/'
+	} else {
+		return false
+	}
+}
 
-// The system's terminal in `dir` (desktop.open_terminal), started on the chores; a refusal said back on the interface's thread.
 @(private = "file")
-system_terminal_start :: proc(dir: string) {
-	if dir == "" { ui.announce(&the_app.announcer, .Warn, i18n.tr("No terminal could be started in that folder")); return }
-	j    := (memory.new(Terminal_Start, os.heap_allocator()) or_else nil)
-	j.dir = (strings.clone(dir, os.heap_allocator()) or_else "")
-	ui.task(built_state(the_app), proc(d: rawptr) {
-			j   := (^Terminal_Start)(d)
-			j.ok = desktop.open_terminal(j.dir)
-		}, proc(d: rawptr, _: u64) {
-			j := (^Terminal_Start)(d)
-			if !j.ok { ui.announce(&the_app.announcer, .Warn, i18n.tr("No terminal could be started in that folder")) }
-			delete(j.dir, os.heap_allocator())
-			memory.free(j, os.heap_allocator())
-		}, j, proc(d: rawptr) {
-			j := (^Terminal_Start)(d)
-			delete(j.dir, os.heap_allocator())
-			memory.free(j, os.heap_allocator())
-		})
+Terminal_Start :: struct {
+	app:   ^App,
+	dir:   string,
+	open:  proc(dir: string) -> bool,
+	reply: ^ui.Task_Reply,
+	ok:    bool,
+}
+
+@(private)
+system_terminal_start :: proc(app: ^App, owner: ^ui.State, dir: string,
+	open: proc(dir: string) -> bool = desktop.open_terminal, queue: ^tasks.Pool = nil) {
+	if app.terminal_closing.load(.Acquire) do return
+	submitted := false
+	defer if !submitted { system_terminal_failed(app) }
+	if owner == nil || intrinsics.atomic_load(&owner.posts.closed) || !system_terminal_available(dir) do return
+	heap     := os.heap_allocator()
+	job      := memory.new(Terminal_Start, heap) or { return }
+	job^      = {.app, .open}
+	job.dir   = strings.clone(dir, heap) or { memory.free(job, heap); return }
+	link     := ui.task_link(owner)
+	job.reply = ui.task_reply_reserve(link)
+	ui.task_link_release(link)
+	if job.reply == nil { system_terminal_free(job); return }
+
+	options  := tasks.Add_Options {on_drop = system_terminal_drop}
+	submitted = tasks.submit(queue, system_terminal_work, job, options) if queue != nil else
+	ui.chore_submit(system_terminal_work, job, options)
+	if !submitted { system_terminal_drop(job) }
+}
+
+@(private = "file")
+system_terminal_work :: proc(data: rawptr) {
+	job := (^Terminal_Start)(data)
+	if job.app.terminal_closing.load(.Acquire) { system_terminal_drop(job); return }
+	job.ok = strings.index_byte(job.dir, 0) < 0 && os.is_dir(job.dir) &&
+	!job.app.terminal_closing.load(.Acquire) && job.open(job.dir)
+	_ = ui.task_reply_post(job.reply, proc(data: rawptr, _: u64) {
+			job := (^Terminal_Start)(data)
+			if !job.ok { system_terminal_failed(job.app) }
+			system_terminal_free(job)
+		}, job, system_terminal_free)
+}
+
+@(private = "file")
+system_terminal_drop :: proc(data: rawptr) {
+	job := (^Terminal_Start)(data)
+	ui.task_reply_release(job.reply)
+	system_terminal_free(job)
+}
+
+@(private = "file")
+system_terminal_free :: proc(data: rawptr) {
+	job  := (^Terminal_Start)(data)
+	heap := os.heap_allocator()
+	delete(job.dir, heap)
+	memory.free(job, heap)
+}
+
+@(private = "file")
+system_terminal_failed :: proc(app: ^App) {
+	ui.announce(&app.announcer, .Warn, i18n.tr("No terminal could be started in that folder"))
 }

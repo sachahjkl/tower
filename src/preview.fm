@@ -24,7 +24,7 @@ Asked_By :: enum u8 { User, Agent }
 // Where the web view stands. (nil: none, not asked for or closed.) Its failure says why, and it can be tried again.
 Web_Creating :: struct {}
 Web_Ready :: struct {}
-Web_Failed :: struct { why: string } // (owned)
+Web_Failed :: struct { why: string, navigation: bool } // why is owned
 Web_State :: union { Web_Creating, Web_Ready, Web_Failed }
 
 // What the web view says, as it says it: on the window's message loop, which also turns inside a modal dialog of the system, in the
@@ -34,16 +34,25 @@ Web_Event_Kind :: enum i32 {
 	Failed, // (data: why)
 	Source, // the address changed (data: it)
 	Title, // (data: it)
-	Loaded, // a navigation ended (id: which; data: one byte, not 0 when it succeeded)
+	Loaded, // a navigation ended (id: which; data: success byte, then optional failure reason)
 	Script, // a script's result, JSON (id: the caller's)
 	Capture, // a picture, PNG (id: the caller's)
 	Key, // a key the page had (id: virtual key)
 	Nav_Start, // a navigation began (id: which; a redirection has the same one)
+	New_Window, // main-frame request, with no user gesture guarantee
 }
 
-Web_Event :: struct { kind: Web_Event_Kind, id: u64, data: []u8, ctrl: bool } // (data owned)
+Web_Event :: struct {
+	kind:       Web_Event_Kind,
+	id:         u64,
+	data:       []u8, // owned
+	ctrl:       bool,
+	generation: Maybe(u64),
+}
 
 VK_F1 :: 0x70
+// Allow overlapping loads while keeping redirect matching bounded in the window loop.
+PREVIEW_PENDING_NAVIGATIONS_LIMIT :: 64
 
 Preview_File_Fallback :: struct {
 	url:    string, // owned until the initial navigation ends
@@ -53,15 +62,17 @@ Preview_File_Fallback :: struct {
 
 // A page of a session's browser.
 Preview_Tab :: struct {
-	app:    ^App,
-	serial: u64,
-	window: Preview_Window,
-	id:     string, // what the agents call it: the same for its whole life (owned)
-	field:  ui.Line_Edit, // the address
-	url:    string, // what the page shows (owned)
-	mapped: string, // the loopback host its last navigation translated to the server's ("": none; owned)
-	title:  string, // (owned)
-	navs:   collections.Array(u64), // the navigations under way: one can begin before the last ends
+	app:        ^App,
+	serial:     u64,
+	window:     Preview_Window,
+	id:         string, // what the agents call it: the same for its whole life (owned)
+	field:      ui.Line_Edit, // the address
+	url:        string, // what the page shows (owned)
+	mapped:     string, // the loopback host its last navigation translated to the server's ("": none; owned)
+	title:      string, // (owned)
+	navigation: Maybe(u64), // the latest navigation, even after it ends
+	navs:       collections.Array(u64), // unfinished navigation IDs
+	loading:    bool,
 	file_fallback: Preview_File_Fallback,
 	history:       Preview_History,
 	resume:        Preview_Resume,
@@ -70,11 +81,13 @@ Preview_Tab :: struct {
 	view:  ^Web_View, // its web view (nil: none, not asked for, or the limit took it: preview_trim)
 	asked: bool, // it was given an address, which may not have come yet
 	awaiting_navigation: bool,
+	requested_url:       string, // owned while a WebKit attempt can still need retry
 	focus_page: bool, // the page takes the keyboard when its view comes
 	used:       u64, // when it was last shown or driven (Previews.clock)
 	focus_address: bool, // the address takes the focus at its next build
 	placed:        [4]int, // x, y, width, height last given to the view
 	placed_shown:  bool,
+	page\ _shown:  bool, // the page's body is shown, even if a Tower overlay covers its native view
 	placed_ms:     f64,
 }
 
@@ -92,6 +105,7 @@ Preview :: struct {
 	addr_key: ui.Key, // the address field: what the page says does not overwrite what one types
 	due_new:  bool, // what the panel's boxes asked for, done where nothing is built (preview_dues)
 	due_front, due_close: ^Preview_Tab,
+	popup: Preview_Popup,
 }
 
 // The Preview's title: its front page's.
@@ -102,6 +116,7 @@ preview_title :: proc(app: ^App) -> string {
 
 // Closed, whichever way: its view, the session's browser (its tabs stay, for when it opens again).
 preview_close :: proc(app: ^App) {
+	preview_popup_clear(&app.preview)
 	preview_return_pages(app)
 	app.preview.open = false
 	preview_home(app)
@@ -123,7 +138,7 @@ preview_missing :: proc() {
 	} else #if target.OS == .Windows {
 		ui.announce(&the_app.announcer, .Warn, i18n.tr("The Preview panel needs the WebView2 runtime"))
 	} else {
-		ui.announce(&the_app.announcer, .Info, "The Preview panel is not available on macOS")
+		ui.announce(&the_app.announcer, .Warn, i18n.tr("The Preview panel needs WebKit"))
 	}
 }
 
@@ -163,8 +178,10 @@ preview_open :: proc(app: ^App, url: string, by := Asked_By.User, file_fallback:
 	t := preview_front_made(app, p)
 	if !preview_tab_blank(t) { t = preview_tab_add(app, p) }
 	preview_go(app, t, url)
-	if t.view == nil { system_open(url, .Url); return }
-	t.file_fallback = {url = (strings.clone(url, context.allocator) or_else ""), .origin}
+	#if target.OS != .Darwin {
+		if t.view == nil { system_open(url, .Url); return }
+		t.file_fallback = {url = (strings.clone(url, context.allocator) or_else ""), .origin}
+	}
 	if !p.open { preview_show(app, by) }
 }
 
@@ -189,7 +206,7 @@ preview_go :: proc(app: ^App, t: ^Preview_Tab, url: string) {
 	ui.line_edit_set(&t.field, web_navigate(app, t, url))
 }
 
-preview_loading :: proc(t: ^Preview_Tab) -> bool { return t.navs.count > 0 }
+preview_loading :: proc(t: ^Preview_Tab) -> bool { return t.loading }
 
 web_state_set :: proc(t: ^Preview_Tab, state: Web_State) {
 	if f, failed := t.web.(Web_Failed); failed { delete(f.why) }
@@ -215,22 +232,39 @@ preview_forget :: proc(app: ^App) {
 // What the web view says
 
 // On the window's message loop, possibly during a build. Leave the key's effects to web_events_drain.
-web_event_add :: proc(v: ^Web_View, kind: Web_Event_Kind, id: u64, data: []u8, ctrl := false) {
+web_event_add :: proc(v: ^Web_View, kind: Web_Event_Kind, id: u64, data: []u8, ctrl := false, generation: Maybe(u64) = nil) {
 	if v.gone do return
+	if kind == .Capture {
+		if !browser_capture_expected(v, id) do return
+		if collections.append(&v.events, Web_Event { kind = .Capture, .id, .generation }) == .None {
+			v.event_bytes += browser_capture_stage(v, id, data)
+		} else {
+			v.app.browser.capture_failed = true
+		}
+		host.host_settle(&v.app.window)
+		return
+	}
 	if kind == .Key {
 		if live_update_input_blocked(v.app) do return
 		_ = live_update_cancel_pending(v.app)
 	}
-	own := (memory.make_slice(u8, int(len(data)), context.allocator) or_else nil)
+	own := memory.make_slice_non_zeroed(u8, len(data), v.allocator) or_else nil
 	copy(own, data)
-	_ = collections.append(&v.events, Web_Event {kind, id, own, ctrl})
+	if collections.append(&v.events, Web_Event { kind, id, own, ctrl, generation }) != nil {
+		memory.free(own, v.allocator)
+		return
+	}
+	v.event_bytes += len(own)
 	host.host_settle(&v.app.window)
 }
 
 web_events_drop :: proc(v: ^Web_View) {
-	for e in to_slice(v.events) { delete(e.data) }
+	for e in to_slice(v.events) {
+		if e.kind == .Capture { browser_capture_done(v.app, v, e.id, valid = false) } else { memory.free(e.data, v.allocator) }
+	}
 
 	clear(&v.events)
+	v.event_bytes = 0
 }
 
 // The frame's point for it: no build runs, and what an event does may say more (a script refused answers at once): that waits for the next.
@@ -243,24 +277,46 @@ web_events_drain :: proc(app: ^App) {
 			if tab.resume == .Scrolling { ui.wake_within(&app.state, max(1, int(tab.position.apply_until - now))) }
 		}
 		if v.events.count == 0 do continue
-		batch   := v.events
-		v.events = {}
-		app.cx.shared_moved = true
+		batch := v.events
+		v.events, v.event_bytes = {allocator = v.allocator}, 0
+		app.cx.shared_moved     = true
 
 		for e in to_slice(batch) {
 			if !v.gone { web_event_apply(app, v, e) }
-			delete(e.data)
+			else if e.kind == .Capture { browser_capture_done(app, v, e.id, valid = false) }
+			memory.free(e.data, v.allocator)
 		}
 
-		delete(batch)
+		collections.destroy(&batch)
 	}
+}
+
+@(private = "file")
+preview_view_fail :: proc(app: ^App, v: ^Web_View, why: string) {
+	t := v.tab
+	preview_position_reset(t)
+	t.awaiting_navigation, t.history.target = false, nil
+	if t.resume == .Loading { t.resume = .Failed }
+	if t.resume == .Scrolling { preview_position_finish(t, false) }
+	web_state_set(t, Web_Failed {why = (strings.clone(why, context.allocator) or_else "")})
+	clear(&t.navs)
+	t.loading = false
+	browser_calls_fail(app, v, why)
+	preview_file_fallback_finish(app, t, false)
 }
 
 // (Each to the tab of the view that said it, shown or not.)
 @(private = "file")
 web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
-	t := v.tab
-	s := string(e.data)
+	t    := v.tab
+	data := e.data
+	event_generation, has_generation := e.generation.?
+	stale := has_generation && event_generation != app.previews.host.document_generation(v.native)
+	if stale {
+		data = nil
+		if e.kind == .Script { data = transmute([]u8) string("null") }
+	}
+	s := string(data)
 	switch e.kind {
 	case .Ready:
 		web_state_set(t, Web_Ready {})
@@ -269,23 +325,20 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 			web_parent(t, w)
 			t.placed = {}
 		}
-	case .Failed:
-		preview_position_reset(t)
-		t.awaiting_navigation, t.history.target = false, nil
-		if t.resume == .Loading { t.resume = .Failed }
-		if t.resume == .Scrolling { preview_position_finish(t, false) }
-		web_state_set(t, Web_Failed {(strings.clone(s, context.allocator) or_else "")})
-		clear(&t.navs)
-		browser_calls_fail(app, v, s)
-		preview_file_fallback_finish(app, t, false)
+	case .Failed: preview_view_fail(app, v, s)
 	case .Source: preview_set_url(app, t, s)
 	case .Title: preview_set_title(t, s)
 	case .Nav_Start: preview_nav_started(app, t, e.id)
-	case .Loaded: preview_nav_ended(app, t, e.id, len(e.data) > 0 && e.data[0] != 0)
+	case .Loaded:
+		ok  := len(data) > 0 && data[0] != 0
+		why := string(data[1:]) if len(data) > 1 && !ok else ""
+		preview_nav_ended(app, t, e.id, ok, why)
 	case .Script:
 		if e.id >= PREVIEW_POSITION_SCRIPT { preview_position_reply(t, e.id, s, ui.now_ms()) }
 		else { browser_script_done(app, v, e.id, s) }
-	case .Capture: browser_capture_done(app, v, e.id, e.data)
+	case .Capture: browser_capture_done(app, v, e.id, valid = !stale, generation = e.generation)
+	case .New_Window:
+		if generation, captured := e.generation.?; captured { preview_popup_offer(app, t, s, generation) }
 	case .Key:
 		if live_update_input_blocked(app) do return
 		// (the page has the keyboard: what the program answers to must still reach it)
@@ -299,9 +352,19 @@ web_event_apply :: proc(app: ^App, v: ^Web_View, e: Web_Event) {
 // (A redirection is the same navigation, started again.)
 @(private = "file")
 preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
-	t.awaiting_navigation = false
+	for active in to_slice(t.navs) { if active == nav do return }
 
-	for n in to_slice(t.navs) { if n == nav do return }
+	if failure, failed := t.web.(Web_Failed); failed {
+		if !failure.navigation do return
+		web_state_set(t, Web_Ready {})
+	}
+
+	if t.navs.count == PREVIEW_PENDING_NAVIGATIONS_LIMIT || collections.append(&t.navs, nav) != nil {
+		preview_view_fail(app, t.view, i18n.tr("Too many preview navigations"))
+		return
+	}
+	t.navigation, t.loading = nav, true
+	t.awaiting_navigation   = false
 
 	preview_position_reset(t)
 	if t.resume == .Scrolling { preview_position_finish(t, false) }
@@ -313,27 +376,42 @@ preview_nav_started :: proc(app: ^App, t: ^Preview_Tab, nav: u64) {
 			t.file_fallback.nav = nav
 		}
 	}
-	_ = collections.append(&t.navs, nav)
 	browser_nav_started(app, t.view, nav)
 }
 
 @(private = "file")
-preview_nav_ended :: proc(app: ^App, t: ^Preview_Tab, nav: u64, ok: bool) {
-	t.awaiting_navigation = false
+preview_nav_ended :: proc(app: ^App, t: ^Preview_Tab, nav: u64, ok: bool, why: string) {
+	for active, index in to_slice(t.navs) {
+		if active != nav do continue
+		collections.ordered_remove(&t.navs, index)
+		break
+	}
 
-	for n, i in to_slice(t.navs) { if n == nav { collections.ordered_remove(&t.navs, i); break } }
+	latest, known := t.navigation.?
+	if !known || latest != nav || !t.loading {
+		browser_page_loaded(app, t, nav, false)
+		return
+	}
+	t.loading = false
+	if t.awaiting_navigation {
+		browser_page_loaded(app, t, nav, false)
+		return
+	}
 
 	if tracked, tracking := t.file_fallback.nav.?; tracking && tracked == nav { preview_file_fallback_finish(app, t, ok) }
 	preview_navigation_end(t, ok)
+	if why != "" {
+		web_state_set(t, Web_Failed {why = (strings.clone(why, context.allocator) or_else ""), navigation = true})
+		if app.preview.popup.tab == t { preview_popup_clear(&app.preview) }
+	} else {
+		delete(t.requested_url)
+		t.requested_url = ""
+	}
 	preview_page_focus(app, t)
 	browser_page_loaded(app, t, nav, ok)
 }
 
 reveal_path :: proc(path: string) { system_open(path, .Reveal) }
-
-// The system's terminal, in a session's folder (desktop.open_terminal: $TERMINAL or a common one; Windows Terminal), through
-// the door that starts it off the interface's thread and that a test replaces.
-terminal_open :: proc(dir: string) { system_open(dir, .Terminal) }
 
 // What the address bar was given: an address, a host, or a file.
 preview_address :: proc(s: string) -> string {
@@ -352,9 +430,11 @@ preview_state :: proc(app: ^App) -> ^ui.State { return view_state(app, PREVIEW_V
 
 // The web view's news (on the interface's thread, between two frames).
 preview_set_url :: proc(app: ^App, t: ^Preview_Tab, url: string) {
-	t.awaiting_navigation = false
+	// A source update alone cannot confirm that WebKit started the replacement navigation.
+	if !app.previews.host.reports_navigation_starts { t.awaiting_navigation = false }
 	editing := t.resume == .Loading && ui.line_edit_string(&t.field) != t.url
 	if url != t.url {
+		if app.preview.popup.tab == t { preview_popup_clear(&app.preview) }
 		preview_position_reset(t)
 		if t.position.restore != nil && (t.resume == .Loading || t.resume == .Scrolling) {
 			preview_position_finish(t, false)
@@ -362,7 +442,7 @@ preview_set_url :: proc(app: ^App, t: ^Preview_Tab, url: string) {
 			t.position.restore = nil
 		}
 	}
-	if t.navs.count == 0 { preview_history_source(t, url) }
+	if !preview_loading(t) { preview_history_source(t, url) }
 	delete(t.url)
 	t.url       = (strings.clone(url, context.allocator) or_else "")
 	state, key := preview_state(app), app.preview.addr_key
@@ -493,11 +573,24 @@ preview_commit :: proc(app: ^App, t: ^Preview_Tab, typed: string) {
 	preview_page_focus(app, t)
 }
 
+preview_retry :: proc(app: ^App, t: ^Preview_Tab) {
+	requested      := t.requested_url
+	t.requested_url = ""
+	defer delete(requested)
+	address := requested if requested != "" else ui.line_edit_string(&t.field)
+	if address != "" {
+		preview_commit(app, t, address)
+	} else {
+		web_start(app, t)
+	}
+}
+
 // A view takes the keyboard only once it shows and has a page: asked before, it does nothing and says nothing. (A view just made comes here
 // when its first page has loaded, and a page loading in one that is there waits as well.)
 preview_page_focus :: proc(app: ^App, t: ^Preview_Tab) {
 	_, ready := t.web.(Web_Ready)
-	if !t.focus_page || !ready || !t.placed_shown || t.navs.count > 0 || !preview_tab_shown(app, t) { return }
+	first_load_pending := t.awaiting_navigation && t.navigation == nil
+	if !t.focus_page || !ready || !t.placed_shown || first_load_pending || preview_loading(t) || !preview_tab_shown(app, t) { return }
 	t.focus_page = false
 	web_act(t, .Focus)
 }
@@ -573,11 +666,12 @@ preview_body :: proc(v: ^ui.View, app: ^App, t: ^Preview_Tab) {
 		preview_strip(app, page, em, v.shown)
 		if t == nil do return
 		preview_bar(app, t, em)
+		preview_popup_bar(&app.preview, t, em)
 		ui.next({width = ui.fill(), height = ui.fill(), axis = .X, cross = .Center})
 		b := ui.build_box({}, "###pv_page")
 		if v.shown {
 			if page != nil { page.window.body = b.rect } else { app.preview.body = b.rect }
-			if app.preview.open && t.view != nil { ui.native_child(b) }
+			if _, failed := t.web.(Web_Failed); !failed && app.preview.open && t.view != nil { ui.native_child(b) }
 		}
 		if ui.parent(b) {
 			msg    := ""
@@ -597,7 +691,9 @@ preview_body :: proc(v: ^ui.View, app: ^App, t: ^Preview_Tab) {
 				text("m", msg, ui.theme_color("faint text"), ui.Style_Mod {font_size = math.round(em * FS_NOTE)})
 				if failed {
 					ui.space(ui.SPACE_2)
-					if ui.button("pv_again", i18n.tr("Try again"), lucide.REFRESH_CW, { height = math.round(em * BUTTON_COMPACT_H_EM) }).clicked { web_start(app, t) }
+					if ui.button("pv_again", i18n.tr("Try again"), lucide.REFRESH_CW, { height = math.round(em * BUTTON_COMPACT_H_EM) }).clicked {
+						preview_retry(app, t)
+					}
 				}
 				ui.spacer(ui.fill())
 			}
@@ -640,7 +736,19 @@ preview_place :: proc(app: ^App) {
 }
 
 preview_place_page :: proc(app: ^App, t: ^Preview_Tab, r: Rect, show: bool) {
+	t.page_shown = false
 	if t.view != nil && t.view.parent != preview_window(app, t) do return
+	show := show
+	if _, failed := t.web.(Web_Failed); failed { show = false }
+	t.page_shown = show
+	#if target.OS == .Darwin {
+		// Metal cannot stack a Tower overlay above the AppKit child.
+		state := preview_state(app)
+		if t.window.open { state = view_state(app, PREVIEW_PAGE_VIEW, t.id) }
+		if show && (ui.has_native_overlay(state) || len(ui.native_input_rects(state)) != 0) {
+			show, t.focus_page = false, false
+		}
+	}
 	x, y := int(math.round(r.min.x)), int(math.round(r.min.y))
 	w, h := int(math.round(r.max.x - r.min.x)), int(math.round(r.max.y - r.min.y))
 	// A page laid out again is the browser's work, not this frame's: while the window or a splitter moves it follows at its

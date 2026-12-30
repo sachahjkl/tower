@@ -1,61 +1,119 @@
 #module tower
 
+#import "base:target"
 #import "std:collections"
+
 #import "std:memory"
 #import "std:os"
 #import "std:net/socket"
 fmt :: #import "std:format"
 net :: #import "std:net/address"
+#import "std:net/websocket"
 #import "std:strings"
+time :: #import "std:temporal"
 #import "std:testing"
+#import "std:text/ascii"
 thread :: #import "std:threads"
 #import "trame:flate"
 tk_http :: #import "trame:http"
 
-// A server of one answer, on 127.0.0.1: it reads the request's head, sends `answer`, and closes.
+// Bound fixture waits even when the client refuses an address before dialing.
+@(private = "file") HTTP_FIXTURE_WAIT :: CONNECT_TIMEOUT + time.Second
+// The short fixture headers fit in one page.
+@(private = "file") HTTP_FIXTURE_HEADER_BYTES :: 4096
+// TLS record type for a handshake (RFC 8446).
+@(private = "file") TLS_HANDSHAKE_RECORD :: 22
+
+// A server of one answer, on 127.0.0.1. It records the request, answers and closes.
 @(private = "file")
-One_Answer :: struct { socket: socket.Tcp_Listener, port: int, answer: string, head: string, thread: ^thread.Thread }
+One_Answer :: struct {
+	socket:       socket.Tcp_Listener,
+	port:         int,
+	answer, head: string,
+	reply:        proc(head: string) -> string,
+	thread:       ^thread.Thread,
+}
 
 @(private = "file")
-one_answer_start :: proc(t: ^testing.T, answer: string) -> ^One_Answer {
-	s         := (memory.new(One_Answer, context.allocator) or_else nil)
-	s.answer   = answer
-	sock, err := socket.tcp_listen({address = net.IP4_LOOPBACK, port = 0})
-	testing.expect(t, err == .None, "listen")
-	s.socket = sock
-	ep, _   := socket.local_address(sock)
-	s.port   = int(ep.port)
-	s.thread = thread.create_and_start_with_poly_data(s, proc(s: ^One_Answer) {
-			client, _, err := socket.tcp_accept(s.socket)
-			if err != .None do return
-			buf: collections.Array(u8)
-			chunk: [1024]u8
-
-			for !strings.contains(string(to_slice(buf)), "\r\n\r\n") {
-				n, e := socket.tcp_read(client, chunk)
-				if e != .None || n == 0 do break
-				_ = collections.append_slice(&buf, chunk[:n])
-			}
-
-			s.head = string(to_slice(buf))
-			_, _   = socket.tcp_write(client, transmute([]u8) s.answer)
-			socket.close(&client)
-		})
+one_answer_start :: proc(t: ^testing.T, answer: string, reply: proc(head: string) -> string = nil) -> ^One_Answer {
+	s := memory.new(One_Answer, os.heap_allocator()) or { testing.expect(t, false, "allocate fixture"); return nil }
+	s.answer, s.reply = answer, reply
+	listener, err    := socket.tcp_listen({address = net.IP4_LOOPBACK, port = 0})
+	s.socket = listener
+	if !testing.expect_value(t, err, socket.Socket_Error.None) {
+		one_answer_end(s)
+		return nil
+	}
+	endpoint, address_error := socket.tcp_local_address(listener)
+	mode_error := socket.listener_set_nonblocking(&s.socket, true)
+	if !testing.expect_value(t, address_error, socket.Socket_Error.None) ||
+	!testing.expect_value(t, mode_error, socket.Socket_Error.None) {
+		one_answer_end(s)
+		return nil
+	}
+	s.port   = int(endpoint.port)
+	s.thread = thread.create_and_start_with_poly_data(s, one_answer_work)
+	if !testing.expect(t, s.thread != nil, "start fixture") {
+		one_answer_end(s)
+		return nil
+	}
 	return s
 }
 
 @(private = "file")
-one_answer_end :: proc(s: ^One_Answer) {
-	socket.close(&s.socket)
+one_answer_work :: proc(s: ^One_Answer) {
+	ready, poll_error := socket.poll_readable(s.socket, HTTP_FIXTURE_WAIT)
+	if !ready || poll_error != .None do return
+	client, _, accept_error := socket.tcp_accept_nonblocking(s.socket)
+	if accept_error != .None do return
+	defer socket.tcp_close(&client)
+	if socket.tcp_set_nonblocking(client, false) != .None || socket.tcp_set_timeout(client, HTTP_FIXTURE_WAIT) != .None do return
+	start := time.monotonic_now()
+	buffer: [HTTP_FIXTURE_HEADER_BYTES]u8
+	count := 0
+
+	for count < len(buffer) {
+		left := HTTP_FIXTURE_WAIT - time.monotonic_since(start)
+		if left <= 0 do return
+		readable, read_poll_error := socket.poll_readable(client, left)
+		if !readable || read_poll_error != .None do return
+		received, read_error := socket.tcp_read(client, buffer[count:])
+		if read_error != .None || received <= 0 do return
+		count += received
+		if buffer[0] == TLS_HANDSHAKE_RECORD || strings.contains(string(buffer[:count]), "\r\n\r\n") do break
+	}
+
+	s.head  = strings.clone(string(buffer[:count]), os.heap_allocator()) or_else ""
+	answer := s.answer
+	if s.reply != nil { answer = s.reply(s.head) }
+	remaining := transmute([]u8) answer
+
+	for len(remaining) > 0 && time.monotonic_since(start) < HTTP_FIXTURE_WAIT {
+		written, write_error := socket.tcp_write(client, remaining)
+		if write_error != .None || written <= 0 do return
+		remaining = remaining[written:]
+	}
+}
+
+@(private = "file")
+one_answer_wait :: proc(s: ^One_Answer) {
+	if s.thread == nil do return
 	thread.join(s.thread)
 	thread.destroy(s.thread)
-	delete(s.head)
-	memory.free(s, context.allocator)
+	s.thread = nil
+}
+
+@(private = "file")
+one_answer_end :: proc(s: ^One_Answer) {
+	one_answer_wait(s)
+	socket.listener_close(&s.socket)
+	delete(s.head, os.heap_allocator())
+	memory.free(s, os.heap_allocator())
 }
 
 // Without this limit nothing ever comes to say a dead link is dead: a machine that slept leaves the socket open.
 @(test)
-the_event_stream_has_a_limit_on_silence :: proc(t: ^testing.T) {
+http_event_stream_has_a_limit_on_silence :: proc(t: ^testing.T) {
 	h := http_init("http://127.0.0.1:1/", "opencode", "secret")
 	defer http_destroy(&h)
 	r := http_stream_of(&h)
@@ -67,7 +125,7 @@ the_event_stream_has_a_limit_on_silence :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_request_with_a_body_says_it_is_json :: proc(t: ^testing.T) {
+http_request_with_a_body_says_it_is_json :: proc(t: ^testing.T) {
 	h := http_init("http://127.0.0.1:1", "opencode", "")
 	defer http_destroy(&h)
 	post := http_request_of(&h, "POST", "")
@@ -86,16 +144,18 @@ a_request_with_a_body_says_it_is_json :: proc(t: ^testing.T) {
 // A server's answers come compressed when it can, decoded for the views; the event stream is not compressed (an event
 // must come when it happens). Each call gives up on a server that does not answer after CONNECT_TIMEOUT.
 @(test)
-the_answers_come_compressed :: proc(t: ^testing.T) {
+http_answers_come_compressed :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	text   := (strings.repeat(`{"id":"ses_1","title":"a session"},`, 40, context.temp_allocator) or_else "")
 	zipped := flate.deflate(.Gzip, transmute([]u8) text, context.temp_allocator)
 	s      := one_answer_start(t, fmt.temp("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", len(zipped), string(zipped)))
-	h      := http_init(fmt.temp("http://127.0.0.1:{}", s.port), "opencode", "")
+	if s == nil do return
+	h := http_init(fmt.temp("http://127.0.0.1:{}", s.port), "opencode", "")
 	status, body, ok := http_request(&h, "GET", "/session")
 	testing.expect(t, ok)
 	testing.expect_value(t, status, 200)
 	testing.expect_value(t, body, text)
+	one_answer_wait(s)
 	head := (strings.to_lower(s.head, context.temp_allocator) or_else "")
 	testing.expectf(t, strings.contains(head, "accept-encoding: gzip"), "asked for gzip: {:q}", s.head)
 	delete(body)
@@ -111,7 +171,7 @@ the_answers_come_compressed :: proc(t: ^testing.T) {
 
 // The stream is up at its first event (the server opens each with server.connected), not before: a refusal says its status.
 @(test)
-the_stream_is_up_at_its_first_event :: proc(t: ^testing.T) {
+http_stream_is_up_at_its_first_event :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app    := bench_new()
 	the_app = app
@@ -119,18 +179,21 @@ the_stream_is_up_at_its_first_event :: proc(t: ^testing.T) {
 	c := app.conn
 
 	refused := one_answer_start(t, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	if refused == nil do return
 	c.http   = http_init(fmt.temp("http://127.0.0.1:{}", refused.port), "opencode", "pw")
 	app.link = .Retrying
 	refused_status, _ := stream_run(c)
 	testing.expect_value(t, refused_status, 401)
 	bench_drain(app)
 	testing.expect_value(t, app.link, Conn_State.Retrying)
+	one_answer_wait(refused)
 	testing.expect(t, strings.contains(refused.head, "Authorization: Basic "), "the password goes with it")
 	one_answer_end(refused)
 	http_destroy(&c.http)
 
-	up    := one_answer_start(t, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: hi\n\ndata: {\"type\":\"server.connected\",\"properties\":{}}\n\n")
-	c.http = http_init(fmt.temp("http://127.0.0.1:{}", up.port), "opencode", "")
+	up := one_answer_start(t, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: hi\n\ndata: {\"type\":\"server.connected\",\"properties\":{}}\n\n")
+	if up == nil do return
+	c.http        = http_init(fmt.temp("http://127.0.0.1:{}", up.port), "opencode", "")
 	up_status, _ := stream_run(c)
 	testing.expect_value(t, up_status, 200)
 	bench_drain(app)
@@ -143,9 +206,116 @@ the_stream_is_up_at_its_first_event :: proc(t: ^testing.T) {
 // A stream that cannot start says why in the log once per reason: a link that never comes up (no libcurl, a refusal)
 // left the log empty, since the requests wait for the stream.
 @(test)
-a_failing_stream_says_why_once :: proc(t: ^testing.T) {
+http_failing_stream_says_why_once :: proc(t: ^testing.T) {
 	testing.expect(t, stream_reason_new(0, .No_Client, 0, .None), "the first failure")
 	testing.expect(t, !stream_reason_new(0, .No_Client, 0, .No_Client), "the same again: nothing")
 	testing.expect(t, stream_reason_new(401, .None, 0, .No_Client), "another reason")
 	testing.expect(t, !stream_reason_new(200, .None, 0, .No_Client), "a stream that ended well")
+}
+
+@(test)
+http_websocket_upgrades_on_its_origin :: proc(t: ^testing.T) {
+	s := one_answer_start(t, "", proc(head: string) -> string {
+			for line in strings.lines_iterator(&head) {
+				name, value, found := strings.cut_byte(line, ':')
+				if !found || !strings.ascii_equal_fold(name, "Sec-WebSocket-Key") do continue
+				destination: [websocket.WEBSOCKET_ACCEPT_KEY_LEN]u8
+				key, err := websocket.websocket_accept_key(destination, strings.trim_space(value))
+				if err != .None do return ""
+				// A final text frame (0x81) carries the two bytes of "ok".
+				return fmt.temp("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {}\r\n\r\n\x81\x02ok", key)
+			}
+
+			return ""
+		})
+	if s == nil do return
+	defer one_answer_end(s)
+	h := http_init(fmt.temp("http://127.0.0.1:{}", s.port), "opencode", "fixture")
+	defer http_destroy(&h)
+	ws := http_ws_open(&h, "/api/pty/fixture/connect?cursor=0")
+	if !testing.expect(t, ws != nil, "upgrade") do return
+	defer tk_http.ws_close(ws)
+	message, err := tk_http.ws_recv(ws, HTTP_FIXTURE_WAIT)
+	testing.expect_value(t, err, tk_http.Error.None)
+	testing.expect_value(t, message.kind, tk_http.Message_Kind.Text)
+	testing.expect_value(t, string(message.data), "ok")
+	one_answer_wait(s)
+	testing.expect(t, strings.has_prefix(s.head, "GET /api/pty/fixture/connect?cursor=0 HTTP/1.1\r\n"))
+	testing.expect(t, ascii.contains_fold(s.head, "\r\nAuthorization: Basic b3BlbmNvZGU6Zml4dHVyZQ==\r\n"))
+}
+
+@(test)
+http_websocket_keeps_a_refused_upgrade_closed :: proc(t: ^testing.T) {
+	s := one_answer_start(t, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	if s == nil do return
+	defer one_answer_end(s)
+	h := http_init(fmt.temp("http://127.0.0.1:{}", s.port), "opencode", "fixture")
+	defer http_destroy(&h)
+	ws := http_ws_open(&h, "/api/experimental/client-mcp?name=tower")
+	defer tk_http.ws_close(ws)
+	testing.expect(t, ws == nil)
+	one_answer_wait(s)
+	testing.expect(t, strings.has_prefix(s.head, "GET /api/experimental/client-mcp?name=tower HTTP/1.1\r\n"))
+}
+
+@(test)
+http_websocket_never_downgrades_a_secure_origin :: proc(t: ^testing.T) {
+	s := one_answer_start(t, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	if s == nil do return
+	defer one_answer_end(s)
+	h := http_init(fmt.temp("https://127.0.0.1:{}", s.port), "opencode", "fixture")
+	defer http_destroy(&h)
+	ws := http_ws_open(&h, "/api/experimental/client-mcp?name=tower")
+	defer tk_http.ws_close(ws)
+	testing.expect(t, ws == nil, "a plaintext peer cannot open WSS")
+	one_answer_wait(s)
+	testing.expect(t, len(s.head) > 0 && s.head[0] == TLS_HANDSHAKE_RECORD, "the peer received TLS, not HTTP")
+}
+
+#if target.OS == .Darwin {
+	@(test)
+	darwin_http_redirect_does_not_send_credentials_to_another_origin :: proc(t: ^testing.T) {
+		destination := one_answer_start(t, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		if destination == nil do return
+		defer one_answer_end(destination)
+		redirect := one_answer_start(t, fmt.temp("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", destination.port))
+		if redirect == nil do return
+		defer one_answer_end(redirect)
+		h := http_init(fmt.temp("http://127.0.0.1:{}", redirect.port), "opencode", "fixture")
+		defer http_destroy(&h)
+		status, body, ok := http_request(&h, "GET", "/origin")
+		defer delete(body)
+		testing.expect(t, ok)
+		testing.expect_value(t, status, 200)
+		one_answer_wait(redirect)
+		one_answer_wait(destination)
+		testing.expect(t, ascii.contains_fold(redirect.head, "\r\nAuthorization: Basic "))
+		testing.expect(t, strings.has_prefix(destination.head, "GET /target HTTP/1.1\r\n"))
+		testing.expect(t, !ascii.contains_fold(destination.head, "\r\nAuthorization:"))
+	}
+}
+
+@(test)
+http_client_mcp_restore_requires_socket_transport :: proc(t: ^testing.T) {
+	app := memory.new(App) or { testing.expect(t, false, "allocate test app"); return }
+	defer memory.free(app, context.allocator)
+	conn: Conn
+	app.conn, app.link, app.prefs.tower_tools = &conn, .Online, true
+	defer collections.destroy(&app.live)
+	defer collections.destroy(&app.servers)
+	_ = collections.append(&app.live, &conn)
+	_ = collections.append(&app.servers, Server {name = "fixture"})
+
+	conn.http.base = "https://example.test"
+	conn.transport = HTTP_TRANSPORT
+	open := conn.transport.ws_open
+
+	for available in ([]bool { false, true }) {
+		conn.transport.ws_open = open if available else nil
+		client_mcp_restore(app, {{server = {"fixture", conn.http.base}, tool = TOWER_MCP_NAME, shown = true}})
+		link := conn.tower_mcp.active
+		testing.expect_value(t, link != nil, available)
+		memory.free(link, context.allocator)
+		conn.tower_mcp.active = nil
+	}
 }

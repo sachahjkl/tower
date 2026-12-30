@@ -36,6 +36,7 @@ pictures :: #import "trame:pictures"
 lucide :: #import "trame:lucide"
 notices :: #import "trame:notices"
 remote :: #import "trame:remote"
+setup :: #import "trame:setup"
 session :: #import "trame:testkit/session"
 #import "trame:testkit"
 #import "trame:testkit/unwatched"
@@ -172,7 +173,10 @@ bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS) -> (
 	pane.view.chat_scroll = Scroll_Following {}
 	app.link = .Online
 	chat_reset(&pane.chat)
-	if !testkit.run_worker(t, proc(_: rawptr) { _ = platform.dark_mode_preferred() }, nil) do return
+	if !testkit.run_worker(t, proc(_: rawptr) {
+			_ = platform.dark_mode_preferred()
+			_ = ui.chores()
+		}, nil) do return
 	app.win = platform.open_window_offscreen("opencode", BENCH_SIZE)
 	testing.expect(t, app.win != nil)
 	// Metal requires a GPU even for an offscreen surface.
@@ -237,6 +241,22 @@ the_layout_fixture_builds_without_drawing :: proc(t: ^testing.T) {
 			testing.expect(t, chat.rect.max.y > chat.rect.min.y, "the conversation is laid out")
 			testing.expect(t, app.r.present.drawn == 0, "the renderer did not draw a frame")
 		})
+}
+
+#if target.OS != .Darwin {
+	@(test)
+	setup_command_outside_build_opens_in_main_view :: proc(t: ^testing.T) {
+		unwatched.run(t, proc(t: ^testing.T) {
+				app, s := bench_app(t, draw_frames = false)
+				if !testing.expect(t, !ui.building(), "the initial command runs outside a build") do return
+				cli_show(app, {command = .Setup})
+				testing.expect(t, !ui.view_is_open(&app.program_views, setup.VIEW), "the command waits for the main build")
+				session.wait_until(s, app, proc(_: ^session.Session, app: ^App) -> bool {
+						return ui.view_is_open(&app.program_views, setup.VIEW)
+					}, "the main build opens Setup")
+				testing.expect(t, !app.setup_requested, "the main build consumed the command")
+			})
+	}
 }
 
 // A command's output, in the real interface: its grid, its bar, Close when it ended as one watched, and Escape closes it. (In the session of
@@ -432,6 +452,8 @@ bench_end :: proc(p: rawptr) {
 	end_temp := memory.growing_arena_make(os.heap_allocator())
 	defer memory.destroy(&end_temp)
 	_ctx := context; _ctx.allocator = os.heap_allocator(); _ctx.temp_allocator = memory.allocator(&end_temp); context = _ctx
+	ui.post_close(&app.state)
+	#if target.OS != .Darwin { prefs_page.install_end_begin(&app.install) }
 	session_drag_destroy(app)
 	markdown.diagrams_destroy(&app.equations)
 	ui.views_destroy(&app.program_views)
@@ -443,13 +465,16 @@ bench_end :: proc(p: rawptr) {
 	downloads_stop(app)
 	server_files_end(app)
 	config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
-	ui.post_close(&app.state)
 	_ = app_chores_finish(app, bound = 0)
 	stores_close(app) // (also calls palette_destroy, changelog_destroy and missed_close)
 	// Join every live connection's event thread and worker pool before ui.destroy and freeing App.
 	conns_join(app)
 	zooms_destroy(app)
-	prefs_page.install_end(&app.install)
+	#if target.OS != .Darwin {
+		assert(shutdown_run(proc(data: rawptr) {
+					prefs_page.install_end_finish((^prefs_page.Install)(data))
+				}, &app.install), "cannot start the Setup shutdown worker")
+	}
 	pictures.cache_destroy(&app.pictures) // (before the renderer: its textures)
 	ui.destroy(&app.state)
 	ui.keymap_destroy(&app.keymap)

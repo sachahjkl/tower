@@ -41,6 +41,7 @@ Acp_Service :: struct {
 	// The HTTP scheduler owns the credentials and lease.
 	writer, reader: string,
 	deadline:       time.Monotonic_Instant,
+	closing:        bool,
 	decision:       string,
 	generation:     u64,
 	observers:      int,
@@ -150,11 +151,15 @@ acp_service_destroy :: proc(service: ^Acp_Service) {
 }
 
 @(private = "file")
+acp_service_lease_active :: proc(service: ^Acp_Service) -> bool {
+	return !service.closing && time.monotonic_diff(time.monotonic_now(), service.deadline) > 0
+}
+
+@(private = "file")
 acp_service_check_lease :: proc(user: rawptr) {
 	service := (^Acp_Service)(user)
 
-	for {
-		if time.monotonic_diff(time.monotonic_now(), service.deadline) <= 0 do break
+	for acp_service_lease_active(service) {
 		sync.lock(&service.engine.lock)
 		limit := service.engine.arena.total_allocated > ACP_SERVICE_MIRROR_LIMIT
 		sync.unlock(&service.engine.lock)
@@ -162,6 +167,7 @@ acp_service_check_lease :: proc(user: rawptr) {
 		fiber.fiber_sleep(time.Second)
 	}
 
+	service.closing = true
 	http.server_shutdown(&service.http)
 }
 
@@ -314,7 +320,7 @@ acp_service_events :: proc(service: ^Acp_Service, response: ^http.Response_Write
 	defer _ = http.response_end_stream(response)
 	heartbeat := time.monotonic_now()
 
-	for {
+	for acp_service_lease_active(service) {
 		writer := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
 		reader := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
 		if !writer && !reader do return
@@ -323,7 +329,11 @@ acp_service_events :: proc(service: ^Acp_Service, response: ^http.Response_Write
 			renew   := writer && service.decision == ""
 			message := renew ?": owner lease\n\n": ": heartbeat\n\n"
 			if !http.response_write_chunk(response, transmute([]u8) message) do return
-			if renew { service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE) }
+			// A stream write can yield to close, expiry, freeze or claim.
+			if renew && acp_service_lease_active(service) && service.decision == "" &&
+			crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer) {
+				service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE)
+			}
 			left      = ACP_SERVICE_HEARTBEAT
 			heartbeat = time.monotonic_advance(time.monotonic_now(), left)
 		}
@@ -455,6 +465,7 @@ acp_service_dispatch :: proc(service: ^Acp_Service, request: ^http.Server_Reques
 	writer    := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
 	reader    := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
 	if !writer && !reader { http.response_write_status(response, .Unauthorized); return }
+	if !acp_service_lease_active(service) { http.response_write_status(response, .Gone); return }
 	if writer && service.decision == "" { service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE) }
 	switch request.path {
 	case "/tower-acp/subscribe":
@@ -495,7 +506,10 @@ acp_service_dispatch :: proc(service: ^Acp_Service, request: ^http.Server_Reques
 		acp_service_rotate_reader(service, response)
 	case "/tower-acp/close":
 		if !writer || service.decision != "" || request.method != .Post { http.response_write_status(response, .Forbidden); return }
-		service.deadline = time.monotonic_now()
+		service.closing = true
+		sync.lock(&service.event_lock)
+		acp_service_wake_subscribers(service)
+		sync.unlock(&service.event_lock)
 	case:
 		if !strings.has_prefix(request.path, "/api/") { http.response_write_status(response, .Not_Found); return }
 		if reader && service.observers == 0 { http.response_write_status(response, .Forbidden); return }

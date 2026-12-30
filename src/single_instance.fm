@@ -4,6 +4,7 @@
 #module tower
 
 #import "std:collections"
+#import "std:memory"
 #import "trame:fsx"
 #import "trame:handoff"
 time :: #import "std:temporal"
@@ -13,7 +14,6 @@ filepath :: #import "std:path"
 #import "std:strings"
 instance :: #import "trame:instance"
 #import "trame:platform"
-prefs_page :: #import "trame:prefs_page"
 #import "trame:ui"
 
 // The separator of the message's words: a value of the command line can hold a new line, never a NUL.
@@ -106,7 +106,7 @@ instance_display_words :: proc(o: Cli_Options, prefix := "") -> []string {
 }
 
 // The token and the options of a message (instance_message_make); the strings point into `text` (the lists: temp).
-instance_message_read :: proc(text: string) -> (token: string, o: Cli_Options) {
+instance_message_read :: proc(text: string, allocator := context.temp_allocator) -> (token: string, o: Cli_Options) {
 	words := (strings.split(text, MESSAGE_SEPARATOR, context.temp_allocator) or_else nil)
 	args  := collections.array_make(string, allocator = context.temp_allocator)
 
@@ -115,9 +115,7 @@ instance_message_read :: proc(text: string) -> (token: string, o: Cli_Options) {
 		if w != "" { _ = collections.append(&args, w) }
 	}
 
-	// (cli_read keeps its lists for the program's life: this one's are the message's)
-	_ctx := context; _ctx.allocator = context.temp_allocator; context = _ctx
-	return token, cli_read(to_slice(args))
+	return token, cli_read(to_slice(args), allocator)
 }
 
 // Serves the name once the posts' queue exists (app_init): the loop sleeps until the window has an event, so a thread of
@@ -157,39 +155,184 @@ instance_message :: proc(user: rawptr, message: []byte) {
 			}, app)
 		return
 	}
-	text := (strings.clone(string(message), os.heap_allocator()) or_else "") // (the call's own: valid only during it)
-	if !ui.post(&app.state, instance_show, rawptr(raw_data(text)), u64(len(text))) { delete(text, os.heap_allocator()) }
+	heap         := os.heap_allocator()
+	entry        := memory.new(Cli_Launch_Entry, heap) or { return }
+	entry.message = strings.clone(string(message), heap) or { memory.free(entry, heap); return }
+	{
+		// The Win32 message callback can supply the heap as its temp allocator.
+		scratch := memory.growing_arena_make(heap)
+		defer memory.growing_arena_destroy(&scratch)
+		parse_context := context
+		parse_context.temp_allocator = memory.allocator(&scratch)
+		context = parse_context
+		entry.token, entry.launch.options = instance_message_read(entry.message, heap)
+	}
+	if !ui.post(&app.state, instance_show, entry, INSTANCE_SHOW_WORD) { cli_launch_free(entry) }
 }
 
 // (the interface's thread) A second start's options: what a start shows, the session as a new root; the window to the
 // front.
 @(private = "file")
-instance_show :: proc(data: rawptr, word: u64) {
-	text := string(([^]u8)(data)[:word])
-	defer delete(text, os.heap_allocator())
-	app := the_app
-	if app == nil || live_update_input_blocked(app) do return
+instance_show :: proc(data: rawptr, _: u64) {
+	entry := (^Cli_Launch_Entry)(data)
+	app   := the_app
+	if app == nil || live_update_input_blocked(app) { cli_launch_free(entry); return }
 	_         = live_update_cancel_pending(app)
-	token, o := instance_message_read(text)
-	if o.session != "" { open_root(app, o.session) }
-	cli_show(app, o)
+	token, o := entry.token, entry.launch.options
 	platform.raise_window_token(app.win, token)
+	cli_launch_enqueue(app, entry, o)
 	host.host_settle(&app.window)
 }
 
-// What the command line asks to see (a start's, or a second start's handed over), the session left out: a start opens
-// it once the sessions are read.
+// The initial command line borrows its strings from the process arguments.
 cli_show :: proc(app: ^App, o: Cli_Options) {
-	if o.search != "" { ui.line_edit_set(&app.sidebar.search, o.search) }
-	if o.command == .Setup { prefs_page.install_open(&app.install) }
-	if o.add_server { server_edit_open(app, -1) }
-	if o.find != "" { find_show(app, main_pane(app), o.find) }
-	if o.image != "" { image_view_start(app, o.image) }
+	entry := memory.new(Cli_Launch_Entry, os.heap_allocator()) or {
+		cli_launch_attachment_lost(app)
+		return
+	}
+	cli_launch_enqueue(app, entry, o)
+}
 
-	for file in o.attach { attach_path(app, main_pane(app), file) } // (what a paste gives, without the clipboard)
+@(private = "file")
+cli_show_panels :: proc(app: ^App, o: Cli_Options) {
+	if o.search != "" { ui.line_edit_set(&app.sidebar.search, o.search) }
+	if o.command == .Setup { app.setup_requested = true }
+	if o.add_server { server_edit_open(app, -1) }
+	if o.image != "" { image_view_start(app, o.image) }
 
 	if o.diff != "" { diff_full_open_file(app, o.diff) } // (a patch in the full view)
 	if o.settings { // --settings[=page number]
 		if o.settings_page != "" { settings_open_on(app, o.settings_page) } else { settings_open(app) }
 	}
+}
+
+// A batch keeps its target while it waits for connection setup or for an attachment worker.
+Cli_Launch :: struct {
+	options:     Cli_Options,
+	session:     string, // owned, even when it came from the current pane
+	connection:  u64,
+	connect_seq: u64,
+	navigated:   bool,
+	file_index:  int,
+}
+
+Cli_Launch_Entry :: struct {
+	launch:  Cli_Launch,
+	message: string, // owned forwarded arguments; initial arguments belong to the process
+	token:   string, // borrowed from message
+	next:    ^Cli_Launch_Entry,
+}
+
+INSTANCE_SHOW_WORD :: u64(0x4c41554e4348) // "LAUNCH": the post owns a Cli_Launch_Entry.
+
+cli_launch_begin :: proc(app: ^App, launch: ^Cli_Launch, o: Cli_Options) -> bool {
+	launch.options = o
+	cli_show_panels(app, o)
+	if o.session == "" {
+		if o.find != "" { find_show(app, main_pane(app), o.find) }
+		launch.options.find = ""
+		if len(o.attach) == 0 do return false
+	}
+	session := o.session if o.session != "" else main_pane(app).chat.id
+	launch.session = strings.clone(session, os.heap_allocator()) or {
+		if len(o.attach) != 0 { cli_launch_attachment_lost(app) }
+		return false
+	}
+	launch.connect_seq = app.connect_seq
+	if app.conn != nil { launch.connection = app.conn.number }
+	return true
+}
+
+cli_launch_ready :: proc(app: ^App, launch: ^Cli_Launch) -> bool {
+	return launch.connection != 0 || app.conn != nil || launch.connect_seq != app.connect_seq
+}
+
+// A connection number names a live world even if another server now owns the window.
+@(private = "file")
+cli_launch_connection :: proc(app: ^App, launch: ^Cli_Launch) -> ^Conn {
+	matches :: proc(connection: ^Conn, launch: ^Cli_Launch) -> bool {
+		if launch.connection != 0 do return connection.number == launch.connection
+		return connection.connect_request == Maybe(u64)(launch.connect_seq)
+	}
+	if app.conn != nil && matches(app.conn, launch) do return app.conn
+
+	for connection in to_slice(app.live) {
+		if matches(connection, launch) do return connection
+	}
+
+	return nil
+}
+
+// Run at most one navigation or attachment step. A refused worker submission leaves the file at the head.
+cli_launch_step :: proc(app: ^App, launch: ^Cli_Launch) -> (done: bool) {
+	connection := cli_launch_connection(app, launch)
+	options    := launch.options
+	if connection == nil || conn_stopped(connection) {
+		if launch.file_index < len(options.attach) { cli_launch_attachment_lost(app) }
+		return true
+	}
+	launch.connection = connection.number
+	if !launch.navigated {
+		launch.navigated = true
+		if options.session != "" && app.conn == connection {
+			app.opened_first = true
+			open_root(app, launch.session)
+			return false
+		}
+	}
+	if options.find != "" {
+		if app.conn == connection {
+			if pane := composer_destination(app, main_pane(app), launch.session); pane != nil { find_show(app, pane, options.find) }
+		}
+		launch.options.find = ""
+	}
+	if launch.file_index == len(options.attach) do return true
+	if !world_enter(app, connection) do return false
+	if attach_path(app, main_pane(app), options.attach[launch.file_index], launch.session) { launch.file_index += 1 }
+	world_leave(app, connection)
+	return launch.file_index == len(options.attach)
+}
+
+cli_launch_attachment_lost :: proc(app: ^App) {
+	ui.announce(&app.announcer, .Warn, "The conversation changed before Tower finished attaching the files.")
+}
+
+@(private = "file")
+cli_launch_enqueue :: proc(app: ^App, entry: ^Cli_Launch_Entry, o: Cli_Options) {
+	if !cli_launch_begin(app, &entry.launch, o) { cli_launch_free(entry); return }
+	if app.launch_last == nil { app.launch_first = entry } else { app.launch_last.next = entry }
+	app.launch_last = entry
+	host.host_settle(&app.window)
+}
+
+cli_launch_frame :: proc(app: ^App) {
+	entry := app.launch_first
+	if entry == nil || app.quit || live_update_input_blocked(app) || !cli_launch_ready(app, &entry.launch) do return
+	if cli_launch_step(app, &entry.launch) {
+		app.launch_first = entry.next
+		if app.launch_first == nil { app.launch_last = nil }
+		cli_launch_free(entry)
+	}
+	if app.launch_first != nil { host.host_settle(&app.window) }
+}
+
+cli_launch_free :: proc(entry: ^Cli_Launch_Entry) {
+	heap := os.heap_allocator()
+	delete(entry.launch.session, heap)
+	if entry.message != "" {
+		delete(entry.launch.options.attach, heap)
+		delete(entry.launch.options.prefs, heap)
+		delete(entry.message, heap)
+	}
+	memory.free(entry, heap)
+}
+
+cli_launch_clear :: proc(app: ^App) {
+	for entry := app.launch_first; entry != nil; {
+		next := entry.next
+		cli_launch_free(entry)
+		entry = next
+	}
+
+	app.launch_first, app.launch_last = nil, nil
 }

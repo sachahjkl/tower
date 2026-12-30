@@ -1,5 +1,6 @@
 #module tower
 
+#import "base:target"
 #import "std:collections"
 #import "std:memory"
 #import "std:os"
@@ -11,6 +12,7 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
 #import "trame:markdown"
+#import "trame:font"
 #import "trame:platform"
 #import "trame:png"
 session :: #import "trame:testkit/session"
@@ -24,13 +26,14 @@ host :: #import "trame:host"
 pv_open :: proc(app: ^App) -> bool { return ui.view_is_open(&app.program_views, PREVIEW_VIEW) }
 
 Bench_View :: struct {
-	urls:    collections.Array(string), // every navigation asked for (owned)
-	window:  ^platform.Window,
-	bounds:  [4]int,
-	visible: bool,
-	closed:  bool,
-	moves:   int, // times it changed windows
-	focused: int, // times it was given the keyboard
+	urls:       collections.Array(string), // every navigation asked for (owned)
+	window:     ^platform.Window,
+	bounds:     [4]int,
+	visible:    bool,
+	closed:     bool,
+	moves:      int, // times it changed windows
+	focused:    int, // times it was given the keyboard
+	generation: u64,
 	position_script: string,
 }
 
@@ -1025,6 +1028,187 @@ an_unknown_tab_id_is_refused :: proc(t: ^testing.T) {
 }
 
 @(test)
+preview_confirms_only_a_current_http_new_window_request :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app, frames := bench_app(t, false, 3)
+	if app == nil || frames == nil do return
+	defer preview_forget(app)
+	app.conn = bench_conn(app)
+	app.previews.host  = bench_web_host(true)
+	app.conn.http.base = "https://box.example:4096"
+	app.previews.host.document_generation = proc(native: rawptr) -> u64 { return (^Bench_View)(native).generation }
+	preview_show(app)
+	loaded(app, "http://example.test/first", "First")
+	tab  := fr(app)
+	page := fake(tab)
+	session.wait_until(frames, tab, proc(_: ^session.Session, tab: ^Preview_Tab) -> bool { return tab.placed_shown }, "the visible source page")
+
+	for rejected in ([]string { "", "file:///tmp/other.html", "https://user@box.example/" }) {
+		web_event_add(tab.view, .New_Window, 0, words(rejected), generation = page.generation)
+	}
+
+	web_events_drain(app)
+	testing.expect(t, app.preview.popup.tab == nil, "only HTTP addresses without credentials can be offered")
+
+	requested :: "http://127.0.0.1:8080/page"
+	reached :: "http://box.example:8080/page"
+	web_event_add(tab.view, .New_Window, 0, words(requested), generation = page.generation)
+	page.generation += 1
+	web_events_drain(app)
+	testing.expect(t, app.preview.popup.tab == nil, "discard an earlier document's queued request")
+
+	web_event_add(tab.view, .New_Window, 0, words(requested), generation = page.generation)
+	web_events_drain(app)
+	testing.expect_value(t, app.preview.popup.reached, reached)
+	preview_popup_follow(app)
+	testing.expect_value(t, app.preview.tabs.count, 1)
+	testing.expect_value(t, page.urls.count, 1)
+
+	app.preview.popup.choice = .Open
+	page.generation         += 1
+	preview_popup_follow(app)
+	testing.expect(t, app.preview.popup.tab == nil, "confirmation expires when the source document changes")
+	testing.expect_value(t, app.preview.tabs.count, 1)
+
+	web_event_add(tab.view, .New_Window, 0, words(requested), generation = page.generation)
+	web_events_drain(app)
+	_ = session.wait_box(frames, "pv_confirm_window")
+	session.click(frames, "pv_confirm_window")
+	session.wait_until(frames, app, proc(_: ^session.Session, app: ^App) -> bool { return app.preview.tabs.count == 2 }, "the confirmed tab")
+	if !testing.expect_value(t, app.preview.tabs.count, 2) do return
+	testing.expect_value(t, to_slice(fake(fr(app)).urls)[0], reached)
+	testing.expect_value(t, bench_opened.count, 0)
+}
+
+@(test)
+preview_retries_a_failed_view_on_another_address :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	defer preview_forget(app)
+	with_page(app, "session", "http://example.test/first", "First")
+	tab   := fr(app)
+	first := fake(tab)
+	web_event_add(tab.view, .Failed, 0, words("The web view failed"))
+	web_events_drain(app)
+	next :: "http://example.test/next"
+	preview_commit(app, tab, next)
+	if !testing.expect(t, tab.view != nil && fake(tab) != first) do return
+	testing.expect(t, first.closed)
+	testing.expect_value(t, to_slice(fake(tab).urls)[0], next)
+}
+
+@(test)
+preview_ignores_a_stale_navigation_finish :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	defer preview_forget(app)
+	with_page(app, "session", "http://example.test/first", "First")
+	tab  := fr(app)
+	view := tab.view
+	// The engine's IDs do not define the order of navigation.
+	replacement := u64(1)
+	original    := replacement + 1
+	final_page :: "http://example.test/final"
+	web_event_add(view, .Nav_Start, original, nil)
+	web_event_add(view, .Nav_Start, replacement, nil)
+	web_event_add(view, .Source, 0, words(final_page))
+	web_event_add(view, .Loaded, replacement, []u8 {1})
+	web_event_add(view, .Nav_Start, original, nil) // A redirect from the superseded navigation.
+	web_event_add(view, .Loaded, original, words("\x00Connection refused"))
+	web_events_drain(app)
+	testing.expect(t, !preview_loading(tab))
+	_, ready := tab.web.(Web_Ready)
+	testing.expect(t, ready, "a late failure cannot hide the replacement page")
+	testing.expect_value(t, tab.history.addresses.count, 2)
+	testing.expect_value(t, to_slice(tab.history.addresses)[tab.history.current], final_page)
+}
+
+@(test)
+preview_load_failure_shows_retry_and_ignores_replaced_loads :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	defer preview_forget(app)
+	app.previews.host.reports_navigation_starts = true
+	refused :: "http://127.0.0.1:1/refused"
+	replacement :: "http://example.test/replacement"
+	reason :: "Connection refused"
+	// The callback payload starts with one zero byte for failure.
+	failure := words("\x00" + reason)
+	with_page(app, "session", refused, "")
+	tab := fr(app)
+	original, next, retry := u64(1), u64(2), u64(3)
+	web_event_add(tab.view, .Nav_Start, original, nil)
+	web_events_drain(app)
+	web_navigate(app, tab, replacement)
+	web_event_add(tab.view, .Source, 0, words(refused))
+	web_event_add(tab.view, .Loaded, original, failure)
+	web_events_drain(app)
+	testing.expect(t, tab.awaiting_navigation, "a source update does not cancel the replacement")
+	_, ready := tab.web.(Web_Ready)
+	testing.expect(t, ready, "a failure before the replacement starts cannot hide it")
+	web_event_add(tab.view, .Nav_Start, next, nil)
+	web_event_add(tab.view, .Loaded, next, failure)
+	web_events_drain(app)
+	failed, ok := tab.web.(Web_Failed)
+	if !testing.expect(t, ok) do return
+	testing.expect_value(t, failed.why, reason)
+
+	fonts: font.State
+	font.init(&fonts)
+	defer font.destroy(&fonts)
+	face, loaded := font.load_embedded(&fonts, font.FALLBACK_UI_DATA)
+	if !testing.expect(t, loaded) do return
+	state: ui.State
+	ui.init(&state, &fonts, nil)
+	defer ui.destroy(&state)
+	// Lay out the Preview controls in memory, with no window or renderer.
+	ui.build_frame(&state, { window_size = { 640, 480 }, base = { font = face, font_size = 16 } }, tab, proc(tab: ^Preview_Tab) {
+			view := ui.View {id = PREVIEW_VIEW}
+			preview_body(&view, tab.app, tab)
+		})
+	testing.expect(t, ui.box_find(&state, "pv_again") != nil, "the failed load offers retry")
+	message := ui.box_find(&state, "m")
+	if testing.expect(t, message != nil) { testing.expect(t, strings.contains(message.text, reason)) }
+	preview_retry(app, tab)
+	view := fake(tab)
+	if !testing.expect_value(t, view.urls.count, 1) do return
+	testing.expect_value(t, view.urls.data[0], replacement)
+	web_event_add(tab.view, .Ready, 0, nil)
+	web_event_add(tab.view, .Nav_Start, retry, nil)
+	web_event_add(tab.view, .Loaded, retry, []u8 {1})
+	web_events_drain(app)
+	testing.expect(t, !preview_loading(tab))
+	_, ready = tab.web.(Web_Ready)
+	testing.expect(t, ready)
+}
+
+@(test)
+preview_discards_queued_results_from_an_earlier_document :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app := bench_new()
+	defer preview_forget(app)
+	app.previews.host.document_generation = proc(native: rawptr) -> u64 { return (^Bench_View)(native).generation }
+	with_page(app, "session", "http://example.test/page", "Page")
+	tab    := fr(app)
+	socket := link(app)
+	agent_call(app, socket, 1, "evaluate", "session")
+	agent_call(app, socket, 2, "screenshot", "session")
+	calls := to_slice(app.browser.calls)
+	if !testing.expect_value(t, len(calls), 2) do return
+	script, picture := calls[0].wait.(Wait_Script), calls[1].wait.(Wait_Capture)
+	from_document   := fake(tab).generation
+	web_event_add(tab.view, .Script, script.id, words(`"stale script"`), generation = from_document)
+	web_event_add(tab.view, .Capture, picture.id, words("stale picture"), generation = from_document)
+	fake(tab).generation += 1
+	web_events_drain(app)
+	reply := answers(socket)
+	testing.expect(t, strings.contains(reply, `"text":"null"`), reply)
+	testing.expect(t, strings.contains(reply, "The picture could not be taken"), reply)
+	testing.expect(t, !strings.contains(reply, "stale script") && !strings.contains(reply, `"type":"image"`), reply)
+	testing.expect_value(t, app.browser.calls.count, 0)
+}
+
+@(test)
 a_tab_of_another_session_is_refused :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := bench_new()
@@ -1271,8 +1455,7 @@ a_folder_at_work_keeps_its_link :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.conn.browsers_left.count, 0)
 }
 
-// The Preview page registers its box with ui.native_child while shown, so tooltips, toasts, and menus draw above it
-// through the toolkit's overlay layer instead of hiding the web view behind them.
+// The Preview registers its native bounds so Tower can expose overlapping visuals and input.
 @(test)
 preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
@@ -1300,9 +1483,9 @@ preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
 			if len(shield) == 1 && len(rects) == 1 {
 				testing.expect(t, (shield[0].max.y - shield[0].min.y) < (rects[0].max.y - rects[0].min.y) * 0.5, "toast shields only its own band")
 			}
-			testing.expect(t, fake(fr(app)).visible, "web view stays visible under a toast")
+			testing.expect_value(t, fake(fr(app)).visible, target.OS != .Darwin)
 
-			// A menu shields the whole native child so clicking outside dismisses it, while keeping the page visible.
+			// A menu shields the whole native child so clicking outside dismisses it.
 			session.click(s, "srv_menu")
 			session.frames(s, 3)
 			testing.expect(t, ui.menu_is_open(SERVER_MENU_KEY), "server menu open")
@@ -1311,7 +1494,7 @@ preview_registers_native_child_and_draws_overlays_above :: proc(t: ^testing.T) {
 			if len(menu_shield) == 1 && len(rects) == 1 {
 				testing.expect_value(t, menu_shield[0], rects[0])
 			}
-			testing.expect(t, fake(fr(app)).visible, "web view stays visible behind an open menu")
+			testing.expect_value(t, fake(fr(app)).visible, target.OS != .Darwin)
 
 			session.key(s, .Escape)
 			preview_close(app)

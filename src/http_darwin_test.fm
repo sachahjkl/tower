@@ -4,10 +4,30 @@
 #import "std:testing"
 
 @(test)
-darwin_only_offers_socket_features_on_plain_ipv4_loopback :: proc(t: ^testing.T) {
-	testing.expect(t, darwin_socket_origin_supported("http://127.0.0.1"))
-	testing.expect(t, !darwin_socket_origin_supported("https://127.0.0.1"))
-	testing.expect(t, !darwin_socket_origin_supported("http://localhost"))
-	testing.expect(t, !darwin_socket_origin_supported("http://[::1]"))
-	testing.expect(t, !darwin_socket_origin_supported("http://example.test"))
+darwin_http_transport_selects_socket_capabilities :: proc(t: ^testing.T) {
+	cases := []struct { origin: string, sockets: bool } {
+		{"http://127.0.0.1", true},
+		{"http://127.0.0.1:4096", true}, // Explicit OpenCode port.
+		{"http://127.0.0.2", false},
+		{"http://localhost", false},
+		{"http://[::1]", false},
+		{"http://example.test", false},
+		{"https://example.test", true},
+		{"https://127.0.0.1", true},
+		{"https://[::1]", true},
+		{"https://127.0.0.1@other.test", false},
+		{"https://invalid_host.test", false},
+		{"https://[not-ipv6]", false},
+		{"https://example.test/invalid path", false},
+		{"https://example.test?route=elsewhere", false},
+	}
+
+	for item in cases {
+		transport, caps := server_http_transport(item.origin)
+		testing.expectf(t, (transport.ws_open != nil) == item.sockets, "socket transport for {}", item.origin)
+		expected := BACKEND_ALL
+		if !item.sockets { expected -= { .Shells } }
+		testing.expect_value(t, caps, expected)
+		testing.expect(t, transport.call != nil && transport.fetch != nil && transport.receive != nil)
+	}
 }

@@ -12,6 +12,12 @@ Use the Metal device for offscreen checks too. Metal has no software adapter.
 The connected-view check runs offscreen on Darwin and Linux. It gives Tower a temporary profile and a password-free
 IPv4 loopback server on an ephemeral port. The worker serves the existing synthetic session fixtures over HTTP and
 holds the event stream open through the menu check. This exercises the real transport without starting OpenCode.
+The installed-window check copies the production bundle into a temporary Applications directory.
+Launch Services opens the copy with the usual server and session options. The same loopback worker serves
+a short transcript. It holds the event stream open through capture and normal quit.
+A ready-window launch uses the capture's temporary directory for its profile before any store opens.
+Only a current main frame with the selected session title and both message texts in the clip can report readiness.
+An offline frame or a loading frame cannot supply the capture. The runner owns the profile, application and worker lifetimes.
 The composer attaches dropped files. It accepts a copy and never asks Finder to remove the originals.
 
 The application menu and the command palette use the same commands. Keep AppKit's standard window and editing items.
@@ -27,9 +33,9 @@ The profile needs one writer until its stores close. Name Trame's native instanc
 Start the listener before opening a window. Decode and validate launches on its worker. Post owned requests to the window
 and apply them at a bounded rate. Bring the window forward even when a launch has no options.
 When the main loop ends, stop accepting new launches before closing the display queue.
-Keep the profile lock while the stores finish writing. Keep the host and its borrowed wake alive until the listener stops.
-The listener worker discards queued launches and any unfinished attachment request. Release the profile after the
-stores and log close. If a store worker fails to stop in time, keep ownership until process exit.
+Keep the profile lock while the stores finish writing. The launch queue wakes the application, which outlives its windows.
+After the final handler returns, the shutdown worker discards queued launches and any unfinished attachment request.
+Release the profile after the stores and log close. If a publisher can still reach the old host, keep ownership until exit.
 Trame acknowledges receipt. A full queue or a launch already in progress when the window closes can prevent display.
 Keep connection overrides and test launches private. They take the same profile name without publishing a listener.
 Keep the saved server selection when Finder opens Tower without arguments. Explain how to start OpenCode when its local
@@ -44,5 +50,9 @@ owned clipboard buffers and decodes pasted image data off the window pump.
 Use the toolkit's HTTP, SSE and WebSocket capabilities as published. Keep VT and client MCP on plain IPv4 loopback.
 Keep HTTP and SSE on other origins. Do not create a remote PTY when the WebSocket client cannot attach to it.
 Replace the origin check with a toolkit capability query when one exists.
-The embedded browser needs a toolkit WebView backend. The local ACP bridge needs a real cross-process lease.
+The embedded browser needs a toolkit WebView backend.
+Local ACP agents use the private authenticated IPv4 loopback bridge and the profile's cross-process leases.
+The bridge starts the current signed executable directly. The child enters the service before AppKit startup.
+See [local ACP ownership](../features/local-agents.md).
+The local bridge does not add support for `--status` or `--quit`.
 The app must not replace its executable, adopt an older install, or present the classic installer on Darwin.

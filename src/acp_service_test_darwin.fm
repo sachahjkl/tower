@@ -1,0 +1,48 @@
+#+build darwin
+#module tower
+
+fmt :: #import "std:format"
+address :: #import "std:net/address"
+#import "std:net/socket"
+#import "std:os"
+#import "std:sys/darwin"
+#import "std:testing"
+#import "trame:fsx"
+#import "trame:process"
+
+@(test)
+acp_service_closes_unrelated_listener_on_darwin :: proc(t: ^testing.T) {
+	acp_service_fixture_run(t, acp_service_descriptor_fixture)
+}
+
+@(private = "file")
+acp_service_descriptor_fixture :: proc(t: ^testing.T) {
+	home := fsx.path_join(fsx.temp_dir(context.temp_allocator), fmt.temp("tower-acp-descriptors-{}", os.pid()))
+	if !testing.expect(t, os.make_directory(home, { .Read_User, .Write_User, .Execute_User }) == .None) do return
+	defer _ = fsx.remove_tree(home)
+
+	listener, bind_error := socket.tcp_listen({address = address.IP4_LOOPBACK})
+	if !testing.expect_value(t, bind_error, socket.Socket_Error.None) do return
+	defer socket.listener_close(&listener)
+	endpoint, address_error := socket.tcp_local_address(listener)
+	if !testing.expect_value(t, address_error, socket.Socket_Error.None) do return
+	// Deliberately allow inheritance at the descriptor. Only the spawn policy closes it.
+	descriptor := i32(listener.handle.raw)
+	if !testing.expect(t, darwin.fcntl(descriptor, darwin.F_SETFD, i32(0)) == 0) do return
+
+	executable := process.executable_path(context.temp_allocator)
+	image      := acp_service_fixture_image(executable)
+	entry      := Server {name = "Descriptor fixture", command = fmt.temp("\"{}\"", executable), folder = home}
+	env        := []string {fmt.temp("HOME={}", home), FAKE_AGENT_ENV + "=chat"}
+	service, started := acp_service_launch(acp_service_fixture_root(home), image, entry, false, env)
+	if !testing.expect(t, started, "start the service with an inheritable descriptor in its parent") do return
+	defer acp_service_fixture_close(&service, service.endpoint.writer, service.endpoint.reader)
+	fixture := Acp_Service_Fixture {endpoint = &service.endpoint, writer = service.endpoint.writer}
+	if acp_service_fixture_wait(t, &fixture, "/tower-acp/subscribe", `"online":true`) == "" do return
+
+	socket.listener_close(&listener)
+	rebound, rebind_error := socket.tcp_listen(endpoint)
+	if testing.expect(t, rebind_error == .None, "neither the service nor the agent keeps the unrelated listener open") {
+		socket.listener_close(&rebound)
+	}
+}

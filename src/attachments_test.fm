@@ -1,15 +1,149 @@
 #module tower
 
 #import "base:target"
+#import "base:intrinsics"
 #import "std:collections"
 #import "std:os"
 #import "std:strings"
 #import "std:testing"
 fmt :: #import "std:format"
 #import "trame:platform"
+#import "trame:testkit"
 #import "trame:ui"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
+
+@(test)
+launch_attachment_cold_waits_for_its_connection_not_the_roster :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_    = ui.chores()
+	app := bench_new()
+	defer bench_clear(app)
+	defer cli_launch_clear(app)
+	connection := app.conn
+	app.conn    = nil // The connection's startup worker has not published it.
+	connection.connect_request = app.connect_seq
+	app.prefs.start = "last"
+	requested :: "requested-session"
+	directory, error := os.make_directory_temp("", "tower-cold-attachment-*", context.temp_allocator)
+	if !testing.expect_value(t, error, os.Error.None) do return
+	defer _ = os.remove_all(directory)
+	path := pjoin({directory, "notes.txt"})
+	if !testing.expect_value(t, fixture_write(t, path, transmute([]u8) "Notes"), os.Error.None) do return
+
+	cli_show(app, {url = "http://127.0.0.1", session = requested, attach = {path}})
+	cli_launch_frame(app)
+	testing.expect_value(t, main_pane(app).composer.attaching.count, 0)
+	app.conn = connection
+	refresh_sessions(app)
+	roster := bench_take(t, .Sessions)
+	cli_launch_frame(app)
+	nav_apply(app)
+	cli_launch_frame(app)
+	if !testing.expect_value(t, main_pane(app).composer.attaching.count, 1) do return
+	if !testing.expect(t, testkit.await(&app.state, ui.posts_pending), "the worker posts before the held roster") do return
+	bench_drain(app)
+	testing.expect(t, !app.sessions_loaded)
+	bench_answer(app, roster, 200, `{"data":[{"id":"other-session"},{"id":"requested-session"}]}`)
+	nav_apply(app)
+	cli_launch_frame(app)
+	pane := main_pane(app)
+	testing.expect_value(t, pane.chat.id, requested)
+	if !testing.expect_value(t, pane.composer.attachments.count, 1) do return
+	testing.expect_value(t, pane.composer.attachments.data[0].name, "notes.txt")
+	testing.expect_value(t, pane.composer.attachments.data[0].uri, "data:text/plain;base64,Tm90ZXM=")
+}
+
+@(test)
+launch_attachment_forwarded_keeps_its_draft_after_navigation :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_    = ui.chores()
+	app := bench_new()
+	defer bench_clear(app)
+	defer cli_launch_clear(app)
+	requested :: "forwarded-session"
+	directory, error := os.make_directory_temp("", "tower-forwarded-attachment-*", context.temp_allocator)
+	if !testing.expect_value(t, error, os.Error.None) do return
+	defer _ = os.remove_all(directory)
+	first  := pjoin({directory, "first.txt"})
+	second := pjoin({directory, "second.txt"})
+	if !testing.expect_value(t, fixture_write(t, first, transmute([]u8) "First"), os.Error.None) ||
+	!testing.expect_value(t, fixture_write(t, second, transmute([]u8) "Second"), os.Error.None) do return
+
+	connection := app.conn
+	_ = collections.append(&app.live, connection)
+	open_chat(app, "original-session")
+	previous_app := the_app
+	the_app       = app
+	defer { the_app = previous_app }
+	message := instance_message_make({session = requested, attach = {first, second}}, "")
+	instance_message(app, transmute([]u8) message)
+	bench_drain(app)
+	cli_launch_frame(app)
+	testing.expect_value(t, main_pane(app).composer.attaching.count, 0)
+	nav_apply(app)
+	testing.expect_value(t, main_pane(app).chat.id, requested)
+	cli_launch_frame(app)
+	testing.expect(t, app.launch_first != nil, "one file remains after the first step")
+	if !testing.expect(t, testkit.await(&app.state, ui.posts_pending), "the first file is ready") do return
+	open_chat(app, "later-session")
+	other := bench_conn(app)
+	world_new(app, other)
+	open_chat(app, "other-server-session")
+	bench_drain(app)
+	cli_launch_frame(app)
+	testing.expect(t, app.launch_first == nil, "the parked world still owns the second file")
+	if !testing.expect(t, testkit.await(&app.state, ui.posts_pending), "the second file is ready") do return
+	bench_drain(app)
+	testing.expect_value(t, main_pane(app).composer.attachments.count, 0)
+	world_show(app, connection)
+	testing.expect_value(t, main_pane(app).composer.attachments.count, 0)
+	open_chat(app, requested)
+	files := to_slice(main_pane(app).composer.attachments)
+	if !testing.expect_value(t, len(files), 2) do return
+	testing.expect_value(t, files[0].name, "first.txt")
+	testing.expect_value(t, files[1].name, "second.txt")
+}
+
+@(test)
+attachment_task_refusal_releases_the_composer :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app     := bench_new()
+	pane    := main_pane(app)
+	holders := app.conn.holders
+	ui.post_close(&app.state)
+	// The bytes are never interpreted: the closed queue refuses the job.
+	composer_paste_take(app, pane, {kind = .Image, image = {data = transmute([]u8) "fixture", mime = "image/png"}})
+	testing.expect_value(t, pane.composer.attaching.count, 0)
+	testing.expect_value(t, intrinsics.atomic_load(&app.pending), 0)
+	testing.expect_value(t, app.conn.holders, holders)
+}
+
+@(test)
+attachment_task_ignores_a_replaced_home_draft :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_     = ui.chores()
+	app  := bench_new()
+	pane := main_pane(app)
+	// Two posts fill the smallest ring without depending on its default overflow policy.
+	POST_CAPACITY :: 2
+	ui.post_configure(&app.state, capacity = POST_CAPACITY, overflow = .Fail)
+
+	for _ in 0..<POST_CAPACITY {
+		if !testing.expect(t, ui.post(&app.state, proc(_: rawptr, _: u64) {})) do return
+	}
+
+	// Pasting an encoded image passes its bytes through. The test only checks draft routing.
+	composer_paste_take(app, pane, {kind = .Image, image = {data = transmute([]u8) "fixture", mime = "image/png"}})
+	pane.chat.gen += 1
+	if !testing.expect(t, testkit.await(app, proc(app: ^App) -> bool {
+				return ui.post_stats(&app.state).spilled != 0
+			}), "the required attachment reply spills into the full queue") do return
+	bench_drain(app)
+	testing.expect_value(t, pane.composer.attaching.count, 0)
+	testing.expect_value(t, pane.composer.attachments.count, 0)
+	testing.expect_value(t, intrinsics.atomic_load(&app.pending), 0)
+}
 
 @(test)
 drop_offer_terminal_drop_keeps_active_replacement :: proc(t: ^testing.T) {

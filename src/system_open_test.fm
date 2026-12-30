@@ -1,14 +1,18 @@
 #module tower
 
+#import "base:target"
 #import "std:collections"
 #import "std:os"
 // The door to the person's programs in the tests: replaced, so that a test never starts a program, a
 // terminal or a browser on the person's desktop; and the guard that runs every command through it.
 
 #import "std:strings"
+time :: #import "std:temporal"
 #import "std:testing"
 base :: #import "trame:base"
 #import "trame:ui"
+#import "trame:testkit"
+#import "trame:tasks"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 
@@ -38,7 +42,7 @@ bench_system_open :: proc(target: string, kind: System_Open_Kind) {
 // interface's thread. (Before the door, "Open a terminal in the session's folder" started the person's terminal from the test,
 // with platform.launch_detached on the interface's thread.)
 @(test)
-no_command_starts_a_program_from_a_test :: proc(t: ^testing.T) {
+system_open_commands_use_the_test_door :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t, draw_frames = false)
@@ -50,9 +54,36 @@ no_command_starts_a_program_from_a_test :: proc(t: ^testing.T) {
 			skip := []string {"app.quit", "app.restart", "app.update_install", "app.update_restart", "session.new", "nav.home", "app.setup"}
 			ran  := 0
 
+			// The sidebar fixture uses Windows paths on every host.
+			{
+				chat := &main_pane(app).chat
+				have_self, directory := chat.have_self, chat.self.directory
+				chat.have_self, chat.self.directory = true, SYSTEM_OPEN_TEST_PATH
+				command := command_find("session.terminal")
+				if testing.expect(t, command_enabled(app, command)) { command.run(app) }
+				chat.have_self, chat.self.directory = have_self, directory
+			}
+
+			// The sidebar action uses the clicked row's folder, even when another session is open.
+			{
+				info := find_session(app, "ses_1")
+				if !testing.expect(t, info != nil) do return
+				directory := info.directory
+				defer info.directory = directory
+				sidebar_dir   := pjoin({SYSTEM_OPEN_TEST_PATH, "sidebar"})
+				info.directory = sidebar_dir
+				row := session.wait_box(s, "r_ses_1")
+				session.click_at(s, session.center(row), .Right)
+				action := session.wait_text(s, "Open a terminal here")
+				session.click_at(s, session.center(action))
+				if !testing.expect_value(t, bench_opened_kinds.count, 2) do return
+				testing.expect_value(t, bench_opened_kinds.data[1], System_Open_Kind.Terminal)
+				testing.expect_value(t, bench_opened.data[1], sidebar_dir)
+			}
+
 			// Clearing the conversation disables the commands that need its directory.
 			commands: for &c in COMMANDS {
-				if c.id == "session.clear" do continue
+				if c.id == "session.clear" || c.id == "session.terminal" do continue
 
 				for id in skip { if c.id == id do continue commands }
 
@@ -83,6 +114,136 @@ no_command_starts_a_program_from_a_test :: proc(t: ^testing.T) {
 			session.frames(s, 2)
 			testing.expect(t, app.r.present.drawn == 0, "the command guard does not draw frames")
 		})
+}
+
+@(private = "file")
+SYSTEM_OPEN_TEST_PATH :: "C:/tower-system-open" if target.OS == .Windows else "/tower-system-open"
+
+@(test)
+system_open_terminal_requires_a_path_and_a_user_action :: proc(t: ^testing.T) {
+	app         := bench_new()
+	pane        := main_pane(app)
+	cmd         := command_find("session.terminal")
+	pane.chat.id = "synthetic-session"
+	pane.chat.have_self      = true
+	pane.chat.self.directory = "relative/project"
+	testing.expect(t, !command_enabled(app, cmd))
+	pane.chat.self.directory = "file:///tmp/project"
+	testing.expect(t, !command_enabled(app, cmd))
+	pane.chat.self.directory = SYSTEM_OPEN_TEST_PATH
+	testing.expect(t, !file_source_local(app))
+	testing.expect(t, command_enabled(app, cmd))
+	testing.expect_value(t, bench_opened_kinds.count, 0)
+	cmd.run(app)
+	if !testing.expect_value(t, bench_opened_kinds.count, 1) do return
+	testing.expect_value(t, bench_opened_kinds.data[0], System_Open_Kind.Terminal)
+	testing.expect_value(t, bench_opened.data[0], SYSTEM_OPEN_TEST_PATH)
+}
+
+@(test)
+system_open_terminal_checks_directories_on_the_worker :: proc(t: ^testing.T) {
+	root, error := os.make_directory_temp("", "tower-terminal-*", context.temp_allocator)
+	if !testing.expect_value(t, error, os.Error.None) do return
+	defer _ = os.remove_all(root)
+	// A semicolon, dollar sign and space are literal path data for every platform.
+	leaf :: "workspace; $draft"
+	dir := pjoin({root, leaf})
+	if !testing.expect_value(t, os.make_directory(dir), os.Error.None) do return
+	plain_file := pjoin({root, "file"})
+	if !testing.expect_value(t, os.write_entire_file(plain_file, []u8 {}), os.Error.None) do return
+
+	_    = ui.chores()
+	app := bench_new()
+	app.announcer = {mode = .Window, state = &app.state}
+	base.interface_thread_mark()
+	open   := proc(path: string) -> bool { return !base.on_interface_thread() && strings.has_suffix(path, leaf) }
+	posted := proc(app: ^App) -> bool { return ui.posts_pending(&app.state) }
+
+	system_terminal_start(app, &app.state, dir, open)
+	if !testing.expect(t, testkit.await(app, posted), "deliver the successful worker result") do return
+	bench_drain(app)
+	testing.expect_value(t, app.state.toast_serial, 0)
+
+	invalid := []string {plain_file, pjoin({root, "absent"}), pjoin({root, "workspace; $draft\0other"})}
+
+	for path in invalid {
+		before := app.state.toast_serial
+		system_terminal_start(app, &app.state, path, proc(_: string) -> bool { return true })
+		if !testing.expect(t, testkit.await(app, posted), "deliver the invalid-directory result") do return
+		bench_drain(app)
+		testing.expect_value(t, app.state.toast_serial, before + 1)
+	}
+
+	before := app.state.toast_serial
+	system_terminal_start(app, &app.state, dir, proc(_: string) -> bool { return false })
+	if !testing.expect(t, testkit.await(app, posted), "deliver the rejected launch result") do return
+	bench_drain(app)
+	testing.expect_value(t, app.state.toast_serial, before + 1)
+
+	// A detached window can close with a failed launch result still queued.
+	owner: ui.State
+	ui.post_configure(&owner)
+	system_terminal_start(app, &owner, dir, proc(_: string) -> bool { return false })
+	queued := testkit.await(&owner, ui.posts_pending)
+	ui.destroy(&owner)
+	testing.expect(t, queued, "queue the result before closing its owner")
+	testing.expect_value(t, app.state.toast_serial, before + 1)
+}
+
+@(test)
+system_open_terminal_reports_submission_refusal :: proc(t: ^testing.T) {
+	if !testing.expect(t, ui.chores_stop(), "stop the chores before submission") do return
+	defer _ = ui.chores()
+	app := bench_new()
+	app.announcer = {mode = .Window, state = &app.state}
+	before       := app.state.toast_serial
+	system_terminal_start(app, &app.state, SYSTEM_OPEN_TEST_PATH, proc(_: string) -> bool { return true })
+	testing.expect_value(t, app.state.toast_serial, before + 1)
+	testing.expect(t, !ui.posts_pending(&app.state))
+}
+
+@(private = "file") terminal_fake_calls: Atomic(int)
+
+@(test)
+system_open_terminal_drops_queued_handoff_on_shutdown :: proc(t: ^testing.T) {
+	directory, error := os.make_directory_temp("", "tower-terminal-queue-*", context.temp_allocator)
+	if !testing.expect_value(t, error, os.Error.None) do return
+	defer _ = os.remove_all(directory)
+	// One worker makes the terminal request wait behind the barrier.
+	// The bound only detects a failed barrier or a worker that did not stop.
+	BOUND :: 3 * time.Second
+	Gate :: struct { entered, released, expired: Atomic(bool) }
+	gate: Gate
+	pool: tasks.Pool
+	tasks.start(&pool, {threads = 1, submission_capacity = 2})
+	defer {
+		gate.released.store(true, .Release)
+		assert(tasks.stop(&pool, bound = BOUND), "the terminal test worker did not stop")
+	}
+	if !testing.expect(t, tasks.submit(&pool, proc(data: rawptr) {
+				gate := (^Gate)(data)
+				gate.entered.store(true, .Release)
+				if !testkit.await(gate, proc(g: ^Gate) -> bool { return g.released.load(.Acquire) }, BOUND) {
+					gate.expired.store(true, .Release)
+				}
+			}, &gate), "submit the worker barrier") do return
+	if !testing.expect(t, testkit.await(&gate, proc(g: ^Gate) -> bool { return g.entered.load(.Acquire) }, BOUND)) do return
+
+	app := bench_new()
+	app.gfx.hosts = &app.window
+	defer { app.gfx.hosts = nil }
+	app.announcer = {mode = .Window, state = &app.state}
+	terminal_fake_calls.store(0, .Release)
+	system_terminal_start(app, &app.state, directory, proc(_: string) -> bool {
+			terminal_fake_calls.add(1, .Acq_Rel)
+			return true
+		}, &pool)
+	testing.expect_value(t, app.state.toast_serial, 0) // Submission was accepted.
+	shutdown_close_posts(app)
+	gate.released.store(true, .Release)
+	if !testing.expect(t, tasks.wait_rest(&pool, BOUND), "the queued terminal request finished") do return
+	testing.expect(t, !gate.expired.load(.Acquire))
+	testing.expect_value(t, terminal_fake_calls.load(.Acquire), 0)
 }
 
 @(private = "file")

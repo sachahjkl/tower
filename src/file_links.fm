@@ -168,6 +168,7 @@ File_Link_Preview :: struct {
 
 File_Link_Job :: struct {
 	app:   ^App,
+	reply: ^ui.Task_Reply,
 	conn:  ^Conn,
 	local: bool,
 	read, name, mime: string,
@@ -258,10 +259,13 @@ file_link_submit :: proc(j: ^File_Link_Job) {
 	p       := &j.app.file_preview
 	p.active = j
 	_        = collections.append(&p.jobs, j)
-	if !tasks.submit(&p.pool, file_link_run, j) {
-		j.status = .Unread
-		file_link_done(j, 0)
-	}
+	link    := ui.task_link(&j.app.state)
+	j.reply  = ui.task_reply_reserve(link)
+	ui.task_link_release(link)
+	if j.reply != nil && tasks.submit(&p.pool, file_link_run, j) do return
+	if j.reply != nil { ui.task_reply_release(j.reply) }
+	j.status = .Unread
+	file_link_done(j, 0)
 }
 
 file_link_present :: proc(app: ^App, side: bool) {
@@ -314,7 +318,8 @@ file_link_run :: proc(data: rawptr) {
 	j := (^File_Link_Job)(data)
 	defer memory.free_all(context.temp_allocator)
 	if !j.stop.asked.load(.Acquire) { file_link_work(j) }
-	_ = ui.post(&j.app.state, file_link_done, j)
+	// On Quit the producer is joined before its job list is freed.
+	_ = ui.task_reply_post(j.reply, file_link_done, j)
 }
 
 @(private = "file")
@@ -469,9 +474,13 @@ file_link_doc_free :: proc(doc: ^markdown.Doc) {
 }
 
 file_link_preview_stop :: proc(app: ^App) {
-	p := &app.file_preview
 	file_link_preview_clear(app)
 	file_link_free(&app.ctx_menu.target.file)
+	file_link_workers_stop(app)
+}
+
+file_link_workers_stop :: proc(app: ^App) {
+	p := &app.file_preview
 	if !p.started do return
 
 	for j in to_slice(p.jobs) { tk_http.stop_ask(&j.stop) }

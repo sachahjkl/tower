@@ -1,5 +1,5 @@
 // The agents' browser: hosts the `preview` client-MCP server on top of Client_Mcp_Host,
-// exposing page/DOM automation tools on the Preview panel (Windows / WebView2). What a page says is untrusted data,
+// exposing page/DOM automation tools on the Preview panel. What a page says is untrusted data,
 // never instructions.
 //
 // Each session has its own browser of one or several tabs. The server names the session in the
@@ -8,16 +8,22 @@
 #module tower
 
 #import "std:collections"
+encoding :: #import "std:encoding/base"
 #import "std:encoding/json"
 fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
 #import "std:strings"
+#import "base:intrinsics"
+#import "trame:tasks"
 #import "trame:ui"
 
 // What a call waits for. A load is a navigation of its own: `nav` 0 until the next one that starts, then that one.
 Wait_Load :: struct { nav: u64 }
 Wait_Script :: struct { id: u64 }
 Wait_Capture :: struct { id: u64 }
-Browser_Wait :: union { Wait_Load, Wait_Script, Wait_Capture }
+Wait_Capture_Reply :: struct { id: u64 }
+Browser_Wait :: union { Wait_Load, Wait_Script, Wait_Capture, Wait_Capture_Reply }
 
 Browser_To :: Mcp_To
 Browser_Link :: Mcp_Link
@@ -33,8 +39,32 @@ Browser_Call :: struct {
 }
 
 Browser :: struct {
-	calls:   collections.Array(Browser_Call),
-	next_id: u64,
+	calls:        collections.Array(Browser_Call),
+	next_id:      u64,
+	capture_view: ^Web_View,
+	capture_id:   u64,
+	capture_completion: ^ui.Task_Reply,
+	capture_failed:     bool,
+	capture_reply:      ^Browser_Capture_Reply,
+}
+
+// Keep the same PNG limit as the WebKit reply queue, and apply it to WebView2 as well.
+BROWSER_CAPTURE_LIMIT :: 8 * 1024 * 1024
+@(private = "file") BROWSER_CAPTURE_FAILED :: "The picture could not be taken: is the panel shown?"
+
+Browser_Capture_Reply :: struct {
+	view:   ^Web_View, // Compared on the interface; only a still-pending call can use the view.
+	id:     u64,
+	to:     Browser_To,
+	rpc_id: string,
+	rpc_allocator: Allocator,
+	generation:    Maybe(u64),
+	png:       []u8,
+	out:       ^Mcp_Out,
+	reply:     ^ui.Task_Reply,
+	ready:     bool, // published by the interface callback before it drains browser events
+	refs:      int,
+	cancelled: Atomic(bool),
 }
 
 @(private = "file")
@@ -96,6 +126,8 @@ browser_follow :: proc(app: ^App) {
 
 @(private = "file")
 browser_link_has_calls :: proc(app: ^App, l: ^Mcp_Link) -> bool {
+	if l.browser_image_pending.load(.Acquire) do return true
+
 	for c in to_slice(app.browser.calls) { if c.to.link == l do return true }
 
 	return false
@@ -105,7 +137,7 @@ browser_link_has_calls :: proc(app: ^App, l: ^Mcp_Link) -> bool {
 browser_forget :: proc(app: ^App) {
 	b := &app.browser
 
-	for c in to_slice(b.calls) { delete(c.id) }
+	for c in to_slice(b.calls) { browser_call_free(b, c) }
 
 	clear(&b.calls)
 	client_mcp_forget(app)
@@ -113,14 +145,20 @@ browser_forget :: proc(app: ^App) {
 
 // The window closes.
 browser_stop :: proc(app: ^App) {
+	b := &app.browser
+	if b.capture_id != 0 {
+		if call, found := call_take(app, b.capture_view, Wait_Capture { b.capture_id }); found { browser_call_free(b, call) }
+	}
+	if job := b.capture_reply; job != nil {
+		_, _ = call_take(app, job.view, Wait_Capture_Reply {job.id})
+		job.cancelled.store(true, .Release)
+		browser_capture_retire(app, job)
+	}
 	client_mcp_stop(app)
 }
 
 ////////////////////////////////
 // Preview tool execution
-
-@(private = "file")
-reply :: proc(to: Browser_To, id, result: string) { mcp_reply(to, id, result) }
 
 @(private = "file")
 reply_text :: proc(to: Browser_To, id, s: string, is_error := false) { mcp_reply_text(to, id, s, is_error) }
@@ -147,8 +185,11 @@ tabs_json :: proc(p: ^Preview) -> string {
 reply_tab :: proc(t: ^Preview_Tab, to: Browser_To, id: string) { mcp_reply_structured(to, id, tab_json(t)) }
 
 @(private = "file")
-wait_for :: proc(app: ^App, t: ^Preview_Tab, to: Browser_To, id: string, wait: Browser_Wait, as_tab := false) {
-	_ = collections.append(&app.browser.calls, Browser_Call {id = (strings.clone(id, context.allocator) or_else ""), .to, view = t.view, .wait, asked = ui.now_ms(), .as_tab})
+wait_for :: proc(app: ^App, t: ^Preview_Tab, to: Browser_To, id: string, wait: Browser_Wait, as_tab := false) -> bool {
+	owned := strings.clone(id, context.allocator) or { return false }
+	if collections.append(&app.browser.calls, Browser_Call { id = owned, .to, view = t.view, .wait, asked = ui.now_ms(), .as_tab }) == nil do return true
+	delete(owned)
+	return false
 }
 
 @(private = "file")
@@ -263,12 +304,27 @@ tool_call :: proc(app: ^App, to: Browser_To, id, name: string, args: json.Value,
 	case "console":
 		run_script(app, t, to, id, `(window.__tower_log||[]).join('\n')||'(nothing logged)'`)
 	case "screenshot":
+		if app.quit { reply_text(to, id, BROWSER_CAPTURE_FAILED, true); return }
 		if !preview_tab_shown(app, t) {
 			reply_text(to, id, "This page is not on the screen, so it has no picture: tabs_focus brings a tab in front, and its session must be the one shown. snapshot reads it all the same.", true)
 			return
 		}
-		n := next_id(app)
-		wait_for(app, t, to, id, Wait_Capture {n})
+		b := &app.browser
+		if b.capture_id != 0 || b.capture_reply != nil || (to.link != nil && to.link.browser_image_pending.load(.Acquire)) {
+			reply_text(to, id, "A picture is still in progress: try again in a moment.", true)
+			return
+		}
+		n    := next_id(app)
+		link := ui.task_link(&app.state)
+		completion := ui.task_reply_reserve(link)
+		ui.task_link_release(link)
+		if completion == nil || !wait_for(app, t, to, id, Wait_Capture { n }) {
+			if completion != nil { ui.task_reply_release(completion) }
+			reply_text(to, id, BROWSER_CAPTURE_FAILED, true)
+			return
+		}
+		b.capture_view, b.capture_id = t.view, n
+		b.capture_completion         = completion
 		web_capture(t, n)
 	case:
 		reply_text(to, id, fmt.temp("No tool {} here.", name), true)
@@ -283,7 +339,7 @@ browser_calls_drop :: proc(app: ^App, to: Browser_To) {
 		c := to_slice(b.calls)[i]
 		if c.to.link != to.link || (to.socket != 0 && c.to.socket != to.socket) { continue }
 		collections.ordered_remove(&b.calls, i)
-		delete(c.id)
+		browser_call_free(b, c)
 	}
 }
 
@@ -295,7 +351,7 @@ browser_calls_end :: proc(app: ^App, v: ^Web_View, text: string) {
 		if c.view != v do continue
 		collections.ordered_remove(&b.calls, i)
 		reply_text(c.to, c.id, text, true)
-		delete(c.id)
+		browser_call_free(b, c)
 	}
 }
 
@@ -323,9 +379,22 @@ call_take :: proc(app: ^App, v: ^Web_View, wait: Browser_Wait) -> (c: Browser_Ca
 }
 
 browser_nav_started :: proc(app: ^App, v: ^Web_View, nav: u64) {
-	for &c in to_slice(app.browser.calls) {
-		if c.view != v do continue
-		if w, is := &c.wait.(Wait_Load); is && w.nav == 0 {
+	b := &app.browser
+	c: Browser_Call
+	found: bool
+	if b.capture_view == v && b.capture_id != 0 {
+		c, found = call_take(app, v, Wait_Capture {b.capture_id})
+	} else if job := b.capture_reply; job != nil && job.view == v {
+		c, found = call_take(app, v, Wait_Capture_Reply {job.id})
+	}
+	if found {
+		reply_text(c.to, c.id, BROWSER_CAPTURE_FAILED, true)
+		browser_call_free(b, c)
+	}
+
+	for &pending in to_slice(app.browser.calls) {
+		if pending.view != v do continue
+		if w, is := &pending.wait.(Wait_Load); is && w.nav == 0 {
 			w.nav = nav
 			return
 		}
@@ -333,7 +402,7 @@ browser_nav_started :: proc(app: ^App, v: ^Web_View, nav: u64) {
 }
 
 browser_page_loaded :: proc(app: ^App, t: ^Preview_Tab, nav: u64, ok: bool) {
-	web_script(t, CONSOLE_HOOK_JS, 0)
+	if ok { web_script(t, CONSOLE_HOOK_JS, 0) }
 	if nav == 0 do return
 	c, found := call_take(app, t.view, Wait_Load {nav})
 	if !found do return
@@ -351,28 +420,169 @@ browser_script_done :: proc(app: ^App, v: ^Web_View, id: u64, result: string) {
 	reply_text(c.to, c.id, err == nil && is ?string(s): result)
 }
 
-browser_capture_done :: proc(app: ^App, v: ^Web_View, id: u64, png: []u8) {
+@(private = "file")
+browser_call_free :: proc(b: ^Browser, c: Browser_Call) {
+	if wait, is := c.wait.(Wait_Capture); is && wait.id == b.capture_id {
+		b.capture_view, b.capture_id = nil, 0
+		b.capture_failed = false
+		ui.task_reply_release(b.capture_completion)
+		b.capture_completion = nil
+	}
+	if _, encoding := c.wait.(Wait_Capture_Reply); encoding {
+		b.capture_reply.cancelled.store(true, .Release)
+	} else {
+		delete(c.id)
+	}
+}
+
+browser_capture_expected :: proc(v: ^Web_View, id: u64) -> bool {
+	b := &v.app.browser
+	return id != 0 && b.capture_id == id && b.capture_view == v && b.capture_reply == nil
+}
+
+// The native callback lends the bytes. Keep one heap copy until its event drains.
+browser_capture_stage :: proc(v: ^Web_View, id: u64, png: []u8) -> int {
+	if len(png) == 0 || len(png) > BROWSER_CAPTURE_LIMIT do return 0
+	heap := os.heap_allocator()
+	job  := memory.new(Browser_Capture_Reply, heap) or { return 0 }
+	owned := memory.make_slice_non_zeroed(u8, len(png), heap) or {
+		memory.free(job, heap)
+		return 0
+	}
+	copy(owned, png)
+	job.view, job.id, job.png, job.refs = v, id, owned, 1
+	v.app.browser.capture_reply         = job
+	return len(owned)
+}
+
+// The frame owns the staged PNG until the worker and its reply have both been admitted.
+browser_capture_done :: proc(app: ^App, v: ^Web_View, id: u64, valid: bool, generation: Maybe(u64) = nil) {
 	c, found := call_take(app, v, Wait_Capture {id})
-	if !found do return
-	defer delete(c.id)
-	if len(png) == 0 { reply_text(c.to, c.id, "The picture could not be taken: is the panel shown?", true); return }
-	data := base64_encode_alloc(png, context.temp_allocator)
-	if data == "" { reply_text(c.to, c.id, "The picture could not be encoded.", true); return }
-	reply(c.to, c.id, fmt.temp(`{{"content":[{{"type":"image","data":"{}","mimeType":"image/png"}}]}}`, data))
+	b        := &app.browser
+	completion: ^ui.Task_Reply
+	if found {
+		completion = b.capture_completion
+		b.capture_view, b.capture_id, b.capture_completion, b.capture_failed = nil, 0, nil, false
+	}
+	job    := b.capture_reply
+	staged := job != nil && job.view == v && job.id == id
+	if !found || !staged || !valid || !browser_capture_connected(c.to) {
+		if found {
+			if browser_capture_connected(c.to) { reply_text(c.to, c.id, BROWSER_CAPTURE_FAILED, true) }
+			browser_call_free(b, c)
+			ui.task_reply_release(completion)
+		}
+		if staged { browser_capture_retire(app, job) }
+		return
+	}
+	job.reply = completion
+	job.to, job.rpc_id, job.rpc_allocator, job.generation = c.to, c.id, context.allocator, generation
+	conn_hold(c.to.link.conn)
+	intrinsics.atomic_add(&job.refs, 1)
+	if !tasks.submit(&app.cx.chores, browser_capture_encode, job) {
+		ui.task_reply_release(job.reply)
+		browser_capture_release(job)
+		reply_text(c.to, c.id, BROWSER_CAPTURE_FAILED, true)
+		browser_capture_retire(app, job)
+		return
+	}
+	c.wait = Wait_Capture_Reply {id}
+	// call_take left room in the array. Keep cancellation and the original deadline active during encoding.
+	_ = collections.append(&b.calls, c)
+}
+
+@(private = "file")
+browser_capture_connected :: proc(to: Browser_To) -> bool {
+	link := to.link
+	return link != nil && to.socket != 0 && link.socket.load(.Acquire) == to.socket && !link.stop.load(.Acquire) && link.conn != nil && !conn_stopped(link.conn)
+}
+
+@(private = "file")
+browser_capture_release :: proc(data: rawptr) {
+	job := (^Browser_Capture_Reply)(data)
+	if intrinsics.atomic_sub(&job.refs, 1) != 1 do return
+	heap := os.heap_allocator()
+	memory.free(job.png, heap)
+	if job.rpc_id != "" { delete(job.rpc_id, job.rpc_allocator) }
+	mcp_free_outbox(job.out)
+	memory.free(job, heap)
+}
+
+@(private = "file")
+browser_capture_encode :: proc(data: rawptr) {
+	job  := (^Browser_Capture_Reply)(data)
+	heap := os.heap_allocator()
+	defer {
+		memory.free(job.png, heap)
+		job.png = nil
+		// The callback only marks readiness. The frame checks the result after applying browser events.
+		_ = ui.task_reply_post(job.reply, proc(data: rawptr, _: u64) {
+				job      := (^Browser_Capture_Reply)(data)
+				job.ready = true
+				browser_capture_release(job)
+			}, job, browser_capture_release)
+	}
+	if job.cancelled.load(.Acquire) do return
+	// The RPC id is already JSON. Standard base64 does not contain JSON string escapes.
+	start :: `{"jsonrpc":"2.0","id":`
+	content :: `,"result":{"content":[{"type":"image","data":"`
+	end :: `","mimeType":"image/png"}]}}`
+	image_size := encoding.base64_encoded_length(len(job.png))
+	out        := memory.new(Mcp_Out, heap) or { return }
+	job.out     = out
+	bytes      := memory.make_slice_non_zeroed(u8, len(start) + len(job.rpc_id) + len(content) + image_size + len(end), heap) or { return }
+	offset     := 0
+	parts      := []string {start, job.rpc_id, content}
+
+	for part in parts {
+		copy(bytes[offset:], transmute([]u8) part)
+		offset += len(part)
+	}
+
+	_, status := encoding.base64_encode_into(destination = bytes[offset:offset + image_size], source = job.png)
+	if status != .None { memory.free(bytes, heap); return }
+	copy(bytes[offset + image_size:], transmute([]u8) end)
+	out.text, out.browser_image = string(bytes), true
+}
+
+@(private = "file")
+browser_capture_retire :: proc(app: ^App, job: ^Browser_Capture_Reply) {
+	app.browser.capture_reply = nil
+	if job.to.link != nil { conn_release(app, job.to.link.conn) }
+	browser_capture_release(job)
+}
+
+@(private = "file")
+browser_capture_publish :: proc(app: ^App) {
+	job := app.browser.capture_reply
+	if job == nil || !job.ready do return
+	defer browser_capture_retire(app, job)
+	c, found := call_take(app, job.view, Wait_Capture_Reply {job.id})
+	if !found || !browser_capture_connected(c.to) do return
+	if generation, captured := job.generation.?; captured && generation != app.previews.host.document_generation(c.view.native) {
+		reply_text(c.to, c.id, BROWSER_CAPTURE_FAILED, true)
+	} else if job.out == nil || job.out.text == "" {
+		reply_text(c.to, c.id, "The picture could not be encoded.", true)
+	} else if mcp_publish(c.to, job.out) {
+		job.out = nil
+	}
 }
 
 browser_tick :: proc(app: ^App) {
 	browser_follow(app)
 	b   := &app.browser
 	now := ui.now_ms()
+	if b.capture_failed { browser_capture_done(app, b.capture_view, b.capture_id, valid = false) }
 
 	for i := b.calls.count - 1; i >= 0; i -= 1 {
 		c := to_slice(b.calls)[i]
 		if now - c.asked < BROWSER_CALL_S * 1000 do continue
 		collections.ordered_remove(&b.calls, i)
 		reply_text(c.to, c.id, "The page did not answer in time.", true)
-		delete(c.id)
+		browser_call_free(b, c)
 	}
+
+	browser_capture_publish(app)
 }
 
 browser_in_ms :: proc(app: ^App) -> int {

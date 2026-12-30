@@ -144,7 +144,7 @@ slash_editor_run_hook: Slash_Editor_Run
 Slash_Editor_Job :: struct {
 	app:    ^App,
 	origin: File_Pick_Origin,
-	link:   ^ui.Task_Box,
+	reply:  ^ui.Task_Reply,
 	slot:   int,
 	gen:    u64,
 	snapshot, draft, directory: string,
@@ -153,6 +153,7 @@ Slash_Editor_Job :: struct {
 }
 
 slash_editor :: proc(app: ^App, pane: ^Chat_Pane) {
+	if app.quit do return
 	key := [2]u64 {pane.chat.gen, app.shown_seq}
 	if pending, ok := pane.composer.slash_editor_pending.?; ok && pending == key {
 		slash_blocked(app, "editor", i18n.later("Wait for the editor to close"))
@@ -164,9 +165,16 @@ slash_editor :: proc(app: ^App, pane: ^Chat_Pane) {
 	heap     := os.heap_allocator()
 	j, error := memory.new(Slash_Editor_Job, heap)
 	if error != .None do return
+	link   := ui.task_link(&app.state)
+	j.reply = ui.task_reply_reserve(link)
+	ui.task_link_release(link)
+	if j.reply == nil {
+		memory.free(j, heap)
+		slash_blocked(app, "editor", i18n.later("The editor could not start"))
+		return
+	}
 	j.app, j.origin = app, file_pick_origin(app)
 	j.slot, j.gen   = pane_index(app, pane), pane.chat.gen
-	j.link     = ui.task_link(&app.state)
 	j.run      = run
 	text      := ui.text_edit_string(&pane.composer.area)
 	j.snapshot = strings.clone(text, heap) or_else ""
@@ -178,7 +186,7 @@ slash_editor :: proc(app: ^App, pane: ^Chat_Pane) {
 	pane.composer.slash_editor_pending = key
 	if !ui.chore_submit(slash_editor_start, j) {
 		pane.composer.slash_editor_pending = nil
-		ui.task_link_release(j.link)
+		ui.task_reply_release(j.reply)
 		slash_editor_free(j)
 		slash_blocked(app, "editor", i18n.later("The editor could not start"))
 	}
@@ -187,11 +195,11 @@ slash_editor :: proc(app: ^App, pane: ^Chat_Pane) {
 @(private = "file")
 slash_editor_start :: proc(data: rawptr) {
 	j := (^Slash_Editor_Job)(data)
-	if thread.create_and_start_with_poly_data(j, slash_editor_work, self_cleanup = true) != nil do return
+	// The editor can outlive the chore that launches it and the app's logger.
+	worker_context := Context {allocator = os.heap_allocator()}
+	if thread.create_and_start_with_poly_data(j, slash_editor_work, worker_context, self_cleanup = true) != nil do return
 	j.problem = strings.clone(i18n.later("The editor could not start"), os.heap_allocator()) or_else ""
-	link     := j.link
-	ui.task_link_post(link, slash_editor_done, j, slash_editor_free)
-	ui.task_link_release(link)
+	_         = ui.task_reply_post(j.reply, slash_editor_done, j, slash_editor_free)
 }
 
 @(private = "file")
@@ -207,12 +215,15 @@ slash_editor_body :: proc(text: string) -> string {
 
 @(private = "file")
 slash_editor_work :: proc(j: ^Slash_Editor_Job) {
+	scratch := memory.growing_arena_make(os.heap_allocator())
+	defer memory.growing_arena_destroy(&scratch)
+	worker_context := context
+	worker_context.temp_allocator = memory.allocator(&scratch)
+	context = worker_context
 	edited, problem := j.run(j.draft, j.directory)
 	j.result         = strings.clone(edited, os.heap_allocator()) or_else ""
 	j.problem        = strings.clone(problem, os.heap_allocator()) or_else ""
-	link := j.link
-	ui.task_link_post(link, slash_editor_done, j, slash_editor_free)
-	ui.task_link_release(link)
+	_ = ui.task_reply_post(j.reply, slash_editor_done, j, slash_editor_free)
 }
 
 @(private = "file")

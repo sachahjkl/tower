@@ -470,7 +470,14 @@ live_update_refuse_incoming :: proc(data: rawptr) {
 live_update_refuse_startup :: proc(app: ^App, reason: string) {
 	#if LIVE_UPDATE_TEST { say("tower: candidate startup refused: {}\n", reason) }
 	_ = reason
+	shutdown_startup_failure(app, &app.state)
+	preview_forget(app)
 	_ = tasks.run_startup(live_update_refuse_incoming, app)
+	os.exit(1)
+}
+
+live_update_exit_candidate :: proc(app: ^App) {
+	shutdown_startup_failure(app, &app.state)
 	os.exit(1)
 }
 
@@ -519,7 +526,7 @@ live_update_tick :: proc(app: ^App) {
 			delete(state.snapshot, os.heap_allocator())
 			state.snapshot = nil
 			if state.receiving {
-				if !finished do os.exit(1)
+				if !finished do live_update_exit_candidate(app)
 				state.receiving = false
 				store.writes_resume()
 				live_services_commit(app)
@@ -539,14 +546,14 @@ live_update_tick :: proc(app: ^App) {
 		ready, failed := live_update_candidate_ready(app)
 		if failed || time.monotonic_diff(time.monotonic_now(), state.deadline) <= 0 {
 			#if LIVE_UPDATE_TEST { say("tower: candidate readiness failed: refused={}, mapped={}\n", failed, state.mapped) }
-			if !failed do os.exit(1)
+			if !failed do live_update_exit_candidate(app)
 			state.thread = threads.create_and_start_with_data(app, proc(data: rawptr) {
 					live_update_refuse_incoming(data)
 					app := (^App)(data)
 					app.live_update.final.store(.Failed, .Release)
 					platform.wake(app.win)
 				})
-			if state.thread == nil do os.exit(1)
+			if state.thread == nil do live_update_exit_candidate(app)
 			return
 		}
 		if ready {
@@ -558,7 +565,7 @@ live_update_tick :: proc(app: ^App) {
 				host.host_settle(&app.window)
 			} else if presents, _, _ := render.present_totals(&app.r); presents > state.presents_at_map && app.window.shown != {} {
 				state.thread = threads.create_and_start_with_data(app, live_update_incoming)
-				if state.thread == nil do os.exit(1)
+				if state.thread == nil do live_update_exit_candidate(app)
 			}
 		}
 		if state.thread == nil { ui.wake_within(&app.state, 25) }
@@ -591,16 +598,15 @@ live_update_candidate_ready :: proc(app: ^App) -> (ready, failed: bool) {
 	return services_ready && view_ready, services_failed || view_failed
 }
 
-live_update_stop :: proc(app: ^App) {
+live_update_stop :: proc(app: ^App) -> bool {
 	state := &app.live_update
-	if state.receiving {
-		#if LIVE_UPDATE_TEST { say("tower: candidate window closed before commit\n") }
-		os.exit(1)
-	}
 	if state.thread != nil {
 		_ = live_update_cancel_pending(app)
-		threads.join(state.thread)
-		threads.destroy(state.thread)
+		if !shutdown_run(proc(data: rawptr) {
+				worker := (^Live_Update)(data).thread
+				threads.join(worker)
+				threads.destroy(worker)
+			}, state) do return false
 		delete(state.snapshot, os.heap_allocator())
 		state.thread, state.snapshot = nil, nil
 		acp_offers_release(app, state.result == .Committed)
@@ -610,4 +616,5 @@ live_update_stop :: proc(app: ^App) {
 	}
 	if state.transferred { live_services_release(app) }
 	visual_update_destroy(app)
+	return true
 }

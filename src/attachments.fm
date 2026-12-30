@@ -36,6 +36,7 @@ Attachment :: struct {
 Attach_Job :: struct {
 	app:         ^App,
 	selection:   bool,
+	launch:      bool, // A launch owns a draft, even if its pane leaves Home.
 	origin:      File_Pick_Origin,
 	gen:         u64,
 	route:       string, // server read route (owned); empty for a local file
@@ -55,8 +56,7 @@ Attach_Job :: struct {
 	drop_path:   int,
 	drop_next:   ^Attach_Job,
 	drop_tail:   ^Attach_Job, // the active job alone owns and appends to the queue
-	drop_link:   ^ui.Task_Box,
-	drop_started: bool,
+	started:     bool, // a lost reply owns the job only after its work starts
 	// what came of it
 	outcome: Attach_Outcome,
 	uri:     string, // the data URL (owned)
@@ -83,7 +83,7 @@ Attach_Outcome :: enum u8 {
 attaching :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 	for job in to_slice(pane.composer.attaching) {
 		if job.drop_window == nil {
-			if job.chat == pane.chat.id do return true
+			if job.chat == pane.chat.id && (job.launch || job.chat != "" || pane.chat.gen == job.gen) do return true
 		} else {
 			// A later offer can still apply when the active offer belongs to an earlier visit.
 			newest := job.drop_tail != nil ?job.drop_tail: job
@@ -95,11 +95,14 @@ attaching :: proc(app: ^App, pane: ^Chat_Pane) -> bool {
 }
 
 @(private = "file")
-attach_capture :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job) -> bool {
+attach_capture :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job, session: Maybe(string) = nil) -> bool {
 	job.app  = app
 	job.pane = pane_index(app, pane)
-	job.chat = (strings.clone(pane.chat.id, os.heap_allocator()) or_else "")
-	return job.chat == pane.chat.id
+	target, explicit := session.?
+	if !explicit { target = pane.chat.id }
+	job.launch = explicit
+	job.chat   = strings.clone(target, os.heap_allocator()) or { return false }
+	return true
 }
 
 @(private = "file")
@@ -112,16 +115,20 @@ attach_register :: proc(pane: ^Chat_Pane, job: ^Attach_Job) -> bool {
 
 // `job` goes to the chores, for the composer shown.
 @(private = "file")
-attach_start :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job) {
-	if !attach_capture(app, pane, job) || !attach_register(pane, job) {
+attach_start :: proc(app: ^App, pane: ^Chat_Pane, job: ^Attach_Job, session: Maybe(string) = nil) -> bool {
+	job.conn, job.gen = app.conn, pane.chat.gen
+	if job.conn != nil { conn_hold(job.conn) }
+	if !attach_capture(app, pane, job, session) || !attach_register(pane, job) {
 		if job.conn != nil { conn_release(app, job.conn) }
 		attach_job_free(job)
-		return
+		return false
 	}
-	if !ui.chore_submit(attach_run, job) {
+	if !ui.task(&app.state, attach_run, attach_done, job, attach_lost) {
 		job.outcome = .Failed
 		attach_done(job, 0)
+		return false
 	}
+	return true
 }
 
 // The bytes `data` (copied: the caller keeps them) as a file `name` of type `mime`.
@@ -136,9 +143,8 @@ attach_bytes :: proc(app: ^App, pane: ^Chat_Pane, data: []u8, mime, name: string
 attach_image :: proc(app: ^App, pane: ^Chat_Pane, ref: Image_Ref) {
 	h   := os.heap_allocator()
 	job := (memory.new(Attach_Job, h) or_else nil)
-	job^ = {name = (strings.clone(ref.name != "" ?ref.name: "image", h) or_else ""), source = image_ref_clone(ref, h), conn = app.conn}
+	job^ = {name = (strings.clone(ref.name != "" ?ref.name: "image", h) or_else ""), source = image_ref_clone(ref, h)}
 	job.checks.allocator = h
-	if job.conn != nil { conn_hold(job.conn) }
 	attach_start(app, pane, job)
 }
 
@@ -155,9 +161,9 @@ attach_run :: proc(data: rawptr) {
 	job := (^Attach_Job)(data)
 	h   := os.heap_allocator()
 	defer memory.free_all(context.temp_allocator)
+	job.started = true
 	if job.drop_window != nil {
-		job.drop_started = true
-		job.name         = base_name(job.path)
+		job.name = base_name(job.path)
 	}
 	switch {
 	case job.source.key != 0:
@@ -219,14 +225,15 @@ attach_run :: proc(data: rawptr) {
 	}
 	delete(job.data, h)
 	job.data = nil
-	if job.drop_window == nil { attach_post(job) }
 }
 
 @(private = "file")
-attach_post :: proc(job: ^Attach_Job) {
-	if ui.post(&job.app.state, attach_done, job) do return
-	if job.conn != nil { conn_release_post(job.conn) }
-	attach_job_free(job)
+attach_lost :: proc(data: rawptr) {
+	job := (^Attach_Job)(data)
+	// Refusal is synchronous. The interface still owns its registered entry in that case.
+	if !job.started do return
+	// A closing app retains its connection holds. Lost work cannot use the app or its panes.
+	attach_free_chain(job)
 }
 
 @(private = "file")
@@ -281,7 +288,8 @@ attach_done :: proc(data: rawptr, _: u64) {
 	app     := job.app
 	current := !job.selection || file_pick_current(app, job.origin)
 	conn    := job.conn
-	if (job.selection || job.source.key != 0) && !world_enter(app, conn) {
+	if !world_enter(app, conn) {
+		if job.launch { cli_launch_attachment_lost(app) }
 		attach_finish(job)
 		return
 	}
@@ -292,22 +300,24 @@ attach_done :: proc(data: rawptr, _: u64) {
 	}
 	pane := &app.panes[job.pane]
 
+	stale     := !current || ((job.selection || (job.chat == "" && !job.launch)) && (pane.chat.gen != job.gen || pane.chat.id != job.chat))
 	duplicate := false
-	if job.source.key != 0 && job.outcome == .Attached {
+	if !stale && job.source.key != 0 && job.outcome == .Attached {
 		pending: bool
 		pending, duplicate = attach_checks(job, pane)
-		if pending && ui.chore_submit(attach_compare, job) {
-			finished = false
-			return
+		if pending {
+			job.started = false
+			if ui.task(&app.state, attach_compare, attach_done, job, attach_lost) {
+				finished = false
+				return
+			}
+			job.outcome = .Failed
 		}
-		if pending { job.outcome = .Failed }
 	}
 
 	for j, i in to_slice(pane.composer.attaching) { if j == job { collections.ordered_remove(&pane.composer.attaching, i); break } }
 
-	if !current || (job.selection && (pane.chat.gen != job.gen || pane.chat.id != job.chat)) { return }
-
-	if duplicate do return
+	if stale || duplicate do return
 	attach_apply(job, pane)
 }
 
@@ -338,6 +348,7 @@ attach_apply :: proc(job: ^Attach_Job, pane: ^Chat_Pane) {
 	case .Bad_Image:
 		ui.announce(&app.announcer, .Bad, i18n.tr("The image could not be read"))
 	case .Failed:
+		if job.launch { ui.announce(&app.announcer, .Warn, fmt.temp(i18n.tr("{} cannot be read"), job.name)) }
 	}
 }
 
@@ -381,6 +392,7 @@ attach_compare :: proc(data: rawptr) {
 	job := (^Attach_Job)(data)
 	h   := os.heap_allocator()
 	defer memory.free_all(context.temp_allocator)
+	job.started  = true
 	file, owned := image_bytes({data = job.uri, encoding = .Data_Url}, h)
 	defer if owned { delete(file, h) }
 
@@ -392,7 +404,6 @@ attach_compare :: proc(data: rawptr) {
 		image_ref_delete(&check.ref, h)
 	}
 
-	attach_post(job)
 }
 
 // An image's type by its extension, among those this program shows ("": none of them).
@@ -420,11 +431,12 @@ attach_mime :: proc(path: string, data: []u8) -> string {
 
 // A file given to the composer (pasted, dropped, picked): attached when it can go as a data URL (attach_mime), else its
 // path goes in the text. It is read on a thread of its own (attach_run).
-attach_path :: proc(app: ^App, pane: ^Chat_Pane, path: string) {
-	h   := os.heap_allocator()
-	job := (memory.new(Attach_Job, h) or_else nil)
-	job^ = {path = (strings.clone(path, h) or_else ""), name = (strings.clone(base_name(path), h) or_else "")}
-	attach_start(app, pane, job)
+attach_path :: proc(app: ^App, pane: ^Chat_Pane, path: string, session: Maybe(string) = nil) -> bool {
+	h       := os.heap_allocator()
+	job     := memory.new(Attach_Job, h) or { return false }
+	job.path = strings.clone(path, h) or { attach_job_free(job); return false }
+	job.name = strings.clone(base_name(path), h) or { attach_job_free(job); return false }
+	return attach_start(app, pane, job, session)
 }
 
 @(private = "file")
@@ -465,10 +477,9 @@ attach_picked_file :: proc(app: ^App, pane: ^Chat_Pane, path, dir: string, remot
 		name  = (strings.clone(name, h) or_else ""),
 		path  = (strings.clone(path, h) or_else ""),
 		route = (strings.clone(route, h) or_else ""),
-		selection = true, origin = file_pick_origin(app), gen = pane.chat.gen, conn = app.conn,
+		selection = true, origin = file_pick_origin(app),
 	}
 	if remote && job.route == "" { attach_job_free(job); return }
-	if job.conn != nil { conn_hold(job.conn) }
 	attach_start(app, pane, job)
 }
 
@@ -578,33 +589,16 @@ attach_drop_finish :: proc(job: ^Attach_Job) {
 	next := job.drop_next
 	if next != nil {
 		app := job.app
-		list.data[index] = next
-		if job.drop_tail != next { next.drop_tail = job.drop_tail }
-		job.drop_next = nil
-		attach_dispose(job)
-		// Post from a worker so the interface never waits for the post queue.
-		next.drop_link = ui.task_link(&app.state)
-		app_chore(app, attach_drop_resume, next)
-		return
+		if ui.task(&app.state, proc(data: rawptr) { (^Attach_Job)(data).started = true }, attach_done, next, attach_lost) {
+			list.data[index] = next
+			if job.drop_tail != next { next.drop_tail = job.drop_tail }
+			job.drop_next = nil
+			attach_dispose(job)
+			return
+		}
 	}
 	collections.ordered_remove(list, index)
 	attach_finish(job)
-}
-
-@(private = "file")
-attach_drop_resume :: proc(data: rawptr) {
-	job  := (^Attach_Job)(data)
-	link := job.drop_link
-	job.drop_link, job.drop_started = nil, true
-	ui.task_link_post(link, attach_done, job, attach_drop_lost)
-	ui.task_link_release(link)
-}
-
-@(private = "file")
-attach_drop_lost :: proc(data: rawptr) {
-	job := (^Attach_Job)(data)
-	// On submission refusal the caller still owns the job. A started task is lost only when delivery ends.
-	if job.drop_started { attach_free_chain(job) }
 }
 
 // The attachment entry stays in place between files. Refusal cancels this offer without walking its paths.
@@ -614,8 +608,8 @@ attach_drop_submit :: proc(job: ^Attach_Job) -> bool {
 	job.path       = to_slice(job.drop.data.files)[job.drop_path]
 	job.drop_path += 1
 	job.outcome, job.mime = .Attached, ""
-	job.drop_started      = false
-	return ui.task(&job.app.state, attach_run, attach_done, job, attach_drop_lost)
+	job.started = false
+	return ui.task(&job.app.state, attach_run, attach_done, job, attach_lost)
 }
 
 // What the composer's paste takes besides text (the toolkit's paste: files win, then text, then an image, so a

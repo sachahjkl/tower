@@ -6,6 +6,48 @@
 thread :: #import "std:threads"
 time :: #import "std:temporal"
 #import "trame:ui"
+#import "trame:testkit"
+
+@(test)
+slash_drafts_editor_reply_survives_full_queue :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_     = ui.chores()
+	app  := bench_new()
+	pane := main_pane(app)
+	slash_editor_run_hook = proc(_: string, _: string) -> (string, string) { return "Edited", "" }
+	defer slash_editor_run_hook = nil
+	// The detached editor must not drop its result when both ring slots are occupied.
+	POST_CAPACITY :: 2
+	ui.post_configure(&app.state, capacity = POST_CAPACITY, overflow = .Fail)
+
+	for _ in 0..<POST_CAPACITY {
+		if !testing.expect(t, ui.post(&app.state, proc(_: rawptr, _: u64) {})) do return
+	}
+
+	composer_set(&pane.composer, "/editor Draft")
+	slash_editor(app, pane)
+	if !testing.expect(t, testkit.await(app, proc(app: ^App) -> bool {
+				return ui.post_stats(&app.state).spilled != 0
+			}), "the editor reply reaches the reserved spill") do return
+	bench_drain(app)
+	testing.expect(t, pane.composer.slash_editor_pending == nil)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "Edited")
+}
+
+@(test)
+slash_drafts_editor_refuses_work_after_quit :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	_     = ui.chores()
+	app  := bench_new()
+	pane := main_pane(app)
+	slash_editor_run_hook = proc(_: string, _: string) -> (string, string) { return "Edited", "" }
+	defer slash_editor_run_hook = nil
+	composer_set(&pane.composer, "/editor Draft")
+	app.quit = true
+	slash_editor(app, pane)
+	testing.expect(t, pane.composer.slash_editor_pending == nil)
+	testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "/editor Draft")
+}
 
 @(test)
 slash_drafts_cd_uses_the_composer_session :: proc(t: ^testing.T) {

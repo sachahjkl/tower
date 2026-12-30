@@ -1,0 +1,57 @@
+#+build darwin
+#module tower
+
+fmt :: #import "std:format"
+#import "std:strings"
+#import "std:sys/darwin"
+
+ACP_SERVICE_DARWIN_ARGUMENT :: "--tower-acp-service-instance="
+
+acp_darwin_system :: #foreign "/usr/lib/libSystem.B.dylib"
+#foreign acp_darwin_system {
+	@(private = "file")
+	acl_get_link_np :: proc "c" (path: cstring, kind: i32) -> rawptr ---
+	@(private = "file")
+	acl_free :: proc "c" (acl: rawptr) -> i32 ---
+	@(private = "file")
+	getsid :: proc "c" (identifier: i32) -> i32 ---
+}
+
+acp_darwin_service_session :: proc() -> bool { return getsid(0) == darwin.getpid() }
+
+@(private = "file")
+acp_darwin_no_acl :: proc(path: cstring) -> bool {
+	ACL_TYPE_EXTENDED :: 0x100 // Darwin's extended ACL type from sys/acl.h.
+	acl := acl_get_link_np(path, ACL_TYPE_EXTENDED)
+	if acl == nil do return darwin.__error()^ == darwin.ENOENT
+	_ = acl_free(acl)
+	return false
+}
+
+acp_darwin_private_state :: proc(path: string, directory: bool) -> Acp_Service_Directory {
+	name := strings.clone_to_cstring(path, context.temp_allocator) or { return {} }
+	status: darwin.File_Status
+	if darwin.lstat(name, &status) != 0 do return {}
+	mode := transmute(u16) status.st_mode
+	GROUP_AND_OTHER_ACCESS :: 0o077
+	kind := darwin.S_IFDIR if directory else darwin.S_IFREG
+	if mode & darwin.S_IFMT != kind || mode & GROUP_AND_OTHER_ACCESS != 0 ||
+	status.st_uid != darwin.geteuid() || (!directory && status.st_nlink != 1) ||
+	!acp_darwin_no_acl(name) do return {}
+	return {volume = u64(status.st_dev), index = status.st_ino, valid = true}
+}
+
+// Keep the signed app executable at its existing path. Bind the boot record to
+// the image identity so a bundle replaced during launch cannot take that record.
+acp_darwin_service_image :: proc(path: string) -> string {
+	name := strings.clone_to_cstring(path, context.temp_allocator) or { return "" }
+	status: darwin.File_Status
+	if darwin.lstat(name, &status) != 0 do return ""
+	mode := transmute(u16) status.st_mode
+	GROUP_AND_OTHER_WRITE :: 0o022
+	OWNER_EXECUTE :: 0o100
+	if mode & darwin.S_IFMT != darwin.S_IFREG || mode & GROUP_AND_OTHER_WRITE != 0 ||
+	mode & OWNER_EXECUTE == 0 || (status.st_uid != 0 && status.st_uid != darwin.geteuid()) ||
+	!acp_darwin_no_acl(name) do return ""
+	return fmt.temp("{}:{}:{}", status.st_dev, status.st_ino, APP_VERSION)
+}

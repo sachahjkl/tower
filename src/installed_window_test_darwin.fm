@@ -1,0 +1,49 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:testing"
+thread :: #import "std:threads"
+toolbox :: #import "trame:toolbox"
+
+#if #config(TEST, false) && #config(TOWER_INSTALLED_WINDOW_TEST, false) {
+	@(test)
+	installed_connected_window :: proc(t: ^testing.T) {
+		a := context.temp_allocator
+		if !testing.expect(t, os.get_env("GITHUB_ACTIONS", a) == "true" && os.get_env("RUNNER_OS", a) == "macOS",
+			"the installed window check requires an isolated macOS runner") do return
+		bundle     := os.get_env("TOWER_TEST_BUNDLE", a)
+		screenshot := os.get_env("TOWER_TEST_WINDOW_PNG", a)
+		if !testing.expect(t, bundle != "" && screenshot != "", "the test requires the packaged bundle and a PNG destination") do return
+
+		// Use a private installation. Never launch the loose executable or replace a user's copy.
+		root, error := os.make_directory_temp("", "tower-installed-*", a)
+		if !testing.expect_value(t, error, os.Error.None) do return
+		defer testing.expect_value(t, os.remove_all(root), os.Error.None)
+		applications := pjoin({root, "Applications"})
+		if !testing.expect_value(t, os.make_directory(applications), os.Error.None) do return
+		installed := pjoin({applications, "Tower.app"})
+		if !testing.expect(t, toolbox.run({ "/usr/bin/ditto", bundle, installed }, { limit = toolbox.PROGRAM_START_WAIT }),
+			"copy the packaged app into the private Applications directory") do return
+
+		fixture := memory.new(Connected_Fixture, os.heap_allocator()) or_else nil
+		if !testing.expect(t, fixture != nil, "allocate the loopback fixture") do return
+		fixture.test = t
+		defer connected_fixture_cleanup(fixture)
+		connected_fixture_prepare(fixture)
+		if fixture.port == 0 do return
+		fixture.worker = thread.create_and_start_with_poly_data(fixture, connected_fixture_serve)
+		if !testing.expect(t, fixture.worker != nil, "start the loopback worker") do return
+
+		capture := pjoin({root, "connected.png"})
+		why := toolbox.window_test(installed, capture, {
+				fmt.temp("--url=http://127.0.0.1:{}", fixture.port),
+				"--session=" + CONNECTED_WINDOW_SESSION,
+				"--pref", "composer.hex=false",
+			}, require_ready = true)
+		if !testing.expect(t, why == "", why) do return
+		if !testing.expect(t, fixture.sent_messages.load(.Acquire), "the installed app read the transcript from the loopback server") do return
+		testing.expect_value(t, os.copy_file(capture, screenshot), os.Error.None)
+	}
+}

@@ -1,0 +1,300 @@
+#module tower
+
+#import "std:encoding/json"
+#import "std:memory"
+#import "std:os"
+#import "trame:png"
+#import "std:strings"
+#import "std:sync"
+#import "trame:tasks"
+#import "trame:ui"
+time :: #import "std:temporal"
+#import "std:testing"
+
+// A bounded wait gives the worker time to run on a loaded test host.
+@(private = "file") CAPTURE_TEST_TIMEOUT :: 5 * time.Second
+// A string ID with an escape verifies that the worker preserves the JSON-RPC ID.
+@(private = "file") CAPTURE_TEST_ID :: `"capture\"one"`
+
+@(private = "file")
+Capture_Test :: struct {
+	app:  ^App,
+	link: ^Mcp_Link,
+	tab:  ^Preview_Tab,
+}
+
+@(private = "file")
+capture_test_open :: proc() -> Capture_Test {
+	app := bench_new()
+	app.prefs.browser_tools = true
+	app.preview.open        = true
+	app.previews.host.document_generation = proc(native: rawptr) -> u64 { return (^Bench_View)(native).generation }
+	tab := preview_front_made(app, &app.preview)
+	web_start(app, tab)
+	web_event_add(tab.view, .Ready, 0, nil)
+	web_events_drain(app)
+	link     := memory.new(Mcp_Link, os.heap_allocator()) or_else nil
+	link.conn = app.conn
+	link.socket.store(1, .Release)
+	app.conn.browser = link
+	tasks.start(&app.cx.chores, {threads = CHORES_WORKERS, submission_capacity = CHORE_SUBMISSIONS})
+	return {app, link, tab}
+}
+
+@(private = "file")
+capture_test_close :: proc(test: Capture_Test) {
+	app := test.app
+	preview_forget(app)
+	browser_stop(app)
+	_ = tasks.wait_rest(&app.cx.chores, CAPTURE_TEST_TIMEOUT)
+	tasks.stop(&app.cx.chores)
+	app.cx.chores = {}
+	mcp_free_outbox(mcp_take_outbox(test.link), test.link)
+	app.conn.browser = nil
+	memory.free(test.link, os.heap_allocator())
+}
+
+@(private = "file")
+capture_test_ask :: proc(test: Capture_Test) -> u64 {
+	tool_call(test.app, {link = test.link, socket = 1, tool_call = true}, CAPTURE_TEST_ID, "screenshot", nil)
+	return test.app.browser.capture_id
+}
+
+@(private = "file")
+capture_test_reply :: proc(test: Capture_Test, id: u64, bytes: []u8) {
+	web_event_add(test.tab.view, .Capture, id, bytes, generation = (^Bench_View)(test.tab.view.native).generation)
+}
+
+@(private = "file")
+capture_test_png :: proc() -> []u8 {
+	// One opaque black pixel is enough to get a complete PNG file from the encoder.
+	return png.encode([]u8 {0, 0, 0, 255}, 1, 1, .Fast, context.temp_allocator)
+}
+
+@(private = "file")
+capture_test_wait :: proc(t: ^testing.T, test: Capture_Test) -> bool {
+	return testing.expect(t, tasks.wait_rest(&test.app.cx.chores, CAPTURE_TEST_TIMEOUT), "capture chores finished")
+}
+
+@(test)
+browser_capture_owns_and_publishes_the_png :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	test := capture_test_open()
+	defer capture_test_close(test)
+	gate: sync.Sema
+	tasks.add(&test.app.cx.chores, proc(user: rawptr) {
+			_ = sync.sema_wait_with_timeout((^sync.Sema)(user), CAPTURE_TEST_TIMEOUT)
+		}, &gate)
+	defer sync.sema_post(&gate)
+
+	bytes    := capture_test_png()
+	original := base64_encode_alloc(bytes, context.temp_allocator)
+	id       := capture_test_ask(test)
+	if !testing.expect(t, id != 0, "capture requested") do return
+	capture_test_reply(test, id, bytes)
+	bytes[0] = 0 // The native callback has returned, and its source buffer is no longer valid.
+	staged  := test.app.browser.capture_reply
+	if !testing.expect(t, staged != nil, "the native callback staged a PNG") do return
+	event_bytes := staged.png
+	web_events_drain(test.app)
+	job := test.app.browser.capture_reply
+	if !testing.expect(t, job != nil && !job.ready, "the job waits on the worker") do return
+	testing.expect(t, raw_data(job.png) == raw_data(event_bytes), "the event moved its PNG without a copy")
+	early := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(early, test.link)
+	testing.expect(t, early == nil, "the interface did not encode or reply")
+	sync.sema_post(&gate)
+	if !capture_test_wait(t, test) do return
+	_ = ui.drain_posts(&test.app.state)
+	if !testing.expect(t, job.out != nil && job.png == nil, "the worker released the PNG and prepared an outbox item") do return
+	prepared := job.out
+	browser_tick(test.app)
+	item := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(item, test.link)
+	if !testing.expect(t, item != nil && item == prepared && item.next == nil, "the outbox received the worker item") do return
+	testing.expect_value(t, item.socket, u64(1))
+	testing.expect_value(t, test.link.replies_pending.load(.Acquire), 1)
+	testing.expect(t, test.link.browser_image_pending.load(.Acquire), "the socket still holds the image reply")
+	value, error := json.parse(transmute([]u8) item.text, allocator = context.temp_allocator)
+	testing.expect(t, error.kind == .None, "valid JSON-RPC")
+	testing.expect_value(t, json.text(value, "id"), `capture"one`)
+	contents, is_array := (json.path(value, "result", "content") or_else nil).(json.Array)
+	content := to_slice(contents)
+	if !testing.expect(t, is_array && len(content) == 1, "one image result") do return
+	testing.expect_value(t, json.text(content[0], "type"), "image")
+	testing.expect_value(t, json.text(content[0], "mimeType"), "image/png")
+	testing.expect_value(t, json.text(content[0], "data"), original)
+
+	testing.expect_value(t, capture_test_ask(test), u64(0))
+	refusal := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(refusal, test.link)
+	testing.expect(t, refusal != nil && strings.contains(refusal.text, "A picture is still in progress"), "one image per sender")
+}
+
+@(private = "file")
+Capture_Cancellation :: enum { Navigation, Close, Disconnect, Replacement, Generation }
+
+@(private = "file")
+capture_test_cancel :: proc(t: ^testing.T, reason: Capture_Cancellation) {
+	test := capture_test_open()
+	defer capture_test_close(test)
+	id := capture_test_ask(test)
+	if !testing.expect(t, id != 0, "capture requested") do return
+	capture_test_reply(test, id, capture_test_png())
+	web_events_drain(test.app)
+	if !testing.expect(t, test.app.browser.capture_reply != nil, "image is in flight") do return
+	switch reason {
+	case .Navigation:
+		// The fake web view's first top-level navigation starts while encoding is pending.
+		web_event_add(test.tab.view, .Nav_Start, 1, nil)
+		web_events_drain(test.app)
+	case .Close:
+		web_close(test.app, test.tab)
+	case .Disconnect:
+		test.link.socket.store(0, .Release)
+		browser_calls_drop(test.app, {link = test.link, socket = 1})
+	case .Replacement:
+		test.link.socket.store(2, .Release)
+	case .Generation:
+		(^Bench_View)(test.tab.view.native).generation += 1
+	}
+	if !capture_test_wait(t, test) do return
+	_ = ui.drain_posts(&test.app.state)
+	browser_tick(test.app)
+	item := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(item, test.link)
+	switch reason {
+	case .Navigation, .Close, .Generation:
+		testing.expect(t, item != nil && item.next == nil && strings.contains(item.text, `"isError":true`), "one failure reply")
+	case .Disconnect, .Replacement:
+		testing.expect(t, item == nil, "no reply on a lost socket")
+	}
+	testing.expect(t, !test.link.browser_image_pending.load(.Acquire), "no image reply")
+	testing.expect(t, test.app.browser.capture_reply == nil, "job retired")
+	testing.expect_value(t, test.app.browser.calls.count, 0)
+	testing.expect_value(t, test.app.conn.holders, 1)
+}
+
+@(test)
+browser_capture_cancels_on_navigation :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	capture_test_cancel(t, .Navigation)
+}
+
+@(test)
+browser_capture_cancels_on_close :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	capture_test_cancel(t, .Close)
+}
+
+@(test)
+browser_capture_drops_disconnected_socket :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	capture_test_cancel(t, .Disconnect)
+}
+
+@(test)
+browser_capture_drops_replaced_socket :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	capture_test_cancel(t, .Replacement)
+}
+
+@(test)
+browser_capture_checks_generation_after_encoding :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	capture_test_cancel(t, .Generation)
+}
+
+@(test)
+browser_capture_native_refusal_and_late_reply :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	test := capture_test_open()
+	defer capture_test_close(test)
+	id := capture_test_ask(test)
+	if !testing.expect(t, id != 0, "capture requested") do return
+	capture_test_reply(test, id, nil)
+	web_events_drain(test.app)
+	item := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(item, test.link)
+	testing.expect(t, item != nil && strings.contains(item.text, "The picture could not be taken"), "native refusal replied")
+	capture_test_reply(test, id, capture_test_png())
+	testing.expect_value(t, test.tab.view.events.count, 0)
+	testing.expect(t, test.app.browser.capture_reply == nil, "late callback did not queue an image")
+}
+
+@(test)
+browser_capture_recovers_from_worker_refusal :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	test := capture_test_open()
+	defer capture_test_close(test)
+	tasks.stop(&test.app.cx.chores)
+	test.app.cx.chores = {}
+	id := capture_test_ask(test)
+	if !testing.expect(t, id != 0, "capture requested before worker admission") do return
+	capture_test_reply(test, id, capture_test_png())
+	web_events_drain(test.app)
+	item := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(item, test.link)
+	testing.expect(t, item != nil && item.next == nil && strings.contains(item.text, `"isError":true`))
+	testing.expect(t, test.app.browser.capture_reply == nil)
+	testing.expect_value(t, test.app.browser.calls.count, 0)
+	testing.expect_value(t, test.app.conn.holders, 1)
+}
+
+@(test)
+browser_capture_quit_discards_reply_in_full_queue :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	test := capture_test_open()
+	defer capture_test_close(test)
+	// Two posts fill the smallest ring. The reserved reply must spill even with .Fail.
+	POST_CAPACITY :: 2
+	ui.post_configure(&test.app.state, capacity = POST_CAPACITY, overflow = .Fail)
+
+	for _ in 0..<POST_CAPACITY {
+		if !testing.expect(t, ui.post(&test.app.state, proc(_: rawptr, _: u64) {})) do return
+	}
+
+	id := capture_test_ask(test)
+	if !testing.expect(t, id != 0, "capture requested") do return
+	capture_test_reply(test, id, capture_test_png())
+	web_events_drain(test.app)
+	if !capture_test_wait(t, test) do return
+	testing.expect_value(t, ui.post_stats(&test.app.state).spilled, u64(1))
+
+	ui.post_close(&test.app.state)
+	browser_stop(test.app)
+	testing.expect(t, ui.post_discard_closed(&test.app.state))
+	testing.expect(t, test.app.browser.capture_reply == nil)
+	testing.expect_value(t, test.app.conn.holders, 1)
+	item := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(item, test.link)
+	testing.expect(t, item == nil, "Quit cannot deliver the queued image")
+}
+
+@(test)
+browser_capture_quit_rejects_the_running_worker_reply :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	test := capture_test_open()
+	defer capture_test_close(test)
+	gate: sync.Sema
+	tasks.add(&test.app.cx.chores, proc(data: rawptr) {
+			_ = sync.sema_wait_with_timeout((^sync.Sema)(data), CAPTURE_TEST_TIMEOUT)
+		}, &gate)
+	defer sync.sema_post(&gate)
+	id := capture_test_ask(test)
+	if !testing.expect(t, id != 0, "capture requested") do return
+	capture_test_reply(test, id, capture_test_png())
+	web_events_drain(test.app)
+	if !testing.expect(t, test.app.browser.capture_reply != nil, "the encoder has a reserved reply") do return
+
+	ui.post_close(&test.app.state)
+	browser_stop(test.app)
+	testing.expect(t, ui.post_discard_closed(&test.app.state))
+	sync.sema_post(&gate)
+	if !capture_test_wait(t, test) do return
+	testing.expect(t, !ui.posts_pending(&test.app.state), "the worker cannot reopen the queue")
+	testing.expect_value(t, test.app.conn.holders, 1)
+	item := mcp_take_outbox(test.link)
+	defer mcp_free_outbox(item, test.link)
+	testing.expect(t, item == nil, "the cancelled encoder cannot send an image")
+}

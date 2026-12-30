@@ -1,0 +1,42 @@
+#module towertool
+
+cli :: #import "trame:cli"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+toolbox :: #import "trame:toolbox"
+
+test_installed_window :: proc(args: []string) -> cli.Exit {
+	if len(args) != 2 || !strings.has_suffix(args[0], ".app") || !strings.has_suffix(args[1], ".png") {
+		_ = os.write_standard_error("test --installed-window <packaged .app> <output .png>\n")
+		return .Usage
+	}
+	a := context.temp_allocator
+	if os.get_env("GITHUB_ACTIONS", a) != "true" || os.get_env("RUNNER_OS", a) != "macOS" {
+		_ = os.write_standard_error("test --installed-window requires an isolated macOS runner\n")
+		return toolbox.ended(false)
+	}
+	bundle     := os.canonical_path(args[0], a) or { return toolbox.ended(false) }
+	screenshot := os.absolute_path(args[1], a) or { return toolbox.ended(false) }
+	if _, error := os.lstat(screenshot, Allocator {}); error != .Not_Found {
+		_ = os.write_standard_error("test --installed-window requires a new output file\n")
+		return toolbox.ended(false)
+	}
+	exe, ok := build_src_test_exe(build_options(), installed_window = true)
+	if !ok do return toolbox.ended(false)
+	env := toolbox.env_with({"FORMULA_TEST_TRAP"},
+		"FORMULA_TEST_FILTER=installed_connected_window",
+		fmt.temp("TOWER_TEST_BUNDLE={}", bundle),
+		fmt.temp("TOWER_TEST_WINDOW_PNG={}", screenshot),
+	)
+	if env == nil do return toolbox.ended(false)
+	// Allow the install copy, the ready check and all bounded quit and cleanup steps.
+	TEST_LIMIT :: 4 * time.Minute
+	if !toolbox.run({ exe }, { .env, limit = TEST_LIMIT }) do return toolbox.ended(false)
+	if !os.exists(screenshot) {
+		_ = os.write_standard_error("test --installed-window did not produce the ready window PNG\n")
+		return toolbox.ended(false)
+	}
+	return toolbox.ended(true)
+}

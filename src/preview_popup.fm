@@ -1,0 +1,98 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:math"
+#import "std:net/address"
+#import "std:strings"
+#import "std:text/ascii"
+i18n :: #import "trame:i18n"
+lucide :: #import "trame:lucide"
+#import "trame:ui"
+
+// Bound the text of one proposal, including its tooltip and any loopback translation.
+PREVIEW_POPUP_ADDRESS_LIMIT :: 2048
+
+Preview_Popup_Choice :: enum { None, Open, Dismiss }
+
+Preview_Popup :: struct {
+	tab:        ^Preview_Tab,
+	generation: u64,
+	requested, reached: string, // owned
+	choice: Preview_Popup_Choice,
+}
+
+preview_popup_clear :: proc(preview: ^Preview) {
+	delete(preview.popup.requested)
+	delete(preview.popup.reached)
+	preview.popup = {}
+}
+
+@(private = "file")
+preview_popup_accepts :: proc(app: ^App, tab: ^Preview_Tab, generation: u64) -> bool {
+	if !app.preview.open || !preview_tab_shown(app, tab) || !tab.page_shown || tab.awaiting_navigation do return false
+	if live_update_input_blocked(app) do return false
+	if _, ready := tab.web.(Web_Ready); !ready || tab.view == nil do return false
+	get_generation := app.previews.host.document_generation
+	return get_generation != nil && get_generation(tab.view.native) == generation
+}
+
+preview_popup_offer :: proc(app: ^App, tab: ^Preview_Tab, requested: string, generation: u64) {
+	if len(requested) > PREVIEW_POPUP_ADDRESS_LIMIT || !tab.placed_shown || !preview_popup_accepts(app, tab, generation) do return
+	preview := &app.preview
+	if preview.popup.tab != nil do return
+	reached, _ := preview_reach(app, requested)
+	if len(reached) > PREVIEW_POPUP_ADDRESS_LIMIT do return
+	url := address.parse_url(reached) or { return }
+	if url.host == "" || url.userinfo != "" || !(ascii.equal_fold(url.scheme, "http") || ascii.equal_fold(url.scheme, "https")) do return
+	request_copy := strings.clone(requested, context.allocator) or { return }
+	reached_copy := strings.clone(reached, context.allocator) or {
+		delete(request_copy)
+		return
+	}
+	preview.popup = {.tab, .generation, requested = request_copy, reached = reached_copy}
+}
+
+preview_popup_follow :: proc(app: ^App) {
+	preview := &app.preview
+	popup   := &preview.popup
+	if popup.tab == nil do return
+	if popup.choice == .Dismiss || !preview_popup_accepts(app, popup.tab, popup.generation) {
+		preview_popup_clear(preview)
+		return
+	}
+	if popup.choice != .Open do return
+	reached, _ := preview_reach(app, popup.requested)
+	if reached != popup.reached {
+		preview_popup_clear(preview)
+		return
+	}
+	// Adding the tab hides its source and can clear the proposal.
+	request        := popup.requested
+	popup.requested = ""
+	preview_popup_clear(preview)
+	defer delete(request)
+	preview_go(app, preview_tab_add(app, preview), request)
+}
+
+preview_popup_bar :: proc(preview: ^Preview, tab: ^Preview_Tab, em: f32) {
+	popup := &preview.popup
+	if popup.tab != tab do return
+	size := math.round(em * GLYPH_BUTTON_EM)
+	ui.next({width = ui.fill(), height = ui.px(size + em * ui.SPACE_2), axis = .X, cross = .Center})
+	if ui.row(.Center, id = "###pv_new_window") {
+		ui.space(ui.SPACE_2)
+		ui.next({width = ui.fill(), height = ui.pct(1), font_size = math.round(em * FS_SMALL)})
+		label       := label_safe(popup.reached)
+		destination := ui.build_box({.Draw_Text}, fmt.temp("{}###pv_popup_destination", label))
+		if ui.hovered_for(ui.signal(destination)) {
+			if ui.tooltip() { ui.tooltip_text(label) }
+		}
+		ui.space(ui.SPACE_2)
+		if ui.button("pv_confirm_window", i18n.tr("Open in new tab")).clicked { popup.choice = .Open }
+		ui.next({width = ui.px(size), height = ui.px(size)})
+		if ui.button("pv_dismiss_window", icon = lucide.X, o = { face = .Ghost, tip = i18n.tr("Dismiss new tab request") }).clicked {
+			popup.choice = .Dismiss
+		}
+		ui.space(ui.CONTROL_GAP)
+	}
+}

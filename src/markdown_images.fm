@@ -58,6 +58,7 @@ Markdown_Image_Source :: struct {
 
 Markdown_Image_Job :: struct {
 	app:      ^App,
+	reply:    ^ui.Task_Reply,
 	file:     ^Markdown_Image_File,
 	read:     File_Link_Job,
 	dir:      string,
@@ -165,7 +166,13 @@ md_image_get :: proc(app: ^App, source: Markdown_Image_Source, load := true, pen
 	if conn != nil { conn_hold(conn) }
 	slot.job      = j
 	cache.active += 1
-	if !tasks.submit(&cache.pool, md_image_work, j) { md_image_done(app, j) }
+	link         := ui.task_link(&app.state)
+	j.reply       = ui.task_reply_reserve(link)
+	ui.task_link_release(link)
+	if j.reply == nil || !tasks.submit(&cache.pool, md_image_work, j) {
+		if j.reply != nil { ui.task_reply_release(j.reply) }
+		md_image_done(app, j)
+	}
 	if pending != nil { pending^ = slot.job != nil }
 	return {}
 }
@@ -191,9 +198,9 @@ md_image_work :: proc(data: rawptr) {
 	j := (^Markdown_Image_Job)(data)
 	defer memory.free_all(context.temp_allocator)
 	if !j.read.stop.asked.load(.Acquire) { md_image_read(j) }
-	app := j.app
+	app, reply := j.app, j.reply
 	j.finished.store(true, .Release)
-	_ = ui.post(&app.state, md_images_collect, app)
+	_ = ui.task_reply_post(reply, md_images_collect, app)
 }
 
 @(private = "file")
