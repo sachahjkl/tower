@@ -267,9 +267,6 @@ Frame_Times :: struct {
 
 @(thread_local) the_app: ^App // (the interface's thread: a thread of work is given its App)
 
-// (the window being built's, or the main one's)
-clip_set :: proc(text: string) { ui.window_clipboard_set(text) }
-
 // The main window is a host.Host (host_adopt: the window, the device loaded on a thread and the fonts are this program's own start). Its
 // frame is the toolkit's, in the order its parts must come (host.host_frame); what is this program's goes in its hooks. The windows
 // of the views come after it, in it; then the page of the Preview goes where its panel was laid out, in whichever window.
@@ -305,12 +302,13 @@ main_window_adopt :: proc(app: ^App) {
 	h.hold        = proc(h: ^host.Host, size: draw.Vec2) -> int { return frame_held_ms((^App)(h.user), size) }
 	h.after_frame = main_after_frame
 	#if target.OS == .Darwin {
+		h.menu_command = menu_dispatch
 		if app.installed_window_check {
 			h.after_build = proc(h: ^host.Host) {
 				platform.window_test_ready(h.win, connected_window_content((^App)(h.user)))
 			}
 		}
-		darwin_menu_publish(app)
+		menu_publish(app)
 	}
 }
 
@@ -343,7 +341,7 @@ build_params :: proc(app: ^App, win: ^platform.Window, size: draw.Vec2, events: 
 		dpi_scale = app.scale > 0 ?app.scale: win.dpi_scale, window = win,
 		// (the client's own face: begin_build puts the family the person chose in its place, ui.set_text_faces)
 		base = ui.Style {pref = {.X = ui.text_size(), .Y = ui.px(30)}, font = app.own.ui[0], font_size = app.prefs.font_size, text_pad = 6, cursor = .Arrow, radius = 6},
-		clipboard_set = clip_set, // (no clipboard_get: a paste asks the window's clipboard and waits for nothing, ui.paste_request)
+		clipboard_set = ui.window_clipboard_set,
 	}
 }
 
@@ -370,7 +368,7 @@ main_input :: proc(h: ^host.Host, read: []platform.Event) -> []platform.Event {
 	events := live_update_filter_input(app, read)
 	if live_update_input_blocked(app) do return nil
 	if h.owner != nil do return term_events(app, &h.state, events) // (a view's window: its grids' keys, nothing of the main window's)
-	#if target.OS == .Darwin { darwin_menu_input(app) }
+	#if target.OS == .Darwin { if app.quit do return nil }
 	theme_follow_system(app) // (the system went light or dark: an integer compared)
 	app.cx.shared_moved = false
 
@@ -539,7 +537,7 @@ main_after_frame :: proc(h: ^host.Host) {
 	session_jump_follow(app)
 	activity_tick(app)
 	deferred_tick(app)
-	#if target.OS == .Darwin { darwin_menu_publish(app) }
+	#if target.OS == .Darwin { menu_publish(app) }
 }
 
 // What the posts run in this frame may have changed in every window: an answer, a shell's output, a word of the stream's link. An event of the
@@ -854,7 +852,7 @@ main :: proc() {
 			_ = os.write_standard_error("tower: Cannot isolate the ready-window launch\n")
 			os.exit(1)
 		}
-		darwin_instance_start(app, opts)
+		instance_start(app, opts)
 	}
 	// (the files keep the technical name; their folders are the program's, in its vendor's; starts the early graphics device)
 	program := host.program_start({name = APP_SLUG, folder = APP_FOLDER, version = APP_VERSION, no_session = candidate}, os.heap_allocator())
@@ -972,20 +970,20 @@ main :: proc() {
 		cli_show(app, opts)
 		if opts.slow_motion != 0 { film_slow_start(app, opts.slow_motion) }
 		platform.show_window(app.win)
-		#if target.OS == .Darwin { darwin_instance_window_ready(app) }
+		#if target.OS == .Darwin { instance_window_ready(app) }
 	}
 	// (the windows of the views are the main window's: host_frame makes their frames after its own, hosts_wait counts them)
 	hosts := [1]^host.Host {&app.window}
 
 	for !app.quit && (!platform.is_closed(app.win) || app.window.close_asked != nil) {
 		launch_due := false
-		#if target.OS == .Darwin { launch_due = darwin_launch_pending() }
+		#if target.OS == .Darwin { launch_due = launch_pending() }
 		if due, _ := host.hosts_due(hosts); !due && !launch_due {
 			film_slow_tick(app)
 			host.hosts_wait(hosts)
 		}
 		frame(app) // (what it still owes goes down there: host_frame)
-		#if target.OS == .Darwin { darwin_launch_frame(app) }
+		#if target.OS == .Darwin { launch_frame(app) }
 		receiving := app.live_update.receiving
 		live_update_tick(app)
 		if receiving && !app.live_update.receiving {

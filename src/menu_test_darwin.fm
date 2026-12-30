@@ -2,7 +2,6 @@
 
 #import "std:os"
 #import "std:testing"
-#import "trame:host"
 #import "trame:platform"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
@@ -54,23 +53,56 @@ macos_menu_follows_the_command_table :: proc(t: ^testing.T) {
 		})
 }
 
-@(test)
-macos_menu_replaces_the_button_after_installation :: proc(t: ^testing.T) {
-	// Only the Mac desktop job opts into creating a hidden AppKit window.
-	if os.get_env("TOWER_TEST_APPKIT_MENU", context.temp_allocator) != "1" do return
-	unwatched.run(t, proc(t: ^testing.T) {
-			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
-			app, view := bench_app(t, draw_frames = false)
-			win       := platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, integrated_title = true)
-			if !testing.expect(t, win != nil) do return
-			defer platform.destroy_window(win)
-			items: [len(DARWIN_MENU)]platform.Menu_Command
-			app.chrome.native_menu = platform.set_menu_commands(win, darwin_menu_model(app, &items))
-			if !testing.expect(t, app.chrome.native_menu) do return
-			host.host_settle(&app.window)
-			session.wait_idle(view)
-			testing.expect(t, session.find(view, "appmenu") == nil)
-			testing.expect(t, session.find(view, "nav_back") != nil)
-			_ = os.write_standard_output("Tower: AppKit accepted the menu and the title bar kept navigation without the menu button.\n")
-		})
+#if #config(TRAME_DARWIN_DESKTOP_TEST, false) {
+	@(test)
+	macos_menu_interleaves_input_after_installation :: proc(t: ^testing.T) {
+		// Only the Mac desktop job opts into creating a hidden AppKit window.
+		if os.get_env("TOWER_TEST_APPKIT_MENU", context.temp_allocator) != "1" do return
+		unwatched.run(t, proc(t: ^testing.T) {
+				_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+				win := platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, integrated_title = true)
+				if !testing.expect(t, win != nil) do return
+				app, _ := bench_app(t, draw_frames = false, window = win)
+				if app == nil || app.win != win {
+					platform.destroy_window(win)
+					testing.expect(t, false, "the native fixture did not adopt its window")
+					return
+				}
+				if !testing.expect(t, app.chrome.native_menu) do return
+				frame(app)
+				testing.expect(t, ui.box_find(&app.state, "appmenu") == nil)
+				testing.expect(t, ui.box_find(&app.state, "nav_back") != nil)
+				_ = os.write_standard_output("Tower: AppKit accepted the menu and the title bar kept navigation without the menu button.\n")
+
+				// The first toggle runs before Settings. The second sees its dialog and must be refused.
+				before_input :: 0
+				after_press :: before_input + 1
+				after_release :: after_press + 1
+				toggle :: "view.subagents"
+				before := app.prefs.subagents == "flat"
+				platform.inject_event(win, {kind = .Key_Press, key = .Comma, mods = {.Ctrl}})
+				platform.inject_event(win, {kind = .Key_Release, key = .Comma, mods = {.Ctrl}})
+				if !testing.expect(t, platform.inject_menu_command(win, toggle, before_input)) do return
+				if !testing.expect(t, platform.inject_menu_command(win, toggle, after_press)) do return
+				if !testing.expect(t, platform.inject_menu_command(win, "unknown", after_release)) do return
+				if !testing.expect(t, platform.inject_menu_command(win, "app.help", after_release)) do return
+				frame(app)
+				testing.expect(t, ui.view_is_open(&app.program_views, SETTINGS_VIEW), "the input prefix opened Settings")
+				testing.expect_value(t, app.prefs.subagents == "flat", !before)
+				testing.expect(t, ui.shortcuts_sheet_is_open(&app.palette.sheet), "the queue continued after refusal and an unknown token")
+
+				ui.shortcuts_sheet_close(&app.palette.sheet)
+				ui.view_close(&app.program_views, SETTINGS_VIEW)
+				frame(app)
+				// Use a private key so the quit goes through Tower's command queue without asking AppKit to terminate.
+				ui.keymap_bind(&app.keymap, "app.quit", {{{.F8, {}}}})
+				before = app.prefs.subagents == "flat"
+				platform.inject_event(win, {kind = .Key_Press, key = .F8})
+				if !testing.expect(t, platform.inject_menu_command(win, toggle, after_press)) do return
+				frame(app)
+				testing.expect(t, app.quit, "quit was accepted before the callback")
+				testing.expect_value(t, app.prefs.subagents == "flat", before)
+				testing.expect(t, platform.next_menu_index(win) < 0 && !platform.is_closed(win), "the queue retired before teardown")
+			})
+	}
 }

@@ -159,7 +159,7 @@ bench_sessions :: proc() -> string {
 // does, on the heap (the test's allocator tracks each allocation: slower, and the App keeps what it made until it ends).
 // Layout-only tests keep the graphics device for texture uploads.
 @(private)
-bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS) -> (app: ^App, s: ^session.Session) {
+bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, window: ^platform.Window = nil) -> (app: ^App, s: ^session.Session) {
 	caller\ _temp := context.temp_allocator
 	setup\  _temp := memory.growing_arena_make(os.heap_allocator())
 	defer memory.destroy(&setup_temp)
@@ -177,7 +177,7 @@ bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS) -> (
 			_ = platform.dark_mode_preferred()
 			_ = ui.chores()
 		}, nil) do return
-	app.win = platform.open_window_offscreen("opencode", BENCH_SIZE)
+	app.win = window != nil ?window: platform.open_window_offscreen("opencode", BENCH_SIZE)
 	testing.expect(t, app.win != nil)
 	// Metal requires a GPU even for an offscreen surface.
 	testing.expect(t, fonts_init(app))
@@ -204,6 +204,7 @@ bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS) -> (
 	}
 	chat_scroll_event(pane, Scroll_Signal.Snap)
 	testing.cleanup(t, bench_end, app)
+	if window != nil do return // The session harness only drives offscreen windows.
 	// Restore the caller's temp_allocator before session.attach snapshots s.test = context.
 	_ctx_restore := context; _ctx_restore.temp_allocator = caller_temp; context = _ctx_restore
 	renderer := draw_frames ? & app.r: nil
@@ -3873,6 +3874,27 @@ the_palette_arrows_move_the_selection :: proc(t: ^testing.T) {
 			testing.expect_value(t, p.sel, first)
 			palette_hide(app)
 			session.frames(s, 2)
+		})
+}
+
+@(test)
+composer_cut_publishes_the_selection_before_removing_it :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			area   := &main_pane(app).composer.area
+			DRAFT :: "Keep the draft until publication."
+			session.click(s, "composer")
+			ui.text_edit_set(area, DRAFT)
+			session.set_clipboard(s, "previous entry")
+			session.key(s, .A, {.Ctrl})
+			session.key(s, .X, {.Ctrl})
+			session.wait_until(s, proc(s: ^session.Session) -> bool {
+					return ui.text_edit_string(&main_pane((^App)(s.user)).composer.area) == ""
+				}, "the composer receives the cut confirmation")
+			testing.expect_value(t, session.clipboard(s), DRAFT)
+			session.key(s, .Z, {.Ctrl})
+			testing.expect_value(t, ui.text_edit_string(area), DRAFT)
 		})
 }
 

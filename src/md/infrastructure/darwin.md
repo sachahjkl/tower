@@ -23,8 +23,11 @@ The composer attaches dropped files. It accepts a copy and never asks Finder to 
 The application menu and the command palette use the same commands. Keep AppKit's standard window and editing items.
 Give Trame the window's keymap outside the build. It omits AppKit shortcuts and keeps two-chord bindings as sequences.
 Hide the menu button only after the window accepts the native menu. Offscreen sessions keep the button.
-Drain menu choices and second launches after the platform poll. A wake consumed by the poll must deliver its work in that frame.
-Check the current command state again before dispatch. A change of session can invalidate an open menu.
+The main Host delivers each choice between complete builds. Apply queued navigation and commands from the input prefix
+before checking the choice. Apply the accepted action before the input suffix. A change of session can invalidate an open menu.
+An accepted quit retires the remaining choices. The main loop shuts down the Host after delivery returns.
+Detached views keep their own input and AppKit's standard menu. They do not inherit commands that target the main session.
+Drain second launches after the platform poll. A wake consumed by the poll must deliver its work in that frame.
 
 Tower's profile lives in Trame's Application Support layout. OpenCode uses XDG paths for its own service files.
 Hex uses the platform's application data layout. These paths belong to different programs.

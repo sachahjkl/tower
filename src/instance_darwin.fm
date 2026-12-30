@@ -46,12 +46,12 @@ Darwin_Launch_Request :: struct {
 	launch:   Cli_Launch,
 }
 
-darwin_local_service_hint :: proc(address: string) -> string {
+local_service_hint :: proc(address: string) -> string {
 	return fmt.temp("Waiting for OpenCode at {}. Start the local service or select another server.", address)
 }
 
 // The same folder must have one writer, even across debug and release builds.
-darwin_instance_options :: proc(directory: string) -> instance.Instance_Options {
+profile_instance_options :: proc(directory: string) -> instance.Instance_Options {
 	// The toolkit folds backslashes into slashes. Escape literal backslashes and the escape character first.
 	name_path := directory
 	if strings.index_byte(directory, '%') >= 0 {
@@ -65,7 +65,7 @@ darwin_instance_options :: proc(directory: string) -> instance.Instance_Options 
 }
 
 // Only these display options are valid in a launch message. Do not interpret relative paths against the owner's folder.
-darwin_display_valid :: proc(args: []string) -> bool {
+display_valid :: proc(args: []string) -> bool {
 	if _, _, stop := cli.check({}, OPTIONS, args); stop do return false
 
 	for argument in args {
@@ -96,7 +96,7 @@ darwin_launch_path :: proc(value: string, directory: ^string) -> (string, bool) 
 	return result, true
 }
 
-darwin_launch_message :: proc(original: Cli_Options) -> []byte {
+launch_message :: proc(original: Cli_Options) -> []byte {
 	options := original
 	directory: string
 	options.image  = darwin_launch_path(original.image, &directory) or { return nil }
@@ -108,7 +108,7 @@ darwin_launch_message :: proc(original: Cli_Options) -> []byte {
 	}
 
 	words := instance_display_words(options)
-	if !darwin_display_valid(words) do return nil
+	if !display_valid(words) do return nil
 	expected := int(options.session != "") + int(options.search != "") + int(options.find != "") +
 	int(options.settings) + int(options.add_server) + int(options.image != "") + int(options.diff != "")
 	length := LAUNCH_HEADER_BYTES
@@ -136,7 +136,7 @@ Darwin_Claim :: struct {
 	error:   string,
 }
 
-darwin_instance_start :: proc(app: ^App, options: Cli_Options) {
+instance_start :: proc(app: ^App, options: Cli_Options) {
 	claim := Darwin_Claim {.app, .options}
 	if !tasks.run_startup(darwin_instance_claim, &claim) { claim.error = "Cannot start the profile ownership worker." }
 	if claim.error != "" {
@@ -160,11 +160,11 @@ darwin_instance_claim :: proc(data: rawptr) {
 		claim.error = "Cannot resolve the Tower profile folder."
 		return
 	}
-	options     := darwin_instance_options(profile)
+	options     := profile_instance_options(profile)
 	private_run := instance_own_run(claim.options)
 	message     := transmute([]byte) string(instance.MESSAGE_PING)
 	if !private_run {
-		message = darwin_launch_message(claim.options)
+		message = launch_message(claim.options)
 		if message == nil {
 			claim.error = "Cannot resolve the launch paths."
 			return
@@ -233,7 +233,7 @@ darwin_instance_message :: proc(user: rawptr, message: []byte) -> bool {
 	scratch       := memory.allocate_bytes(int(count) * size_of(string), align_of(string), context.temp_allocator) or { return false }
 	arena         := memory.arena_make(scratch)
 	launch, valid := instance.launch_decode(transmute([]byte) request.message, memory.fixed_arena_allocator(&arena))
-	if !valid || !darwin_display_valid(launch.args) do return false
+	if !valid || !display_valid(launch.args) do return false
 	given := cli.parse(OPTIONS, launch.args, context.temp_allocator)
 	if len(given) != len(launch.args) do return false
 	options := &request.launch.options
@@ -286,21 +286,21 @@ darwin_launch_apply :: proc(data: rawptr, _: u64) {
 	}
 }
 
-darwin_instance_window_ready :: proc(app: ^App) {
+instance_window_ready :: proc(app: ^App) {
 	launches := &darwin_launches
 	if launches.server == nil do return
 	ui.post_queue_set_wake_user(&launches.queue, platform.darwin_app.object)
 	if ui.post_queue_pending(&launches.queue) { platform.wake(app.win) }
 }
 
-darwin_launch_pending :: proc(launches := &darwin_launches) -> bool {
+launch_pending :: proc(launches := &darwin_launches) -> bool {
 	if launches.closing.load(.Acquire) do return false
 	if request := launches.active; request != nil do return cli_launch_ready(launches.app, &request.launch)
 	return ui.post_queue_pending(&launches.queue)
 }
 
-darwin_launch_frame :: proc(app: ^App, launches := &darwin_launches) {
-	if !darwin_launch_pending(launches) || app.quit || platform.is_closed(app.win) || live_update_input_blocked(app) do return
+launch_frame :: proc(app: ^App, launches := &darwin_launches) {
+	if !launch_pending(launches) || app.quit || platform.is_closed(app.win) || live_update_input_blocked(app) do return
 	ui.use(&app.state)
 	if request := launches.active; request != nil {
 		if cli_launch_step(app, &request.launch) {
@@ -310,10 +310,10 @@ darwin_launch_frame :: proc(app: ^App, launches := &darwin_launches) {
 	} else {
 		_, _ = ui.post_queue_drain(&launches.queue, LAUNCH_FRAME_BUDGET)
 	}
-	if darwin_launch_pending(launches) { host.host_settle(&app.window) }
+	if launch_pending(launches) { host.host_settle(&app.window) }
 }
 
-darwin_instance_close_launches :: proc() {
+instance_close_launches :: proc() {
 	launches := &darwin_launches
 	if launches.server == nil do return
 	darwin_launch_close(launches)
@@ -342,7 +342,7 @@ darwin_launch_stop_begin :: proc(launches: ^Darwin_Launches) {
 	launches.server = nil
 }
 
-darwin_instance_finish :: proc(release_profile: bool, launches := &darwin_launches) {
+instance_finish :: proc(release_profile: bool, launches := &darwin_launches) {
 	if launches.server == nil do return
 	// Trame bounds peer reads to one second. Allow another second for worker shutdown.
 	STOP_BOUND :: 2 * time.Second

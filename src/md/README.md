@@ -30,7 +30,8 @@ purpose, the decisions, what was refused.
 - Keep application chores in submission order. In particular, a password removal must follow the save that replaced it.
 - Keep settings, pins and swarm templates available in memory. Persist each accepted edit in order on the store worker.
 - The window pump applies notifications. A worker prepares the pixels for a diagram copy.
-  Linux publishes copies in the window pump. Windows orders copies and pastes on one clipboard worker.
+  Supply Trame's window writer directly. A wrapper cannot tell the editor when a write succeeds.
+  Keep the selection until the window confirms publication. A stale reply cannot remove a newer selection.
   Use the test session for clipboard assertions so queued copies finish before the test reads the result.
 - The interface publishes MCP replies with their socket serial. The link drains those replies in order and drops stale serials.
 - Sample wall time before building a window. Its time labels and outgoing IDs share that sample. Generate the random part of each ID from a key seeded at startup.

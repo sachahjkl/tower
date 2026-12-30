@@ -1,6 +1,7 @@
 #module tower
 
 #import "std:collections"
+#import "trame:host"
 #import "trame:i18n"
 #import "trame:platform"
 #import "trame:ui"
@@ -65,8 +66,8 @@ darwin_menu_model :: proc(app: ^App, items: ^[len(DARWIN_MENU)]platform.Menu_Com
 	return items^[:count]
 }
 
-darwin_menu_publish :: proc(app: ^App) {
-	if app.win.offscreen do return
+menu_publish :: proc(app: ^App) {
+	if platform.is_offscreen(app.win) || platform.is_closed(app.win) do return
 	items: [len(DARWIN_MENU)]platform.Menu_Command
 	app.chrome.native_menu = platform.set_menu_commands(app.win, darwin_menu_model(app, &items))
 }
@@ -83,10 +84,20 @@ darwin_menu_choose :: proc(app: ^App, id: string) -> bool {
 	return ui.command_run(&app.palette.actions, id)
 }
 
-darwin_menu_input :: proc(app: ^App) {
-	for {
-		id := platform.take_menu_command(app.win, context.temp_allocator)
-		if id == "" do break
-		_ = darwin_menu_choose(app, id)
+@(private)
+menu_dispatch :: proc(h: ^host.Host, token: string) -> bool {
+	app := (^App)(h.user)
+	if h != &app.window || h.win != app.win || app.quit || platform.is_closed(h.win) do return false
+	if live_update_input_blocked(app) do return true
+
+	// The prefix can queue actions that cannot safely change the tree inside its build.
+	nav_apply(app)
+	commands_apply(app)
+	if app.quit || platform.is_closed(h.win) do return false
+	nav_apply(app)
+	if darwin_menu_choose(app, token) {
+		commands_apply(app)
+		nav_apply(app)
 	}
+	return !app.quit && !platform.is_closed(h.win)
 }

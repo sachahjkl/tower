@@ -54,8 +54,8 @@ darwin_instance_paths_belong_to_the_launcher :: proc(t: ^testing.T) {
 	document      := "\\notes with\nnewlines.txt"
 	folder        := "project/"
 	options       := Cli_Options {image = "picture.png", attach = {document, folder}, diff = "changes.diff", settings = true}
-	launch, valid := instance.launch_decode(darwin_launch_message(options))
-	if !testing.expect(t, valid && darwin_display_valid(launch.args)) do return
+	launch, valid := instance.launch_decode(launch_message(options))
+	if !testing.expect(t, valid && display_valid(launch.args)) do return
 	got := cli_read(launch.args)
 	ATTACHMENTS :: 2 // Keep both a document and a folder, in the order given.
 	if !testing.expect_value(t, len(got.attach), ATTACHMENTS) do return
@@ -69,30 +69,30 @@ darwin_instance_paths_belong_to_the_launcher :: proc(t: ^testing.T) {
 
 @(test)
 darwin_instance_accepts_empty_launches_and_rejects_non_display_options :: proc(t: ^testing.T) {
-	launch, valid := instance.launch_decode(darwin_launch_message({}))
-	testing.expect(t, valid && darwin_display_valid(launch.args) && len(launch.args) == 0)
+	launch, valid := instance.launch_decode(launch_message({}))
+	testing.expect(t, valid && display_valid(launch.args) && len(launch.args) == 0)
 
 	for refused in ([]string { "--url=http://user:secret@example.invalid", "--password=secret", "--server=saved", "--setup",
 			"--attach=relative.txt", "--attach=\\relative.txt", "--diff=C:\\relative.diff",
 			"--image=/valid\x00truncated", "--find=\xff", "--add-server=yes", "--search", "--version"}) {
-		testing.expect(t, !darwin_display_valid({refused}), refused)
+		testing.expect(t, !display_valid({refused}), refused)
 	}
 
-	launch, valid = instance.launch_decode(darwin_launch_message({url = "http://user:secret@example.invalid", password = "secret", server = "saved"}))
+	launch, valid = instance.launch_decode(launch_message({url = "http://user:secret@example.invalid", password = "secret", server = "saved"}))
 	testing.expect(t, valid && len(launch.args) == 0, "Connection credentials must not appear in the payload.")
 }
 
 @(test)
 darwin_instance_names_follow_the_profile :: proc(t: ^testing.T) {
-	primary   := darwin_instance_options("/isolated/tower/primary")
-	duplicate := darwin_instance_options("/isolated/tower/primary")
-	other     := darwin_instance_options("/isolated/tower/other")
+	primary   := profile_instance_options("/isolated/tower/primary")
+	duplicate := profile_instance_options("/isolated/tower/primary")
+	other     := profile_instance_options("/isolated/tower/other")
 	testing.expect(t, primary.name != "" && other.name != "")
 	testing.expect_value(t, primary.name, duplicate.name)
 	testing.expect(t, primary.name != other.name)
 	testing.expect(t, primary.wait_ms < 0, "A closing claim does not turn a rejected launch into a new owner.")
-	backslash := darwin_instance_options("/isolated/tower\\primary")
-	escape    := darwin_instance_options("/isolated/tower%5Cprimary")
+	backslash := profile_instance_options("/isolated/tower\\primary")
+	escape    := profile_instance_options("/isolated/tower%5Cprimary")
 	testing.expect(t, backslash.name != primary.name && backslash.name != escape.name)
 }
 
@@ -181,7 +181,7 @@ darwin_instance_checked_admission_refuses_bad_messages :: proc(t: ^testing.T) {
 
 	valid := instance.launch_encode({args = {"--search=line one\nline two", "--attach=/absolute/a=b.txt"}})
 	testing.expect_value(t, instance.send(fixture.options, valid), instance.Outcome.Forwarded)
-	testing.expect_value(t, instance.send(fixture.options, darwin_launch_message({})), instance.Outcome.Forwarded)
+	testing.expect_value(t, instance.send(fixture.options, launch_message({})), instance.Outcome.Forwarded)
 	testing.expect_value(t, instance.send(fixture.options, valid[:len(valid) - 1]), instance.Outcome.Unresponsive)
 	trailing := bytes.concat({ valid, []byte { 0 } }, context.temp_allocator) or { testing.expect(t, false); return }
 	testing.expect_value(t, instance.send(fixture.options, trailing), instance.Outcome.Unresponsive)
@@ -217,18 +217,18 @@ darwin_instance_checked_admission_drains_a_minimized_window :: proc(t: ^testing.
 	defer launch_fixture_remove_lock(t, &fixture)
 	defer launch_fixture_stop(&fixture)
 	launches := &fixture.launches
-	testing.expect(t, !darwin_launch_pending(launches))
-	message := darwin_launch_message({})
+	testing.expect(t, !launch_pending(launches))
+	message := launch_message({})
 	// Two launches prove that a later frame must consume the second one.
 	testing.expect_value(t, instance.send(fixture.options, message), instance.Outcome.Forwarded)
 	testing.expect_value(t, instance.send(fixture.options, message), instance.Outcome.Forwarded)
-	testing.expect(t, darwin_launch_pending(launches))
-	darwin_launch_frame(app, launches)
+	testing.expect(t, launch_pending(launches))
+	launch_frame(app, launches)
 	testing.expect_value(t, ui.post_queue_stats(&launches.queue).run, 1)
-	testing.expect(t, darwin_launch_pending(launches))
-	darwin_launch_frame(app, launches)
+	testing.expect(t, launch_pending(launches))
+	launch_frame(app, launches)
 	testing.expect_value(t, ui.post_queue_stats(&launches.queue).run, 2)
-	testing.expect(t, !darwin_launch_pending(launches))
+	testing.expect(t, !launch_pending(launches))
 }
 
 @(test)
@@ -258,7 +258,7 @@ darwin_instance_checked_admission_refuses_full_and_closing :: proc(t: ^testing.T
 	defer launch_fixture_remove_lock(t, &fixture)
 	defer if fixture.launches.server != nil { launch_fixture_stop(&fixture) }
 	launches := &fixture.launches
-	message  := darwin_launch_message({})
+	message  := launch_message({})
 	capacity := len(launches.queue.slots)
 
 	for _ in 0..<capacity {
@@ -277,7 +277,7 @@ darwin_instance_checked_admission_refuses_full_and_closing :: proc(t: ^testing.T
 	testing.expect_value(t, closing, instance.Outcome.Unresponsive)
 	testing.expect_value(t, instance.send(fixture.options, message), instance.Outcome.Unresponsive)
 	testing.expect_value(t, ui.post_queue_stats(&launches.queue).posted, u64(capacity))
-	darwin_instance_finish(release_profile = false, launches = launches)
+	instance_finish(release_profile = false, launches = launches)
 	testing.expect_value(t, ui.post_queue_stats(&launches.queue).dropped, u64(capacity))
 	still_owned, unexpected := instance.acquire(fixture.options, nil)
 	if still_owned == .First { instance.owner_stop(&unexpected) }
@@ -318,7 +318,7 @@ darwin_instance_checked_admission_refuses_abandoned_and_stale :: proc(t: ^testin
 	abandoned := launch_fixture_connect(&fixture.address)
 	if !testing.expect(t, abandoned >= 0) do return
 	defer darwin.close(abandoned)
-	message := darwin_launch_message({})
+	message := launch_message({})
 	ENVELOPE_PREFIX :: 2 * size_of(u32) // The transport's length and the empty sender identity's length.
 	framed := memory.make_slice(byte, ENVELOPE_PREFIX + len(message), context.temp_allocator) or { testing.expect(t, false); return }
 	_       = bytes.put_u32(framed, u32(size_of(u32) + len(message)), .Little)
