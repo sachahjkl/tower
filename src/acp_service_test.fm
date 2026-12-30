@@ -404,22 +404,27 @@ acp_service_transfer_fixture :: proc(t: ^testing.T) {
 	fixture.writer = reader
 	result        := acp_service_fixture_wait(t, &fixture, "/api/session/ses_fake/message", "initialize 1 prompt 1 replies 2 new 1 load 0")
 	testing.expect(t, strings.contains(result, fmt.temp("reply no; reply yes; PID {} initialize", pid)), "the same agent answered both requests")
-	renewed, delivered := false, false
-	deadline := time.monotonic_advance(time.monotonic_now(), 4 * time.Second)
+	lease_offset, reply_offset := -1, -1
+	// Allow two heartbeat intervals to drain the existing stream and receive the agent's reply.
+	TRANSFER_STREAM_BOUND :: 2 * ACP_SERVICE_HEARTBEAT
+	deadline := time.monotonic_advance(time.monotonic_now(), TRANSFER_STREAM_BOUND)
 	pending  := strings.builder_make(allocator = context.temp_allocator)
 	buffer: [4096]u8
 
-	for (!renewed || !delivered) && time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
+	for (lease_offset < 0 || reply_offset < 0) && time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
 		count, done, read_error := http.http_stream_read(&stream, buffer)
 		if read_error != .None || done do break
-		_, _      = strings.builder_write_string(&pending, string(buffer[:count]))
-		text     := strings.to_string(&pending)
-		renewed   = strings.contains(text, ": owner lease")
-		delivered = strings.contains(text, "reply yes")
+		_, _         = strings.builder_write_string(&pending, string(buffer[:count]))
+		text        := strings.to_string(&pending)
+		lease_offset = strings.index(text, ": owner lease\n\n")
+		reply_offset = strings.index(text, "reply yes")
 	}
 
-	testing.expect(t, renewed, "the promoted stream renews the writer lease")
-	testing.expect(t, delivered, "the same subscription receives events after commit")
+	testing.expect(t, lease_offset >= 0, "the promoted stream renews the writer lease")
+	testing.expect(t, reply_offset >= 0, "the same subscription receives events after commit")
+	if lease_offset >= 0 && reply_offset >= 0 {
+		testing.expect(t, lease_offset < reply_offset, "claim renews the lease before the stream sends the post-claim reply")
+	}
 	status, _ = acp_service_fixture_call(&fixture, reader, .Post, "/tower-acp/close")
 	testing.expect_value(t, status, 200)
 	status, _ = acp_service_fixture_call(&fixture, reader, .Get, "/tower-acp/subscribe")

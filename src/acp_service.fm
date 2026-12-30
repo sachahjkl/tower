@@ -318,14 +318,18 @@ acp_service_events :: proc(service: ^Acp_Service, response: ^http.Response_Write
 	}
 	if !http.response_begin_stream(response, .Ok, "text/event-stream") do return
 	defer _ = http.response_end_stream(response)
-	heartbeat := time.monotonic_now()
+	heartbeat  := time.monotonic_now()
+	was_writer := false
 
 	for acp_service_lease_active(service) {
 		writer := crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer)
 		reader := service.reader != "" && crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.reader)
 		if !writer && !reader do return
+		became_writer := writer && !was_writer
+		was_writer     = writer
 		left := time.monotonic_diff(time.monotonic_now(), heartbeat)
-		if left <= 0 {
+		// Claim wakes the new writer so it does not wait for the observer's next heartbeat.
+		if became_writer || left <= 0 {
 			renew   := writer && service.decision == ""
 			message := renew ?": owner lease\n\n": ": heartbeat\n\n"
 			if !http.response_write_chunk(response, transmute([]u8) message) do return
@@ -334,8 +338,9 @@ acp_service_events :: proc(service: ^Acp_Service, response: ^http.Response_Write
 			crypto.constant_time_equal(transmute([]u8) secret, transmute([]u8) service.writer) {
 				service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE)
 			}
-			left      = ACP_SERVICE_HEARTBEAT
-			heartbeat = time.monotonic_advance(time.monotonic_now(), left)
+			heartbeat = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_HEARTBEAT)
+			// Check authority again before sending another chunk or waiting.
+			continue
 		}
 		if available {
 			if !http.response_write_chunk(response, transmute([]u8) strings.to_string(&buffer)) do return

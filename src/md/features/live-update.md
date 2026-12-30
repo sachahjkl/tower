@@ -58,8 +58,11 @@ The observer subscribes before it reads the mirror. Its cursor applies only to i
 service instance. The snapshot can precede a new permission, so the mirror supplies
 permissions and forms that arrive before the subscription. The event journal supplies
 changes after the subscription. A persistent stream wakes on new events and renews the
-writer's lease every two seconds. A reconnect uses the current mirror and then the new
-stream. It never retries an action. Refuse an overrun or a peer change during replacement.
+writer's lease every two seconds. Claim wakes the promoted observer. The stream sends
+a lease frame before it starts another journal frame, without waiting for the next
+heartbeat. The stream checks write authority again after sending the lease frame.
+The send can yield to another request. A reconnect uses the current mirror and then
+the new stream. It never retries an action. Refuse an overrun or a peer change during replacement.
 Commit is irreversible. Resolve every service before publishing Seen. Retry only the
 authority exchange. If a reply is lost, the writer-only reader lookup proves promotion
 without rotating the credential twice. On rollback, thaw names the previous reader so

@@ -12,7 +12,7 @@
     # (trame docs/toolbox.md, "The flake's toolkit"). Keeping it as a flake lets us reuse its prebuilt
     # `formula` and `native` (libtrame_native.a + libghostty-vt.a) derivations directly from cache.froment.software.
     trame = {
-      url = "github:sachahjkl/trame/621cedc6d3a1db371745bac20fbafb27831813df";
+      url = "github:sachahjkl/trame/37db353d275e2cbb26bcf1e975e593b5d7b0f596";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.git-hooks.follows = "git-hooks";
     };
@@ -65,6 +65,7 @@
           ./flake.nix
           ./i18n
           ./LICENSE
+          ./THIRD-PARTY-NOTICES
           ./site/img/froment-software-64.png
           (lib.fileset.difference ./src ./src/md)
           ./tools/towertool
@@ -132,7 +133,7 @@
         for size in 16 32 64 256; do
           install -Dm644 assets/logo_$size.png "$out/share/icons/hicolor/''${size}x''${size}/apps/tower.png"
         done
-        install -Dm644 -t $out/share/doc/tower LICENSE assets/GHOSTTY-LICENSE.txt assets/fonts/LOBE-ICONS-LICENSE.txt
+        install -Dm644 -t $out/share/doc/tower LICENSE THIRD-PARTY-NOTICES assets/GHOSTTY-LICENSE.txt assets/fonts/LOBE-ICONS-LICENSE.txt
         runHook postInstall
       '';
 
@@ -181,7 +182,7 @@
     # nix develop: the compilers of ./build.sh and the libraries the client opens at run time.
     devShells.${system}.default = pkgs.mkShell {
       # (sway: towertool live and shots start the program on a headless desktop of its own, never on the person's;
-      # cargo: metadata only for towertool notices --check; trame_native and libghostty-vt come prebuilt from trame)
+      # cargo: dependency graphs for towertool notices --check; trame_native and libghostty-vt come prebuilt from trame)
       packages = [formula] ++ (with pkgs; [clang lld cargo rustc git curl libwebp sway]) ++ preCommit.enabledPackages;
       buildInputs = [pkgs.fontconfig];
       # (nix develop clears LD_LIBRARY_PATH if set as an attribute)

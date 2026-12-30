@@ -23,16 +23,57 @@ full_test_environment_drops_inherited_filters :: proc(t: ^testing.T) {
 @(test)
 the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	o := build_options()
+	if !testing.expect(t, o.project.notice_project != nil) do return
+	// Cargo reads Tower's manifest only on Windows. Trame's VT archive is not a Rust dependency.
+	TOWER_NATIVE_MANIFEST :: "native/tower_native/Cargo.toml"
+	WEBP_DEFINE :: "IMAGE_WEBP=true"
 
 	for system in ([]target.Os { .Linux, .Windows, .Darwin }) {
 		steps := toolbox.check_steps(o, system)
 		want  := toolbox.Check_Steps {.Changelog, .Scopes, .Catalogues, .Notices, .Formula_Check, .Tool, .Tests, .Release_Build}
 		testing.expectf(t, want <= steps, "{}: the check lost {}", int(system), int(transmute(u16)(want - steps)))
+
+		build\  _project := tower_project(system)
+		notice\ _project := o.project.notice_project(system)
+		build\  _parts   := toolbox.native_parts(build_project, system)
+		notice\ _parts   := toolbox.native_parts(notice_project, system)
+		testing.expect(t, slice.equal(notice_project.crates, build_project.crates))
+		testing.expect(t, slice.equal(notice_parts, build_parts))
+		testing.expect_value(t, build_project.native_carried, system == .Windows)
+		testing.expect_value(t, notice_project.native_carried, system == .Windows)
+		if system == .Windows {
+			testing.expect(t, slice.equal(notice_project.crates, []string {TOWER_NATIVE_MANIFEST}))
+			testing.expect(t, slice.equal(notice_parts, []string {"vt"}))
+		} else {
+			testing.expect(t, notice_project.crates == nil)
+			testing.expect(t, build_project.crates == nil)
+			testing.expect(t, slice.equal(notice_parts, []string {"text", "mermaid", "webp", "vt"}))
+		}
+
+		for linked in ([]bool { true, false }) {
+			defines    := toolbox.project_defines(build_project, system, linked = linked)
+			webp_count := 0
+
+			for define in defines {
+				if strings.has_prefix(define, "IMAGE_WEBP=") { webp_count += 1 }
+			}
+
+			testing.expect_value(t, webp_count, 1)
+			testing.expect(t, slice.contains(defines, WEBP_DEFINE))
+
+			for define in ([]string { "MERMAID_NATIVE_LINK=false", "IMAGE_WEBP_NATIVE_LINK=false", "FONT_NATIVE_LINK=false" }) {
+				testing.expectf(t, slice.contains(defines, define), "{} needs {} (linked = {})", int(system), define, linked)
+			}
+
+			if system == .Windows { testing.expect(t, slice.contains(defines, "FONT_BACKEND=native")) }
+		}
 	}
 
 	testing.expect(t, .Check_Windows in toolbox.check_steps(o, .Linux))
 	testing.expect(t, .Check_Darwin in toolbox.check_steps(o, .Linux))
-	testing.expect_value(t, o.native_carried, target.OS != .Darwin)
+	testing.expect_value(t, o.native_carried, target.OS == .Windows)
+	testing.expect(t, slice.equal(o.crates, o.project.notice_project(target.OS).crates))
+	testing.expect(t, slice.equal(toolbox.native_parts(o.project, target.OS), toolbox.native_parts(o.project.notice_project(target.OS), target.OS)))
 	testing.expect(t, .Launcher in toolbox.check_steps(o, .Windows))
 	testing.expect_value(t, o.prepare != nil, target.OS != .Darwin)
 	paths := collections.array_make(string, allocator = context.temp_allocator)
@@ -50,18 +91,6 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", true), "-extra-linker-flags:" + toolbox.LINUX_LINK + " -s")
 	testing.expect_value(t, toolbox.linker_flag(o.project, .Linux, "build", false), "-extra-linker-flags:" + toolbox.LINUX_LINK)
 
-	for d in ([]string { "-define:MERMAID_NATIVE_LINK=false", "-define:IMAGE_WEBP_NATIVE_LINK=false", "-define:FONT_NATIVE_LINK=false" }) {
-		testing.expectf(t, slice.contains(o.defines, d), "{} on every system", d)
-	}
-
-	testing.expect(t, slice.contains(toolbox.project_defines(o.project, target.OS), "IMAGE_WEBP=true"))
-
-	for linked in ([2]bool { true, false }) {
-		defines := toolbox.project_defines(o.project, .Windows, linked = linked)
-		testing.expect(t, slice.contains(defines, "FONT_BACKEND=native"))
-		testing.expect(t, slice.contains(defines, "FONT_NATIVE_LINK=false"))
-	}
-
 	testing.expect(t, native_stamp_ok("abc release", "abc", false))
 	testing.expect(t, native_stamp_ok("abc dist", "abc", false))
 	testing.expect(t, !native_stamp_ok("abc release", "abc", true))
@@ -76,7 +105,7 @@ the_build_keeps_what_tower_needs :: proc(t: ^testing.T) {
 
 @(test)
 tower_darwin_link_plan_uses_trame_archives_and_macos_frameworks :: proc(t: ^testing.T) {
-	project := tower_project()
+	project := tower_project(.Darwin)
 	plan := toolbox.formula_build_plan({
 			pkg = "src", out = OUT_DEFAULT, target = "darwin",
 			defines = toolbox.project_defines(project, .Darwin), link_native = true, link_vt = .Vt in project.features,

@@ -262,6 +262,10 @@ Both are shortcuts of `towertool build`: every step is a command of `tools/tower
 `native/Cargo.lock`), then the program. The toolkit is the submodule
 `ext/trame`; `TRAME=<folder>` builds against another copy, `OUT=<file>` writes the program elsewhere.
 
+After changing native dependencies, run `./build/towertool notices` to update [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
+Run `./build/towertool notices --check` before packaging.
+The Linux archive includes the file. The release publishes it beside the executables.
+
 ## Layout
 
 | | |
