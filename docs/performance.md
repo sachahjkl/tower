@@ -61,20 +61,28 @@ take times with it off.
 ## Short input replay at 1× and 2×
 
 `retina_input_replay_bench` runs one offscreen Tower window with the synthetic conversation and session list.
-It needs no server, agent, or personal profile. It measures three cases independently:
+It needs no server, agent, or personal profile. It measures each case separately:
 
 | Case | Input in each measured frame | Check after the frame |
 |---|---|---|
 | `pointer` | Move between the menu button and the Tower home link | The expected control takes hover |
 | `menu_hover` | Move between Home, Refresh, and Settings in the open Tower menu | The expected menu row takes hover |
 | `type_empty` | Insert `x` or press Backspace | The composer keeps focus and has the expected text and caret |
+| `pointer_after_typing` | Repeat `pointer` after typing, with an empty composer and the menu closed | The expected control takes hover |
 
-In the Apple Silicon workflow, select `input_replay` for a manual run. It runs both scales with and without drawing.
+The default order is `pointer`, `menu_hover`, `type_empty`.
+Set `TOWER_BENCH_MENU_FIRST=true` in a separate process to run `menu_hover`, `pointer`, `type_empty`, `pointer_after_typing`.
+Compare the two orders to see whether slow frames follow the first case or the pointer.
+The last pass measures the same pointer moves after the other cases have used the renderer. It restores the focus from before typing.
+
+In the Apple Silicon workflow, select `input_replay` for a manual run.
+It runs both orders at both scales, with and without drawing.
 For a local run, build the optimized replay with `./build/towertool test --build-input-replay`.
 Use the development shell on Linux. On Apple Silicon, follow [Darwin development](darwin-development.md).
 
 Set `VK_DRIVER_FILES` to the lavapipe ICD on Linux for a software-rendered run.
-Use a new private profile for each run. Run this block from the repository root:
+Use a new private profile for each run. Run this block from the repository root.
+Repeat with `TOWER_BENCH_MENU_FIRST=true` in place of `false`:
 
 ```sh
 (
@@ -90,6 +98,7 @@ Use a new private profile for each run. Run this block from the repository root:
     "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
   export FORMULA_TEST_FILTER=retina_input_replay_bench
   export TOWER_BENCH_REPLAY_SCALE=2 TOWER_BENCH_DRAFT_DRAW=true
+  export TOWER_BENCH_MENU_FIRST=false
   export TOWER_BENCH_DRAFT_FRAMES=40 TOWER_BENCH_TURNS=150 TOOLKIT_CPU_SHADOW=0
   ./build/input-replay > "$profile/replay.log" 2>&1 || { cat "$profile/replay.log"; exit 1; }
   cat "$profile/replay.log"
@@ -101,15 +110,19 @@ Use a new private profile for each run. Run this block from the repository root:
 |---|---:|---|
 | `TOWER_BENCH_REPLAY_SCALE` | 1 | `1` for 1600 × 1000 pixels or `2` for 3200 × 2000 pixels. Both use a 1600 × 1000 logical viewport. |
 | `TOWER_BENCH_DRAFT_DRAW` | true | Set to `false` to skip drawing and submission. A graphics device is still required. |
+| `TOWER_BENCH_MENU_FIRST` | false | Set to `true` to run menu hover first and repeat the pointer case after typing. |
 | `TOWER_BENCH_DRAFT_FRAMES` | 60 effective | Clamp the request to 40–60 input frames per case. |
 | `TOWER_BENCH_TURNS` | 150 | Synthetic transcript length. |
 | `TOOLKIT_CPU_SHADOW` | 0 | On Linux, set this to `1` to request a second drawing pass on the CPU. Check the header for its actual state. |
 
-The header reports the adapter, physical size, scale, and draw mode. Each case reports p50 and p95 in milliseconds.
+The header reports the adapter, physical size, scale, draw mode, and order option. Each case reports p50 and p95 in milliseconds.
 Frame time covers `session.frame`, including `host.host_frame`. The other columns isolate build, draw-list creation, and renderer submission.
+Each case also reports the three slowest frames by total time. The frame number starts at 1 within each case.
+The total, build, draw, and submission times on each of those lines come from the same frame.
 The `gpu` column comes from the shared report. This replay does not enable GPU timing.
 The draw call range counts GPU draws per frame. On Metal, every drawn frame must issue at least one draw call.
-Builds per frame counts repeat builds inside the same call. Setup, menu opening and dismissal, and checks stay outside the samples.
+Builds per frame counts repeat builds inside the same call.
+Setup, menu opening and dismissal, draft cleanup after an odd frame count, and checks stay outside the samples.
 There are no timing thresholds. The run does not measure native input delivery, system menus, the compositor, or display scanout.
 To distinguish build cost from drawing cost, compare draw on and off at the same scale on the same adapter.
 Metal and lavapipe numbers do not isolate an operating system effect.

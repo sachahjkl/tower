@@ -13,6 +13,11 @@ The short input replay uses the same synthetic Tower conversation on Metal and V
 input. Inject one pointer move or edit per measured frame. Check the hover target or the focused draft after each frame
 so a missed event cannot look fast. Use the offscreen application menu and exclude opening and closing it from the sample.
 Keep the logical viewport fixed when changing scale. A build-only run keeps the graphics device but skips drawing and submission.
+Run the menu-first order in a separate process to see if slow frames follow the first case or the pointer.
+Repeat the pointer case after typing with the same targets, an empty draft, and the menu closed.
+Restore the keyboard focus from before typing so the caret does not add work to the pointer case.
+Keep the renderer warm within each process. If typing ends on an insertion, remove that character outside the samples.
+Report the three slowest frames with their original positions and phase times to show where each spike occurred.
 Metal must draw the conversation's shapes and text. A screenshot alone can pass when the CPU redraws the entire
 surface and Metal only copies it. Read back the first frame before the glyph atlas warms up. The first frame
 can use the Slug shader even when all later text uses the atlas. Record both counts and reject a uniform image.
