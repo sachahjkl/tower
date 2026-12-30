@@ -41,6 +41,9 @@ purpose, the decisions, what was refused.
 - The terminal publishes typed bytes to a bounded outbox. The socket thread takes them in order. A lost connection drops pending input.
 - Only Linux build inputs belong in the Tower package source. Git archives use CRLF for build.bat while
   Git flake inputs use LF. Including that file gives the same revision two different cache paths.
+- The Windows executable embeds the static WebView2 loader from the Microsoft SDK.
+  The Rust wrapper's MIT licence covers the wrapper. Keep both Microsoft texts in the generated notices.
+  When updating the wrapper, compare its x64 loader with the NuGet archive before choosing the SDK version.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can
   seed a cache for future tags. A successful release check covers the same commit when it reaches master.
   A cold cache still needs a distribution build on master, even when the tests already passed.
