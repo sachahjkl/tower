@@ -762,6 +762,7 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 			min_draw_calls, max_draw_calls := stats[0].draw_calls, 0
 			#if render.FRAME_TIMINGS && target.OS == .Darwin {
 				recorded, previous_pending, cpu_runs, max_record_index := 0, 0, 0, 0
+				later_uploads: Replay_Upload_Summary
 			}
 
 			for frame, index in stats {
@@ -773,6 +774,7 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 					if timings.previous_pending { previous_pending += 1 }
 					cpu_runs += timings.cpu_runs
 					if timings.record_ms > stats[max_record_index].timings.record_ms { max_record_index = index }
+					if index != 0 { replay_add_uploads(&later_uploads, timings) }
 				}
 			}
 
@@ -785,6 +787,12 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 				testing.expectf(t, recorded == frames, "Metal must record timings for every {} frame (recorded {}/{})", samples.name, recorded, frames)
 				_ = os.write_standard_output(fmt.temp("  {} Metal: previous_pending {}/{} frames  cpu_runs {}  max record_ms {:.3f} at frame {}/{}\n",
 						samples.name, previous_pending, frames, cpu_runs, stats[max_record_index].timings.record_ms, max_record_index + 1, frames))
+				first       := stats[0].timings
+				all_uploads := later_uploads
+				replay_add_uploads(&all_uploads, first)
+				replay_print_upload_summary(samples.name, "all frames", frames, all_uploads)
+				replay_print_upload_summary(samples.name, "after first frame", frames - 1, later_uploads)
+				replay_print_frame_uploads(samples.name, "first", 1, frames, first)
 			}
 		}
 		_ = os.write_standard_output(fmt.temp("  {} p95: frame {:.3f} ms  build {:.3f}  draw {:.3f}  render {:.3f}\n",
@@ -812,11 +820,45 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 						_ = os.write_standard_output(fmt.temp("  {} slow frame {}/{} Metal: recorded {}  previous_pending {}  record_ms {:.3f}  command_ms {:.3f}  target_ms {:.3f}  buffer_ms {:.3f}  texture_ms {:.3f}  targets {}  textures {}  cpu_runs {}\n",
 								samples.name, index + 1, frames, timings.recorded, timings.previous_pending, timings.record_ms,
 								timings.command_ms, timings.target_ms, timings.buffer_ms, timings.texture_ms, timings.targets, timings.textures, timings.cpu_runs))
+						replay_print_frame_uploads(samples.name, "slow", index + 1, frames, timings)
 					}
 				}
 			}
 		}
 		bench_report(samples)
+	}
+
+	#if render.FRAME_TIMINGS && target.OS == .Darwin {
+		@(private = "file")
+		Replay_Upload_Summary :: struct {
+			buffer_allocations, buffer_reuses, temporary_buffers, peak_retained_bytes: int,
+			max_allocation_ms, max_copy_ms, max_heap_ms: f64,
+		}
+
+		@(private = "file")
+		replay_add_uploads :: proc(summary: ^Replay_Upload_Summary, timings: render.Frame_Timings) {
+			summary.buffer_allocations += timings.buffer_allocations
+			summary.buffer_reuses      += timings.buffer_reuses
+			summary.temporary_buffers  += timings.temporary_buffers
+			summary.peak_retained_bytes = max(summary.peak_retained_bytes, timings.retained_bytes)
+			summary.max_allocation_ms   = max(summary.max_allocation_ms, timings.allocation_ms)
+			summary.max_copy_ms         = max(summary.max_copy_ms, timings.copy_ms)
+			summary.max_heap_ms         = max(summary.max_heap_ms, timings.heap_ms)
+		}
+
+		@(private = "file")
+		replay_print_upload_summary :: proc(name, range: string, frames: int, summary: Replay_Upload_Summary) {
+			_ = os.write_standard_output(fmt.temp("  {} Metal uploads ({}; {} samples): buffer_allocations {}  buffer_reuses {}  temporary_buffers {}  peak retained_bytes {}  max allocation_ms {:.3f}  max copy_ms {:.3f}  max heap_ms {:.3f}\n",
+					name, range, frames, summary.buffer_allocations, summary.buffer_reuses, summary.temporary_buffers,
+					summary.peak_retained_bytes, summary.max_allocation_ms, summary.max_copy_ms, summary.max_heap_ms))
+		}
+
+		@(private = "file")
+		replay_print_frame_uploads :: proc(name, rank: string, frame, frames: int, timings: render.Frame_Timings) {
+			_ = os.write_standard_output(fmt.temp("  {} {} frame {}/{} Metal uploads: allocation_ms {:.3f}  copy_ms {:.3f}  heap_ms {:.3f}  buffer_allocations {}  buffer_reuses {}  temporary_buffers {}  retained_bytes {}\n",
+					name, rank, frame, frames, timings.allocation_ms, timings.copy_ms, timings.heap_ms,
+					timings.buffer_allocations, timings.buffer_reuses, timings.temporary_buffers, timings.retained_bytes))
+		}
 	}
 
 	@(private = "file")

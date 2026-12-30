@@ -133,6 +133,17 @@ The phase times cover only parts of `record_ms`. They do not add up to the total
 The output includes target and texture counts and the number of CPU rasterizer runs.
 `previous_pending` means the previous offscreen command had not completed when recording started.
 The case summary counts frames with `previous_pending`, sums `cpu_runs`, and identifies the frame with the highest `record_ms`.
+The existing lines use the same fields as [CI run 52836567437](https://github.com/sachahjkl/tower/actions/runs/52836567437).
+
+The `Metal uploads` lines show `allocation_ms`, `copy_ms`, and `heap_ms` for the first measured frame and the three slowest frames.
+These CPU times are parts of `buffer_ms`. Do not add them to it.
+The lines also show `buffer_allocations`, `buffer_reuses`, `temporary_buffers`, and `retained_bytes` for each of those frames.
+`buffer_allocations` includes `temporary_buffers`. `retained_bytes` is the total capacity of the three retained slots.
+Each case reports totals for the three counts, peak retained bytes, and the maximum of each upload time.
+The summary covers all 40 CI samples and, separately, samples 2–40. With another frame count, the same split applies.
+The first sample follows the existing setup and input priming. Compare it with the later samples to see if upload costs recur.
+Build-only cases omit the renderer diagnostics.
+
 Linux reports draw calls and uploaded bytes without Metal phases.
 These are elapsed CPU timings. They do not measure GPU execution or display time. The diagnostic adds no GPU synchronization or pixel readback.
 The `gpu` column comes from the shared report. This replay does not enable GPU timing.

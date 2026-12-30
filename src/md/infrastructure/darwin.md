@@ -25,6 +25,12 @@ Report the three slowest frames with their original positions and phase times to
 In drawn cases, copy the frame statistics after the timer stops. Match the slow frame indices to draw calls, uploads,
 and CPU time spent recording Metal commands. Report whether the previous command was pending and how often recording used the CPU rasterizer.
 Find the longest recording even when its frame is outside the three slowest. Require a recording sample for every drawn Metal frame.
+Report Metal upload allocation, copy, and heap times and buffer counts on the same three frames.
+After each case, sum the counts and take the peak retained capacity and the maximum of each upload time.
+Report these values for all frames and for the frames after the first measured input. Also report the first sample by itself.
+The first input can expose a pause even after setup has warmed the renderer. The later samples show whether the cost recurs.
+Count temporary buffers separately as a subset of allocations. Take the peak capacity across frames because each sample already covers all three slots.
+Keep the upload times inside the existing buffer time and omit Metal diagnostics from build-only cases.
 Use Trame's opt-in diagnostic for these samples so the replay does not add GPU synchronization or read back pixels.
 Metal must draw the conversation's shapes and text. A screenshot alone can pass when the CPU redraws the entire
 surface and Metal only copies it. Read back the first frame before the glyph atlas warms up. The first frame
