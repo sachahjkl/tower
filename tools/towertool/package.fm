@@ -1,7 +1,7 @@
 #module towertool
 
 #import "base:target"
-// The release files of a finished build, in build/dist. On Windows the program, one file, its SHA-256 and the notes of the release;
+// The release files of a finished build, in build/dist. On Windows the standalone program, its licences, its SHA-256 and the release notes;
 // on Linux an archive with the program, the licences and a README, and the program alone (for the updater). Every file is
 // named after the update name (tower_update.UPDATE_NAME), which the installed copies' updater looks for; the program
 // inside the archive is tower.
@@ -17,6 +17,11 @@ toolbox :: #import "trame:toolbox"
 
 DIST\  _DIR :: "build/dist"
 STAGE\ _DIR :: "build/stage"
+
+@(rodata) PROJECT_LICENSES := [2]string {"LICENSE", toolbox.NOTICES_FILE}
+AGILITY_LICENSE :: "LICENSE-Agility-SDK.txt"
+// Match Trame's AGILITY_LICENCE pin. The Linux publisher has the distribution file alone, without the SDK or Trame's build tool.
+AGILITY_LICENSE_SHA256 :: "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"
 
 NOTES_TAIL :: `
 
@@ -55,6 +60,27 @@ package_is_release :: proc(program: string) -> bool {
 	return true
 }
 
+copy_project_licenses :: proc(source, destination: string) -> string {
+	for name in PROJECT_LICENSES {
+		path := fmt.temp("{}/{}", source, name)
+		if os.copy_file(path, fmt.temp("{}/{}", destination, name)) != .None {
+			return fmt.temp("cannot copy {} to {}", path, destination)
+		}
+	}
+
+	return ""
+}
+
+copy_agility_license :: proc(source, destination: string, expected_sha256 := AGILITY_LICENSE_SHA256) -> string {
+	path     := fmt.temp("{}/{}", source, AGILITY_LICENSE)
+	data, ok := read_bytes(context.temp_allocator, path)
+	if !ok do return fmt.temp("cannot read {}", path)
+	if toolbox.sha256_hex(data) != expected_sha256 { return fmt.temp("{} does not match the pinned SHA-256", path) }
+	output := fmt.temp("{}/{}", destination, AGILITY_LICENSE)
+	if os.write_entire_file(output, data) != .None { return fmt.temp("cannot write {}", output) }
+	return ""
+}
+
 @(private = "file")
 package_windows :: proc(version: string) -> bool {
 	program := "build/tower.exe"
@@ -62,13 +88,15 @@ package_windows :: proc(version: string) -> bool {
 	if !package_is_release(program) do return false
 	_ = os.remove_all(DIST_DIR)
 	if !make_folder(DIST_DIR) do return false
+	if why := copy_agility_license("build/D3D12", DIST_DIR); why != "" { _ = os.write_standard_error(fmt.temp("package: {}\n", why)); return false }
+	if why := copy_project_licenses(".", DIST_DIR); why != "" { _ = os.write_standard_error(fmt.temp("package: {}\n", why)); return false }
 	name := update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_WINDOWS_X64, context.temp_allocator)
 	path := fmt.temp("{}/{}", DIST_DIR, name)
 	if os.copy_file(program, path) != .None do return false
 	data := read_bytes(context.temp_allocator, path) or_return
 	sum  := toolbox.sha256_hex(data, context.temp_allocator)
 	sums := fmt.temp("{}  {}", sum, name)
-	if os.write_entire_file(DIST_DIR + "/SHA256SUMS.txt", transmute([]byte) sums) != .None { return false }
+	if os.write_entire_file(DIST_DIR + "/" + RELEASE_SUMS, transmute([]byte) sums) != .None { return false }
 	notes, found := release_notes(".", version)
 	if !found { _ = os.write_standard_error(fmt.temp("package: CHANGELOG.md has no section for {}\n", version)); return false }
 	if os.write_entire_file(DIST_DIR + "/NOTES.md", transmute([]byte) notes) != .None { return false }
@@ -90,9 +118,7 @@ package_linux :: proc(version: string) -> bool {
 	if !run("chmod", "+x", inside) do return false // (what is copied here is bytes: it must stay a program in the archive)
 
 	// Include the shared notices so the Linux archive can travel on its own.
-	for f in ([2]string { "LICENSE", toolbox.NOTICES_FILE }) {
-		if os.copy_file(f, fmt.temp("{}/{}", stage, f)) != .None { _ = os.write_standard_error(fmt.temp("package: no {}\n", f)); return false }
-	}
+	if why := copy_project_licenses(".", stage); why != "" { _ = os.write_standard_error(fmt.temp("package: {}\n", why)); return false }
 
 	readme := fmt.temp(LINUX_README, version)
 	if os.write_entire_file(fmt.temp("{}/README.txt", stage), transmute([]byte) readme) != .None { return false }

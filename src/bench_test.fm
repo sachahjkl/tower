@@ -159,7 +159,7 @@ bench_sessions :: proc() -> string {
 // does, on the heap (the test's allocator tracks each allocation: slower, and the App keeps what it made until it ends).
 // Layout-only tests keep the graphics device for texture uploads.
 @(private)
-bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, window: ^platform.Window = nil, check_first_frame := false) -> (app: ^App, s: ^session.Session) {
+bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, window: ^platform.Window = nil, check_first_frame := false, renderer_init: ^time.Duration = nil) -> (app: ^App, s: ^session.Session) {
 	caller\ _temp := context.temp_allocator
 	setup\  _temp := memory.growing_arena_make(os.heap_allocator())
 	defer memory.destroy(&setup_temp)
@@ -181,7 +181,10 @@ bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, wind
 	testing.expect(t, app.win != nil)
 	// Metal requires a GPU even for an offscreen surface.
 	testing.expect(t, fonts_init(app))
+	init_start: time.Monotonic_Instant
+	if renderer_init != nil { init_start = time.monotonic_now() }
 	ready := render.init_offscreen(&app.r, app.win.size, software = !TOWER_BENCH && target.OS != .Darwin)
+	if renderer_init != nil { renderer_init^ = time.monotonic_since(init_start) }
 	testing.expect(t, ready, render.init_failure_text(&app.r, context.temp_allocator))
 	prefs_load(app, "")
 	ui.views_init(&app.program_views, {})
@@ -515,8 +518,8 @@ bench_end :: proc(p: rawptr) {
 Bench_Case :: struct {
 	name: string,
 	build, draw, render, total, gpu: collections.Array(f64),
-	builds, boxes: int,
-	min_draw_calls, max_draw_calls: int,
+	builds, boxes:  int,
+	renderer_stats: []render.Frame_Stats,
 }
 
 // One frame of a case, its steps' times kept.
@@ -525,7 +528,8 @@ bench_frame :: proc(s: ^session.Session, c: ^Bench_Case) {
 	app   := (^App)(s.user)
 	start := time.monotonic_now()
 	session.frame(s)
-	total    := time.duration_milliseconds(time.monotonic_since(start))
+	total := time.duration_milliseconds(time.monotonic_since(start))
+	if c.renderer_stats != nil && s.renderer != nil { c.renderer_stats[c.total.count] = render.frame_stats(s.renderer) }
 	_         = collections.append(&c.build, time.duration_milliseconds(app.frame_times.build))
 	_         = collections.append(&c.draw, time.duration_milliseconds(app.frame_times.draw))
 	_         = collections.append(&c.render, time.duration_milliseconds(app.frame_times.render))
@@ -533,14 +537,6 @@ bench_frame :: proc(s: ^session.Session, c: ^Bench_Case) {
 	_         = collections.append(&c.gpu, f64(render.gpu_ms(&app.r)))
 	c.builds += app.frame_times.builds
 	c.boxes   = ui.boxes_built(&app.state)
-	#if TOWER_BENCH {
-		if s.renderer != nil {
-			// A CPU copy can produce the same pixels without a single GPU draw call.
-			calls := render.frame_stats(s.renderer).draw_calls
-			c.min_draw_calls = calls if c.total.count == 1 else min(c.min_draw_calls, calls)
-			c.max_draw_calls = max(c.max_draw_calls, calls)
-		}
-	}
 }
 
 // The first turn of the conversation that shows at the view's top: its prompt or its answer reaches into the view. -1: none.
@@ -641,15 +637,24 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 				turns       := typing_bench_int(t, "TOWER_BENCH_TURNS", BENCH_TURNS, 1)
 				draw_frames := typing_bench_bool(t, "TOWER_BENCH_DRAFT_DRAW", TOWER_BENCH_DRAFT_DRAW)
 				menu_first  := typing_bench_bool(t, "TOWER_BENCH_MENU_FIRST", false)
-				app, view   := bench_app(t, draw_frames, turns)
+				renderer_init: time.Duration
+				setup_start := time.monotonic_now()
+				app, view   := bench_app(t, draw_frames, turns, renderer_init = &renderer_init)
+				setup       := time.monotonic_since(setup_start)
+				scale_start := time.monotonic_now()
 				session.set_dpi(view, f32(scale))
 				session.wait_idle(view)
+				scaling := time.monotonic_since(scale_start)
 				testing.expect_value(t, view.win.size, BENCH_SIZE * scale)
 				testing.expect_value(t, view.win.dpi_scale, f32(scale))
 				_ = os.write_standard_output(fmt.temp("input replay: {} turns, draw: {}, renderer: {}, physical: {}x{}, scale: {}, TOOLKIT_CPU_SHADOW active: {}, menu first: {}\n",
 						turns, draw_frames, render.adapter_description(&app.r), view.win.size.x, view.win.size.y, view.win.dpi_scale, app.r.cpu.shadow, menu_first))
+				_ = os.write_standard_output(fmt.temp("  cold setup: renderer_init {:.3f} ms  bench_app {:.3f} ms  scale_wait_idle {:.3f} ms\n",
+						time.duration_milliseconds(renderer_init), time.duration_milliseconds(setup), time.duration_milliseconds(scaling)))
 
-				if !menu_first { replay_pointer(t, view, "pointer", frames) }
+				frame_stats: [MAX_FRAMES]render.Frame_Stats
+				stats := frame_stats[:frames]
+				if !menu_first { replay_pointer(t, view, "pointer", stats) }
 
 				session.click(view, "appmenu")
 				session.wait_idle(view)
@@ -665,12 +670,12 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 					rows[index] = session.acts_on(box)
 				}
 
-				replay_hover(t, view, "menu_hover", frames, rows)
+				replay_hover(t, view, "menu_hover", stats, rows)
 				testing.expect(t, ui.menu_is_open("app_menu"), "hover left the menu open")
 				session.key(view, .Escape)
 				if !testing.expect(t, !ui.menu_any_open(), "Escape closed the application menu") do return
 
-				if menu_first { replay_pointer(t, view, "pointer", frames) }
+				if menu_first { replay_pointer(t, view, "pointer", stats) }
 
 				pointer_focus, pointer_focus_visible := ui.focus_key_of(view.state), view.state.focus_visible
 				session.click(view, "composer")
@@ -678,7 +683,7 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 				area := &main_pane(app).composer.area
 				testing.expect_value(t, session.focused_name(view), "composer")
 				testing.expect_value(t, ui.text_edit_string(area), "")
-				typing := Bench_Case {name = "type_empty"}
+				typing := Bench_Case {name = "type_empty", renderer_stats = stats}
 
 				for index in 0..<frames {
 					insert := index % 2 == 0
@@ -705,19 +710,19 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 						// Keep the composer's caret out of the repeated pointer case.
 						ui.set_focus(pointer_focus)
 						view.state.focus_visible = pointer_focus_visible
-						replay_pointer(t, view, "pointer_after_typing", frames)
+						replay_pointer(t, view, "pointer_after_typing", stats)
 					}
 				}
 			})
 	}
 
 	@(private = "file")
-	replay_pointer :: proc(t: ^testing.T, view: ^session.Session, name: string, frames: int) {
-		replay_hover(t, view, name, frames, {session.get(view, "appmenu"), session.get(view, "home_link")})
+	replay_pointer :: proc(t: ^testing.T, view: ^session.Session, name: string, stats: []render.Frame_Stats) {
+		replay_hover(t, view, name, stats, {session.get(view, "appmenu"), session.get(view, "home_link")})
 	}
 
 	@(private = "file")
-	replay_hover :: proc(t: ^testing.T, view: ^session.Session, name: string, frames: int, targets: []^ui.Box) {
+	replay_hover :: proc(t: ^testing.T, view: ^session.Session, name: string, stats: []render.Frame_Stats, targets: []^ui.Box) {
 		Target :: struct { key: ui.Key, position: [2]f32 }
 		points, err := memory.make_slice(Target, len(targets), context.temp_allocator)
 		if !testing.expect(t, err == .None, "allocate replay targets") do return
@@ -731,7 +736,8 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 		last := points[len(points) - 1]
 		session.move(view, last.position)
 		testing.expect_value(t, view.state.hot_key, last.key)
-		hover := Bench_Case {.name}
+		hover  := Bench_Case {.name, renderer_stats = stats}
+		frames := len(stats)
 
 		for index in 0..<frames {
 			point    := points[index % len(points)]
@@ -752,9 +758,33 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 		testing.expect_value(t, samples.total.count, frames)
 		testing.expectf(t, samples.builds >= frames, "{} built at least once per input", samples.name)
 		if view.renderer != nil {
-			_ = os.write_standard_output(fmt.temp("  {} draw_calls per frame: min {}, max {}\n", samples.name, samples.min_draw_calls, samples.max_draw_calls))
+			stats := samples.renderer_stats
+			min_draw_calls, max_draw_calls := stats[0].draw_calls, 0
+			#if render.FRAME_TIMINGS && target.OS == .Darwin {
+				recorded, previous_pending, cpu_runs, max_record_index := 0, 0, 0, 0
+			}
+
+			for frame, index in stats {
+				min_draw_calls = min(min_draw_calls, frame.draw_calls)
+				max_draw_calls = max(max_draw_calls, frame.draw_calls)
+				#if render.FRAME_TIMINGS && target.OS == .Darwin {
+					timings := frame.timings
+					if timings.recorded { recorded += 1 }
+					if timings.previous_pending { previous_pending += 1 }
+					cpu_runs += timings.cpu_runs
+					if timings.record_ms > stats[max_record_index].timings.record_ms { max_record_index = index }
+				}
+			}
+
+			_ = os.write_standard_output(fmt.temp("  {} draw_calls per frame: min {}, max {}\n", samples.name, min_draw_calls, max_draw_calls))
 			#if target.OS == .Darwin {
-				testing.expectf(t, samples.min_draw_calls > 0, "Metal must draw every {} frame", samples.name)
+				// A CPU copy can produce the same pixels without a single GPU draw call.
+				testing.expectf(t, min_draw_calls > 0, "Metal must draw every {} frame", samples.name)
+			}
+			#if render.FRAME_TIMINGS && target.OS == .Darwin {
+				testing.expectf(t, recorded == frames, "Metal must record timings for every {} frame (recorded {}/{})", samples.name, recorded, frames)
+				_ = os.write_standard_output(fmt.temp("  {} Metal: previous_pending {}/{} frames  cpu_runs {}  max record_ms {:.3f} at frame {}/{}\n",
+						samples.name, previous_pending, frames, cpu_runs, stats[max_record_index].timings.record_ms, max_record_index + 1, frames))
 			}
 		}
 		_ = os.write_standard_output(fmt.temp("  {} p95: frame {:.3f} ms  build {:.3f}  draw {:.3f}  render {:.3f}\n",
@@ -773,6 +803,17 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 				_ = os.write_standard_output(fmt.temp("  {} slow frame {}/{}: total {:.3f} ms  build {:.3f}  draw {:.3f}  render {:.3f}\n",
 						samples.name, index + 1, frames, frame.total,
 						samples.build.data[index], samples.draw.data[index], samples.render.data[index]))
+				if view.renderer != nil {
+					stats := samples.renderer_stats[index]
+					_ = os.write_standard_output(fmt.temp("  {} slow frame {}/{}: draw_calls {}  upload_bytes {}\n",
+							samples.name, index + 1, frames, stats.draw_calls, stats.upload_bytes))
+					#if render.FRAME_TIMINGS && target.OS == .Darwin {
+						timings := stats.timings
+						_ = os.write_standard_output(fmt.temp("  {} slow frame {}/{} Metal: recorded {}  previous_pending {}  record_ms {:.3f}  command_ms {:.3f}  target_ms {:.3f}  buffer_ms {:.3f}  texture_ms {:.3f}  targets {}  textures {}  cpu_runs {}\n",
+								samples.name, index + 1, frames, timings.recorded, timings.previous_pending, timings.record_ms,
+								timings.command_ms, timings.target_ms, timings.buffer_ms, timings.texture_ms, timings.targets, timings.textures, timings.cpu_runs))
+					}
+				}
 			}
 		}
 		bench_report(samples)

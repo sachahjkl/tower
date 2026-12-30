@@ -98,6 +98,10 @@ manifest served to stable is refused), another platform, a version that is not s
 release's. After the download: the length, then the SHA-256 of the signed manifest. `update.base_url`, a folder that holds
 every channel's files, moves where they are read from, not what is trusted.
 
+Windows downloads include `LICENSE`, `THIRD-PARTY-NOTICES` and `LICENSE-Agility-SDK.txt` beside the executable.
+These files accompany both channels of Tower and Opencode Native. The publisher checks the Agility SDK licence
+against its pinned SHA-256 before uploading any release files.
+
 For a live update, Tower verifies the download beside the current executable. The candidate starts from
 that separate file. Tower keeps a backup until the transfer commits. If the owner stops unexpectedly,
 the next launch checks the recorded decision before it opens the profile. An ambiguous decision leaves

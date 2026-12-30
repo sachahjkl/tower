@@ -1,9 +1,11 @@
 #+build !darwin
 #module towertool
 
+#import "std:collections"
 #import "std:memory"
 fmt :: #import "std:format"
 #import "std:os"
+#import "std:slice"
 #import "std:testing"
 signing :: #import "trame:signing"
 toolbox :: #import "trame:toolbox"
@@ -53,6 +55,62 @@ the_release_writes_both_feeds :: proc(t: ^testing.T) {
 	late := fmt.temp("{}/{}", dist, update.expected_file_name(tower_update.PRODUCT, tower_update.EARLIER_LAST_VERSION, update.PLATFORM, context.temp_allocator))
 	testing.expect(t, os.write_entire_file(late, transmute([]byte) string("\x7fELF")) == .None)
 	testing.expect(t, release_feeds(late, tower_update.EARLIER_LAST_VERSION, false, dist) != "", "a version not above Opencode Native's last")
+	check_release_licenses(t, dist, VERSION)
+}
+
+@(private = "file")
+check_release_licenses :: proc(t: ^testing.T, dist, version: string) {
+	project := fmt.temp("{}/project", dist)
+	earlier := fmt.temp("{}/{}", dist, EARLIER_DIST)
+	sdk     := fmt.temp("{}/D3D12", project)
+	testing.expect(t, os.make_directory_all(sdk) == .None)
+	// Deliberate CRLF, LF and trailing spaces catch any text normalization during either copy.
+	AGILITY_TEXT :: "SDK terms  \r\n\r\nLast line \r\n"
+	PROJECT_TEXT :: "{} terms \n"
+	agility := fmt.temp("{}/{}", sdk, AGILITY_LICENSE)
+	digest  := toolbox.sha256_hex(transmute([]byte) AGILITY_TEXT)
+	testing.expect(t, prepare_release_licenses(dist, project, digest) != "", "reject missing project licences")
+
+	for name in PROJECT_LICENSES {
+		testing.expect(t, os.write_entire_file(fmt.temp("{}/{}", project, name), transmute([]byte) fmt.temp(PROJECT_TEXT, name)) == .None)
+	}
+
+	testing.expect(t, prepare_release_licenses(dist, project, digest) != "", "reject a missing Agility licence")
+	testing.expect(t, os.write_entire_file(agility, transmute([]byte) AGILITY_TEXT) == .None)
+	testing.expect_value(t, copy_agility_license(sdk, dist, digest), "")
+	staged := fmt.temp("{}/{}", dist, AGILITY_LICENSE)
+	testing.expect(t, os.write_entire_file(staged, transmute([]byte) string("SDK terms  \n\nLast line \n")) == .None)
+	testing.expect(t, prepare_release_licenses(dist, project, digest) != "", "reject a changed Agility licence")
+	testing.expect(t, !os.exists(fmt.temp("{}/{}", earlier, AGILITY_LICENSE)), "do not stage the changed licence")
+	testing.expect_value(t, copy_agility_license(sdk, dist, digest), "")
+	testing.expect_value(t, prepare_release_licenses(dist, project, digest), "")
+
+	platform := update.PLATFORM_WINDOWS_X64
+	program  := update.expected_file_name(tower_update.PRODUCT, version, platform, context.temp_allocator)
+	stable   := update.manifest_name(platform, "stable", context.temp_allocator)
+	beta     := update.manifest_name(platform, "beta", context.temp_allocator)
+	// Only the stable download page carries the Linux archive and the checksums.
+	archive     := fmt.temp("{}-{}-linux-x64.tar.gz", tower_update.UPDATE_NAME, version)
+	files       := release_assets({program, archive}, {stable, beta})
+	beta_assets := release_beta_assets(files)
+	testing.expect(t, slice.contains(files, archive) && slice.contains(files, RELEASE_SUMS) && slice.contains(files, stable))
+	testing.expect(t, !slice.contains(beta_assets, archive) && !slice.contains(beta_assets, RELEASE_SUMS) && !slice.contains(beta_assets, stable))
+	testing.expect(t, slice.contains(beta_assets, beta) && slice.contains(beta_assets, program))
+	entries, err := os.read_directory(earlier, context.temp_allocator)
+	testing.expect(t, err == .None)
+	earlier_files := collections.array_make(string, len(entries), context.temp_allocator)
+
+	for entry in entries { _ = collections.append(&earlier_files, entry.name) }
+
+	for feed in ([2]struct { folder: string, assets: []string } { { dist, files }, { earlier, collections.to_slice(&earlier_files) } }) {
+		beta_files := release_beta_assets(feed.assets)
+
+		for name in ([3]string { PROJECT_LICENSES[0], PROJECT_LICENSES[1], AGILITY_LICENSE }) {
+			testing.expect(t, slice.contains(feed.assets, name) && slice.contains(beta_files, name), "both channels need each licence")
+			text := name == AGILITY_LICENSE ?AGILITY_TEXT: fmt.temp(PROJECT_TEXT, name)
+			testing.expect_value(t, read_text(fmt.temp("{}/{}", feed.folder, name)), text)
+		}
+	}
 }
 
 @(private = "file")

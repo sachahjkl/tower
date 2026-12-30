@@ -48,6 +48,8 @@ purpose, the decisions, what was refused.
   Windows uses Tower's Rust library. Linux and Darwin use Trame's text, Mermaid and WebP parts.
   Each target uses a separate Cargo graph. Trame merges the results into one file for distribution.
   The Nix package installs that file too. The application cannot rely on its download page for the notices.
+- The standalone Windows executable embeds the Agility SDK runtime. Keep Microsoft's original licence beside it.
+  Verify the licence from the merged distribution before any upload. Give both products' channels the same licence files.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can
   seed a cache for future tags. A successful release check covers the same commit when it reaches master.
   A cold cache still needs a distribution build on master, even when the tests already passed.

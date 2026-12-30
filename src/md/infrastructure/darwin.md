@@ -7,6 +7,8 @@ Build and verification commands are in [Darwin development](../../../docs/darwin
 Use one title bar for navigation and window controls. Apply the saved preference and command-line overrides before creating the window.
 Switching styles after creation changes the first content rectangle. Leave window controls and their placement to Trame.
 The installed application must open without a profile or server, show its own window and exit on a normal quit request.
+The disk image can travel without the download page. Let Trame copy `LICENSE` and `THIRD-PARTY-NOTICES`
+into the application resources before signing. Installation must verify both files against the project.
 Record only that window, including the frame, on the isolated Mac runner.
 Use the Metal device for offscreen checks too. Metal has no software adapter.
 The short input replay uses the same synthetic Tower conversation on Metal and Vulkan. It needs no server or native
@@ -17,7 +19,13 @@ Run the menu-first order in a separate process to see if slow frames follow the 
 Repeat the pointer case after typing with the same targets, an empty draft, and the menu closed.
 Restore the keyboard focus from before typing so the caret does not add work to the pointer case.
 Keep the renderer warm within each process. If typing ends on an insertion, remove that character outside the samples.
+Measure cold setup once per run: renderer initialization including pipelines, all of `bench_app` through the last message,
+and scale plus `wait_idle`. Keep every setup frame out of the replay cases.
 Report the three slowest frames with their original positions and phase times to show where each spike occurred.
+In drawn cases, copy the frame statistics after the timer stops. Match the slow frame indices to draw calls, uploads,
+and CPU time spent recording Metal commands. Report whether the previous command was pending and how often recording used the CPU rasterizer.
+Find the longest recording even when its frame is outside the three slowest. Require a recording sample for every drawn Metal frame.
+Use Trame's opt-in diagnostic for these samples so the replay does not add GPU synchronization or read back pixels.
 Metal must draw the conversation's shapes and text. A screenshot alone can pass when the CPU redraws the entire
 surface and Metal only copies it. Read back the first frame before the glyph atlas warms up. The first frame
 can use the Slug shader even when all later text uses the atlas. Record both counts and reject a uniform image.

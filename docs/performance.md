@@ -115,10 +115,26 @@ Repeat with `TOWER_BENCH_MENU_FIRST=true` in place of `false`:
 | `TOWER_BENCH_TURNS` | 150 | Synthetic transcript length. |
 | `TOOLKIT_CPU_SHADOW` | 0 | On Linux, set this to `1` to request a second drawing pass on the CPU. Check the header for its actual state. |
 
-The header reports the adapter, physical size, scale, draw mode, and order option. Each case reports p50 and p95 in milliseconds.
-Frame time covers `session.frame`, including `host.host_frame`. The other columns isolate build, draw-list creation, and renderer submission.
+The header reports the adapter, physical size, scale, draw mode, and order option.
+The `cold setup` line reports elapsed CPU time for renderer initialization (including pipelines), `bench_app`, and scale plus `wait_idle`.
+The `bench_app` time includes renderer initialization and the wait for the last message to appear.
+Setup frames are outside each case's samples.
+
+Each case reports p50 and p95 in milliseconds.
+Frame time covers `session.frame`, including `host.host_frame`. The other columns show build, draw, and submission.
 Each case also reports the three slowest frames by total time. The frame number starts at 1 within each case.
 The total, build, draw, and submission times on each of those lines come from the same frame.
+For a drawn case, the same frame numbers identify the draw calls and `upload_bytes`.
+On Metal, the upload count includes the bytes copied to new or modified sample textures.
+
+On macOS, the replay build enables `TRAME_FRAME_TIMINGS`. Each slow frame also shows the CPU time spent recording Metal commands,
+including any CPU rasterization, and the sampled times for command buffer creation, target allocation, buffer uploads, and texture resolution.
+The phase times cover only parts of `record_ms`. They do not add up to the total and are already included in it.
+The output includes target and texture counts and the number of CPU rasterizer runs.
+`previous_pending` means the previous offscreen command had not completed when recording started.
+The case summary counts frames with `previous_pending`, sums `cpu_runs`, and identifies the frame with the highest `record_ms`.
+Linux reports draw calls and uploaded bytes without Metal phases.
+These are elapsed CPU timings. They do not measure GPU execution or display time. The diagnostic adds no GPU synchronization or pixel readback.
 The `gpu` column comes from the shared report. This replay does not enable GPU timing.
 The draw call range counts GPU draws per frame. On Metal, every drawn frame must issue at least one draw call.
 Builds per frame counts repeat builds inside the same call.
