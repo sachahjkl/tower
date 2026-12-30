@@ -18,6 +18,9 @@ purpose, the decisions, what was refused.
   and its Git note travel in one push. Verify the note again on the tag so a direct tag cannot bypass it.
 - The Linux release uses Debian 12 for its glibc baseline. Pin the official image digest on Google's mirror
   so Docker Hub throttling on shared runners cannot stop the build before checkout.
+- A stationary sidebar needs only a few extra fixed-height rows for keyboard navigation.
+  Keep the full margins during scrolling so the next layout can move toward its target.
+  Selected sessions, detached sessions and expanded parents stay outside these ranges.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
   Even a layout test needs a device for texture uploads. Report the renderer's startup error before the test uses it.

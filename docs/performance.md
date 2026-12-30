@@ -114,6 +114,24 @@ There are no timing thresholds. The run does not measure native input delivery, 
 To distinguish build cost from drawing cost, compare draw on and off at the same scale on the same adapter.
 Metal and lavapipe numbers do not isolate an operating system effect.
 
+### Stationary sidebar
+
+The sidebar builds up to three extra fixed-height rows on each side for keyboard navigation.
+While scrolling, it keeps Trame's full margins around both the current position and the target.
+Selected sessions, detached sessions and expanded parents keep their separate layout.
+
+The table compares `bb8b83e` with this change on Linux with lavapipe and four renderer threads.
+Each value is the median of three run medians in milliseconds. The run order was A/B, B/A, A/B.
+Each run used 150 turns, 400 sessions, 60 frames per case, drawing enabled and scale 1.
+
+| Case | Boxes before → after | Build before → after | Frame before → after |
+|---|---:|---:|---:|
+| `pointer` | 1319 → 1094 | 1.51 → 1.33 | 2.88 → 2.53 |
+| `menu_hover` | 1413 → 1188 | 1.77 → 1.52 | 3.30 → 2.80 |
+| `type_empty` | 1306 → 1081 | 1.55 → 1.32 | 4.08 → 4.02 |
+
+Typing frame times overlapped across runs. The replay shows a reduction in build work, with no clear change in total typing time.
+
 ## Typing into a long draft
 
 Build the benchmark with `--define TOWER_BENCH=true`. Set `FORMULA_TEST_FILTER=composer_typing_bench` before running it.
