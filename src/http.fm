@@ -5,6 +5,7 @@
 
 #import "std:collections"
 fmt :: #import "std:format"
+#import "std:memory"
 #import "std:strings"
 time :: #import "std:temporal"
 #import "std:text/ascii"
@@ -30,11 +31,15 @@ USER_AGENT :: "tower/" + APP_VERSION
 
 // A server: its address and its credentials. (Owned by the Conn; read by its threads, never changed.)
 Http :: struct {
-	base: string, // "http://host:port", no slash at its end
-	auth: string, // "Basic ..." ("": no password)
+	base:   string, // The stable server identity, including an SSH command or URL.
+	auth:   string, // "Basic ..." ("": no password)
+	tunnel: ^SSH_Tunnel,
 }
 
 http_init :: proc(base: string, user, password: string) -> Http {
+	if ssh_address(base) {
+		return {base = strings.clone(base, context.allocator) or_else "", tunnel = memory.new(SSH_Tunnel, context.allocator) or_else nil}
+	}
 	h := Http {base = (strings.clone(strings.trim_right(base, "/"), context.allocator) or_else "")}
 	if password != "" {
 		creds := fmt.temp("{}:{}", user, password)
@@ -44,6 +49,10 @@ http_init :: proc(base: string, user, password: string) -> Http {
 }
 
 http_destroy :: proc(h: ^Http) {
+	if h.tunnel != nil {
+		ssh_tunnel_destroy(h.tunnel)
+		memory.free(h.tunnel, context.allocator)
+	}
 	delete(h.base)
 	delete(h.auth)
 	h^ = {}
@@ -69,6 +78,11 @@ http_request_of :: proc(h: ^Http, method, body: string) -> tk_http.Request {
 // A whole request: the response body is allocated with `allocator`. `ok` = false: the server was not reached (`resp`
 // says why).
 http_request :: proc(h: ^Http, method, path: string, body := "", allocator := context.allocator, max_bytes := REQUEST_MAX_BYTES, no_redirects := false) -> (status: int, resp: string, ok: bool) {
+	if h.tunnel != nil {
+		route, ready := ssh_tunnel_route(h.tunnel, h.base)
+		if !ready { return 0, (strings.clone(ssh_tunnel_error(h.tunnel), allocator) or_else ""), false }
+		return http_request(&route, method, path, body, allocator, max_bytes, no_redirects = true)
+	}
 	req := http_request_of(h, method, body)
 	req.max_bytes    = max_bytes
 	req.no_redirects = no_redirects
@@ -89,6 +103,11 @@ Receive_Answer :: struct {
 // A GET of `path` whose body goes to `on_part` chunk by chunk, on this thread; `stop` ends it. Not compressed: a body
 // decoded as it comes has no length, so no progress and no check of a short body. No byte bound: the body is not kept.
 http_receive :: proc(h: ^Http, path: string, on_part: tk_http.Part_Proc, user: rawptr, stop: ^tk_http.Stop, no_redirects := false) -> Receive_Answer {
+	if h.tunnel != nil {
+		route, ready := ssh_tunnel_route(h.tunnel, h.base)
+		if !ready do return { err = .Unreachable }
+		return http_receive(&route, path, on_part, user, stop, no_redirects = true)
+	}
 	req      := tk_http.Request {user_agent = USER_AGENT, timeout = DOWNLOAD_SILENCE, connect_timeout = CONNECT_TIMEOUT, headers = http_headers(h), .no_redirects}
 	res, err := tk_http.receive("GET", (strings.concatenate({h.base, path}, context.temp_allocator) or_else ""), req, on_part, user, stop, context.temp_allocator)
 	return {.err, status = res.status}
@@ -103,6 +122,11 @@ http_stream_of :: proc(h: ^Http) -> tk_http.Request {
 // Reads the event stream at `path` until it ends, `on_event` says .Stop or `stop` is asked. Returns the status of its
 // response (0: the server was not reached).
 http_events :: proc(h: ^Http, path: string, stop: ^tk_http.Stop, on_event: tk_http.Event_Proc, user: rawptr, no_redirects := false) -> (status: int, err: tk_http.Error) {
+	if h.tunnel != nil {
+		route, ready := ssh_tunnel_route(h.tunnel, h.base)
+		if !ready do return 0, .Unreachable
+		return http_events(&route, path, stop, on_event, user, no_redirects = true)
+	}
 	request := http_stream_of(h)
 	request.no_redirects = no_redirects
 	return tk_http.events((strings.concatenate({h.base, path}, context.temp_allocator) or_else ""), request, on_event, user, stop)
@@ -112,6 +136,11 @@ http_events :: proc(h: ^Http, path: string, stop: ^tk_http.Stop, on_event: tk_ht
 http_ws_open :: proc(h: ^Http, path: string) -> ^tk_http.Socket {
 	// Require the route's slash before appending it so it cannot change the authority.
 	if !strings.has_prefix(path, "/") || ascii.index_any_byte(path, "#\\\x7f", below = '!') >= 0 do return nil
+	if h.tunnel != nil {
+		route, ready := ssh_tunnel_route(h.tunnel, h.base)
+		if !ready do return nil
+		return http_ws_open(&route, path)
+	}
 	origin, ok := http_socket_origin(h.base)
 	if !ok do return nil
 	scheme, rest := "ws://", h.base[len("http://"):]

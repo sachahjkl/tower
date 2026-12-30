@@ -1,0 +1,170 @@
+#module tower
+
+#import "std:collections"
+address :: #import "std:net/address"
+ssh :: #import "std:net/ssh"
+fmt :: #import "std:format"
+#import "std:strings"
+#import "std:text/ascii"
+
+// Keep malformed SSH attempts out of HTTP address normalization.
+ssh_address :: proc(value: string) -> bool {
+	s := strings.trim_space(value)
+	return len(s) >= 3 && ascii.equal_fold(s[:3], "ssh") &&
+	(len(s) == 3 || s[3] <= ' ' || s[3] == ':' || s[3] == '/')
+}
+
+// Quotes group path components. Backslashes belong to the path, including on Windows.
+ssh_words :: proc(s: string) -> []string {
+	words := collections.array_make(string, 8, context.temp_allocator)
+	bytes := collections.array_make(u8, len(s), context.temp_allocator)
+	i     := 0
+
+	for i < len(s) {
+		if s[i] == ' ' { i += 1; continue }
+		start := bytes.count
+		quote: u8
+
+		for i < len(s) {
+			b := s[i]
+			i += 1
+			if quote == 0 && b == ' ' do break
+			if quote == 0 && (b == '"' || b == '\'') { quote = b; continue }
+			if b == quote { quote = 0; continue }
+			if collections.append(&bytes, b) != .None do return nil
+		}
+
+		if quote != 0 || bytes.count == start do return nil
+		word := transmute(string) to_slice(bytes)[start:]
+		if collections.append(&words, word) != .None do return nil
+	}
+
+	return to_slice(words)
+}
+
+ssh_port :: proc(s: string) -> bool {
+	port := 0
+
+	for b in transmute([]u8) s {
+		if b < '0' || b > '9' do return false
+		port = port * 10 + int(b - '0')
+		if port > 65535 do return false
+	}
+
+	return port > 0
+}
+
+ssh_name :: proc(s: string) -> bool {
+	if s == "" || s[0] == '-' do return false
+
+	for b in transmute([]u8) s {
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' do continue
+		if b != '.' && b != '_' && b != '-' && b != '+' do return false
+	}
+
+	return true
+}
+
+ssh_host :: proc(host: string) -> bool {
+	if ssh_name(host) do return true
+	_, err := address.parse_ip6(host)
+	return err == .None
+}
+
+// OpenSSH can substitute the user and host in a configured proxy command.
+ssh_target :: proc(s: string) -> (target: ssh.Ssh_Destination, ok: bool) {
+	target, ok = ssh.parse_ssh_destination(s)
+	// Jump hosts and command destinations also accept the shorthand host:port.
+	if !ok && strings.contains_byte(s, ':') && !strings.contains_byte(s, '/') {
+		target, ok = ssh.parse_ssh_destination(fmt.temp("ssh://{}", s))
+	}
+	return target, ok && ssh_host(target.host) && (target.user == "" || ssh_name(target.user))
+}
+
+ssh_jump :: proc(s: string) -> bool {
+	rest := s
+
+	for {
+		hop, sep, tail := strings.partition(rest, ",")
+		_ = ssh_target(hop) or_return
+		if sep == "" do return true
+		rest = tail
+	}
+}
+
+// OpenSSH interprets -o as a configuration line. Accept only connection settings.
+ssh_setting :: proc(s: string) -> bool {
+	cut := strings.index_any(s, "= ")
+	if cut <= 0 do return false
+	key := s[:cut]
+	v   := strings.trim_space(s[cut:])
+	if strings.has_prefix(v, "=") { v = strings.trim_space(v[1:]) }
+	if v == "" do return false
+	if ascii.equal_fold(key, "ProxyJump") do return ssh_jump(v)
+	if ascii.equal_fold(key, "Port") do return ssh_port(v)
+	if ascii.equal_fold(key, "User") do return ssh_name(v)
+	if ascii.equal_fold(key, "HostName") do return ssh_host(v)
+	if ascii.equal_fold(key, "StrictHostKeyChecking") || ascii.equal_fold(key, "BatchMode") do return ascii.equal_fold(v, "yes")
+	names := []string {"IdentityFile", "IdentityAgent", "IdentitiesOnly", "AddressFamily",
+		"CertificateFile", "UserKnownHostsFile", "HostKeyAlias", "BindAddress",
+		"ConnectTimeout", "ConnectionAttempts", "ServerAliveInterval", "ServerAliveCountMax",
+		"TCPKeepAlive", "Compression", "PreferredAuthentications", "PubkeyAuthentication", "IPQoS"}
+
+	for name in names {
+		if ascii.equal_fold(key, name) do return strings.index_any(v, " \"'`$;&|<>#") < 0
+	}
+
+	return false
+}
+
+ssh_parse :: proc(value: string) -> (args: []string, ok: bool) {
+	if !ssh_address(value) || ascii.index_any_byte(value, "\x7f", below = ' ') >= 0 do return
+	input := strings.trim_space(value)
+	s     := input[3:]
+	out   := collections.array_make(string, 8, context.temp_allocator)
+	if !strings.has_prefix(s, "://") {
+		if !strings.has_prefix(s, " ") do return
+		words := ssh_words(s)
+		if len(words) == 0 do return
+		input = words[len(words) - 1]
+
+		for i := 0; i < len(words) - 1; i += 1 {
+			word := words[i]
+			if word == "--" && i == len(words) - 2 do break
+			if len(word) < 2 || word[0] != '-' do return
+
+			for j := 1; j < len(word); j += 1 {
+				flag := word[j]
+				if flag == '4' || flag == '6' || flag == 'C' do continue
+				v := word[j + 1:]
+				if v == "" {
+					i += 1
+					if i >= len(words) - 1 do return
+					v = words[i]
+				}
+				switch flag {
+				case 'i', 'F':
+					if v[0] == '-' || strings.index_any(v, "`$;&|<>\"'") >= 0 do return
+				case 'J': if !ssh_jump(v) do return
+				case 'p': if !ssh_port(v) do return
+				case 'l': if !ssh_name(v) do return
+				case 'o': if !ssh_setting(v) do return
+				case: return
+				}
+				break
+			}
+		}
+
+		end := len(words) - 1
+		if end > 0 && words[end - 1] == "--" { end -= 1 }
+		if collections.append_slice(&out, words[:end]) != .None do return
+	}
+	target := ssh_target(input) or_return
+	if target.port != 0 {
+		port := fmt.temp("{}", target.port)
+		if collections.append(&out, "-p") != .None || collections.append(&out, port) != .None do return
+	}
+	dest := target.user == "" ?fmt.temp("{}", target.host): fmt.temp("{}@{}", target.user, target.host)
+	if collections.append(&out, dest) != .None do return
+	return to_slice(out), true
+}

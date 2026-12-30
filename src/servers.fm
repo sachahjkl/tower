@@ -339,7 +339,7 @@ Field_Read :: struct { name, field, password: string, clear_text: bool }
 servers_read_work :: proc(data: rawptr) {
 	job := (^Servers_Read)(data)
 	if job.local { job.local_cfg = discover_server() }
-	if job.argv { job.argv_cfg = discover_server(job.cli_url, job.cli_password) }
+	if job.argv && !ssh_address(job.cli_url) { job.argv_cfg = discover_server(job.cli_url, job.cli_password) }
 
 	for &f in to_slice(job.fields) {
 		password, clear_text    := password_from_field(f.field)
@@ -373,6 +373,10 @@ servers_read_done :: proc(data: rawptr, _: u64) {
 			s.url, s.password = server_url(job.local_cfg), (strings.clone(job.local_cfg.password, context.allocator) or_else "")
 		case s.argv && job.argv:
 			delete(s.url); delete(s.password)
+			if ssh_address(job.cli_url) {
+				s.url, s.password = (strings.clone(job.cli_url, context.allocator) or_else ""), ""
+				continue
+			}
 			s.url, s.password = server_url(job.argv_cfg), (strings.clone(job.argv_cfg.password, context.allocator) or_else "")
 		case !s.local && !s.argv && s.password == "":
 			// (by its name and the field read: a server renamed or edited meanwhile keeps what it has now)
@@ -391,7 +395,8 @@ servers_read_done :: proc(data: rawptr, _: u64) {
 // "host:port" or "https://host" as typed: a full address ("http://" when no scheme is said, no trailing slash).
 server_normalize :: proc(url: string) -> string {
 	u := strings.trim_space(url)
-	u  = strings.trim_right(u, "/")
+	if ssh_address(u) do return u
+	u = strings.trim_right(u, "/")
 	if !strings.has_prefix(u, "http://") && !strings.has_prefix(u, "https://") { u = (strings.concatenate({ "http://", u }, context.temp_allocator) or_else "") }
 	return u
 }
@@ -498,7 +503,7 @@ continuity_make_connection :: proc(app: ^App, s: Server, key: string) -> ^Conn {
 server_http_transport :: proc(base: string) -> (transport: Transport, caps: Backend_Caps) {
 	transport, caps = HTTP_TRANSPORT, BACKEND_ALL
 	#if target.OS == .Darwin {
-		if !socket_origin_supported(base) {
+		if !ssh_address(base) && !socket_origin_supported(base) {
 			transport.ws_open = nil
 			caps -= {.Shells}
 		}
@@ -743,7 +748,11 @@ link_word :: proc(app: ^App) -> string {
 	switch app.link {
 	case .Connecting: return i18n.tr("connecting")
 	case .Online: return i18n.tr("connected")
-	case .Retrying: return i18n.tr("reconnecting")
+	case .Retrying:
+		if app.conn != nil && app.conn.http.tunnel != nil {
+			if message := ssh_tunnel_error(app.conn.http.tunnel); message != "" do return i18n.tr(message)
+		}
+		return i18n.tr("reconnecting")
 	case .Auth_Refused: return i18n.tr("auth refused")
 	case .Agent_Ended: return i18n.tr("stopped")
 	case .Agent_Sign_In: return i18n.tr("sign-in needed")
@@ -969,34 +978,42 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 			ui.space(ui.SPACE_2)
 			return res
 		}
-		r1 := field("###fn", i18n.tr("Name"), i18n.tr("Work laptop"), &e.name, em)
-		r2 := field("###fu", i18n.tr("Address"), "http://host:4096", &e.url, em)
-		r3 := field("###fp", i18n.tr("Password"), i18n.tr("none"), &e.password, em, secret = true, reveal = &e.password_shown)
-		if ui.tags("weak") {
-			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-			if ui.row() {
-				ui.spacer(ui.px(em * 7.4))
-				text("h", i18n.tr("the server's OPENCODE_SERVER_PASSWORD, as user opencode"), ui.theme_color("faint text"), ui.Style_Mod {font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.3)}, ui.fill())
-				ui.space(ui.PAGE_MARGIN)
-			}
-			if note := password_note(app); note != "" {
+		r1         := field("###fn", i18n.tr("Name"), i18n.tr("Work laptop"), &e.name, em)
+		r2         := field("###fu", i18n.tr("Address"), "http://host:4096  ·  ssh user@host", &e.url, em)
+		url        := strings.trim_space(ui.line_edit_string(&e.url))
+		ssh        := ssh_address(url)
+		address_ok := url != ""
+		r3: ui.Edit_Result
+		if ssh {
+			_, address_ok = ssh_parse(url)
+			if !address_ok { info_line(app, "###ssh", i18n.tr("Use ssh user@host or ssh://user@host:port."), em, ui.hue(.Red)) }
+		} else {
+			r3 = field("###fp", i18n.tr("Password"), i18n.tr("none"), &e.password, em, secret = true, reveal = &e.password_shown)
+			if ui.tags("weak") {
 				ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-				if ui.row(id = "###storenote") {
+				if ui.row() {
 					ui.spacer(ui.px(em * 7.4))
-					ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
-					if ui.column() { info_line(app, "###note", note, em, ui.hue(.Yellow)) }
+					text("h", i18n.tr("the server's OPENCODE_SERVER_PASSWORD, as user opencode"), ui.theme_color("faint text"), ui.Style_Mod {font_size = math.round(em * FS_SMALL), height = ui.px(em * 1.3)}, ui.fill())
 					ui.space(ui.PAGE_MARGIN)
+				}
+				if note := password_note(app); note != "" {
+					ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+					if ui.row(id = "###storenote") {
+						ui.spacer(ui.px(em * 7.4))
+						ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
+						if ui.column() { info_line(app, "###note", note, em, ui.hue(.Yellow)) }
+						ui.space(ui.PAGE_MARGIN)
+					}
 				}
 			}
 		}
 		ui.space(ui.SPACE_4)
 		name  := strings.trim_space(ui.line_edit_string(&e.name))
-		url   := strings.trim_space(ui.line_edit_string(&e.url))
 		taken := false
 
 		for s, i in to_slice(app.servers) { if s.name == name && i != e.index { taken = true } }
 
-		valid := name != "" && url != "" && !taken
+		valid := name != "" && address_ok && !taken
 		save  := r1.committed || r2.committed || r3.committed
 		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X, cross = .Center})
 		if ui.row(.Center) {
@@ -1015,7 +1032,8 @@ server_view :: proc(v: ^ui.View, app: ^App) {
 			ui.space(ui.PAGE_MARGIN)
 		}
 		if save && valid {
-			s      := Server {name = (strings.clone(name, context.allocator) or_else ""), url = (strings.clone(server_normalize(url), context.allocator) or_else ""), password = (strings.clone(ui.line_edit_string(&e.password), context.allocator) or_else "")}
+			s := Server {name = (strings.clone(name, context.allocator) or_else ""), url = (strings.clone(server_normalize(url), context.allocator) or_else "")}
+			if !ssh { s.password = (strings.clone(ui.line_edit_string(&e.password), context.allocator) or_else "") }
 			i      := e.index
 			forget := "" // (after the save: the old field's item goes once the new password is sealed)
 			if i >= 0 {
@@ -1080,6 +1098,7 @@ password_note :: proc(app: ^App) -> string {
 // keyring) keeps its field, which names its item whatever the server is called: it is the only copy, and renaming must not lose it. A
 // password typed or removed leaves the old field to forget, after the new one is sealed.
 server_password_moves :: proc(old, new: Server) -> (field, forget: string) {
+	if ssh_address(new.url) do return "", old.field
 	if new.password == "" && old.password == "" do return old.field, ""
 	return "", old.field
 }

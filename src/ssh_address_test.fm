@@ -1,0 +1,54 @@
+#module tower
+
+#import "std:testing"
+
+ssh_address_check :: proc(t: ^testing.T, value: string, expected: []string) {
+	args, ok := ssh_parse(value)
+	if !testing.expect(t, ok && len(args) == len(expected), value) do return
+
+	for arg, i in args { testing.expect_value(t, arg, expected[i]) }
+}
+
+@(test)
+ssh_address_destinations :: proc(t: ^testing.T) {
+	ssh_address_check(t, "ssh sacha@workhorse", {"sacha@workhorse"})
+	ssh_address_check(t, "ssh://sacha@workhorse", {"sacha@workhorse"})
+	ssh_address_check(t, " SSH://alias:2222/ ", {"-p", "2222", "alias"})
+	ssh_address_check(t, "ssh://u@[2001:db8::1]:22", {"-p", "22", "u@2001:db8::1"})
+	ssh_address_check(t, "ssh -6 ::1", {"-6", "::1"})
+	ssh_address_check(t, "ssh -4 host:2022", {"-4", "-p", "2022", "host"})
+	direct := []string {"https://ssh", "ssh.example", "localhost:4096", "workhorse"}
+
+	for s in direct {
+		testing.expect(t, !ssh_address(s), s)
+	}
+}
+
+@(test)
+ssh_address_options :: proc(t: ^testing.T) {
+	ssh_address_check(t, "ssh -o CertificateFile=~/.ssh/work-cert.pub -oUserKnownHostsFile=~/.ssh/hosts alias",
+		{"-o", "CertificateFile=~/.ssh/work-cert.pub", "-oUserKnownHostsFile=~/.ssh/hosts", "alias"})
+	ssh_address_check(t, "ssh -C4 -i \"C:\\My Keys\\private\" -F '/home/me/my config' -J u@jump:2222,relay -p 22 -l me alias",
+		{"-C4", "-i", "C:\\My Keys\\private", "-F", "/home/me/my config", "-J", "u@jump:2222,relay", "-p", "22", "-l", "me", "alias"})
+	ssh_address_check(t, "ssh -i'key file' -oIdentitiesOnly=yes -o 'ServerAliveInterval 20' -p2222 -- box",
+		{"-ikey file", "-oIdentitiesOnly=yes", "-o", "ServerAliveInterval 20", "-p2222", "box"})
+}
+
+@(test)
+ssh_address_rejects_invalid_input :: proc(t: ^testing.T) {
+	invalid := []string {"ssh", "ssh://", "ssh://u:pass@box", "ssh://@box", "ssh://box/path", "ssh://box:65536",
+		"ssh://[::1", "ssh://host?", "ssh://host#", "ssh://host:0", "ssh://user%3Apass@box",
+		"ssh -p 0 box", "ssh -p -1 box", "ssh -i box", "ssh -i 'key box", "ssh -i '' box",
+		"ssh box whoami", "ssh box;id", "ssh box\n", "ssh\tbox", "ssh box\x7f", "ssh -J 'jump;id' box",
+		"ssh '$(id)@box'", "ssh://foo;bar@host", "ssh 'a|b'", "ssh -oHostName=foo;bar host",
+		"ssh -L8080:host:80 box", "ssh -R 2222 box", "ssh -D8080 box", "ssh -Cf box", "ssh -M box", "ssh -N box",
+		"ssh -o BatchMode=no box", "ssh -oStrictHostKeyChecking=no box", "ssh -o 'ProxyCommand id' box",
+		"ssh -oLocalCommand=id box", "ssh -oControlPersist=yes box", "ssh -oForkAfterAuthentication=yes box",
+		"ssh -oRemoteCommand=id box", "ssh -oLocalForward=1234 box", "ssh -- -V", "ssh://-V"}
+
+	for s in invalid {
+		testing.expect(t, ssh_address(s), s)
+		args, ok := ssh_parse(s)
+		testing.expect(t, !ok && len(args) == 0, s)
+	}
+}

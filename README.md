@@ -120,8 +120,12 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   Use `/highlights` to read the bundled OpenCode release notes.
   Use `/reload` to reload the selected server's configuration.
   On **This computer**, `/restart` restarts the local OpenCode service. This can stop open terminals.
-- **Several servers**: this computer's (found by itself), others added from the servers' menu (a name, an address, a
-  password), `--url`. Each server is a tab at the top of the sidebar: a click on a tab connects to its server; the menu after
+- **Several servers**: Tower finds the local service. To add a remote server, use **Add a server…** or `--url`.
+  Enter an HTTP address, `ssh user@host`, or `ssh://user@host:2222`.
+  For a custom key, enter `ssh -i "~/.ssh/work key" -p 2222 user@host`.
+  Tower uses the system OpenSSH client. Verify the host in a terminal first. Use a key or your SSH agent.
+  The remote account needs OpenCode and a POSIX shell.
+  Each server is a tab at the top of the sidebar: a click on a tab connects to its server; the menu after
   the tabs, beside the state of the link, switches, adds a server or an agent, and edits. Another computer's server is named in the title bar. The bottom left of the status bar shows the
   state of the link, the versions of OpenCode and of Tower.
 - **Find in the conversation** (Ctrl+F, or the magnifier above the prompt marks): every match counted, folded tool

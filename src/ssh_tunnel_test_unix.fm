@@ -1,0 +1,130 @@
+#+build linux, darwin
+#module tower
+
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+#import "std:testing"
+#import "std:threads"
+#import "trame:testkit"
+
+// The shell stands in for ssh. It never runs the discovery command or reads a home directory.
+FAKE_SSH :: `case " $* " in
+    *"secret"*) exit 7 ;;
+    *" -T "*" BatchMode=yes "*" StrictHostKeyChecking=yes "*" ExitOnForwardFailure=yes "*) ;;
+    *) exit 8 ;;
+esac
+forward=
+while [ "$#" -gt 2 ]; do
+    if [ "$1" = -L ]; then forward=$2; shift; fi
+    shift
+done
+if [ -z "$forward" ]; then
+    case "$2" in *opencode/service.json*"opencode service start"*) ;; *) exit 9 ;; esac
+    printf '%s\n' '{"url":"http://127.0.0.1:28894/","password":"secret"}'
+    exit 0
+fi
+case "$forward" in 127.0.0.1:[0-9]*:127.0.0.1:28894) ;; *) exit 10 ;; esac
+if [ "$1" = wrong ]; then printf 'secret\n'; exit 0; fi
+exec sh -c "$2"`
+
+SSH_Test_Call :: struct {
+	tunnel: ^SSH_Tunnel,
+	port:   int,
+	ok:     bool,
+}
+
+ssh_test_call :: proc(call: ^SSH_Test_Call) {
+	h, ready := ssh_route_with(call.tunnel, "ssh fixture", {"sh", "-c", FAKE_SSH, "ssh"})
+	call.ok   = ready && h.tunnel == nil && h.auth == "Basic b3BlbmNvZGU6c2VjcmV0" && strings.has_prefix(h.base, "http://127.0.0.1:")
+	if call.ok {
+		_, port, valid := split_url(h.base)
+		call.port       = int(port)
+		call.ok         = valid && port > 0
+	}
+}
+
+@(test)
+ssh_tunnel_share_restart_and_stop :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+			tunnel: SSH_Tunnel
+			defer ssh_tunnel_destroy(&tunnel)
+			a      := SSH_Test_Call {tunnel = &tunnel}
+			b      := SSH_Test_Call {tunnel = &tunnel}
+			worker := threads.create_and_start_with_poly_data(&a, ssh_test_call)
+			if !testing.expect(t, worker != nil) do return
+			ssh_test_call(&b)
+			threads.join(worker)
+			threads.destroy(worker)
+			if !testing.expect(t, a.ok && b.ok && a.port == b.port) do return
+			original, ready := ssh_route_with(&tunnel, "ssh fixture", {"false"})
+			testing.expect(t, ready)
+			testing.expect(t, os.process_kill(&tunnel.client.child) == .None)
+			state, _ := os.process_wait(&tunnel.client.child, time.Second)
+			testing.expect(t, state.exited)
+			ssh_test_call(&a)
+			testing.expect(t, a.ok && ssh_client_alive(&tunnel.client))
+			testing.expect(t, original.auth == "Basic b3BlbmNvZGU6c2VjcmV0")
+			ssh_tunnel_stop(&tunnel)
+			_, after := ssh_route_with(&tunnel, "ssh fixture", {"false"})
+			testing.expect(t, !after)
+		}, t)
+}
+
+@(test)
+ssh_tunnel_requires_ready_marker :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+			tunnel: SSH_Tunnel
+			defer ssh_tunnel_destroy(&tunnel)
+			h, ok := ssh_route_with(&tunnel, "ssh wrong", {"sh", "-c", FAKE_SSH, "ssh"})
+			testing.expect(t, !ok && h.base == "" && h.auth == "" && !tunnel.client.active)
+			testing.expect(t, ssh_tunnel_error(&tunnel) == "Cannot open the SSH port forward.")
+		}, t)
+}
+
+@(test)
+ssh_tunnel_bounds_unresponsive_client :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+			tunnel: SSH_Tunnel
+			defer ssh_tunnel_destroy(&tunnel)
+			deadline := time.monotonic_advance(time.monotonic_now(), 100 * time.Millisecond)
+			_, ok    := ssh_exchange(&tunnel, {"sh", "-c", "read line", "ssh"}, {"fixture"}, "", deadline)
+			testing.expect(t, !ok && !tunnel.client.active)
+		}, t)
+}
+
+@(test)
+ssh_tunnel_discovery_reuses_remote_service :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+			// Shell functions keep the discovery script away from the real CLI and filesystem.
+			fixture :: `HOME=/fixture
+XDG_STATE_HOME=/fixture/state
+status=$1
+started=no
+opencode() {
+    case "$*" in
+        "service status") printf '%s\n' "$status" ;;
+        "service start") started=yes ;;
+        *) exit 2 ;;
+    esac
+}
+cat() {
+    [ "$1" = /fixture/state/opencode/service.json ] || exit 3
+    printf '%s' "$started"
+}
+`
+			tunnel: SSH_Tunnel
+			defer ssh_tunnel_destroy(&tunnel)
+			statuses := []string {"http://127.0.0.1:28894", "stopped"}
+
+			for status in statuses {
+				deadline  := time.monotonic_advance(time.monotonic_now(), 2 * time.Second)
+				reply, ok := ssh_exchange(&tunnel, {"sh", "-c", fixture + SSH_DISCOVER, "ssh", status}, {"fixture"}, "", deadline)
+				testing.expect(t, ok && reply == (status == "stopped" ?"yes": "no"))
+			}
+		}, t)
+}

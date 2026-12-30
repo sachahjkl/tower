@@ -16,6 +16,7 @@ time :: #import "std:temporal"
 thread :: #import "std:threads"
 #import "trame:flate"
 tk_http :: #import "trame:http"
+#import "trame:testkit"
 
 // Bound fixture waits even when the client refuses an address before dialing.
 @(private = "file") HTTP_FIXTURE_WAIT :: CONNECT_TIMEOUT + time.Second
@@ -109,6 +110,33 @@ one_answer_end :: proc(s: ^One_Answer) {
 	socket.listener_close(&s.socket)
 	delete(s.head, os.heap_allocator())
 	memory.free(s, os.heap_allocator())
+}
+
+#if target.OS == .Linux || target.OS == .Darwin {
+	@(test)
+	ssh_transport_sends_requests_over_the_live_forward :: proc(t: ^testing.T) {
+		_ = testkit.run_worker(t, proc(data: rawptr) {
+				t := (^testing.T)(data)
+				{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+				s := one_answer_start(t, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]")
+				if s == nil do return
+				defer one_answer_end(s)
+				h := http_init("ssh://fixture", "opencode", "ignored")
+				defer http_destroy(&h)
+				_, ready := ssh_route_with(h.tunnel, h.base, {"sh", "-c", FAKE_SSH, "ssh"})
+				if !testing.expect(t, ready) do return
+				// The fake client holds the control pipe. The fixture accepts the forwarded request.
+				delete(h.tunnel.route.base)
+				h.tunnel.route.base = fmt.to_string("http://127.0.0.1:{}", s.port, allocator = context.allocator)
+				status, body, ok   := http_request(&h, "GET", "/api/session")
+				defer delete(body)
+				one_answer_wait(s)
+				testing.expect(t, ok && status == 200 && body == "[]")
+				testing.expect(t, strings.contains(s.head, "GET /api/session "))
+				testing.expect(t, strings.contains(s.head, "Basic b3BlbmNvZGU6c2VjcmV0"))
+				testing.expect(t, h.base == "ssh://fixture" && h.auth == "")
+			}, t)
+	}
 }
 
 // Without this limit nothing ever comes to say a dead link is dead: a machine that slept leaves the socket open.

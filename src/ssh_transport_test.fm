@@ -1,0 +1,41 @@
+#module tower
+
+#import "std:testing"
+
+@(test)
+ssh_transport_keeps_the_remote_identity :: proc(t: ^testing.T) {
+	addresses := []string {"ssh -i 'key file' user@host", "ssh://localhost:2222", "ssh://[::1]/"}
+
+	for address in addresses {
+		testing.expect_value(t, server_normalize(address), address)
+		testing.expect(t, !url_is_here(address))
+		field, forget := server_password_moves(Server {field = "old"}, Server {url = address})
+		testing.expect_value(t, field, "")
+		testing.expect_value(t, forget, "old")
+		entry := server_entry_value(Server {url = address})
+		defer delete(entry)
+		s := server_entry_read("remote", entry)
+		defer server_free(s)
+		testing.expect_value(t, s.url, address)
+		testing.expect_value(t, s.command, "")
+		transport, caps := server_http_transport(address)
+		testing.expect(t, transport.ws_open != nil && .Shells in caps)
+	}
+
+	testing.expect_value(t, server_normalize("host:4096/"), "http://host:4096")
+}
+
+@(test)
+ssh_transport_stopped_connection_never_uses_direct_http :: proc(t: ^testing.T) {
+	c: Conn
+	c.http = http_init("ssh://localhost", "opencode", "unused")
+	defer http_destroy(&c.http)
+	testing.expect(t, c.http.tunnel != nil)
+	testing.expect_value(t, c.http.auth, "")
+	conn_stop(&c)
+	status, body, ok := http_request(&c.http, "GET", "/api/session")
+	defer delete(body)
+	testing.expect(t, !ok && status == 0)
+	testing.expect(t, http_ws_open(&c.http, "/api/pty/1/connect") == nil)
+	testing.expect_value(t, c.http.base, "ssh://localhost")
+}

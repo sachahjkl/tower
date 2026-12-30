@@ -7,6 +7,17 @@ HTTP and SSE and Network.framework for WSS. The toolkit's design is in its `src/
 
 ## Decisions
 
+- **SSH identifies a remote server.** Keep the address the user entered as its identity across reconnects and restarts.
+  A temporary loopback port must never give the remote machine access to local file actions.
+  Accept an SSH URL or an OpenSSH command with connection options. Parse arguments without a local shell.
+  The system client owns keys, the agent, host verification and SSH configuration. Tower never prompts for an SSH password.
+- **Reuse the remote service.** Follow OpenCode Desktop's discovery and forwarding model.
+  A worker contacts the remote user's OpenCode service over SSH. Use its registered loopback port, including nonstandard ports.
+  Keep service authentication in memory. Never include the registration in logs, server settings or process arguments.
+  The connection owns the tunnel. All its HTTP, event and socket traffic uses the same forward.
+  A parked tab keeps its connection. Closing the connection stops only its own SSH client.
+  Never replace a failed SSH route with a direct connection.
+
 - **This computer's server is found where opencode writes it, on every system.** opencode (2.3.0,
   `@opencode/util` `global-roots.ts`) keeps the XDG layout on Windows too: `$XDG_STATE_HOME`, else
   `%USERPROFILE%\.local\state`, then `opencode\service.json`; the same for the configuration. `opencode_dir` follows that

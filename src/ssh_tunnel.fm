@@ -1,0 +1,235 @@
+// Each connection owns one SSH client. Only workers enter the lock.
+#module tower
+
+#import "base:intrinsics"
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+net :: #import "std:net/address"
+#import "std:net/socket"
+#import "std:os"
+#import "std:strings"
+#import "std:sync"
+time :: #import "std:temporal"
+#import "std:threads"
+#import "trame:i18n"
+#import "trame:process"
+
+SSH_Tunnel :: struct {
+	lock: sync.Mutex,
+	stopped, failure: int,
+	failed_at:        time.Monotonic_Instant,
+	client: SSH_Client,
+	route:  Http,
+}
+
+SSH_Client :: struct {
+	child:         os.Process,
+	input, output: os.File,
+	active:        bool,
+}
+
+SSH_DISCOVER :: `state=${XDG_STATE_HOME:-"$HOME/.local/state"}/opencode/service.json
+if ! command -v opencode >/dev/null 2>&1; then
+    PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
+fi
+if ! command -v opencode >/dev/null 2>&1; then
+    for binary in "$HOME"/.opencode/desktop-ssh/*/opencode; do
+        if [ -x "$binary" ]; then PATH="${binary%/*}:$PATH"; fi
+    done
+fi
+if command -v opencode >/dev/null 2>&1; then
+    status=$(opencode service status 2>/dev/null)
+    case "$status" in
+        stopped|"") opencode service start </dev/null >/dev/null 2>&1 || exit 1 ;;
+        http://*) ;;
+        *) exit 1 ;;
+    esac
+fi
+cat "$state"`
+SSH_READY :: "tower-ssh-ready\n"
+// The login shell can use a different syntax. Only these fixed scripts go to sh.
+SSH_DISCOVER_COMMAND :: "sh -c '" + SSH_DISCOVER + "'"
+SSH_HOLD :: `sh -c 'printf "tower-ssh-ready\n" && exec cat >/dev/null'`
+
+ssh_tunnel_stop :: proc(t: ^SSH_Tunnel) {
+	if t != nil { _ = intrinsics.atomic_exchange(&t.stopped, 1) }
+}
+
+ssh_tunnel_error :: proc(t: ^SSH_Tunnel) -> string {
+	if t == nil do return ""
+	switch intrinsics.atomic_load(&t.failure) {
+	case 1: return i18n.later("Cannot connect over SSH. Check the address, host key and SSH agent.")
+	case 2: return i18n.later("Cannot read the remote OpenCode service registration.")
+	case 3: return i18n.later("Cannot open the SSH port forward.")
+	}
+	return ""
+}
+
+ssh_client_close :: proc(c: ^SSH_Client) {
+	if !c.active do return
+	_         = os.close(c.input)
+	_         = os.close(c.output)
+	state, _ := os.process_wait(&c.child, 150 * time.Millisecond)
+	if !state.exited {
+		_    = os.process_kill(&c.child)
+		_, _ = os.process_wait(&c.child, time.Second)
+	}
+	_  = os.process_close(&c.child)
+	c^ = {}
+}
+
+ssh_tunnel_destroy :: proc(t: ^SSH_Tunnel) {
+	if t == nil do return
+	ctx := context
+	ctx.allocator = os.heap_allocator()
+	context       = ctx
+	ssh_tunnel_stop(t)
+	ssh_client_close(&t.client)
+	http_destroy(&t.route)
+}
+
+ssh_client_alive :: proc(c: ^SSH_Client) -> bool {
+	if !c.active do return false
+	state, err := os.process_wait(&c.child, 0)
+	return !state.exited && err == .Timeout
+}
+
+// The remote command is constant. Only OpenSSH sees the parsed destination and options.
+ssh_exchange :: proc(t: ^SSH_Tunnel, executable, args: []string, forward: string, deadline: time.Monotonic_Instant) -> (reply: string, ok: bool) {
+	cmd := collections.array_make(string, allocator = context.temp_allocator)
+	_    = collections.append_slice(&cmd, executable)
+	_ = collections.append_slice(&cmd, []string {"-T", "-S", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+			"-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ForwardAgent=no"})
+	if forward != "" {
+		_ = collections.append(&cmd, "-L")
+		_ = collections.append(&cmd, forward)
+	}
+	// OpenSSH uses the first value. Explicit timeouts take precedence over our defaults.
+	_ = collections.append_slice(&cmd, args[:len(args) - 1])
+	_ = collections.append_slice(&cmd, []string {"-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"})
+	_ = collections.append(&cmd, args[len(args) - 1])
+	_ = collections.append(&cmd, forward == "" ?SSH_DISCOVER_COMMAND: SSH_HOLD)
+	reader, writer, err := process.pipe()
+	if err != .None do return
+	defer _ = os.close(reader)
+	out, send, pipe_err := process.pipe()
+	if pipe_err != .None { _ = os.close(writer); return }
+	defer if !ok || forward == "" {
+		_ = os.close(writer)
+		_ = os.close(out)
+	}
+	child, start_err := process.start({command = to_slice(cmd), stdin = reader, stdout = send, stderr = os.null_file})
+	_ = os.close(send)
+	if start_err != .None do return
+	defer if !ok || forward == "" {
+		if !child.exited {
+			_    = os.process_kill(&child)
+			_, _ = os.process_wait(&child, time.Second)
+		}
+		_ = os.process_close(&child)
+	}
+	buf: [16384]u8
+	used := 0
+
+	for intrinsics.atomic_load(&t.stopped) == 0 && time.monotonic_diff(time.monotonic_now(), deadline) > 0 {
+		state, wait_err := os.process_wait(&child, 0)
+		if !state.exited && wait_err != .Timeout do return
+		n, read_error := os.pipe_read_available(out, buf[used:])
+		if read_error != .None do return
+		if n > 0 {
+			used += n
+			if used == len(buf) do return
+			if forward != "" {
+				if !strings.has_prefix(SSH_READY, string(buf[:used])) do return
+				if used == len(SSH_READY) && !state.exited {
+					t.client = {.child, input = writer, output = out, active = true}
+					return "", true
+				}
+			}
+			continue
+		}
+		if state.exited {
+			if forward != "" || !state.success do return
+			return strings.clone(string(buf[:used]), context.temp_allocator) or_else "", true
+		}
+		threads.sleep(10 * time.Millisecond)
+	}
+
+	return
+}
+
+ssh_registration :: proc(data: string) -> (port: int, password: string, ok: bool) {
+	v, err := json.parse(transmute([]u8) data, allocator = context.temp_allocator)
+	if err.kind != .None do return
+	url, parse_err := net.parse_url(json.text(v, "url"))
+	if parse_err != .None || url.scheme != "http" || url.userinfo != "" ||
+	(url.host != "127.0.0.1" && url.host != "localhost") || url.port == 0 ||
+	(url.path != "" && url.path != "/") || url.has_query || url.has_fragment do return
+	secret := json.text(v, "password")
+	return int(url.port), secret, true
+}
+
+ssh_local_port :: proc() -> int {
+	listener, err := socket.tcp_listen({address = net.IP4_LOOPBACK})
+	if err != .None do return 0
+	defer socket.listener_close(&listener)
+	endpoint, address_err := socket.tcp_local_address(listener)
+	if address_err != .None do return 0
+	return int(endpoint.port)
+}
+
+ssh_tunnel_route :: proc(t: ^SSH_Tunnel, address: string) -> (route: Http, ok: bool) {
+	return ssh_route_with(t, address, {"ssh"})
+}
+
+ssh_route_with :: proc(t: ^SSH_Tunnel, address: string, executable: []string) -> (route: Http, ok: bool) {
+	// A request arena can disappear while another worker still uses the tunnel.
+	ctx := context
+	ctx.allocator = os.heap_allocator()
+	context       = ctx
+	sync.mutex_lock(&t.lock)
+	defer sync.mutex_unlock(&t.lock)
+	if intrinsics.atomic_load(&t.stopped) != 0 do return
+	if !ssh_client_alive(&t.client) {
+		// Workers queued behind the same failed attempt must not each start a new one.
+		if intrinsics.atomic_load(&t.failure) != 0 && time.monotonic_since(t.failed_at) < time.Second do return
+		ssh_client_close(&t.client)
+		http_destroy(&t.route)
+		failure := 1
+		defer {
+			if failure != 0 { t.failed_at = time.monotonic_now() }
+			_ = intrinsics.atomic_exchange(&t.failure, failure)
+		}
+		args, parsed := ssh_parse(address)
+		if !parsed || len(args) == 0 do return
+		deadline    := time.monotonic_advance(time.monotonic_now(), 30 * time.Second)
+		data, found := ssh_exchange(t, executable, args, "", deadline)
+		if !found do return
+		failure = 2
+		port, password, valid := ssh_registration(data)
+		if !valid do return
+		failure = 3
+
+		// OpenSSH binds after the temporary listener closes. Retry a lost port race once.
+		for _ in 0..<2 {
+			if intrinsics.atomic_load(&t.stopped) != 0 || time.monotonic_diff(time.monotonic_now(), deadline) <= 0 do return
+			local := ssh_local_port()
+			if local == 0 do return
+			forward  := fmt.temp("127.0.0.1:{}:127.0.0.1:{}", local, port)
+			_, ready := ssh_exchange(t, executable, args, forward, deadline)
+			if ready && ssh_client_alive(&t.client) {
+				t.route = http_init(fmt.temp("http://127.0.0.1:{}", local), "opencode", password)
+				failure = 0
+				break
+			}
+			ssh_client_close(&t.client)
+		}
+
+		if failure != 0 do return
+	}
+	if intrinsics.atomic_load(&t.stopped) != 0 do return
+	route.base = strings.clone(t.route.base, context.temp_allocator) or { return }
+	route.auth = strings.clone(t.route.auth, context.temp_allocator) or { return }
+	return route, true
+}
