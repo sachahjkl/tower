@@ -1,0 +1,160 @@
+#module tower
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:slice"
+time :: #import "std:temporal"
+#import "std:testing"
+#import "trame:platform"
+#import "trame:render"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+#if #config(TEST, false) && TOWER_BENCH && render.FRAME_TIMINGS {
+	@(test)
+	metal_window_input_replay_bench :: proc(t: ^testing.T) {
+		a := context.temp_allocator
+		if !testing.expect(t, os.get_env("GITHUB_ACTIONS", a) == "true" && os.get_env("RUNNER_OS", a) == "macOS" &&
+			os.get_env("TOWER_BENCH_WINDOW", a) == "1", "the visible replay requires an isolated Mac runner") do return
+		unwatched.run(t, window_replay)
+	}
+
+	@(private = "file")
+	Window_Sample :: struct {
+		index: int,
+		total, build, draw, present: f64,
+		metal: render.Frame_Timings,
+	}
+
+	@(private = "file")
+	window_ready :: proc(win: ^platform.Window) -> bool {
+		return win.active && platform.is_window_visible(win) && !platform.is_window_occluded(win)
+	}
+
+	@(private = "file")
+	window_sample :: proc(t: ^testing.T, app: ^App, index: int) -> Window_Sample {
+		before, _, _ := render.present_totals(&app.r)
+		start        := time.monotonic_now()
+		frame(app)
+		total       := time.duration_milliseconds(time.monotonic_since(start))
+		after, _, _ := render.present_totals(&app.r)
+		stats       := render.frame_stats(&app.r)
+		testing.expect(t, window_ready(app.win) && after > before && stats.draw_calls > 0 && stats.timings.recorded,
+			"the active window recorded and submitted a Metal frame")
+		return {index, total, time.duration_milliseconds(app.frame_times.build), time.duration_milliseconds(app.window.times.draw),
+			time.duration_milliseconds(app.window.times.present), stats.timings}
+	}
+
+	@(private = "file")
+	window_replay :: proc(t: ^testing.T) {
+		_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+		win := platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, transparent = true, integrated_title = true)
+		if !testing.expect(t, win != nil) do return
+		app, _ := bench_app(t, window = win)
+		if !testing.expect(t, app != nil && app.win == win, "the fixture adopted its window") {
+			platform.destroy_window(win)
+			return
+		}
+		if !testing.expect(t, app.chrome.native_menu && render.backend_name(&app.r) == "metal") do return
+		platform.show_window(win)
+		// AppKit can deliver activation and occlusion changes on separate pump turns.
+		activation_limit :: 5 * time.Second
+		start := time.monotonic_now()
+
+		for !window_ready(win) && time.monotonic_since(start) < activation_limit {
+			_ = platform.input_pending(win)
+		}
+
+		if !testing.expect(t, window_ready(win), "AppKit activated the visible window") do return
+
+		before, seen_before, _ := render.present_totals(&app.r)
+		first := window_sample(t, app, 1)
+		pane  := main_pane(app)
+		// The lazy column can revise its bottom anchor as it learns message heights.
+		layout_limit :: 16
+		visible := false
+
+		for attempt in 0..<layout_limit {
+			if attempt > 0 { _ = window_sample(t, app, attempt + 1) }
+			answer := ui.box_find(&app.state, fmt.temp("msg_msg_{}_a", BENCH_TURNS - 1))
+			view   := pane.conversation.scroll_box
+			if answer != nil && view != nil && answer.rect.max.y > view.rect.min.y && answer.rect.min.y < view.rect.max.y {
+				visible = true
+				break
+			}
+		}
+
+		if !testing.expect(t, visible && ui.box_find(&app.state, "appmenu") == nil, "the last answer is in view under the native menu") do return
+
+		// Leave two samples above p95 and end with an empty draft.
+		frames :: 40
+		hover, typing: [frames]Window_Sample
+		targets := ["nav_back", "nav_fwd"]
+
+		// Prime Forward outside the series so the first move also changes the hot box.
+		for index in 0..=frames {
+			box := ui.box_find(&app.state, targets[(index + 1) % len(targets)])
+			if !testing.expect(t, box != nil) do return
+			key, point := box.key, session.center(box)
+			if !testing.expect(t, point.x > 0 && point.y > 0 && point.x < f32(win.size.x) && point.y < f32(win.size.y)) do return
+			previous := app.state.hot_key
+			platform.inject_event(win, {kind = .Mouse_Move, pos = point})
+			if index == 0 { frame(app) } else { hover[index - 1] = window_sample(t, app, index) }
+			if !testing.expect(t, app.state.hot_key == key && (index == 0 || previous != key), "the pointer reached the requested navigation button") do return
+		}
+
+		pane.composer.focus_next = true
+		frame(app)
+		if !testing.expect(t, pane.composer.edit_key != 0 && ui.focus_key_of(&app.state) == pane.composer.edit_key) do return
+		if !testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "") do return
+
+		for &sample, index in typing {
+			insert := index % 2 == 0
+			if insert {
+				platform.inject_event(win, {kind = .Text, text = 'x'})
+			} else {
+				platform.inject_event(win, {kind = .Key_Press, key = .Backspace})
+				platform.inject_event(win, {kind = .Key_Release, key = .Backspace})
+			}
+			sample = window_sample(t, app, index + 1)
+			if !testing.expect_value(t, ui.text_edit_string(&pane.composer.area), insert ?"x": "") do return
+		}
+
+		after, seen_after, _ := render.present_totals(&app.r)
+		_ = os.write_standard_output(fmt.temp("Tower Metal window: {} turns, last answer visible, {}x{} scale {}, presents {} -> {}, displayed {} -> {}\n",
+				BENCH_TURNS, win.size.x, win.size.y, win.dpi_scale, before, after, seen_before, seen_after))
+		window_print_sample("window", "first", first)
+		window_report("window_hover", hover)
+		window_report("window_typing", typing)
+	}
+
+	@(private = "file")
+	window_print_sample :: proc(name, rank: string, sample: Window_Sample) {
+		m := sample.metal
+		_ = os.write_standard_output(fmt.temp("{} {} frame {} total_ms {:.3f} build_ms {:.3f} draw_ms {:.3f} present_ms {:.3f} record_ms {:.3f} allocation_ms {:.3f} temporary_buffers {} buffer_reuses {} buffer_allocations {} retained_bytes {}\n",
+				name, rank, sample.index, sample.total, sample.build, sample.draw, sample.present, m.record_ms, m.allocation_ms,
+				m.temporary_buffers, m.buffer_reuses, m.buffer_allocations, m.retained_bytes))
+	}
+
+	@(private = "file")
+	window_report :: proc(name: string, samples: []Window_Sample) {
+		later: Replay_Upload_Summary
+
+		for sample in samples[1:] { replay_add_uploads(&later, sample.metal) }
+
+		all := later
+		replay_add_uploads(&all, samples[0].metal)
+		replay_print_upload_summary(name, "all frames", len(samples), all)
+		replay_print_upload_summary(name, "after first frame", len(samples) - 1, later)
+		window_print_sample(name, "first", samples[0])
+		slice.sort_by(samples, proc(a, b: Window_Sample) -> bool { return a.total < b.total })
+		window_print_sample(name, "p50", samples[(len(samples) - 1) / 2])
+		window_print_sample(name, "p95", samples[bench_p95_index(len(samples))])
+
+		// In a 40-frame series this includes p95 and both slower frames.
+		slowest_frames :: 3
+
+		for rank in 1..=slowest_frames { window_print_sample(name, fmt.temp("slow {}", rank), samples[len(samples) - rank]) }
+	}
+}

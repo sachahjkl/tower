@@ -11,6 +11,15 @@ The disk image can travel without the download page. Let Trame copy `LICENSE` an
 into the application resources before signing. Installation must verify both files against the project.
 Record only that window, including the frame, on the isolated Mac runner.
 Use the Metal device for offscreen checks too. Metal has no software adapter.
+
+Measure the AppKit presentation path separately on an isolated Mac runner. Keep its screen scale and native menu.
+Drive Tower's own window queue so no input reaches another application. Alternate Back and Forward in the title bar:
+both keep a hit target even with empty history. Check the visible transcript, each hover and each draft edit.
+Run the window before the offscreen cases in a separate process and profile. Compare upload counts on the same basis:
+first interaction, entire series, then the series without its first interaction. Rank frames by total CPU time.
+Count drawable submissions and timestamped displays independently. Display callbacks can arrive after the sample.
+Do not wait for callbacks. The wait changes the pacing under test.
+
 The short input replay uses the same synthetic Tower conversation on Metal and Vulkan. It needs no server or native
 input. Inject one pointer move or edit per measured frame. Check the hover target or the focused draft after each frame
 so a missed event cannot look fast. Use the offscreen application menu and exclude opening and closing it from the sample.

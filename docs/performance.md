@@ -76,7 +76,8 @@ Compare the two orders to see whether slow frames follow the first case or the p
 The last pass measures the same pointer moves after the other cases have used the renderer. It restores the focus from before typing.
 
 In the Apple Silicon workflow, select `input_replay` for a manual run.
-It runs both orders at both scales, with and without drawing.
+It measures a [visible window](#visible-metal-window-on-the-mac-runner) first.
+It then runs both offscreen orders at both scales, with and without drawing.
 For a local run, build the optimized replay with `./build/towertool test --build-input-replay`.
 Use the development shell on Linux. On Apple Silicon, follow [Darwin development](darwin-development.md).
 
@@ -171,6 +172,22 @@ Each run used 150 turns, 400 sessions, 60 frames per case, drawing enabled and s
 | `type_empty` | 1306 → 1081 | 1.55 → 1.32 | 4.08 → 4.02 |
 
 Typing frame times overlapped across runs. The replay shows a reduction in build work, with no clear change in total typing time.
+
+## Visible Metal window on the Mac runner
+
+Use the optimized `--build-input-replay` executable with `FORMULA_TEST_FILTER=metal_window_input_replay_bench`.
+The test requires `GITHUB_ACTIONS=true`, `RUNNER_OS=macOS` and `TOWER_BENCH_WINDOW=1`. Use a temporary profile.
+Tower opens an AppKit window at the screen's scale with its native menu and the same 150 synthetic turns.
+It checks that the last answer intersects the transcript viewport. It sends events only to this window's Trame queue.
+Each of 40 moves must change the active button between Back and Forward. Another 40 frames alternate typing `x`
+and pressing Backspace in the focused composer. Tower checks each draft and sends no prompt.
+
+The first window frame excludes initialization and activation. Each series excludes setup and reports its first frame,
+the frames at p50 and p95, and the three slowest frames. Rank frames by total CPU time in `frame(app)`.
+The other columns describe that same frame: build, draw, submission and presentation (`present_ms`), Metal command
+recording and upload allocation. These intervals overlap. Tower reports upload counts with and without the first interaction.
+Peak retained bytes measure the upload slots. Window counters include setup frames. `presents` counts drawable submissions. `displayed` counts
+positive display timestamps received so far. A missing timestamp leaves display unconfirmed. The test adds no GPU wait.
 
 ## Typing into a long draft
 

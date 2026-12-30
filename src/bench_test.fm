@@ -183,7 +183,9 @@ bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, wind
 	testing.expect(t, fonts_init(app))
 	init_start: time.Monotonic_Instant
 	if renderer_init != nil { init_start = time.monotonic_now() }
-	ready := render.init_offscreen(&app.r, app.win.size, software = !TOWER_BENCH && target.OS != .Darwin)
+	ready := window != nil && draw_frames ?
+	render.init_window(&app.r, app.win, app.win.size, transparent = true):
+	render.init_offscreen(&app.r, app.win.size, software = !TOWER_BENCH && target.OS != .Darwin)
 	if renderer_init != nil { renderer_init^ = time.monotonic_since(init_start) }
 	testing.expect(t, ready, render.init_failure_text(&app.r, context.temp_allocator))
 	prefs_load(app, "")
@@ -829,13 +831,13 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 	}
 
 	#if render.FRAME_TIMINGS && target.OS == .Darwin {
-		@(private = "file")
+		@(private)
 		Replay_Upload_Summary :: struct {
 			buffer_allocations, buffer_reuses, temporary_buffers, peak_retained_bytes: int,
 			max_allocation_ms, max_copy_ms, max_heap_ms: f64,
 		}
 
-		@(private = "file")
+		@(private)
 		replay_add_uploads :: proc(summary: ^Replay_Upload_Summary, timings: render.Frame_Timings) {
 			summary.buffer_allocations += timings.buffer_allocations
 			summary.buffer_reuses      += timings.buffer_reuses
@@ -846,7 +848,7 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 			summary.max_heap_ms         = max(summary.max_heap_ms, timings.heap_ms)
 		}
 
-		@(private = "file")
+		@(private)
 		replay_print_upload_summary :: proc(name, range: string, frames: int, summary: Replay_Upload_Summary) {
 			_ = os.write_standard_output(fmt.temp("  {} Metal uploads ({}; {} samples): buffer_allocations {}  buffer_reuses {}  temporary_buffers {}  peak retained_bytes {}  max allocation_ms {:.3f}  max copy_ms {:.3f}  max heap_ms {:.3f}\n",
 					name, range, frames, summary.buffer_allocations, summary.buffer_reuses, summary.temporary_buffers,
@@ -881,12 +883,20 @@ TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH :: #config(TOWER_BENCH_DRAFT_SINGLE_PARAGRAPH
 		return default
 	}
 
+	// Both replays use nearest rank. Round the one-based rank up before indexing.
+	@(private)
+	bench_p95_index :: proc(count: int) -> int {
+		percentile :: 95
+		full_range :: 100
+		return (count * percentile + full_range - 1) / full_range - 1
+	}
+
 	@(private = "file")
 	bench_p95 :: proc(samples: collections.Array(f64)) -> f64 {
 		sorted := slice.clone(collections.to_slice(&samples), context.temp_allocator) or_else nil
 		if len(sorted) == 0 do return 0
 		slice.sort(sorted)
-		return sorted[(len(sorted) * 95 + 99) / 100 - 1]
+		return sorted[bench_p95_index(len(sorted))]
 	}
 }
 
