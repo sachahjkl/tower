@@ -76,6 +76,11 @@ purpose, the decisions, what was refused.
   Keep the current site until Trame verifies all three stable downloads. A beta manifest cannot authorize a stable download.
   Linux and Windows use signed updates. The Mac app has a local signature and requires manual replacement.
   Require the DMG and its SHA-256 file to match the release metadata. Explain the first launch warning on the site.
+  Keep the download links in the HTML. A desktop hint can add a shortcut, but every file must remain reachable
+  without JavaScript. Let mobile and unknown browsers choose instead of guessing their operating system.
+  Keep Apple's explanation next to the first-launch warning. The signature does not establish notarization.
+  The site check must build the same metadata, screenshots and WebP files as the published site.
+  Pass the release URL table to Trame so the browser check also verifies the repository and version.
 
 ## File Index
 
