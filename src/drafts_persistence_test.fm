@@ -1,0 +1,330 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:sync"
+time :: #import "std:temporal"
+#import "std:testing"
+#import "std:threads"
+tk_base :: #import "trame:base"
+#import "trame:fsx"
+#import "trame:store"
+#import "trame:testkit"
+#import "trame:ui"
+
+@(private = "file") DRAFTS_TEST_ON_DISK :: `{"":"on disk"}`
+
+@(private = "file")
+drafts_test_open :: proc(t: ^testing.T, app: ^App, path: string, wait_ms := 0) -> bool {
+	app.prefs_file = path
+	if !testing.expect(t, fsx.write_atomic(path, transmute([]byte) string(DRAFTS_TEST_ON_DISK))) do return false
+	drafts_read_json(app, DRAFTS_TEST_ON_DISK)
+	if !testing.expect(t, drafts_seed(app, replacement = false)) do return false
+	drafts_restore_composers(app)
+	drafts_writer_open(&app.stores.drafts, app, path, wait_ms)
+	return testing.expect(t, app.stores.drafts.file.saver.thread != nil)
+}
+
+@(test)
+drafts_frame_returns_while_saver_mutex_is_held :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+			// Allow worker scheduling and disk publication. A blocked frame must fail instead of hanging the test.
+			PROOF_BOUND :: 2 * time.Second
+			path := persistence_test_path(t, "drafts.json")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			app := memory.new(App, os.heap_allocator()) or { testing.expect(t, false, "allocate Tower"); return }
+			defer memory.free(app, os.heap_allocator())
+			composer := &main_pane(app).composer.area
+			defer ui.text_edit_destroy(composer)
+			defer drafts_destroy(app)
+			defer drafts_writer_close(&app.stores.drafts)
+			if !drafts_test_open(t, app, path) || !testing.expect(t, os.remove(path) == .None) do return
+			ui.text_edit_set(composer, "latest")
+
+			Frame :: struct { app: ^App, done: sync.Sema, blocking_calls: int }
+			frame := Frame {.app}
+			mutex := &app.stores.drafts.file.saver.mutex
+			sync.mutex_lock(mutex)
+			worker := threads.create_and_start_with_data(&frame, proc(data: rawptr) {
+					frame := (^Frame)(data)
+					app   := frame.app
+					clock := ui.now_ms() + DRAFTS_SAVE_MS
+					ui.use(&app.state)
+					ui.set_clock(&app.state, &clock)
+					drafts_track(app, main_pane(app))
+					clock += DRAFTS_SAVE_MS
+					tk_base.interface_thread_mark()
+					before    := tk_base.blocking_count_here()
+					empty     := memory.arena_make(nil)
+					allocator := memory.fixed_arena_allocator(&empty)
+					push_context (allocator = allocator, temp_allocator = allocator) {
+						deferred_tick(app)
+					}
+					frame.blocking_calls = tk_base.blocking_count_here() - before
+					sync.sema_post(&frame.done)
+				})
+			returned := worker != nil && sync.sema_wait_with_timeout(&frame.done, PROOF_BOUND)
+			sync.mutex_unlock(mutex)
+			if !testing.expect(t, worker != nil) do return
+			threads.join(worker)
+			threads.destroy(worker)
+			if !testing.expect(t, returned, "the frame must return while the saver holds its mutex") do return
+			testing.expect_value(t, frame.blocking_calls, 0)
+			testing.expect_value(t, app.cx.due[.Drafts].due_ms, 0)
+
+			// The saver must see the accepted text without a second frame or an explicit flush.
+			started := time.monotonic_now()
+
+			for !os.exists(path) && time.monotonic_since(started) < PROOF_BOUND { threads.yield() }
+
+			bytes, found := fsx.read_all(path, context.temp_allocator)
+			testing.expect(t, found)
+			testing.expect_value(t, string(bytes), `{"":"latest"}`)
+		}, t)
+}
+
+@(test)
+drafts_frame_publishes_one_edit_among_parked_drafts :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t    := (^testing.T)(data)
+			path := persistence_test_path(t, "drafts.json")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			heap := os.heap_allocator()
+			app  := memory.new(App, heap) or { testing.expect(t, false, "allocate Tower"); return }
+			defer memory.free(app, heap)
+			push_context (allocator = heap) {
+				defer drafts_destroy(app)
+				composer := &main_pane(app).composer
+				defer ui.text_edit_destroy(&composer.area)
+				// Exceed the queued writer's initial capacity without making the edited draft large.
+				PARKED_DRAFT_COUNT :: 2_048
+
+				for index in 0..<PARKED_DRAFT_COUNT {
+					id   := strings.clone(fmt.temp("parked-{}", index)) or { return }
+					text := strings.clone("A parked draft that does not change.") or { return }
+					_     = collections.set(&app.drafts, id, Draft {.text})
+				}
+
+				defer drafts_writer_close(&app.stores.drafts)
+				if !drafts_test_open(t, app, path) do return
+				ui.text_edit_set(&composer.area, "one small edit")
+				drafts_track(app, main_pane(app))
+				empty     := memory.arena_make(nil)
+				allocator := memory.fixed_arena_allocator(&empty)
+				push_context (allocator = allocator, temp_allocator = allocator) {
+					if !testing.expect(t, drafts_save(app), "one edit must fit the initial publication slot") do return
+				}
+				if !testing.expect(t, store.writer_drain(&app.stores.drafts.file)) do return
+				bytes, found := fsx.read_all(path, context.temp_allocator)
+				if !testing.expect(t, found) do return
+				value, problem := json.parse(bytes, allocator = context.temp_allocator)
+				if !testing.expect(t, problem.kind == .None) do return
+				parked, _ := value.(json.Object)
+				count     := 0
+
+				for item in json.object_entries(&parked) { if item.state == .Occupied { count += 1 } }
+
+				testing.expect_value(t, count, PARKED_DRAFT_COUNT + 1)
+				testing.expect_value(t, json.text(value, ""), "one small edit")
+				last_parked := fmt.temp("parked-{}", PARKED_DRAFT_COUNT - 1)
+				testing.expect_value(t, json.text(value, last_parked), "A parked draft that does not change.")
+
+				// The same key can be in two panes when their server leaves the screen.
+				world := memory.new(World, heap) or { testing.expect(t, false, "allocate the parked world"); return }
+				defer memory.free(world, heap)
+				connection := Conn {.world}
+				_ = collections.append(&app.live, &connection)
+				defer delete(app.live)
+				session_id :: "parked server session"
+				main_pane(app).chat.id = session_id
+				aside := &app.panes[1]
+				aside.shown, aside.chat.id = true, session_id
+				composer_set(&aside.composer, "dictated aside", true)
+				drafts_track(app, aside)
+				world_swap(app, world)
+				defer {
+					world_swap(app, world)
+					ui.text_edit_destroy(&app.panes[1].composer.area)
+				}
+				if !testing.expect(t, drafts_save(app) && store.writer_drain(&app.stores.drafts.file)) do return
+				bytes, found = fsx.read_all(path, context.temp_allocator)
+				if !testing.expect(t, found) do return
+				value, problem = json.parse(bytes, allocator = context.temp_allocator)
+				if !testing.expect(t, problem.kind == .None) do return
+				draft, _ := json.get(value, session_id)
+				testing.expect_value(t, json.text(draft, "dictation"), "hex")
+				testing.expect_value(t, json.text(draft, "text"), "one small edit\n\ndictated aside")
+			}
+		}, t)
+}
+
+@(test)
+drafts_frame_retries_a_refused_save :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) { drafts_test_refusal((^testing.T)(data), true) }, t)
+}
+
+@(test)
+drafts_shutdown_replaces_the_pending_snapshot_after_refusal :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) { drafts_test_refusal((^testing.T)(data), false) }, t)
+}
+
+@(test)
+drafts_shutdown_keeps_the_last_edit_without_another_frame :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t    := (^testing.T)(data)
+			path := persistence_test_path(t, "drafts.json")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			app := memory.new(App, os.heap_allocator()) or { testing.expect(t, false, "allocate Tower"); return }
+			defer memory.free(app, os.heap_allocator())
+			composer := &main_pane(app).composer
+			defer ui.text_edit_destroy(&composer.area)
+			defer drafts_destroy(app)
+			defer drafts_writer_close(&app.stores.drafts)
+			if !drafts_test_open(t, app, path) do return
+
+			// The draft was already tracked and saved when Send cleared the composer.
+			drafts_track(app, main_pane(app))
+			if !testing.expect(t, drafts_save(app) && store.writer_drain(&app.stores.drafts.file)) do return
+			ui.text_edit_set(&composer.area, "")
+			if !testing.expect(t, drafts_save_final(app) && drafts_writer_close(&app.stores.drafts)) do return
+			bytes, found := fsx.read_all(path, context.temp_allocator)
+			testing.expect(t, found)
+			testing.expect_value(t, string(bytes), `{}`)
+		}, t)
+}
+
+@(private = "file")
+drafts_test_refusal :: proc(t: ^testing.T, retry: bool) {
+	// Exceed the delta slot even though only one session changed.
+	LARGE_DRAFT_BYTES :: 96 * 1024
+	// Allow several polls to grow the slot.
+	RETRY_BOUND :: 2 * time.Second
+	// Keep the earlier change queued for the retirement test.
+	EXPLICIT_CLOSE_WAIT_MS :: 60_000
+	path := persistence_test_path(t, "drafts.json")
+	if path == "" do return
+	defer persistence_test_remove(t, path)
+	app := memory.new(App, os.heap_allocator()) or { testing.expect(t, false, "allocate Tower"); return }
+	defer memory.free(app, os.heap_allocator())
+	defer drafts_destroy(app)
+	composer := &main_pane(app).composer.area
+	defer ui.text_edit_destroy(composer)
+	defer drafts_writer_close(&app.stores.drafts)
+	if !drafts_test_open(t, app, path, retry ?0: EXPLICIT_CLOSE_WAIT_MS) do return
+
+	ui.use(&app.state)
+	defer ui.use(nil)
+	clock := f64(DRAFTS_SAVE_MS)
+	ui.set_clock(&app.state, &clock)
+	ui.text_edit_set(composer, "earlier snapshot")
+	drafts_track(app, main_pane(app))
+	clock += DRAFTS_SAVE_MS
+	deferred_tick(app)
+	due := &app.cx.due[.Drafts]
+	if !testing.expect_value(t, due.due_ms, 0) do return
+	if retry && !testing.expect(t, store.writer_drain(&app.stores.drafts.file)) do return
+
+	payload := memory.make_slice(byte, LARGE_DRAFT_BYTES, context.temp_allocator) or { testing.expect(t, false, "allocate the large draft"); return }
+
+	for &value in payload { value = 'a' }
+
+	ui.text_edit_set(composer, string(payload))
+	drafts_track(app, main_pane(app))
+	clock += DRAFTS_SAVE_MS
+	app.state.wake_ms = 0
+	deferred_tick(app)
+	if !testing.expect(t, due.due_ms > clock, "a refusal keeps the draft due") do return
+	testing.expect(t, app.state.wake_ms > 0, "an idle window must schedule the retry")
+	bytes, found    := fsx.read_all(path, context.temp_allocator)
+	expected_before := retry ?`{"":"earlier snapshot"}`: DRAFTS_TEST_ON_DISK
+	testing.expect(t, found && string(bytes) == expected_before, "the refused change did not replace the file")
+
+	payload[len(payload) - 1] = '"'
+	ui.text_edit_set(composer, string(payload))
+	if retry {
+		started := time.monotonic_now()
+
+		for due.due_ms != 0 && time.monotonic_since(started) < RETRY_BOUND {
+			clock = due.due_ms
+			deferred_tick(app)
+			if due.due_ms != 0 { threads.yield() }
+		}
+
+		testing.expect_value(t, due.due_ms, 0)
+	} else {
+		testing.expect(t, drafts_save_final(app))
+	}
+
+	testing.expect(t, drafts_writer_close(&app.stores.drafts))
+	bytes, found = fsx.read_all(path, context.temp_allocator)
+	quoted      := json.quote(string(payload), context.temp_allocator) or { testing.expect(t, false, "quote the expected draft"); return }
+	expected    := strings.concatenate({ `{"":`, quoted, "}" }, context.temp_allocator) or { testing.expect(t, false, "build the expected file"); return }
+	testing.expect(t, found && string(bytes) == expected, "close preserves the latest draft, including the final escaped character")
+}
+
+@(test)
+drafts_live_transfer_saves_only_from_the_new_owner :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+			// Hold the outgoing publication until the simulated authority transfer.
+			TRANSFER_WAIT_MS :: 60_000
+			path := persistence_test_path(t, "drafts.json")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			source      := bench_new()
+			source_conn := source.conn
+			source.conn  = nil
+			defer { source.conn, source.prefs_file = source_conn, "" }
+			_ = collections.append(&source.servers, Server {name = transfer_copy("This computer"), local = true})
+			defer drafts_writer_close(&source.stores.drafts)
+			if !drafts_test_open(t, source, path, TRANSFER_WAIT_MS) do return
+			composer_set(&main_pane(source).composer, "outgoing queued draft")
+			drafts_track(source, main_pane(source))
+			if !testing.expect(t, drafts_save(source)) do return
+			composer_set(&main_pane(source).composer, "transferred draft", true)
+			snapshot, reason := transfer_state_capture(source, context.allocator)
+			if !testing.expect(t, reason == "", reason) do return
+			defer delete(snapshot)
+
+			receiver      := bench_new()
+			receiver_conn := receiver.conn
+			receiver.conn  = nil
+			defer { receiver.conn, receiver.prefs_file = receiver_conn, "" }
+			defer transfer_state_destroy(receiver)
+			_ = collections.append(&receiver.servers, Server {name = transfer_copy("This computer"), local = true})
+			receiver.prefs_file = path
+			receiver.live_update.receiving = true
+			defer drafts_writer_close(&receiver.stores.drafts)
+			reason = transfer_state_restore(receiver, snapshot)
+			if !testing.expect(t, reason == "", reason) do return
+			// A stale entry on disk must not become part of the candidate's new image.
+			old_file :: `{"":"on disk","old only":"stale draft"}`
+			if !testing.expect(t, fsx.write_atomic(path, transmute([]byte) old_file)) do return
+			store.writes_suspend()
+			defer store.writes_resume()
+			if !testing.expect(t, drafts_candidate_start(receiver, path)) do return
+			testing.expect(t, !drafts_save(receiver), "the candidate cannot submit before it has authority")
+			source.live_update.transferred = true
+			drafts_save_soon(source, main_pane(source).chat.id)
+			drafts_save_final(source)
+			testing.expect(t, !drafts_save(source), "the outgoing process cannot submit after transfer")
+			drafts_writer_close(&source.stores.drafts)
+			bytes, found := fsx.read_all(path, context.temp_allocator)
+			testing.expect(t, found && string(bytes) == old_file, "neither process wrote before the candidate took authority")
+
+			receiver.live_update.receiving = false
+			store.writes_resume()
+			testing.expect(t, drafts_writer_close(&receiver.stores.drafts))
+			bytes, found = fsx.read_all(path, context.temp_allocator)
+			testing.expect(t, found)
+			testing.expect_value(t, string(bytes), `{"":{"dictation":"hex","text":"transferred draft"}}`)
+		}, t)
+}

@@ -23,6 +23,7 @@ filepath :: #import "std:path"
 #import "std:strings"
 store :: #import "trame:store"
 #import "trame:fsx"
+#import "trame:tasks"
 prefs_page :: #import "trame:prefs_page"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
@@ -34,7 +35,7 @@ Stores :: struct {
 	servers:       store.Store,
 	pins: App_Store,
 	swarm_templates: App_Store,
-	drafts:       store.Writer,
+	drafts:       Draft_Writer,
 	failure_link: Atomic(^ui.Task_Box),
 }
 
@@ -122,10 +123,28 @@ stores_open :: proc(app: ^App) {
 	path := pjoin({dir, "drafts.json"})
 	if !app.live_update.receiving {
 		if data, ok := fsx.read_all(path, context.temp_allocator); ok { drafts_read_json(app, string(data)) }
+		_ = drafts_seed(app, replacement = false)
+		drafts_writer_open(&st.drafts, app, path)
 	}
-	// (drafts_save hands it the whole file a second after the typing stops: it writes at once, on its worker)
-	store.writer_open(&st.drafts, path, on_failed = store_failed, user = app)
 	missed_open(app, pjoin({dir, MISSED_FILE}))
+}
+
+// Restore runs before frames. Hand the independent image to the writer while publication is suspended.
+drafts_candidate_start :: proc(app: ^App, path := "") -> bool {
+	if !drafts_seed(app, replacement = true) do return false
+	writer := &app.stores.drafts
+	drafts_changes_clear(writer)
+	app.cx.due[.Drafts] = {}
+	writer.app = app
+	Startup :: struct { writer: ^Draft_Writer, path: string }
+	startup := Startup {.writer, .path}
+	started := tasks.run_startup(proc(data: rawptr) {
+			startup := (^Startup)(data)
+			path    := startup.path
+			if path == "" { path = pjoin({ config_dir(), "drafts.json" }) }
+			drafts_writer_open(startup.writer, startup.writer.app, path)
+		}, &startup)
+	return started && writer.file.saver.thread != nil
 }
 
 // At the end: what was set last is on the disk when it returns (the process ends right after).
@@ -134,7 +153,7 @@ stores_close :: proc(app: ^App, close_servers := true) {
 	stores_finish(app, close_servers)
 }
 
-stores_finish :: proc(app: ^App, close_servers: bool) {
+stores_finish :: proc(app: ^App, close_servers: bool) -> bool {
 	st := &app.stores
 	app_store_close(&st.settings)
 	prefs_page.changelog_destroy(&app.changelog)
@@ -143,17 +162,18 @@ stores_finish :: proc(app: ^App, close_servers: bool) {
 	if close_servers { store.close(&st.servers) }
 	app_store_close(&st.pins)
 	app_store_close(&st.swarm_templates)
-	store.writer_close(&st.drafts)
+	drafts_saved := drafts_writer_close(&st.drafts)
 	missed_close(app)
 	// A detached server writer can still report failure after the rest of the profile closes.
 	if close_servers { ui.task_link_release(st.failure_link.exchange(nil, .Acq_Rel)) }
+	return drafts_saved || app.prefs_file == ""
 }
 
 @(private = "file")
 Store_Failure :: struct { app: ^App, name: string }
 
 // On a store's worker: the interface says it.
-@(private = "file")
+@(private)
 store_failed :: proc(user: rawptr, path: string) {
 	app   := (^App)(user)
 	reply := ui.task_reply_reserve(app.stores.failure_link.load(.Acquire))

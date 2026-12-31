@@ -1,0 +1,50 @@
+#module tower
+
+#import "std:memory"
+#import "std:os"
+filepath :: #import "std:path"
+#import "std:testing"
+#import "trame:config"
+#import "trame:fsx"
+#import "trame:prefs_page"
+#import "trame:testkit"
+
+@(test)
+live_update_prepares_the_current_preferences_before_launch :: proc(test: ^testing.T) {
+	_ = testkit.run_worker(test, proc(data: rawptr) {
+			test := (^testing.T)(data)
+			path := persistence_test_path(test, "prefs.txt")
+			if path == "" do return
+			defer persistence_test_remove(test, path)
+			old_text :: "wbprefs 1\nupdate.auto\tfalse\n"
+			if !testing.expect(test, fsx.write_atomic(path, transmute([]byte) old_text)) do return
+			heap := os.heap_allocator()
+			app  := memory.new(App, heap) or { testing.expect(test, false, "allocate Tower"); return }
+			defer memory.free(app, heap)
+			defer delete(app.live_update.agent_decision)
+			app.cfg_prefs = config.prefs_make()
+			defer config.prefs_destroy(&app.cfg_prefs)
+			prefs_register(&app.cfg_prefs)
+			app.prefs_file = path
+			config.load_file(&app.cfg_prefs, path, .User)
+			config.user_writer_start(&app.prefs_writer, &app.cfg_prefs, path)
+			defer config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
+
+			changed := config.set_from_string(&app.cfg_prefs, prefs_page.UPDATE_AUTO_PREF, "true", .User)
+			if !testing.expect_value(test, changed, config.Set_Error.None) do return
+			config.user_writer_save(&app.prefs_writer, &app.cfg_prefs)
+			if !testing.expect_value(test, app.prefs_writer.version, app.cfg_prefs.user_version) do return
+			app.live_update.preferences_version = app.cfg_prefs.user_version
+			if !testing.expect(test, live_update_prepare(app, filepath.parent(path)), "the handoff can launch") do return
+
+			// The candidate opens this file before it can report readiness.
+			candidate := config.prefs_make()
+			defer config.prefs_destroy(&candidate)
+			prefs_register(&candidate)
+			config.load_file(&candidate, path, .User)
+			testing.expect(test, config.bool_of(&candidate, prefs_page.UPDATE_AUTO_PREF), "the candidate must load the accepted preference")
+
+			if !testing.expect(test, fsx.write_atomic(path, transmute([]byte) old_text)) do return
+			testing.expect(test, !live_update_prepare(app, filepath.parent(path)), "a different saved layer must prevent launch")
+		}, test)
+}

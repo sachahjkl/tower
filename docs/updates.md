@@ -114,6 +114,10 @@ the next launch checks the recorded decision before it opens the profile. An amb
 both copies in place for recovery.
 
 A standalone copy without an instance owner uses the regular installer. Nix packages use the Nix update path.
+If a local installation needs its NixOS runtime, Tower prepares the verified executable for a normal restart.
+The updater records the installed version after replacement or a confirmed live update.
+If Tower cannot save your preferences or drafts at shutdown, it closes without starting a replacement.
+After a committed live update, the new process owns the profile and saves its own changes.
 
 ## Check a live update under Wayland
 

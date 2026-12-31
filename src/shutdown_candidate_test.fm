@@ -1,0 +1,158 @@
+#module tower
+
+#import "base:target"
+fmt :: #import "std:format"
+#import "std:os"
+filepath :: #import "std:path"
+time :: #import "std:temporal"
+#import "std:testing"
+#import "std:threads"
+tk_base :: #import "trame:base"
+#import "trame:fsx"
+#import "trame:handoff"
+#import "trame:host"
+#import "trame:instance"
+#import "trame:process"
+#import "trame:store"
+#import "trame:testkit"
+
+@(private = "file") CANDIDATE_QUIT_PATH :: "TOWER_TEST_CANDIDATE_QUIT_PATH"
+@(private = "file") CANDIDATE_QUIT_CASE :: "TOWER_TEST_CANDIDATE_QUIT_CASE"
+@(private = "file") SAVED_DRAFT :: `{"":"previous draft"}`
+@(private = "file") TRANSFERRED_DRAFT :: `{"":"latest draft from the transfer"}`
+
+#if target.OS != .Darwin {
+	@(test)
+	shutdown_candidate_draft_commits_during_join :: proc(t: ^testing.T) {
+		if shutdown_candidate_child(t) do return
+		_ = testkit.run_worker(t, proc(data: rawptr) {
+				t    := (^testing.T)(data)
+				path := persistence_test_path(t, "drafts.json")
+				if path == "" do return
+				defer persistence_test_remove(t, path)
+				if !testing.expect(t, fsx.write_atomic(path, transmute([]byte) string(SAVED_DRAFT))) do return
+				if !shutdown_candidate_run(t, path, "outgoing", 0, SAVED_DRAFT) do return
+
+				// A durable decision alone does not give a process the profile.
+				decision := fsx.path_join(filepath.parent(path), "commit")
+				if !testing.expect(t, fsx.write_atomic(decision, transmute([]byte) string(handoff.DECISION), { private = true, flush = true })) do return
+				if !shutdown_candidate_run(t, path, "unowned", 1, SAVED_DRAFT) do return
+				_ = shutdown_candidate_run(t, path, "committed", 0, TRANSFERRED_DRAFT)
+			}, t)
+	}
+}
+
+@(test)
+shutdown_candidate_draft_refusal_keeps_existing :: proc(t: ^testing.T) {
+	if shutdown_candidate_child(t) do return
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t    := (^testing.T)(data)
+			path := persistence_test_path(t, "drafts.json")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			if !testing.expect(t, fsx.write_atomic(path, transmute([]byte) string(SAVED_DRAFT))) do return
+			_ = shutdown_candidate_run(t, path, "refused", 1, SAVED_DRAFT)
+		}, t)
+}
+
+@(private = "file")
+shutdown_candidate_run :: proc(t: ^testing.T, path, scenario: string, exit_code: int, expected: string) -> bool {
+	// Allow the child to join its workers and close native resources.
+	CHILD_BOUND :: 8 * time.Second
+
+	// Do not wait indefinitely after asking a failed child to exit.
+	KILL_BOUND :: 2 * time.Second
+	joined := fsx.path_join(filepath.parent(path), scenario)
+	child, error := process.start({
+			command = {process.executable_path()},
+			env = {
+				fmt.temp("FORMULA_TEST_FILTER={}", t.name),
+				fmt.temp("{}={}", CANDIDATE_QUIT_PATH, path),
+				fmt.temp("{}={}", CANDIDATE_QUIT_CASE, scenario),
+				fmt.temp("XDG_RUNTIME_DIR={}", os.get_env("XDG_RUNTIME_DIR", context.temp_allocator)),
+			},
+			stdout = os.stdout, stderr = os.stderr,
+		})
+	if !testing.expect_value(t, error, os.Error.None) do return false
+	defer _ = os.process_close(&child)
+	result, waited := os.process_wait(&child, CHILD_BOUND)
+	if !testing.expect(t, waited == .None && result.exited, "the shutdown child did not exit") {
+		_    = os.process_kill(&child)
+		_, _ = os.process_wait(&child, KILL_BOUND)
+		return false
+	}
+	if !testing.expectf(t, os.exists(joined), "{} did not reach the simulated handoff outcome", scenario) do return false
+	bytes, found := fsx.read_all(path, context.temp_allocator)
+	saved        := testing.expect(t, found) && testing.expect_value(t, string(bytes), expected)
+	exited       := testing.expect_value(t, result.exit_code, exit_code)
+	return saved && exited
+}
+
+// Each child has its own saver authority, as the real old and new processes do.
+@(private = "file")
+shutdown_candidate_child :: proc(t: ^testing.T) -> bool {
+	path := os.get_env(CANDIDATE_QUIT_PATH, context.temp_allocator)
+	if path == "" do return false
+	scenario := os.get_env(CANDIDATE_QUIT_CASE, context.temp_allocator)
+	push_context (allocator = os.heap_allocator()) {
+		app := bench_new()
+		// Keep the test host alive while shutdown drains the stores.
+		conn_hold(app.conn)
+		app.prefs_file = path
+		composer_set(&main_pane(app).composer, "latest draft from the transfer")
+		app.live_update.receiving = scenario != "outgoing"
+		app.live_update.final.store(scenario == "refused" ? .Verify: .Allow, .Release)
+		store.writes_suspend()
+		if app.live_update.receiving {
+			if !testing.expect(t, drafts_candidate_start(app, path)) do return true
+		} else {
+			drafts_writer_open(&app.stores.drafts, app, path)
+			drafts_track(app, main_pane(app))
+			if !testing.expect(t, drafts_save(app)) do return true
+		}
+		Transfer :: struct { app: ^App, directory, scenario: string }
+		transfer := Transfer {.app, directory = filepath.parent(path), .scenario}
+		app.live_update.thread = threads.create_and_start_with_poly_data(&transfer, proc(transfer: ^Transfer) {
+				// Publish only after shutdown closes admission. The refusal must observe cancellation too.
+				WORKER_BOUND :: 3 * time.Second
+				app     := transfer.app
+				started := time.monotonic_now()
+
+				for !app.terminal_closing.load(.Acquire) || (transfer.scenario == "refused" && !app.live_update.cancel.load(.Acquire)) {
+					if time.monotonic_since(started) >= WORKER_BOUND do return
+					threads.yield()
+				}
+
+				switch transfer.scenario {
+				case "outgoing": app.live_update.result = .Committed
+				case "refused": app.live_update.final.store(.Failed, .Release)
+				case "committed", "unowned":
+					if transfer.scenario == "committed" {
+						options        := instance.Instance_Options {name = fmt.temp("shutdown.candidate.{}", os.pid()), wait_ms = -1}
+						outcome, owner := instance.acquire(options, nil)
+						if outcome != .First do return
+						app.instance_server = instance_serve(app, owner)
+						if app.instance_server == nil do return
+					}
+					incoming := handoff.Incoming {directory = transfer.directory}
+					if !handoff.wait(&incoming, .Commit, WORKER_BOUND) do return
+					app.live_update.final.store(.Complete, .Release)
+				case: return
+				}
+				_ = fsx.write_atomic(fsx.path_join(transfer.directory, transfer.scenario), []byte {1})
+			})
+		if !testing.expect(t, app.live_update.thread != nil) do return true
+		program := host.Program_Start {allocator = os.heap_allocator()}
+		tk_base.interface_thread_mark()
+		blocking := tk_base.blocking_count_here()
+		if testing.expect(t, app_shutdown(app, &program), "shutdown completes after joining the worker") {
+			testing.expect_value(t, tk_base.blocking_count_here() - blocking, 0)
+			if scenario == "outgoing" {
+				testing.expect(t, app.live_update.transferred && app.cx.due[.Drafts].due_ms != 0, "the old owner did not submit another draft")
+			} else {
+				testing.expect(t, !app.live_update.receiving && app.cx.due[.Drafts].due_ms == 0, "the new owner submitted the final draft")
+			}
+		}
+	}
+	return true
+}

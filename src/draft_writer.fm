@@ -1,0 +1,218 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "trame:store"
+
+Draft_Text :: struct { text: string, hex: bool }
+
+@(private)
+Draft_Change :: struct { id: string, value: Draft_Text }
+
+// The producer and resize path acquire Free. Ready belongs to the saver until it copies the batch.
+@(private)
+Draft_Slot :: enum u8 { Free, Filling, Ready }
+
+Draft_Writer :: struct {
+	file:  store.Writer,
+	app:   ^App, // Only used to route a failed write through the store notification link.
+	image: collections.Map(string, Draft_Text),
+	initial_write: bool,
+	invalid:       Atomic(bool),
+	slot:    Atomic(Draft_Slot),
+	storage: []byte,
+	batch:   []Draft_Change,
+	grow:    Atomic(bool),
+
+	// Only the interface owns these keys. Accepted keys can be freed when the next edit arrives.
+	changed:     collections.Array(string),
+	changed_set: collections.Map(string, bool),
+	submitted, tracking_failed: bool,
+}
+
+// Seed before opening the writer. On ordinary startup the composers have not taken their drafts yet.
+drafts_seed :: proc(app: ^App, replacement: bool) -> bool {
+	writer := &app.stores.drafts
+	writer.initial_write = replacement
+	ok := drafts_visit(app, replacement, context.temp_allocator, writer, proc(user: rawptr, id: string, value: Draft_Text) -> bool {
+			return draft_image_set((^Draft_Writer)(user), id, value)
+		})
+	writer.invalid.store(!ok, .Release)
+	return ok
+}
+
+// The startup worker receives the independent image. The saver never borrows a composer or parked draft.
+drafts_writer_open :: proc(writer: ^Draft_Writer, app: ^App, path: string, wait_ms := 0) {
+	writer.app = app
+	// Reserve one page for short drafts. The saver grows the slot after a refusal.
+	INITIAL_SLOT_BYTES :: 4 * 1024
+	heap := os.heap_allocator()
+	writer.storage = memory.make_slice(byte, INITIAL_SLOT_BYTES, heap) or_else nil
+	store.writer_open(&writer.file, path, wait_ms = wait_ms, allocator = heap, user = writer,
+		source = {pending = draft_writer_pending, take = draft_writer_take},
+		on_failed = proc(user: rawptr, path: string) { store_failed((^Draft_Writer)(user).app, path) })
+}
+
+drafts_writer_close :: proc(writer: ^Draft_Writer) -> bool {
+	ok   := store.writer_close(&writer.file)
+	heap := os.heap_allocator()
+
+	for entry in writer.image.entries {
+		if entry.state != .Occupied do continue
+		delete(entry.key, heap)
+		delete(entry.value.text, heap)
+	}
+
+	delete(writer.image)
+	delete(writer.storage, heap)
+	drafts_changes_clear(writer)
+	delete(writer.changed)
+	delete(writer.changed_set)
+	writer^ = {}
+	return ok
+}
+
+@(private = "file")
+draft_image_set :: proc(writer: ^Draft_Writer, id: string, value: Draft_Text) -> bool {
+	image := &writer.image
+	heap  := os.heap_allocator()
+	if strings.trim_space(value.text) == "" {
+		if key, old, found := collections.remove_kv(image, id); found {
+			delete(key, heap)
+			delete(old.text, heap)
+		}
+		return true
+	}
+	text := strings.clone(value.text, heap) or { return false }
+	if old := collections.get_ptr(image, id); old != nil {
+		delete(old.text, heap)
+		old^ = {text, value.hex}
+		return true
+	}
+	key, error := strings.clone(id, heap)
+	if error == .None {
+		if image.allocator.procedure == nil { image.allocator = heap }
+		if collections.set(image, key, Draft_Text { text, value.hex }) == .None do return true
+		delete(key, heap)
+	}
+	delete(text, heap)
+	return false
+}
+
+@(private = "file")
+draft_writer_pending :: proc(user: rawptr) -> bool {
+	writer := (^Draft_Writer)(user)
+	if writer.grow.load(.Acquire) {
+		_, acquired := writer.slot.compare_exchange(.Free, .Filling, .Acquire, .Relaxed)
+		if acquired {
+			// A refused publication keeps the keys. The next one uses the larger slot.
+			capacity := max(1, len(writer.storage))
+			if capacity <= max(int) / 2 {
+				heap := os.heap_allocator()
+				if bytes, error := memory.make_slice(byte, capacity * 2, heap); error == .None {
+					delete(writer.storage, heap)
+					writer.storage = bytes
+					writer.grow.store(false, .Relaxed)
+				}
+			}
+			writer.slot.store(.Free, .Release)
+		}
+	}
+	return writer.initial_write || writer.slot.load(.Acquire) == .Ready
+}
+
+@(private = "file")
+draft_writer_take :: proc(user: rawptr, output: ^strings.Builder) -> bool {
+	writer := (^Draft_Writer)(user)
+	writer.initial_write = false
+	valid := !writer.invalid.load(.Acquire)
+	if writer.slot.load(.Acquire) == .Ready {
+		for change in writer.batch {
+			if !valid || !draft_image_set(writer, change.id, change.value) { valid = false; break }
+		}
+
+		writer.slot.store(.Free, .Release)
+	}
+	if !valid {
+		writer.invalid.store(true, .Release)
+		return false
+	}
+	if strings.builder_write_byte(output, '{') != .None do return false
+
+	for entry in writer.image.entries {
+		if entry.state != .Occupied do continue
+		if !draft_json_put(output, entry.key, entry.value) do return false
+	}
+
+	return strings.builder_write_byte(output, '}') == .None
+}
+
+drafts_changed :: proc(writer: ^Draft_Writer, id: string) {
+	if writer.submitted { drafts_changes_clear(writer) }
+	if writer.tracking_failed || collections.has(&writer.changed_set, id) do return
+	heap := os.heap_allocator()
+	key  := strings.clone(id, heap) or { writer.tracking_failed = true; return }
+	if writer.changed.allocator.procedure == nil {
+		writer.changed.allocator     = heap
+		writer.changed_set.allocator = heap
+	}
+	if collections.set(&writer.changed_set, key, true) != .None {
+		delete(key, heap)
+		writer.tracking_failed = true
+	} else if collections.append(&writer.changed, key) != .None {
+		collections.remove(&writer.changed_set, key)
+		delete(key, heap)
+		writer.tracking_failed = true
+	}
+}
+
+drafts_changes_clear :: proc(writer: ^Draft_Writer) {
+	for key in collections.to_slice(&writer.changed) {
+		collections.remove(&writer.changed_set, key)
+		delete(key, os.heap_allocator())
+	}
+
+	collections.clear(&writer.changed)
+	writer.submitted = false
+}
+
+@(nonblocking)
+drafts_save :: proc(app: ^App) -> bool {
+	if app.prefs_file == "" do return true
+	if app.live_update.receiving || app.live_update.transferred do return false
+	writer := &app.stores.drafts
+	if writer.tracking_failed || writer.invalid.load(.Acquire) do return false
+	if writer.submitted || writer.changed.count == 0 do return true
+	if writer.file.saver.thread == nil do return false
+	_, acquired := writer.slot.compare_exchange(.Free, .Filling, .Acquire, .Relaxed)
+	if !acquired do return false
+	arena     := memory.arena_make(writer.storage)
+	allocator := memory.fixed_arena_allocator(&arena)
+	batch, complete := draft_batch(app, collections.to_slice(&writer.changed), allocator)
+	if !complete {
+		writer.grow.store(true, .Release)
+		writer.slot.store(.Free, .Release)
+		return false
+	}
+	writer.batch     = batch
+	writer.submitted = true
+	writer.slot.store(.Ready, .Release)
+	return true
+}
+
+@(private = "file")
+draft_batch :: proc(app: ^App, keys: []string, allocator: Allocator) -> ([]Draft_Change, bool) {
+	batch := memory.make_slice(Draft_Change, len(keys), allocator) or { return nil, false }
+
+	for id, index in keys {
+		key       := strings.clone(id, allocator) or { return nil, false }
+		value, ok := draft_persisted_value(app, id, allocator)
+		if !ok do return nil, false
+		value.text   = strings.clone(value.text, allocator) or { return nil, false }
+		batch[index] = {key, value}
+	}
+
+	return batch, true
+}

@@ -6,6 +6,7 @@ fmt :: #import "std:format"
 #import "std:strings"
 time :: #import "std:temporal"
 #import "std:threads"
+config :: #import "trame:config"
 crash :: #import "trame:crash"
 #import "trame:fsx"
 #import "trame:handoff"
@@ -13,6 +14,7 @@ crash :: #import "trame:crash"
 i18n :: #import "trame:i18n"
 instance :: #import "trame:instance"
 #import "trame:platform"
+prefs_page :: #import "trame:prefs_page"
 process :: #import "trame:process"
 #import "trame:render"
 setup :: #import "trame:setup"
@@ -40,10 +42,11 @@ Live_Update :: struct {
 	presents_at_map: u64,
 	incoming:        handoff.Incoming,
 	snapshot:        []u8,
-	canonical:       string,
-	agent_offers:    [LIVE_MAX]Acp_Offer,
-	agent_count:     int,
-	agent_decision:  string,
+	preferences_version: u64,
+	canonical:      string,
+	agent_offers:   [LIVE_MAX]Acp_Offer,
+	agent_count:    int,
+	agent_decision: string,
 }
 
 live_update_root :: proc() -> string {
@@ -62,7 +65,8 @@ live_update_recover :: proc(owner: ^instance.Owner) {
 			if !handoff.supported() do return
 			result    := (^Recovery)(data)
 			result.exe = process.executable_path(os.heap_allocator())
-			result.restored, result.error = update.recover_handoff(result.exe)
+			location  := setup.update_target(setup_options())
+			result.restored, result.error = update.recover_handoff(result.exe, prefs_page.executable_placement(&location))
 		}, &result) {
 		say("tower: Cannot start the update recovery worker\n")
 		os.exit(1)
@@ -79,6 +83,9 @@ live_update_recover :: proc(owner: ^instance.Owner) {
 			os.exit(1)
 		}
 		os.exit(0)
+	}
+	if result.error == .Record_Failed {
+		say("tower: The update is installed. Tower could not save the installed version.\n")
 	}
 	if result.error == .Recovery_Ambiguous || result.error == .Recovery_Required {
 		say("tower: Cannot recover the live update: {}\n", result.error)
@@ -266,7 +273,8 @@ live_update_wait :: proc(app: ^App, now_ms: f64) -> Live_Wait {
 		return .Expired
 	}
 	if now_ms < state.recheck_ms do return .Waiting
-	if live_pending_work(app) == "" && live_update_drain_chores(app) && !transfer_previews_navigating(app) {
+	if live_pending_work(app) == "" && live_update_drain_chores(app) &&
+	live_update_preferences_queued(app) && !transfer_previews_navigating(app) {
 		state.preview_sampling = true
 		switch transfer_previews_sample(app) {
 		case .Ready:
@@ -294,6 +302,14 @@ live_update_wait :: proc(app: ^App, now_ms: f64) -> Live_Wait {
 }
 
 @(private = "file")
+live_update_preferences_queued :: proc(app: ^App) -> bool {
+	writer := &app.prefs_writer
+	if !writer.open do return true
+	config.user_writer_save(writer, &app.cfg_prefs)
+	return writer.version == app.cfg_prefs.user_version
+}
+
+@(private = "file")
 live_update_begin :: proc(app: ^App) {
 	state := &app.live_update
 	state.requested = false
@@ -310,6 +326,7 @@ live_update_begin :: proc(app: ^App) {
 		live_update_failure(app, reason)
 		return
 	}
+	state.preferences_version = app.cfg_prefs.user_version
 	state.snapshot = snapshot
 	acp_offers_capture(app)
 	state.final.store(.Working, .Release)
@@ -347,24 +364,7 @@ live_update_run :: proc(app: ^App) -> handoff.Result {
 	options := handoff.Outgoing {
 		.root, .executable, argument_prefix = LIVE_ARGUMENT, snapshot = state.snapshot,
 		metadata = fmt.temp("{}\n{}", version, app.exe), user = app,
-		prepare = proc(user: rawptr, directory: string) -> bool {
-			app := (^App)(user)
-			app.live_update.agent_decision = (strings.clone(fsx.path_join(directory, "commit"), context.allocator) or_else "")
-			#if LIVE_UPDATE_TEST {
-				refuse := os.get_env("TOWER_LIVE_UPDATE_TEST_REFUSE_FILE", context.temp_allocator)
-				if app.live_update.agent_count > 0 && (refuse == "" || !os.exists(refuse)) {
-					acp_service_test_mark("TOWER_APP20_ACP_CAPTURE")
-					mirror := os.get_env("TOWER_APP20_ACP_MIRRORED", context.temp_allocator)
-					start  := time.monotonic_now()
-
-					for mirror != "" && !os.exists(mirror) {
-						if app.live_update.cancel.load(.Acquire) || time.monotonic_since(start) >= 5 * time.Second do return false
-						threads.sleep(2 * time.Millisecond)
-					}
-				}
-			}
-			return app.live_update.agent_decision != "" && visual_update_write(app, directory)
-		},
+		prepare   = live_update_prepare,
 		cancelled = proc(user: rawptr) -> bool { return (^App)(user).live_update.cancel.load(.Acquire) },
 		cede      = live_update_cede,
 		apply = proc(user: rawptr, decision_path: string) -> bool {
@@ -375,6 +375,30 @@ live_update_run :: proc(app: ^App) -> handoff.Result {
 	}
 	#if LIVE_UPDATE_TEST { options.stdout, options.stderr = os.stdout, os.stderr }
 	return handoff.run(options)
+}
+
+live_update_prepare :: proc(user: rawptr, directory: string) -> bool {
+	app := (^App)(user)
+	if app.prefs_writer.open && app.live_update.preferences_version != 0 &&
+	!config.user_writer_verify(&app.prefs_writer) {
+		log.error("Could not save the profile before launching the update candidate")
+		return false
+	}
+	app.live_update.agent_decision = (strings.clone(fsx.path_join(directory, "commit"), context.allocator) or_else "")
+	#if LIVE_UPDATE_TEST {
+		refuse := os.get_env("TOWER_LIVE_UPDATE_TEST_REFUSE_FILE", context.temp_allocator)
+		if app.live_update.agent_count > 0 && (refuse == "" || !os.exists(refuse)) {
+			acp_service_test_mark("TOWER_APP20_ACP_CAPTURE")
+			mirror := os.get_env("TOWER_APP20_ACP_MIRRORED", context.temp_allocator)
+			start  := time.monotonic_now()
+
+			for mirror != "" && !os.exists(mirror) {
+				if app.live_update.cancel.load(.Acquire) || time.monotonic_since(start) >= 5 * time.Second do return false
+				threads.sleep(2 * time.Millisecond)
+			}
+		}
+	}
+	return app.live_update.agent_decision != "" && visual_update_write(app, directory)
 }
 
 @(private = "file")
@@ -395,11 +419,6 @@ live_update_finish :: proc(data: rawptr, committed: bool) -> (clean: bool) {
 	if error := update.finish_handoff(app.updates.updater, committed); error != .None {
 		log.errorf("Could not finalize the live update: {}", error)
 		clean = false
-	}
-	if committed {
-		if version := update.status(app.updates.updater).version; version != "" {
-			if ok, why := setup.updated(setup_options(), version, app.exe); !ok { log.error(why) }
-		}
 	}
 	if !committed {
 		if !acp_offers_thaw(&app.live_update) { clean = false }
@@ -470,15 +489,30 @@ live_update_refuse_incoming :: proc(data: rawptr) {
 live_update_refuse_startup :: proc(app: ^App, reason: string) {
 	#if LIVE_UPDATE_TEST { say("tower: candidate startup refused: {}\n", reason) }
 	_ = reason
-	shutdown_startup_failure(app, &app.state)
-	preview_forget(app)
-	_ = tasks.run_startup(live_update_refuse_incoming, app)
+	live_update_exit_candidate(app)
+}
+
+live_update_exit_candidate :: proc(app: ^App, deadline := shutdown_deadline()) -> ! {
+	shutdown_close_posts(app)
+	if !live_update_stop(app, deadline) { os.exit(1) }
+	live_update_discard_candidate(app, deadline)
+}
+
+live_update_discard_candidate :: proc(app: ^App, deadline: time.Monotonic_Instant) -> ! {
+	if shutdown_run(shutdown_updater, app, deadline) {
+		preview_forget(app)
+		shutdown_startup_failure(app, &app.state, deadline)
+	}
 	os.exit(1)
 }
 
-live_update_exit_candidate :: proc(app: ^App) {
-	shutdown_startup_failure(app, &app.state)
-	os.exit(1)
+// Call after the worker finishes. Complete publishes the durable decision after claiming the profile.
+live_update_adopt_candidate :: proc(app: ^App, closing := false) -> bool {
+	if app.live_update.final.load(.Acquire) != .Complete || app.instance_server == nil do return false
+	app.live_update.receiving = false
+	store.writes_resume()
+	live_services_commit(app, closing = closing)
+	return true
 }
 
 live_update_verify_frame :: proc(app: ^App) {
@@ -492,7 +526,9 @@ live_update_verify_frame :: proc(app: ^App) {
 		}
 		allowed = ready && !failed
 	} else {
-		allowed = !state.cancel.load(.Acquire) && !app.quit && !platform.is_closed(app.win) && live_services_check(app) == ""
+		preferences_current := !app.prefs_writer.open || app.cfg_prefs.user_version == state.preferences_version
+		allowed = preferences_current && !state.cancel.load(.Acquire) && !app.quit &&
+		!platform.is_closed(app.win) && live_services_check(app) == ""
 	}
 	// Only the interface can permit cession. It stops dispatching input at this point.
 	_, accepted := state.final.compare_exchange(.Verify, allowed ? .Allow: .Reject, .Acq_Rel, .Acquire)
@@ -526,10 +562,7 @@ live_update_tick :: proc(app: ^App) {
 			delete(state.snapshot, os.heap_allocator())
 			state.snapshot = nil
 			if state.receiving {
-				if !finished do live_update_exit_candidate(app)
-				state.receiving = false
-				store.writes_resume()
-				live_services_commit(app)
+				if !live_update_adopt_candidate(app) do live_update_exit_candidate(app)
 				visual_update_commit(app)
 			} else if finished {
 				state.transferred = true
@@ -598,23 +631,31 @@ live_update_candidate_ready :: proc(app: ^App) -> (ready, failed: bool) {
 	return services_ready && view_ready, services_failed || view_failed
 }
 
-live_update_stop :: proc(app: ^App) -> bool {
+live_update_stop :: proc(app: ^App, deadline: time.Monotonic_Instant) -> bool {
 	state := &app.live_update
 	if state.thread != nil {
-		_ = live_update_cancel_pending(app)
+		if state.receiving {
+			// Refuse pending verification. Once allowed, wait for the worker's durable decision.
+			progress := state.final.load(.Acquire)
+			if progress == .Working || progress == .Verify { state.cancel.store(true, .Release) }
+		} else {
+			_ = live_update_cancel_pending(app)
+		}
 		if !shutdown_run(proc(data: rawptr) {
 				worker := (^Live_Update)(data).thread
 				threads.join(worker)
 				threads.destroy(worker)
-			}, state) do return false
-		delete(state.snapshot, os.heap_allocator())
-		state.thread, state.snapshot = nil, nil
-		acp_offers_release(app, state.result == .Committed)
-		if state.result == .Committed {
-			state.transferred = true
+			}, state, deadline) do return false
+		state.thread = nil
+		if !state.receiving {
+			acp_offers_release(app, state.result == .Committed)
+			if state.result == .Committed { state.transferred = true }
 		}
+	} else if state.receiving && state.incoming.directory != "" {
+		if !shutdown_run(live_update_refuse_incoming, app, deadline) do return false
 	}
-	if state.transferred { live_services_release(app) }
+	delete(state.snapshot, os.heap_allocator())
+	state.snapshot = nil
 	visual_update_destroy(app)
 	return true
 }

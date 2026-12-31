@@ -91,6 +91,7 @@ purpose, the decisions, what was refused.
 - [features/launch-admission.md](features/launch-admission.md): how macOS selects the process that owns a profile.
 - [features/local-agents.md](features/local-agents.md): which connection can control a local ACP service.
 - [features/task-lifetimes.md](features/task-lifetimes.md): delivery and cleanup of replies when a window closes.
+- [features/draft-persistence.md](features/draft-persistence.md): draft changes, the worker's image and the final write during live handoff.
 - [features/terminal-opener.md](features/terminal-opener.md): when a session directory can open in a local terminal.
 
 - [features/live-update.md](features/live-update.md): session ownership and recovery across a live update

@@ -121,11 +121,23 @@ The two builds can be visually identical. Use Nova for the committed handoff onl
 a brief contraction, then a wide illuminated front. Input and generation stay live.
 Keep the reduced-motion fade and immediate replacement independent of the full duration.
 
+Trame records the candidate's version under the same lock as the durable handoff decision.
+Use the same installation identity for early recovery. A failed transfer must leave the previous version
+in the inventory. No later frame or shutdown callback can write that inventory out of order.
+If the installation uses a local NixOS runtime, Trame adapts the verified file for ordinary restart.
+Launching an adapted staged file would invalidate the signed-byte checks of live handoff.
+
 The Restart action on a staged update takes a bounded snapshot and launches the
 candidate with a private rendezvous ID. The old process continues to draw and handle input
 while the candidate restores without input. The interface handles actions in the old windows
 and invalidates the snapshot in the same frame. Escape only cancels. Passive
 pointer movement and system focus changes do not invalidate the snapshot.
+
+The candidate reads its user preferences from the profile. Before launch, the owner drains its queued
+preference save on the transfer worker and verifies that the file holds the captured user layer.
+If the interface cannot submit its current layer, keep waiting within the existing readiness bound.
+If the saved layer differs or the preference version changes before cession, refuse the transfer.
+The candidate does not write the profile, start its updater or open its DevTools listener before commit.
 
 The interface decides whether to cede at the end of a frame, after reading the detached
 windows too. If an action cancelled the snapshot, the worker cannot get permission to cede.
@@ -135,6 +147,12 @@ keeps ordinary starts from taking the instance name during the exchange. A faile
 restores authority to the old process. A brief disconnect during the final grant keeps
 verification pending within the worker's three-second bound. A late frame cannot approve a
 verification that the worker timed out.
+
+Closing a receiving window stops new work, then joins the transfer worker through the shutdown pump.
+Approval to continue verification does not grant writes. After the join, the durable commit and the
+candidate's profile claim decide which shutdown path runs. A committed candidate adopts its confirmed
+services for cleanup and resumes store writes without opening another frame. A refused candidate leaves
+the profile files alone. The outgoing process never regains writes after commit.
 
 Snapshot version 8 associates command output with the main window or a detached session ID.
 Only one external session view and one detached pane can identify that owner. Refuse an

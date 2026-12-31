@@ -515,7 +515,10 @@ main_after_frame :: proc(h: ^host.Host) {
 	app.chrome.work_ms += (work - app.chrome.work_ms) * FPS_SMOOTH
 	h.times = {} // (a frame held draws nothing: it costs nothing either)
 	answers_spent_free(app)
-	if !live_update_input_blocked(app) { config.user_writer_save(&app.prefs_writer, &app.cfg_prefs) }
+	// The transfer worker verifies the last accepted version before it launches the candidate.
+	if app.live_update.thread == nil && !live_update_input_blocked(app) {
+		config.user_writer_save(&app.prefs_writer, &app.cfg_prefs)
+	}
 	if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("The preferences could not be saved")) }
 	posts_moved(app, ui.post_stats(&app.state).run)
 	terminals_reap(app)
@@ -566,7 +569,8 @@ due_run :: proc(app: ^App, k: Due) {
 	case .Context: if app.stats.open { context_ask(app) }
 	case .Term_Size: terms_size_due(app)
 	case .Side_Wake: host.host_settle(&app.window) // (the build sees the pointer has rested)
-	case .Drafts: drafts_save(app)
+	case .Drafts:
+		if !drafts_save(app) { ui.deferred_ask(&app.cx.due[.Drafts], DRAFTS_RETRY_MS) }
 	case .Downloads: downloads_look(app)
 	}
 }
@@ -938,6 +942,9 @@ main :: proc() {
 		if reason := transfer_state_restore(app, app.live_update.snapshot); reason != "" {
 			live_update_refuse_startup(app, reason)
 		}
+		if !drafts_candidate_start(app) {
+			live_update_refuse_startup(app, "Could not prepare the restored drafts")
+		}
 		render.set_fixed_surface(&app.r, platform.monitor_size(app.win))
 		if !live_services_prepare(app) {
 			live_update_refuse_startup(app, "The service manifest did not validate")
@@ -946,7 +953,7 @@ main :: proc() {
 	} else {
 		server_connect(app, app.server, all = true)
 	}
-	_ = devtools.start_from_env_async(app.devtools, app.win)
+	main_start_devtools(app)
 
 	if opts.frames >= 0 { os.exit(run_frame_check(app, &program, started)) }
 
@@ -976,6 +983,7 @@ main :: proc() {
 		if receiving && !app.live_update.receiving {
 			program.session    = true
 			app.announcer.mode = prefs_page.announce_mode(&app.cfg_prefs)
+			main_start_devtools(app)
 			main_start_services(app)
 		}
 		if !live_update_input_blocked(app) { placement_track(app) }
@@ -995,6 +1003,12 @@ main_start_services :: proc(app: ^App) {
 			settings_open_on((^App)(user), prefs_page.CHANGELOG_PAGE)
 		}, app)
 	#if target.OS != .Darwin { prefs_page.install_offer(&app.install, &app.state, offer = app.setup_offer) }
+}
+
+@(private)
+main_start_devtools :: proc(app: ^App) {
+	if app.live_update.receiving do return
+	_ = devtools.start_from_env_async(app.devtools, app.win)
 }
 
 // The window opens where it was, on the monitor it was on (set_placement brings it onto one that is there), unless --size asks

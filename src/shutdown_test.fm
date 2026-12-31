@@ -4,17 +4,72 @@
 fmt :: #import "std:format"
 #import "std:memory"
 #import "std:os"
+filepath :: #import "std:path"
+#import "std:strings"
 time :: #import "std:temporal"
 #import "std:testing"
 #import "std:threads"
 tk_base :: #import "trame:base"
+#import "trame:config"
 #import "trame:devtools"
+#import "trame:fsx"
 #import "trame:host"
 #import "trame:instance"
 #import "trame:platform"
 #import "trame:prefs_page"
+#import "trame:store"
 #import "trame:testkit"
 #import "trame:ui"
+#import "trame:update"
+
+@(test)
+shutdown_refuses_restart_after_a_profile_save_fails :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t    := (^testing.T)(data)
+			heap := os.heap_allocator()
+			path := persistence_test_path(t, "not-a-folder")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			if !testing.expect(t, fsx.write_atomic(path, transmute([]byte) string("a file cannot hold a profile"))) do return
+
+			Failure :: enum { None, Drafts, Preferences }
+
+			for failure in Failure {
+				app := memory.new(App, heap) or { testing.expect(t, false, "allocate Tower"); return }
+				defer memory.free(app, heap)
+				composer := &main_pane(app).composer
+				defer ui.text_edit_destroy(&composer.area)
+				app.cfg_prefs = config.prefs_make()
+				defer config.prefs_destroy(&app.cfg_prefs)
+				prefs_register(&app.cfg_prefs)
+				folder        := filepath.parent(path)
+				app.prefs_file = fsx.path_join(failure == .Preferences ?path: folder, "prefs.txt")
+				drafts_path   := fsx.path_join(failure == .Drafts ?path: folder, "drafts.json")
+				drafts_writer_open(&app.stores.drafts, app, drafts_path)
+				defer drafts_writer_close(&app.stores.drafts)
+				composer_set(composer, "unsaved draft")
+				config.user_writer_start(&app.prefs_writer, &app.cfg_prefs, app.prefs_file)
+				defer config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
+				change := config.set_from_string(&app.cfg_prefs, prefs_page.UPDATE_AUTO_PREF, "false", .User)
+				if !testing.expect_value(t, change, config.Set_Error.None) do return
+				if failure == .Preferences {
+					config.user_writer_save(&app.prefs_writer, &app.cfg_prefs)
+					if !testing.expect(t, !store.writer_drain(&app.prefs_writer.file)) do return
+					if !testing.expect(t, config.user_writer_failed(&app.prefs_writer)) do return
+				}
+				program := host.Program_Start {
+					allocator = heap, restart = true, executable = strings.clone("Tower restart fixture", heap) or_else "",
+					launch = proc(_: string, _: []string) -> bool { shutdown_test_restarted = true; return true },
+				}
+				shutdown_test_restarted = false
+				shutdown := Shutdown {app, &program, direct_posts_quiet = true}
+				shutdown_writes(&shutdown)
+				testing.expectf(t, shutdown_test_restarted == (failure == .None), "restart after a {} save failure", failure)
+			}
+		}, t)
+}
+
+@(private = "file") shutdown_test_restarted: bool
 
 @(test)
 instance_quit_closes_admission_in_every_window :: proc(t: ^testing.T) {
@@ -33,7 +88,103 @@ instance_quit_closes_admission_in_every_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.post_stats(&app.state).run, u64(0))
 }
 
+@(test)
+shutdown_waits_for_live_update_without_building_a_frame :: proc(t: ^testing.T) {
+	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
+	app    := bench_new()
+	window := platform.open_window_offscreen("Tower shutdown test", {1, 1})
+	if !testing.expect(t, window != nil) do return
+	defer platform.destroy_window(window)
+	app.win, app.gfx.hosts = window, &app.window
+	defer { app.win, app.gfx.hosts = nil, nil }
+	frames := 0
+	window.user, window.on_frame = &frames, proc(user: rawptr) { (^int)(user)^ += 1 }
+	if !testing.expect(t, ui.post(&app.state, proc(user: rawptr, _: u64) { (^int)(user)^ += 1 }, &frames),
+		"queue work that a frame would deliver") do return
+	// Keep the window alive through every phase so the test can inspect its frame callback.
+	conn_hold(app.conn)
+	#if target.OS != .Darwin { prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options()) }
+	app.updates.updater = update.updater_start({})
+	defer if app.updates.updater != nil { updates_stop(app) }
+	app.live_update.snapshot, _ = memory.make_slice(u8, 1, os.heap_allocator())
+	defer delete(app.live_update.snapshot, os.heap_allocator())
+	SNAPSHOT_MARKER :: 37
+	app.live_update.snapshot[0] = SNAPSHOT_MARKER
+
+	Transfer :: struct {
+		app:     ^App,
+		updater: ^update.Updater,
+		ready:   Atomic(bool),
+		safe:    bool,
+	}
+	transfer := Transfer {.app, updater = app.updates.updater}
+	app.live_update.thread = threads.create_and_start_with_poly_data(&transfer, proc(transfer: ^Transfer) {
+			app := transfer.app
+			transfer.ready.store(true, .Release)
+			started := time.monotonic_now()
+
+			for !app.live_update.cancel.load(.Acquire) {
+				if time.monotonic_since(started) >= 3 * time.Second do return
+				threads.yield()
+			}
+
+			transfer.safe = app.quit && app.win.on_frame == nil && len(app.live_update.snapshot) == 1 &&
+			app.live_update.snapshot[0] == SNAPSHOT_MARKER && app.updates.updater == transfer.updater &&
+			!ui.post(&app.state, proc(_: rawptr, _: u64) {})
+			platform.wake(app.win)
+			app.live_update.result = .Cancelled
+		})
+	if !testing.expect(t, app.live_update.thread != nil) do return
+	defer if worker := app.live_update.thread; worker != nil {
+		app.live_update.cancel.store(true, .Release)
+		threads.join(worker)
+		threads.destroy(worker)
+		app.live_update.thread = nil
+	}
+	// Bound worker admission even if the transfer thread never runs.
+	TRANSFER_READY_BOUND :: time.Second
+	started := time.monotonic_now()
+
+	for !transfer.ready.load(.Acquire) && time.monotonic_since(started) < TRANSFER_READY_BOUND { threads.yield() }
+
+	testing.expect(t, transfer.ready.load(.Acquire), "the transfer is already in progress")
+
+	program := host.Program_Start {allocator = os.heap_allocator()}
+	if !testing.expect(t, app_shutdown(app, &program), "shutdown ran on the window's owner thread") do return
+	testing.expect(t, transfer.safe, "the transfer had its snapshot and updater after admission closed")
+	testing.expect(t, app.live_update.thread == nil && app.live_update.snapshot == nil, "shutdown joined and cleaned up the transfer")
+	testing.expect(t, app.updates.updater == nil, "shutdown stopped the updater after the transfer")
+	testing.expect_value(t, frames, 0)
+	testing.expect_value(t, ui.post_stats(&app.state).run, u64(0))
+	conn_release(app, app.conn)
+}
+
 #if devtools.TRAME_DEVTOOLS {
+	@(test)
+	devtools_candidate_defers_listener_until_adoption :: proc(t: ^testing.T) {
+		heap := os.heap_allocator()
+		app  := memory.new(App, heap) or { testing.expect(t, false, "allocate Tower"); return }
+		defer memory.free(app, heap)
+		if !testkit.run_worker(t, proc(data: rawptr) {
+				app := (^App)(data)
+				app.devtools, _ = devtools.start_prepare("Tower candidate test")
+			}, app) do return
+		if !testing.expect(t, app.devtools != nil) do return
+		defer shutdown_startup_failure(app)
+
+		// Admission has a visible result without opening a socket.
+		window: platform.Window
+		app.win = &window
+		defer { app.win = nil }
+		app.live_update.receiving = true
+		main_start_devtools(app)
+		testing.expect_value(t, devtools.start_status(app.devtools), devtools.Start_Status.Pending)
+
+		app.live_update.receiving = false
+		main_start_devtools(app)
+		testing.expect_value(t, devtools.start_status(app.devtools), devtools.Start_Status.Refused)
+	}
+
 	@(test)
 	devtools_startup_failure_consumes_unsubmitted_and_refused_servers :: proc(t: ^testing.T) {
 		heap := os.heap_allocator()
@@ -124,23 +275,10 @@ instance_quit_closes_admission_in_every_window :: proc(t: ^testing.T) {
 			// A nonzero key stands for a box highlighted in the live main state.
 			ui.set_inspected(&app.state, 1)
 		}
-		Check :: struct {
-			app:     ^App,
-			program: ^host.Program_Start,
-			ok:      bool,
-			blocking_calls: int,
-		}
-		check := Check {.app, program = &program}
-		// Mark a dedicated thread so later tests do not inherit an interface thread.
-		if !testing.expect(t, shutdown_run(proc(data: rawptr) {
-					check := (^Check)(data)
-					tk_base.interface_thread_mark()
-					before  := tk_base.blocking_count_here()
-					check.ok = app_shutdown(check.app, check.program)
-					check.blocking_calls = tk_base.blocking_count_here() - before
-				}, &check), "start the test interface thread") do return
-		if !testing.expect(t, check.ok, "shutdown workers ran") do return
-		testing.expect_value(t, check.blocking_calls, 0)
+		tk_base.interface_thread_mark()
+		before := tk_base.blocking_count_here()
+		if !testing.expect(t, app_shutdown(app, &program), "shutdown workers ran from the main thread") do return
+		testing.expect_value(t, tk_base.blocking_count_here() - before, 0)
 		testing.expect(t, app.install.ending && app.install.prefs == nil && app.install.watch == 0, "Setup detached")
 		#if devtools.TRAME_DEVTOOLS {
 			testing.expect(t, app.state.inspected == 0, "DevTools detached from the main state")
