@@ -4,6 +4,42 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.116.0] - 2026-12-31 07:19
+
+### Added
+- **Connect through SSH.** Enter an SSH command or URL in the server address field. Tower uses your OpenSSH configuration and keys.
+- **Local ACP agents on macOS.** Add a local agent from the command palette. Tower starts the agent through a private service on this Mac.
+- **macOS menu bar**: Start a session, add a server and switch panels from the menu bar.
+Tower keeps navigation next to the native window controls in one title bar.
+- **Apple Silicon development build**: Connect to OpenCode, read sessions and browse files on macOS.
+To use the server terminal and client MCP tools, connect over HTTPS, SSH or HTTP on `127.0.0.1`.
+
+### Changed
+- **Supporter purchases are paused**: Tower remains free. You can still register an existing licence offline.
+- **Clearer interface text**: Shorter settings and pairing instructions, clearer session restore consequences, and more specific errors.
+- **Rysana Mono for code and terminals.** Tower uses the same built-in font for both. Choose a different font for either in Appearance settings.
+
+### Fixed
+- **Startup checks count rendered frames**: `--frames` reports the first GPU frame only after submission and fails if Tower cannot render the requested count.
+Tower rejects invalid counts before opening a window. On macOS, the check renders offscreen.
+- **Windows licence files**: Tower and Opencode Native downloads now include the original Microsoft Agility SDK licence alongside Tower's licence and third-party notices.
+- **Licences in the Mac application.** The disk image includes Tower's licence and third-party notices in the application resources.
+- **Third-party notices.** The notices list the Rust dependencies for the Windows, Linux and macOS builds. The Nix package now includes the notices.
+- **Local agents stay connected during updates**: the promoted event stream renews its lease as soon as the new window claims write authority.
+- **Windows WebView2 notices.** The third-party notices now include the Microsoft licence and notices for the static WebView2 loader.
+- **Less work while typing or moving the pointer.** Tower builds fewer offscreen session rows while the sidebar stays still.
+- **Typing and menus on Mac.** Metal draws text, shapes and shadows.
+Tower can process input while it waits for the next drawing surface.
+- **macOS menu order**: Tower applies menu choices in order with keyboard and pointer input. A choice uses the current window state, and quitting drops the remaining choices.
+- **Cut in text fields.** Tower keeps the selection until the clipboard confirms the copy. Undo restores the cut text in one step.
+- **Hide unsupported settings on macOS.** Settings and the command palette no longer offer application menu shortcuts or automatic startup at login.
+- **Opening links from Preview on macOS.** Tower checks that the original preview is still open before it opens a link in another window.
+- **Attachments at startup.** When you open files with a session, Tower keeps them in the requested draft even if you switch sessions.
+- **Composer drops keep the correct files**: starting another drag no longer replaces the files from the first drop. The composer attaches dropped files in order. If you change the destination, Tower discards the remaining files.
+- **Release the macOS profile on quit.** Tower stops accepting launches when its window closes. It keeps the profile locked until it finishes saving.
+- **macOS launches reuse the Tower window**: a second launch of the same profile brings the window to the front and passes its display options.
+If the local service does not answer, Tower explains how to connect.
+
 ## [0.115.1] - 2026-12-23 19:42
 
 ### Fixed
@@ -2591,6 +2627,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.116.0]: https://github.com/sachahjkl/tower/releases/tag/v0.116.0
 [0.115.1]: https://github.com/sachahjkl/tower/releases/tag/v0.115.1
 [0.115.0]: https://github.com/sachahjkl/tower/releases/tag/v0.115.0
 [0.114.3]: https://github.com/sachahjkl/tower/releases/tag/v0.114.3
