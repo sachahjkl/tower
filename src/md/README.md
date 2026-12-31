@@ -78,6 +78,12 @@ purpose, the decisions, what was refused.
 ## File Index
 
 - [infrastructure/darwin.md](infrastructure/darwin.md): AppKit startup, profile ownership and transport limits.
+- [infrastructure/webview-darwin.md](infrastructure/webview-darwin.md): WebKit navigation, tab ownership and input in Preview.
+- [features/browser-capture.md](features/browser-capture.md): ownership of captured images until the browser tool replies.
+- [features/launch-admission.md](features/launch-admission.md): how macOS selects the process that owns a profile.
+- [features/local-agents.md](features/local-agents.md): which connection can control a local ACP service.
+- [features/task-lifetimes.md](features/task-lifetimes.md): delivery and cleanup of replies when a window closes.
+- [features/terminal-opener.md](features/terminal-opener.md): when a session directory can open in a local terminal.
 
 - [features/live-update.md](features/live-update.md): session ownership and recovery across a live update
 
@@ -219,5 +225,3 @@ purpose, the decisions, what was refused.
   answers from fixtures in memory, a fixed clock, the state in the answers; no server, no disk of the person's.
 - [infrastructure/transport.md](infrastructure/transport.md): requests, the event stream and the sockets over the
   toolkit's trame:http; the limits, the stream up at its first event, why sockets send from their own thread.
-  `tests_fm/`) over `trame/src_fm` and Formula stdlib: arena-backed model, non-blocking HTTP/SSE workers, and
-  O(visible) virtualized timeline.

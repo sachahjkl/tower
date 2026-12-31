@@ -106,10 +106,16 @@ Encode copied images and diagrams on their workers. Trame's Darwin window pump r
 Trame still copies native pasteboard data and converts TIFF there. Moving that work requires a toolkit API that queues
 owned clipboard buffers and decodes pasted image data off the window pump.
 
-Use the toolkit's HTTP, SSE and WebSocket capabilities as published. Keep VT and client MCP on plain IPv4 loopback.
-Keep HTTP and SSE on other origins. Do not create a remote PTY when the WebSocket client cannot attach to it.
+Keep the HTTP and event streams available even when a server cannot carry a WebSocket.
+VT and client MCP need a WebSocket. Trame accepts secure connections and plain connections to the literal `127.0.0.1`.
+Keep both capabilities for SSH addresses. The connection worker opens a tunnel and uses its local endpoint for each transport.
+Do not create a remote PTY when the WebSocket client cannot attach to it.
 Replace the origin check with a toolkit capability query when one exists.
-The embedded browser needs a toolkit WebView backend.
+
+Use the [WebKit adapter](webview-darwin.md) for Preview and the [terminal opener](../features/terminal-opener.md)
+for an explicit request to open a local folder. A session on a server can name a directory that also exists on this Mac.
+Only the user can request that local action.
+
 Local ACP agents use the private authenticated IPv4 loopback bridge and the profile's cross-process leases.
 The bridge starts the current signed executable directly. The child enters the service before AppKit startup.
 See [local ACP ownership](../features/local-agents.md).

@@ -12,7 +12,7 @@ the sessions it shows and the last one once scrolled to it, typing and streaming
 `--define TOWER_BENCH=true` it runs 300 frames of each case on the GPU and prints the medians of the frame's steps
 (`App.times`: the builds, the drawing into the draw lists, the submission).
 
-On Windows, compile the benchmark object with Formula 0.16.0:
+On Windows, compile the benchmark object with the Formula revision in `flake.lock`:
 
     formula build --emit obj --target windows --test --release --collection trame=ext/trame/src --collection vendor=ext/trame/vendor --define TOWER_BENCH=true src -o build/bench.obj
 

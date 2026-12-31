@@ -25,8 +25,8 @@ from the sources, with its menu entry and its icon); `nix profile upgrade tower`
 
     nix profile add git+https://github.com/sachahjkl/tower
 
-The address is `git+https://`, not `github:`: the build needs the trame submodule, and GitHub's archives, which
-`github:` fetches, never hold submodules.
+The [Apple Silicon development build](docs/darwin-development.md) uses AppKit and Metal on macOS 13 or later.
+The Apple Silicon workflow creates a disk image for testing.
 
 ## Screenshots
 
@@ -153,8 +153,8 @@ The address is `git+https://`, not `github:`: the build needs the trame submodul
   Switching between Stacked and Split keeps the selection and the first visible line.
 - **What runs in the background**: a tray under the composer (Down, Ctrl+J) with the sub-agents, the shell commands and the whole
   todo list; Enter opens, Delete stops.
-- **The Preview panel** (Ctrl+Shift+B, Windows): a browser for each session, with tabs, beside the conversation; agents drive it through the MCP server
-  `preview` the client hosts.
+- **The Preview panel** opens browser tabs beside the conversation. It uses WebView2 on Windows and WebKit on macOS.
+  Agents can use the `preview` MCP server in Tower.
 - **Every dialog and panel where you want it**: the sidebar, the Preview, the Statistics, each shell, each command's output and
   every dialog float inside the window, open in a window of their own, or dock at the left, the right or the bottom of the
   conversation (their header's icons and menu, a drag, the command palette). Each opens again where you left it, at its size
@@ -214,9 +214,17 @@ asks for; with its password (Basic authentication as `opencode`). Until it answe
 
     tower --url=https://host[:port] --password=...
 
+To connect through OpenSSH, verify the host key first. Use a key or an SSH agent.
+
+    tower --url="ssh user@host"
+    tower --url=ssh://user@host
+
 Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux.
+On macOS, Trame uses the system libcurl for HTTP and server events. It uses Network.framework for secure WebSockets.
 
 ## Command line
+
+The installation commands `--install`, `--uninstall`, `--status` and `--setup` apply to Windows and Linux.
 
 | | |
 |---|---|
@@ -250,15 +258,20 @@ since a program on this computer can then type into a session.
     git clone --recursive https://github.com/sachahjkl/tower
     cd tower
 
-**Windows**: Install Formula 0.16.0, LLVM (`lld-link`), MSVC with the Windows SDK libraries and Rust (stable, `x86_64-pc-windows-msvc`).
+Use the Formula revision in `flake.lock` (`nodes.formula.locked.rev`). The Linux development shell includes this compiler.
+
+**Windows**: Install LLVM (`lld-link`), MSVC with the Windows SDK libraries and Rust (stable, `x86_64-pc-windows-msvc`).
 Run `build.bat`. Formula embeds the icon, version and manifest directly.
 
 **Linux with Nix**: `nix develop -c ./build.sh` (`flake.nix`: Formula, prebuilt `trame_native` and `libghostty-vt`, and the libraries the CI uses).
 
-**Linux**: Install Formula 0.16.0, clang, lld and fontconfig's headers. Run `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig and
+**Linux**: Install clang, lld and fontconfig's headers. Run `./build.sh`. At run time: Vulkan, libxkbcommon, fontconfig and
 Wayland or X11; libxcb-cursor for the theme's cursors on X11, an emoji font for color emoji.
 
-Both are shortcuts of `towertool build`: every step is a command of `tools/towertool` (`help` lists them; `AGENTS.md`). On Linux the build reuses Trame's prebuilt native libraries; on Windows it builds `native/tower_native` (crates pinned by
+**macOS**: Follow the [Apple Silicon build instructions](docs/darwin-development.md#build-on-the-mac).
+
+`build.bat` and `./build.sh` run `towertool build`. Use `towertool help` to list the commands.
+On Linux the build reuses Trame's prebuilt native libraries; on Windows it builds `native/tower_native` (crates pinned by
 `native/Cargo.lock`), then the program. The toolkit is the submodule
 `ext/trame`; `TRAME=<folder>` builds against another copy, `OUT=<file>` writes the program elsewhere.
 
