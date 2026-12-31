@@ -1,25 +1,70 @@
 name: Release
 
-# A version tag vX.Y.Z (or vX.Y.Z-beta.N: a pre-release) builds the program for Windows and for Linux and publishes both with the
-# release (made from the CHANGELOG's section of that version when it does not exist yet; its assets replaced when it does), with
-# one SHA256SUMS.txt. The tag must match APP_VERSION (src/setup.fm). Each program goes with the signed manifests of its
-# channels (docs/updates.md): a beta reaches the beta channel, a release both; the rolling release channel-beta is where that
-# channel reads. The earlier feed (Tower under Opencode Native's name and product) goes to sachahjkl/opencode_native, where the
-# copies of Opencode Native read.
+# A signed version tag publishes one new Tower release. Only Stable includes the tested Apple Silicon update.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.event_name == 'push' && 'tower-publication' || format('tower-package-{0}', github.run_id) }}
+  queue: max
+
 permissions:
   contents: read
 
 jobs:
+  source:
+    name: Verify the release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag-object: ${{ steps.tag.outputs.object }}
+      stable-version: ${{ steps.tag.outputs.stable-version }}
+    steps:
+      - name: Require a branch for an unsigned package run
+        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'branch'
+        run: |
+          echo 'Run unsigned packaging from a branch. Publication requires a signed tag push.' >&2
+          exit 1
+
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - uses: ./ext/trame/.github/actions/setup-formula-linux
+        if: github.event_name == 'push'
+
+      - name: Verify the signed annotated tag and commit
+        id: tag
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build
+          formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/towertool -o build/towertool.o
+          cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool
+          object=$(./build/towertool release verify-tag "$GITHUB_REF_NAME")
+          printf 'object=%s\n' "$object" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_REF_NAME != *-beta.* ]]; then
+            printf 'stable-version=%s\n' "${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          fi
+
   proof:
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: source
+    if: github.event_name == 'push'
     uses: ./.github/workflows/test-proof.yml
 
   windows:
+    needs: [source, proof]
+    if: ${{ !cancelled() && needs.source.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.proof.result == 'success') }}
     name: Windows x64
     runs-on: windows-2025
     timeout-minutes: 45
@@ -29,6 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           submodules: recursive
 
       - uses: ./ext/trame/.github/actions/setup-formula
@@ -63,13 +109,13 @@ jobs:
 
       # the tag must be APP_VERSION's; the files and the signed manifests of the channels
       - name: Package and sign (towertool release dist)
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: ./build/towertool.exe release dist ${{ github.ref_name }}
+        run: ./build/towertool.exe release dist "$env:GITHUB_REF_NAME"
 
       - name: Package (a try, unsigned)
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        if: github.event_name == 'workflow_dispatch'
         run: ./build/towertool.exe package
 
       - uses: actions/upload-artifact@v4
@@ -82,6 +128,8 @@ jobs:
   # trame build_native auto-fetches trame's prebuilt glibc 2.36 trame-native-linux-x64.tar.gz and
   # trame-vt-linux-x64.tar.gz (no Rust/Cargo or Zig install).
   linux:
+    needs: [source, proof]
+    if: ${{ !cancelled() && needs.source.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.proof.result == 'success') }}
     name: Linux x64
     runs-on: ubuntu-24.04
     container: mirror.gcr.io/library/debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
@@ -95,6 +143,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           submodules: recursive
 
       - uses: ./ext/trame/.github/actions/setup-formula-linux
@@ -105,13 +154,13 @@ jobs:
         run: ./build.sh release
 
       - name: Package and sign (towertool release dist)
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: ./build/towertool release dist ${{ github.ref_name }}
+        run: ./build/towertool release dist "$GITHUB_REF_NAME"
 
       - name: Package (a try, unsigned)
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        if: github.event_name == 'workflow_dispatch'
         run: ./build/towertool package
 
       - uses: actions/upload-artifact@v4
@@ -122,15 +171,20 @@ jobs:
 
   publish:
     name: Publish
-    needs: [proof, windows, linux]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [source, proof, windows, linux]
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true   # (towertool reads the toolkit's update package)
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
 
       - uses: ./ext/trame/.github/actions/setup-formula-linux
 
@@ -139,15 +193,43 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Publish (towertool release publish)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          # (the earlier feed goes to sachahjkl/opencode_native: a token with the right to write its releases)
-          EARLIER_GH_TOKEN: ${{ secrets.EARLIER_GH_TOKEN }}
+      - name: Build the release tool
         run: |
           mkdir -p build
           formula build --emit obj --collection trame=ext/trame/src --collection vendor=ext/trame/vendor tools/towertool -o build/towertool.o
           cc -no-pie build/towertool.o -lm -ldl -lpthread -o build/towertool
           rm -f build/towertool.o
-          ./build/towertool release publish ${{ github.ref_name }} dist
+
+      - uses: ./ext/trame/.github/actions/prepare-macos-download
+        id: macos
+        if: needs.source.outputs.stable-version != ''
+        with:
+          name: Tower
+          version: ${{ needs.source.outputs.stable-version }}
+          branch: release/${{ needs.source.outputs.stable-version }}
+          commit: ${{ github.sha }}
+
+      - uses: ./ext/trame/.github/actions/sign-macos-update
+        if: needs.source.outputs.stable-version != ''
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        with:
+          tool: ./build/towertool
+          directory: ${{ steps.macos.outputs.directory }}
+          version: ${{ needs.source.outputs.stable-version }}
+          channel: stable
+
+      - name: Stage the signed Mac download
+        if: needs.source.outputs.stable-version != ''
+        env:
+          DIRECTORY: ${{ steps.macos.outputs.directory }}
+          VERSION: ${{ needs.source.outputs.stable-version }}
+        run: |
+          cp "$DIRECTORY/tower-$VERSION-macos-arm64.dmg"{,.sha256} \
+            "$DIRECTORY/update-macos-arm64-stable.json"{,.sig} dist/
+
+      - name: Publish (towertool release publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.source.outputs.tag-object }}
+        run: ./build/towertool release publish "$GITHUB_REF_NAME" "$TAG_OBJECT" dist

@@ -1,7 +1,8 @@
 # macOS launch admission
 
 The canonical profile has one writer. Debug and release share its claim. Runs with connection overrides
-and hidden checks take the claim without publishing a listener. They keep it until exit.
+and hidden checks take the claim without publishing a listener. The shutdown worker owns the
+release of this claim. AppKit never closes the lock, and the listener worker never receives it.
 Escape literal backslashes before the toolkit derives its key. It otherwise treats them as directory separators.
 
 One connection carries one launch. The listener acknowledges a launch only after it owns a validated
@@ -20,5 +21,5 @@ Leave each completed attachment in the requested draft, even if the user has lef
 
 At shutdown, close admission before waiting for storage. Keep the claim while writes finish and until
 the listener and launch queue reach their final state. The listener must finish its current handler before
-the shutdown worker discards acknowledged launches. If any publisher is still unaccounted for, process exit
-releases the claim.
+the shutdown worker discards acknowledged launches. A private run has no listener to wait for.
+If any publisher is still unaccounted for, process exit releases the claim and Tower does not restart.

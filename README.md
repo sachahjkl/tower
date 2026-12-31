@@ -27,7 +27,8 @@ from the sources, with its menu entry and its icon); `nix profile upgrade tower`
 
 **Mac (Apple Silicon, macOS 13 or later):** Download the DMG and its `.sha256` file from the [latest release](https://github.com/sachahjkl/tower/releases/latest).
 In Terminal, run `shasum -a 256` followed by the DMG path. Compare the result with the hash in the `.sha256` file.
-If the checksum matches, open the DMG and drag Tower to Applications. To update, replace the existing app.
+If the checksum matches, open the DMG and drag Tower to Applications.
+For later stable releases, open Settings → Updates. Restart Tower when you are ready to use the new version.
 The app has an ad hoc signature. Apple has not notarized it. macOS can block the first launch.
 See [Mac profiles and connections](docs/darwin-development.md#profile-and-connection) for OpenCode and SSH setup.
 

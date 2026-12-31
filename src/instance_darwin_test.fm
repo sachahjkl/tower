@@ -98,6 +98,67 @@ darwin_instance_names_follow_the_profile :: proc(t: ^testing.T) {
 	testing.expect(t, backslash.name != primary.name && backslash.name != escape.name)
 }
 
+@(test)
+darwin_private_profile_releases_before_restart :: proc(t: ^testing.T) {
+	nonce: u64
+	darwin.arc4random_buf(&nonce, size_of(nonce))
+	options := profile_instance_options(fmt.temp("/isolated/tower/private-{}-{}", os.pid(), nonce))
+	launches: Darwin_Launches
+	startup, _ := cli_read({"--size=960x640", "--pref=general.start=last"})
+	claim      := Darwin_Claim {options = startup}
+	lock: [darwin.PATH_MAX]u8
+	defer {
+		instance.owner_stop(&launches.private_owner)
+		if lock[0] != 0 { testing.expect_value(t, os.remove(string(cstring(&lock[0]))), os.Error.None) }
+	}
+	darwin_profile_claim(&claim, &launches, options)
+	if !testing.expect(t, claim.outcome == .First && claim.error == "" && launches.server == nil) do return
+	if !testing.expect_value(t, darwin.fcntl(launches.private_owner.lock, darwin.F_GETPATH, &lock), 0) do return
+
+	// No listener can accept the launch, and an unsafe shutdown cannot give up the claim.
+	testing.expect_value(t, instance.send(options, launch_message({})), instance.Outcome.Unresponsive)
+	testing.expect(t, !instance_finish(release_profile = false, launches = &launches))
+	busy, unexpected := instance.acquire(options, nil)
+	if busy == .First { instance.owner_stop(&unexpected) }
+	testing.expect_value(t, busy, instance.Outcome.Unresponsive)
+
+	if !testing.expect(t, instance_finish(release_profile = true, launches = &launches)) do return
+	testing.expect(t, !instance_finish(release_profile = true, launches = &launches))
+	replacement, owner := instance.acquire(options, nil)
+	if testing.expect_value(t, replacement, instance.Outcome.First) { instance.owner_stop(&owner) }
+}
+
+@(test)
+darwin_restart_retains_only_run_overrides :: proc(t: ^testing.T) {
+	args := []string {
+		"-psn_0_12345", "--url=http://127.0.0.1:4096", "--password=example", "--server=saved",
+		"--pref", "general.start=home", "--pref=general.start=last", "--scale=1.5", "--size=960x640",
+		"--font-dir=fonts with spaces", "--slow-motion=0.5", "--no-fixed-surface",
+		"--session=ses_old", "--find=old", "--attach=once.txt", "--settings", "--frames=0", "--seek-subagent",
+	}
+	restart, ok := darwin_restart_arguments(args)
+	if !testing.expect(t, ok) do return
+	directory, error := os.working_directory(context.temp_allocator)
+	if !testing.expect_value(t, error, os.Error.None) do return
+	expected := []string {
+		"--server=saved",
+		"--pref=general.start=home", "--pref=general.start=last", "--scale=1.5", "--size=960x640",
+		fmt.temp("--font-dir={}", path.join(directory, "fonts with spaces")), "--slow-motion=0.5", "--no-fixed-surface",
+	}
+	if !testing.expect_value(t, len(restart), len(expected)) do return
+
+	for word, index in expected { testing.expect_value(t, restart[index], word) }
+
+	_, _, refused := cli.check({}, OPTIONS, restart)
+	testing.expect(t, !refused)
+	options, invalid_frames := cli_read(restart)
+	testing.expect(t, invalid_frames == nil && instance_own_run(options))
+	testing.expect_value(t, options.frames, NO_FRAME_CHECK)
+	testing.expect_value(t, options.session, "")
+	testing.expect_value(t, options.url, "")
+	testing.expect_value(t, options.password, "")
+}
+
 @(private = "file")
 Launch_Fixture :: struct {
 	launches: Darwin_Launches,
@@ -279,13 +340,13 @@ darwin_instance_checked_admission_refuses_full_and_closing :: proc(t: ^testing.T
 	testing.expect_value(t, closing, instance.Outcome.Unresponsive)
 	testing.expect_value(t, instance.send(fixture.options, message), instance.Outcome.Unresponsive)
 	testing.expect_value(t, ui.post_queue_stats(&launches.queue).posted, u64(capacity))
-	instance_finish(release_profile = false, launches = launches)
+	testing.expect(t, !instance_finish(release_profile = false, launches = launches))
 	testing.expect_value(t, ui.post_queue_stats(&launches.queue).dropped, u64(capacity))
 	still_owned, unexpected := instance.acquire(fixture.options, nil)
 	if still_owned == .First { instance.owner_stop(&unexpected) }
 	testing.expect_value(t, still_owned, instance.Outcome.Unresponsive)
 
-	launch_fixture_stop(&fixture)
+	if !testing.expect(t, instance_finish(release_profile = true, launches = launches)) do return
 	testing.expect_value(t, ui.post_queue_stats(&launches.queue).dropped, u64(capacity))
 	testing.expect_value(t, instance.send(fixture.options, message), instance.Outcome.Unresponsive)
 	first, owner := instance.acquire(fixture.options, nil)

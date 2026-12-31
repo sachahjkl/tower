@@ -1,4 +1,4 @@
-// The updater verifies signed downloads on a worker. The instance owner starts the candidate
+// Trame replaces the complete Mac bundle. On Windows and Linux the instance owner starts the candidate
 // from a staged file. Only a ready candidate can replace the installed executable.
 // The package manager owns Nix installations. See docs/updates.md.
 #module tower
@@ -8,6 +8,7 @@
 fmt :: #import "std:format"
 #import "std:log"
 #import "std:math"
+#import "std:os"
 host :: #import "trame:host"
 i18n :: #import "trame:i18n"
 prefs_page :: #import "trame:prefs_page"
@@ -23,18 +24,21 @@ UPDATE_CHANNELS := [2]update.Channel {
 	{"beta", "https://github.com/sachahjkl/tower/releases/download/channel-beta/"},
 }
 
+// The rolling beta contains only Windows and Linux programs.
+UPDATE_CHANNEL_COUNT :: target.OS == .Darwin ?1: 2
+
 // Their names and words, for the standard Updates set (settings preferences register).
 UPDATE_CHANNEL_NAMES: [2]string = ["stable", "beta"]
 UPDATE_CHANNEL_LABELS := [2]string {i18n.later("Stable"), i18n.later("Beta")}
 
 // At the start, once the preferences are read. A run without a preferences' file (a test) starts none.
 updates_start :: proc(app: ^App) {
-	#if target.OS == .Darwin { return }
 	if app.updates.updater != nil || app.prefs_file == "" do return
 	prefs_page.updates_start(&app.updates, {
 			product = tower_update.PRODUCT, repository = "sachahjkl/tower", version = APP_VERSION,
-			exe = app.exe, stage_for_handoff = app.instance_server != nil,
-			channels = UPDATE_CHANNELS[:], prefs = &app.cfg_prefs, install = &app.install, state = &app.state, window = app.win,
+			exe = app.exe, stage_for_handoff = target.OS != .Darwin && app.instance_server != nil,
+			channels = UPDATE_CHANNELS[:UPDATE_CHANNEL_COUNT], prefs = &app.cfg_prefs,
+			install = target.OS == .Darwin ? nil: &app.install, state = &app.state, window = app.win,
 		})
 }
 
@@ -75,7 +79,7 @@ update_phase :: proc(app: ^App) -> update.Phase {
 // A staged update needs both processes during the exchange. Ordinary restarts release
 // the instance first so the new process does not forward its request to the old one.
 app_restart :: proc(app: ^App) {
-	if update_phase(app) == .Staged {
+	if target.OS != .Darwin && update_phase(app) == .Staged {
 		live_update_request(app)
 		return
 	}
@@ -88,8 +92,16 @@ app_restart :: proc(app: ^App) {
 // main's very end: the copy Restart asked for. (The window is gone: a failure is the log's.)
 app_launch_after :: proc(app: ^App) {
 	if app.launch_after == "" do return
-	// (setup.launch: on Windows the new copy may take the foreground, so it comes back in front, not behind)
-	if !setup.launch(app.launch_after) { log.error(fmt.temp("restart: {} could not be started", app.launch_after)) }
+	arguments: []string
+	#if target.OS == .Darwin {
+		ok: bool
+		arguments, ok = darwin_restart_arguments(os.args[1:])
+		if !ok {
+			log.error("restart: cannot prepare Tower's launch arguments")
+			return
+		}
+	}
+	if !setup.launch(app.launch_after, arguments) { log.error(fmt.temp("restart: {} could not be started", app.launch_after)) }
 }
 
 // The status bar's part: what the Updater has to say now, as a button (the toolkit's, as in every program).

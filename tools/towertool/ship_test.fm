@@ -1,5 +1,7 @@
+#+build !darwin
 #module towertool
 
+fmt :: #import "std:format"
 #import "std:testing"
 
 SETUP :: `APP_VERSION :: "1.2.3"`
@@ -31,22 +33,41 @@ what_is_a_version :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_run_is_the_one_of_this_commit :: proc(t: ^testing.T) {
-	list := `[{"databaseId":7,"headSha":"aaa"},{"databaseId":8,"headSha":"bbb"}]`
-	testing.expect_value(t, run_of_sha(list, "bbb"), i64(8))
-	testing.expect_value(t, run_of_sha(list, "ccc"), i64(0))
-	testing.expect_value(t, run_of_sha("not json", "bbb"), i64(0))
+a_run_matches_the_release_branch_commit_and_event :: proc(t: ^testing.T) {
+	fake_release_replies = qualified_release_replies()
+	selected := release_run(RELEASE_CI_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "workflow_dispatch", fake_release_capture)
+	testing.expect(t, selected.passed && selected.id == MANUAL_CI_RUN_ID && selected.attempt == MANUAL_CI_ATTEMPT)
+
+	for pair in ([2][2]string {
+			{"master", FIXTURE_COMMIT}, {FIXTURE_BRANCH, FIXTURE_MASTER_COMMIT},
+		}) {
+		fake_release_replies.manual_ci = fixture_run(MANUAL_CI_RUN_ID, MANUAL_CI_ATTEMPT, RELEASE_CI_WORKFLOW, pair[0], pair[1], "workflow_dispatch", "success")
+		selected = release_run(RELEASE_CI_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "workflow_dispatch", fake_release_capture)
+		testing.expect_value(t, selected.id, i64(0))
+	}
+
+	fake_release_replies.manual_ci = fixture_run(MANUAL_CI_RUN_ID, MANUAL_CI_ATTEMPT, RELEASE_CI_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "push", "success")
+	testing.expect_value(t, release_run(RELEASE_CI_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "workflow_dispatch", fake_release_capture).id, i64(0))
 }
 
-// A commit whose CI passed is not run again; a run that failed, was cancelled or still runs is no green run.
 @(test)
-a_green_run_of_this_commit_is_not_run_again :: proc(t: ^testing.T) {
-	list := `[{"databaseId":9,"headSha":"bbb","conclusion":""},{"databaseId":8,"headSha":"bbb","conclusion":"success"},{"databaseId":7,"headSha":"aaa","conclusion":"failure"}]`
-	testing.expect(t, green_run_of_sha(list, "bbb"), "a success of bbb, beside a run that goes on")
-	testing.expect(t, !green_run_of_sha(list, "aaa"), "a failure")
-	testing.expect(t, !green_run_of_sha(`[{"databaseId":9,"headSha":"ccc","conclusion":"cancelled"}]`, "ccc"), "cancelled")
-	testing.expect(t, !green_run_of_sha(list, "ddd"), "no run")
-	testing.expect(t, !green_run_of_sha("not json", "bbb"), "no answer")
+pages_requires_a_successful_deployment_step :: proc(t: ^testing.T) {
+	PAGES_RUN_ID :: 17
+	PAGES_ATTEMPT :: 4
+	run := Release_Run {id = PAGES_RUN_ID, attempt = PAGES_ATTEMPT, passed = true}
+	fake_release_replies = {
+		jobs_endpoint = fmt.temp("{}/actions/runs/{}/attempts/{}/jobs?per_page=100", RELEASE_API, PAGES_RUN_ID, PAGES_ATTEMPT),
+		jobs = fixture_jobs(RELEASE_PAGES_JOB, RELEASE_PAGES_STEP, "success", PAGES_ATTEMPT),
+	}
+	testing.expect(t, release_step_passed(run, FIXTURE_COMMIT, RELEASE_PAGES_JOB, RELEASE_PAGES_STEP, fake_release_capture))
+
+	for outcome in ([]string { "skipped", "failure", "cancelled", "" }) {
+		fake_release_replies.jobs = fixture_jobs(RELEASE_PAGES_JOB, RELEASE_PAGES_STEP, outcome, PAGES_ATTEMPT)
+		testing.expect(t, !release_step_passed(run, FIXTURE_COMMIT, RELEASE_PAGES_JOB, RELEASE_PAGES_STEP, fake_release_capture))
+	}
+
+	fake_release_replies.jobs = fixture_jobs(RELEASE_PAGES_JOB, RELEASE_PAGES_STEP, "success", PAGES_ATTEMPT - 1)
+	testing.expect(t, !release_step_passed(run, FIXTURE_COMMIT, RELEASE_PAGES_JOB, RELEASE_PAGES_STEP, fake_release_capture), "the previous attempt does not count")
 }
 
 @(test)

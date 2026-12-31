@@ -1,5 +1,6 @@
 #module towertool
 
+#import "std:collections"
 #import "std:os"
 #import "std:threads"
 #import "std:encoding/json"
@@ -19,7 +20,7 @@ WATCH_INTERVAL :: "20"
 // What must hold before anything leaves. "": it does. The texts are those of the files, so that a test can give them.
 not_ready :: proc(version, branch, setup, changelog, readme: string) -> string {
 	if !version_is_valid(version) { return fmt.temp("{} is not a version", version) }
-	if branch != fmt.temp("release/{}", version) { return fmt.temp("the branch is {}, not release/{}", branch, version) }
+	if branch != release_branch(version) { return fmt.temp("the branch is {}, not release/{}", branch, version) }
 	if !strings.contains(setup, fmt.temp("APP_VERSION :: \"{}\"", version)) { return "src/setup.fm says another version" }
 	if !strings.contains(changelog, fmt.temp("## [{}] - ", version)) { return "CHANGELOG.md has no section for it" }
 	if !strings.contains(changelog, fmt.temp("[{}]: https://", version)) { return "CHANGELOG.md has no link for it" }
@@ -28,52 +29,24 @@ not_ready :: proc(version, branch, setup, changelog, readme: string) -> string {
 }
 
 version_is_valid :: proc(v: string) -> bool {
-	dots    := 0
-	last: u8 = '.'
+	parts := strings.split(v, ".", context.temp_allocator) or_else nil
+	if len(parts) != 3 do return false
 
-	for i in 0..<len(v) {
-		c := v[i]
-		switch c {
-		case '.':
-			if last == '.' do return false
-			dots += 1
-		case '0'..='9':
-		case:
-			return false
-		}
-		last = c
+	for part in parts {
+		if !version_number_is_valid(part) do return false
 	}
 
-	return dots == 2 && last != '.'
+	return true
 }
 
-// The id of the first run of `sha` in what `gh run list --json databaseId,headSha` says. 0: none.
-run_of_sha :: proc(list, sha: string) -> i64 {
-	root, err := json.parse(transmute([]byte) list, allocator = context.temp_allocator)
-	if err.kind != .None do return 0
-	arr, ok := root.(json.Array)
-	if !ok do return 0
+version_number_is_valid :: proc(number: string) -> bool {
+	if number == "" || (len(number) > 1 && number[0] == '0') do return false
 
-	for e in json.array_slice(&arr) {
-		if json.text(e, "headSha") == sha { return i64(json.integer(e, "databaseId")) }
+	for index in 0..<len(number) {
+		if number[index] < '0' || number[index] > '9' do return false
 	}
 
-	return 0
-}
-
-// Whether `gh run list --json databaseId,headSha,conclusion` holds a green run of `sha`: a ship started again after it
-// stopped (a lost shell, the tag's step) does not run the same commit's CI a second time.
-green_run_of_sha :: proc(list, sha: string) -> bool {
-	root, err := json.parse(transmute([]byte) list, allocator = context.temp_allocator)
-	if err.kind != .None do return false
-	arr, ok := root.(json.Array)
-	if !ok do return false
-
-	for e in json.array_slice(&arr) {
-		if json.text(e, "headSha") == sha && json.text(e, "conclusion") == "success" { return true }
-	}
-
-	return false
+	return true
 }
 
 // The version in a manifest of an update.
@@ -84,11 +57,10 @@ manifest_version :: proc(text: string) -> string {
 }
 
 @(private = "file")
-find_run :: proc(workflow, sha: string) -> string {
+find_run :: proc(workflow, branch, sha, event: string, previous: i64 = 0) -> string {
 	for _ in 0..<RUN_FOUND_TRIES {
-		if list, code := toolbox.capture({ "gh", "run", "list", "--workflow", workflow, "--limit", "10", "--json", "databaseId,headSha" }); code == 0 {
-			if id := run_of_sha(list, sha); id != 0 { return fmt.temp("{}", id) }
-		}
+		run := release_run(workflow, branch, sha, event, release_capture)
+		if run.id != 0 && run.id != previous do return fmt.temp("{}", run.id)
 		threads.sleep(RUN_FOUND_WAIT)
 	}
 
@@ -98,6 +70,16 @@ find_run :: proc(workflow, sha: string) -> string {
 
 @(private = "file")
 watch :: proc(id: string) -> bool { return run("gh", "run", "watch", id, "--interval", WATCH_INTERVAL, "--exit-status") }
+
+@(private = "file")
+watch_dispatch :: proc(workflow, branch, sha: string, previous: i64, options: []string = {}) -> bool {
+	command := collections.array_make(string, allocator = context.temp_allocator)
+	_        = collections.append_slice(&command, {"gh", "workflow", "run", workflow, "--ref", branch})
+	_        = collections.append_slice(&command, options)
+	if !toolbox.run(collections.to_slice(&command), {}) do return false
+	id := find_run(workflow, branch, sha, "workflow_dispatch", previous)
+	return id != "" && watch(id)
+}
 
 // A release may fail on a network that hiccups, and only that is tried again.
 @(private = "file")
@@ -124,32 +106,29 @@ network_hiccup :: proc(log: string) -> bool {
 	return false
 }
 
-// The first run is master's own. Another is a new one: a run started again has two artifacts of the site, and is refused.
+// The first run is master's own. A successful workflow can leave deployment skipped.
 @(private = "file")
 deploy_site :: proc(sha: string) -> bool {
-	pages := find_run("pages.yml", sha)
-	if pages != "" && watch(pages) do return true
+	if site_deployed(sha, "workflow_run") do return true
+	pages := find_run(RELEASE_PAGES_WORKFLOW, "master", sha, "push")
+	if pages != "" && watch(pages) && site_deployed(sha, "push") do return true
 
 	for try in 2..=SITE_TRIES {
 		threads.sleep(SITE_WAIT)
-		list, _ := toolbox.capture({"gh", "run", "list", "--workflow", "pages.yml", "--limit", "1", "--json", "databaseId,headSha"})
-		last    := run_of_sha(list, sha)
-		if !run("gh", "workflow", "run", "pages.yml", "--ref", "master") do continue
-
-		for _ in 0..<RUN_FOUND_TRIES {
-			threads.sleep(RUN_FOUND_WAIT)
-			now, _ := toolbox.capture({"gh", "run", "list", "--workflow", "pages.yml", "--limit", "1", "--json", "databaseId,headSha"})
-			id     := run_of_sha(now, sha)
-			if id != 0 && id != last {
-				if watch(fmt.temp("{}", id)) do return true
-				break
-			}
-		}
-
+		if site_deployed(sha, "workflow_run") do return true
+		if release_branch_tip("master", release_capture) != sha do return false
+		last := release_run(RELEASE_PAGES_WORKFLOW, "master", sha, "workflow_dispatch", release_capture)
+		if watch_dispatch(RELEASE_PAGES_WORKFLOW, "master", sha, last.id) && site_deployed(sha, "workflow_dispatch") do return true
 		_ = os.write_standard_error(fmt.temp("ship: the site, try {}, failed\n", try))
 	}
 
 	return false
+}
+
+@(private = "file")
+site_deployed :: proc(sha, event: string) -> bool {
+	pages := release_run(RELEASE_PAGES_WORKFLOW, "master", sha, event, release_capture)
+	return release_step_passed(pages, sha, RELEASE_PAGES_JOB, RELEASE_PAGES_STEP, release_capture)
 }
 
 @(private = "file")
@@ -181,7 +160,9 @@ run_ship :: proc(args: []string) -> cli.Exit {
 	sha      = strings.trim_space(sha)
 	base, _ := toolbox.capture({"git", "rev-parse", "origin/master"})
 	base     = strings.trim_space(base)
-	_        = os.write_standard_output(fmt.temp("ship: {}, commit {}, on master {}\n", version, sha[:7], base[:7]))
+	if !release_sha(sha) || !release_sha(base) do return stop("cannot identify the release or master commit")
+	if why := release_changelog(version, sha, release_capture); why != "" do return stop(why)
+	_ = os.write_standard_output(fmt.temp("ship: {}, commit {}, on master {}\n", version, sha[:7], base[:7]))
 	if dry { _ = os.write_standard_output("ship: ready, nothing done\n"); return .Done }
 
 	totals := strings.trim_space(read_text(".github/test-totals"))
@@ -200,24 +181,25 @@ run_ship :: proc(args: []string) -> cli.Exit {
 	if !run("git", "push", "-q", "--atomic", "origin", fmt.temp("{}:refs/heads/{}", sha, branch), note) {
 		return stop("the release branch and signed test result were not pushed")
 	}
-	runs, _ := toolbox.capture({"gh", "run", "list", "--workflow", "ci.yml", "--branch", branch, "--event", "workflow_dispatch", "--commit", sha, "--json", "databaseId,headSha,conclusion"})
-	if green_run_of_sha(runs, sha) {
-		_ = os.write_standard_output(fmt.temp("ship: CI is already green for {}\n", sha[:7]))
-	} else {
-		if !run("gh", "workflow", "run", "ci.yml", "--ref", branch) { return stop("CI did not start") }
-		ci := find_run("ci.yml", sha)
-		if ci == "" || !watch(ci) { return stop("CI is not green: no tag, master untouched") }
-	}
+	ci := release_run(RELEASE_CI_WORKFLOW, branch, sha, "workflow_dispatch", release_capture)
+	if !ci.passed && !watch_dispatch(RELEASE_CI_WORKFLOW, branch, sha, ci.id) do return stop("CI is not green: no tag, master untouched")
+	apple := find_run(RELEASE_DARWIN_WORKFLOW, branch, sha, "push")
+	if apple == "" || !watch(apple) { return stop("Apple Silicon tests failed or are missing: no tag, master untouched") }
+	replay := release_run(RELEASE_DARWIN_WORKFLOW, branch, sha, "workflow_dispatch", release_capture)
+	if !release_step_passed(replay, sha, RELEASE_DARWIN_JOB, RELEASE_REPLAY_STEP, release_capture) &&
+	!watch_dispatch(RELEASE_DARWIN_WORKFLOW, branch, sha, replay.id, {"-f", "input_replay=true"}) do return stop("Apple input replay did not pass: no tag, master untouched")
 
 	if !run("git", "fetch", "-q", "origin") do return stop("no answer from origin")
 	now, _ := toolbox.capture({"git", "rev-parse", "origin/master"})
 	if strings.trim_space(now) != base { return stop("origin/master moved during CI: no tag") }
-	if !run("git", "tag", "-a", tag, sha, "-m", fmt.temp("Tower {}", version)) { return stop("no tag") }
-	if !run("git", "push", "-q", "origin", tag) { return stop("the tag was not pushed") }
-	release := find_run("release.yml", sha)
+	if _, why := release_availability(tag, release_capture); why != "" do return stop(why)
+	if why := release_candidate(version, sha, false, release_capture); why != "" do return stop(why)
+	if !run("git", "tag", "--sign", tag, sha, "-m", fmt.temp("Tower {}", version)) { return stop("the release tag could not be signed") }
+	if !run("git", "push", "-q", "origin", fmt.temp("refs/tags/{}:refs/tags/{}", tag, tag)) { return stop("the tag was not pushed") }
+	release := find_run(RELEASE_WORKFLOW, tag, sha, "push")
 	if release == "" || !watch_release(release) { return stop("the release failed: master untouched") }
 
-	if !run("git", "push", "-q", "origin", fmt.temp("{}^{{commit}}:refs/heads/master", tag)) { return stop("master was not pushed") }
+	if !run("git", "push", "-q", "origin", fmt.temp("{}:refs/heads/master", sha)) { return stop("master was not pushed") }
 	// (published: the site follows, what is left is tidying up, and a failure there undoes nothing)
 	site := deploy_site(sha)
 	if !site { _ = os.write_standard_error("ship: published, but the site was not deployed: gh workflow run pages.yml --ref master, later\n") }

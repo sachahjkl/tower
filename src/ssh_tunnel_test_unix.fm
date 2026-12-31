@@ -24,7 +24,9 @@ while [ "$#" -gt 2 ]; do
 done
 if [ -z "$forward" ]; then
     case "$2" in *opencode/service.json*"opencode service start"*) ;; *) exit 9 ;; esac
-    printf '%s\n' '{"url":"http://127.0.0.1:28894/","password":"secret"}'
+    host=127.0.0.1
+    if [ "$1" = user@workstation ]; then host=0.0.0.0; fi
+    printf '{"url":"http://%s:28894/","password":"secret"}\n' "$host"
     exit 0
 fi
 case "$forward" in 127.0.0.1:[0-9]*:127.0.0.1:28894) ;; *) exit 10 ;; esac
@@ -81,6 +83,21 @@ ssh_tunnel_share_restart_and_stop :: proc(t: ^testing.T) {
 }
 
 @(test)
+ssh_tunnel_forwards_a_wildcard_listener_over_loopback :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+
+			for address in ([]string { "ssh user@workstation", "ssh://user@workstation" }) {
+				tunnel: SSH_Tunnel
+				defer ssh_tunnel_destroy(&tunnel)
+				route, ok := ssh_route_with(&tunnel, address, {"sh", "-c", FAKE_SSH, "ssh"})
+				testing.expect(t, ok && strings.has_prefix(route.base, "http://127.0.0.1:"), address)
+				testing.expect_value(t, route.auth, SSH_FIXTURE_AUTHORIZATION)
+			}
+		}, t)
+}
+
+@(test)
 ssh_tunnel_requires_ready_marker :: proc(t: ^testing.T) {
 	_ = testkit.run_worker(t, proc(data: rawptr) {
 			t := (^testing.T)(data)
@@ -133,7 +150,7 @@ cat() {
 			tunnel: SSH_Tunnel
 			defer ssh_tunnel_destroy(&tunnel)
 			// An existing service on a nonstandard port must be reused. A stopped service must start.
-			statuses := []string {"http://127.0.0.1:28894", "stopped"}
+			statuses := []string {"http://127.0.0.1:28894", "http://0.0.0.0:28894", "stopped"}
 
 			for status in statuses {
 				deadline  := time.monotonic_advance(time.monotonic_now(), DISCOVERY_FIXTURE_TIMEOUT)

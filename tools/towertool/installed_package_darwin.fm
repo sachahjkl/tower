@@ -1,0 +1,114 @@
+#module towertool
+
+cli :: #import "trame:cli"
+toolbox :: #import "trame:toolbox"
+#import "std:collections"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+
+// Trame calls this while it still owns the verified installation from the disk image.
+run_installed_package :: proc(args: []string) -> cli.Exit {
+	if len(args) != 2 do return .Usage
+	allocator := context.temp_allocator
+	if os.get_env("GITHUB_ACTIONS", allocator) != "true" || os.get_env("RUNNER_OS", allocator) != "macOS" {
+		return toolbox.done("the installed package checks require an isolated macOS runner")
+	}
+	root   := os.canonical_path(args[1], allocator) or { return toolbox.done("cannot resolve the installation directory") }
+	bundle := os.canonical_path(args[0], allocator) or { return toolbox.done("cannot resolve the installed bundle") }
+	if bundle != fmt.temp("{}/Applications/Tower.app", root) do return toolbox.done("expected Tower.app in the private Applications directory")
+
+	version := toolbox.project_version(tower_project())
+	if version == "" do return toolbox.done("cannot read the release source version")
+	plist := fmt.temp("{}/Contents/Info.plist", bundle)
+
+	for field in ([4][2]string {
+			{"CFBundleIdentifier", "software.froment.tower"},
+			{"CFBundleExecutable", "tower"},
+			{"CFBundleShortVersionString", version},
+			{"CFBundleVersion", version},
+		}) {
+		value, code := toolbox.capture({"/usr/libexec/PlistBuddy", "-c", fmt.temp("Print :{}", field[0]), plist})
+		if code != 0 || value != fmt.temp("{}\n", field[1]) do return toolbox.done(fmt.temp("installed {} does not match {}", field[0], field[1]))
+	}
+
+	binary := fmt.temp("{}/Contents/MacOS/tower", bundle)
+	version_log, ok := installed_package_run(root, "version", {binary, "--version"})
+	if !ok || read_text(version_log) != fmt.temp("tower {}\n", version) do return toolbox.done("the installed executable reports a different version")
+
+	// A closed loopback port keeps both frame checks independent of any installed server.
+	OFFLINE :: "--url=http://127.0.0.1:1"
+	zero_log, zero_ok := installed_package_run(root, "frames-zero", {binary, OFFLINE, "--frames=0"})
+	if !zero_ok || !toolbox.run({ "/usr/bin/grep", "-Eq", "^tower: 0 frames,", zero_log }) ||
+	strings.contains(read_text(zero_log), "first frame") do return toolbox.done("the installed executable did not report zero frames")
+
+	// Draw twice at a nondefault size without a display callback.
+	two_log, two_ok := installed_package_run(root, "frames-two", {binary, OFFLINE, "--frames=2", "--size=960x640"})
+	if !two_ok || !toolbox.run({ "/usr/bin/grep", "-Eq", "^tower: 2 frames, [1-9][0-9]* boxes, .*first frame [0-9]+[.][0-9] ms$", two_log }) {
+		return toolbox.done("the installed executable did not report two frames and a first frame time")
+	}
+
+	acp_log, acp_ok := installed_package_run(root, "installed-acp", {"./build/test_src"}, {
+			"FORMULA_TEST_FILTER=acp_service_preserves_refusal_and_cancels_the_active_turn",
+			fmt.temp("TOWER_ACP_TEST_APPLICATION={}", binary),
+		})
+	if !acp_ok || !installed_package_test_passed(acp_log) do return toolbox.done("the installed ACP check did not report one passing test")
+
+	// The installed-window tool bounds the test itself. Keep the runner's build caches during its build.
+	home   := os.get_env("HOME", allocator)
+	caches := [3]string {}
+
+	for cache, index in ([3][2]string {
+			{"CARGO_HOME", ".cargo"},
+			{"RUSTUP_HOME", ".rustup"},
+			{"ZIG_GLOBAL_CACHE_DIR", "Library/Caches/zig"},
+		}) {
+		value := os.get_env(cache[0], allocator)
+		if value == "" do value = fmt.temp("{}/{}", home, cache[1])
+		caches[index] = fmt.temp("{}={}", cache[0], value)
+	}
+
+	window_log, window_ok := installed_package_run(root, "installed-window",
+		{"./build/towertool", "test", "--installed-window", bundle, "build/macos/connected.png"}, caches, limit = 0)
+	if !window_ok || !installed_package_test_passed(window_log) do return toolbox.done("the installed window check did not report one passing test")
+	return .Done
+}
+
+@(private = "file")
+installed_package_run :: proc(root, label: string, command: []string, extra: []string = nil,
+	limit: time.Duration = 60 * time.Second) -> (log: string, ok: bool) {
+	profile, why := toolbox.macos_test_environment(root)
+	if why != "" {
+		_ = os.write_standard_error(fmt.temp("{}: {}\n", label, why))
+		return "", false
+	}
+	variables := collections.array_make(string, allocator = context.temp_allocator)
+	_ = collections.append_slice(&variables, profile)
+	_ = collections.append_slice(&variables, {"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost"})
+	_ = collections.append_slice(&variables, extra)
+	env := toolbox.env_with({
+			"CARGO_HOME", "RUSTUP_HOME", "ZIG_GLOBAL_CACHE_DIR",
+			"TRAME_DEVTOOLS", "TRAME_WINDOW_TEST", "TRAME_WINDOW_PNG", "TRAME_WINDOW_READY",
+			"FORMULA_TEST_FILTER", "FORMULA_TEST_TRAP", "TOWER_DEMO", "TOWER_TEST_APPKIT_MENU", "TOWER_TEST_BUNDLE",
+			"TOWER_TEST_WINDOW_PNG", "TOWER_ACP_TEST_APPLICATION", "TOWER_FAKE_ACP", "TOWER_FAKE_ACP_MARKER", "TOWER_BENCH_WINDOW",
+		}, extra = collections.to_slice(&variables))
+	if env == nil do return "", false
+	log = fmt.temp("{}/{}.log", root, label)
+	_   = os.write_standard_output(fmt.temp("\n== {} ==\n", label))
+	ok  = toolbox.run(command, {.env, .log, .limit})
+	_   = os.write_standard_output(read_text(log))
+	return
+}
+
+@(private = "file")
+installed_package_test_passed :: proc(log: string) -> bool {
+	text    := read_text(log)
+	summary := ""
+
+	for line in strings.lines_iterator(&text) {
+		if strings.has_prefix(line, "PASS ") do summary = line
+	}
+
+	return summary == "PASS 1 FAIL 0 TOTAL 1"
+}

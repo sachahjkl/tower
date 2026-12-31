@@ -55,7 +55,7 @@ purpose, the decisions, what was refused.
   Each target uses a separate Cargo graph. Trame merges the results into one file for distribution.
   The Nix package installs that file too. The application cannot rely on its download page for the notices.
 - The standalone Windows executable embeds the Agility SDK runtime. Keep Microsoft's original licence beside it.
-  Verify the licence from the merged distribution before any upload. Give both products' channels the same licence files.
+  Verify the licence from the merged distribution before any upload. Give both Tower channels the same licence files.
 - Windows checks and tags share the distribution library and its source stamp. Only the default branch can
   seed a cache for future tags. A successful release check covers the same commit when it reaches master.
   A cold cache still needs a distribution build on master, even when the tests already passed.
@@ -72,9 +72,9 @@ purpose, the decisions, what was refused.
   Trame embeds it in the Windows executable, so the build needs no separate resource compiler.
 - The interface is trame's. What the toolkit decides is in its own `src/md`; these files record only what this
   program decides on top of it.
-- The release tool advances master after both products and their channels have published. Deploy from that push.
+- The release tool advances master after Tower's version and rolling beta channel have published. Deploy from that push.
   Keep the current site until Trame verifies all three stable downloads. A beta manifest cannot authorize a stable download.
-  Linux and Windows use signed updates. The Mac app has a local signature and requires manual replacement.
+  All three platforms use signed updates. Only Stable carries the Apple Silicon update.
   Require the DMG and its SHA-256 file to match the release metadata. Explain the first launch warning on the site.
   Keep the download links in the HTML. A desktop hint can add a shortcut, but every file must remain reachable
   without JavaScript. Let mobile and unknown browsers choose instead of guessing their operating system.
@@ -85,6 +85,7 @@ purpose, the decisions, what was refused.
 ## File Index
 
 - [infrastructure/darwin.md](infrastructure/darwin.md): AppKit startup, profile ownership and transport limits.
+- [infrastructure/release.md](infrastructure/release.md): release source, publication boundary and retry policy.
 - [infrastructure/webview-darwin.md](infrastructure/webview-darwin.md): WebKit navigation, tab ownership and input in Preview.
 - [features/browser-capture.md](features/browser-capture.md): ownership of captured images until the browser tool replies.
 - [features/launch-admission.md](features/launch-admission.md): how macOS selects the process that owns a profile.
@@ -172,8 +173,7 @@ purpose, the decisions, what was refused.
   and remove button.
 - [features/logo.md](features/logo.md): the logo drawn by the tool in the suite's machined family; Tower's three
   designs (A shipped; B and C kept in the tool for the record) and why.
-- [features/rename-to-tower.md](features/rename-to-tower.md): Opencode Native becomes Tower: what moved, the two update
-  feeds of each release and the earlier one's repository, the old identity's facts, the adoption at the start.
+- [features/rename-to-tower.md](features/rename-to-tower.md): what moved, where the frozen update feed lives and how Tower adopts older installs.
 - [features/session-files.md](features/session-files.md): merge transcript files and links with OpenCode's asset
   index by occurrence, with source jumps and a shared viewer.
 - [features/swarm.md](features/swarm.md): the tree of a session's sub-agents, jobs and waits as a live graph; its own

@@ -177,6 +177,62 @@ session :: #import "trame:testkit/session"
 		window_print_sample("window", "first", first)
 		window_report("window_hover", hover)
 		window_report("window_typing", typing)
+		window_detached_caption(t, app)
+	}
+
+	@(private = "file")
+	window_detached_caption :: proc(t: ^testing.T, app: ^App) {
+		session_window_detach(app, BENCH_CHAT_ID, nil)
+		host.host_settle(&app.window)
+		state := window_detached_layout(t, app)
+		if state == nil || !window_expect_caption(t, state) do return
+
+		// Move the right edge far enough to change the available title width at either backing scale.
+		NARROWER_BY_POINTS :: 80
+		win    := state.window
+		before := win.size
+		platform.set_size(win, {int(f32(before.x) / win.dpi_scale) - NARROWER_BY_POINTS, int(f32(before.y) / win.dpi_scale)})
+		_ = platform.poll_events(win, false)
+		if !testing.expect(t, win.size.x < before.x, "the native detached window resized") do return
+		resized := window_detached_layout(t, app)
+		if resized != nil && window_expect_caption(t, resized) {
+			_ = os.write_standard_output("Detached session header cleared the native controls before and after resize\n")
+		}
+	}
+
+	@(private = "file")
+	window_detached_layout :: proc(t: ^testing.T, app: ^App) -> ^ui.State {
+		// Allow the detached host to receive its first native layout and the resize event.
+		LAYOUT_LIMIT :: 5 * time.Second
+		hosts    := [1]^host.Host {&app.window}
+		deadline := time.monotonic_advance(time.monotonic_now(), LAYOUT_LIMIT)
+
+		for time.monotonic_now() < deadline {
+			frame(app)
+			if state := ui.view_window_state(&app.program_views, SESSION_WINDOW_VIEW, BENCH_CHAT_ID); state != nil {
+				size := state.window.size
+				if state.window_size == { f32(size.x), f32(size.y) } && ui.box_find(state, "session_handle") != nil do return state
+			}
+			due, wake := host.hosts_due(hosts)
+			if due do continue
+			wait := window_wait_ms(deadline, wake)
+			if wait <= 0 do break
+			platform.wait_event(app.win, wait)
+			host.hosts_waited(hosts)
+		}
+
+		testing.fail_now(t, "the detached conversation did not build at the native window size")
+		return nil
+	}
+
+	@(private = "file")
+	window_expect_caption :: proc(t: ^testing.T, state: ^ui.State) -> bool {
+		width  := platform.darwin_caption_left_width(state.window)
+		logo   := ui.box_find(state, "hlogo")
+		handle := ui.box_find(state, "session_handle")
+		return testing.expect(t, width > 0 && logo != nil && handle != nil &&
+			logo.rect.min.x >= width && handle.rect.min.x >= width,
+			"the detached caption starts after the native window controls")
 	}
 
 	@(private = "file")

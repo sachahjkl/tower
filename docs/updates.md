@@ -1,10 +1,19 @@
 # Updates
 
-In Settings, open Updates. Select Stable or Beta. Select Check now to query the signed feed.
+In Settings, open Updates. On Windows and Linux, select Stable or Beta. Select Check now to query the signed feed.
 The command palette also has Check for updates. An installed copy can check automatically.
 A copy that runs from an unpacked archive announces available versions. Nix manages copies in `/nix/store`.
 
-## Switch versions during a conversation
+## Apple Silicon
+
+Tower follows Stable. The updater checks `update-macos-arm64-stable.json` and its `.sig`
+before it downloads `tower-<version>-macos-arm64.dmg`. It verifies the disk image and
+replaces the whole app. Finish local work before you restart. Restart opens the installed
+app after Tower releases the profile. Tower never asks for administrator rights.
+Restart keeps a saved server selection and window options. A temporary `--url` and
+`--password` apply only to the original run.
+
+## Switch versions during a conversation on Windows and Linux
 
 When the download is ready, use the restart button in the status bar. The current window keeps the
 session while the new version restores the draft, selection, layout and connections. The server keeps
@@ -86,12 +95,9 @@ Check for updates again to download a fresh copy.
 | `stable` | `releases/latest/download/` | releases `vX.Y.Z` |
 | `beta` | `releases/download/channel-beta/` (a rolling pre-release) | betas `vX.Y.Z-beta.N`, and every release |
 
-Each channel publishes `update-<platform>-<channel>.json` (`windows-x64`, `linux-x64`), its `.sig` and the program: on Linux the
-program alone, `tower-<version>-linux-x64`, beside the archive. Each release also writes the earlier feed, for the copies of
-Opencode Native: the same program as `opencode-native-<version>-<platform>` with that product's manifests
-(`EARLIER_PRODUCT`, its own signing context, the same key), published by `towertool release publish` to the repository
-`sachahjkl/opencode_native` (`$EARLIER_GH_TOKEN`), where those copies read
-([src/md/features/rename-to-tower.md](../src/md/features/rename-to-tower.md)). The check (`update.check_release` with
+On Windows and Linux, each channel publishes `update-<platform>-<channel>.json` (`windows-x64`, `linux-x64`), its `.sig` and the program: on Linux the
+program alone, `tower-<version>-linux-x64`, beside the archive. Existing Opencode Native copies can still update through the
+[published bridge](../src/md/features/rename-to-tower.md). Subsequent updates come from Tower. The check (`update.check_release` with
 this program's `PRODUCT`, `src/update/product.fm`) refuses, in this order: a signature that is not the built-in key's (the
 product's signing context + the manifest's bytes, Ed25519; the manifest is read only once it is signed), another channel (it is in what is signed: a beta's
 manifest served to stable is refused), another platform, a version that is not strictly newer, a file name that is not the
@@ -99,7 +105,7 @@ release's. After the download: the length, then the SHA-256 of the signed manife
 every channel's files, moves where they are read from, not what is trusted.
 
 Windows downloads include `LICENSE`, `THIRD-PARTY-NOTICES` and `LICENSE-Agility-SDK.txt` beside the executable.
-These files accompany both channels of Tower and Opencode Native. The publisher checks the Agility SDK licence
+These files accompany both Tower channels. The publisher checks the Agility SDK licence
 against its pinned SHA-256 before uploading any release files.
 
 For a live update, Tower verifies the download beside the current executable. The candidate starts from
@@ -136,6 +142,10 @@ The test builds log the IDs of streamed text events. Compare their union with a 
 The tests cover navigation from About to What's new and sidebar commands at wide and narrow widths.
 Use `towertool test --release-regressions` to run these two tests on their own.
 The signed proof totals count the update, tool and regular application suites.
+
+`towertool ship` signs an annotated version tag with the local Git signing key. GitHub must report the tag signature as
+valid. The signed test result still applies to the exact commit. A manual workflow run from a branch only packages
+unsigned files. A tag push publishes the version once. An existing release or draft blocks another publication.
 
 ## The key
 

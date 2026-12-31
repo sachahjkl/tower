@@ -21,7 +21,7 @@ This file records what moved and how an installed copy crosses.
 - **The licence**: product `tower`, tag `TWR1`, signing context `tower-licence-v1`, file `.towerlicence`, the same
   key pair. Nothing was sold under the old fields, so no issued licence breaks.
 
-## The updates: two feeds in each release
+## The updates: the earlier feed is frozen
 
 An installed copy of Opencode Native checks a manifest by its product (`"product"`, `.Wrong_Product`), its signature
 over the product's context (`.Bad_Signature`), and the file it names (`<product>-<version>-<platform>`,
@@ -30,20 +30,11 @@ newer version. The toolkit's design is trame's `src/md/features/identity-change.
 
 - **Tower's own product is `tower`** (`tower_update.PRODUCT`, context `tower-update-v1`), its files
   `tower-<version>-<platform>`, its channels on `github.com/sachahjkl/tower`.
-- **Each release also writes the earlier feed** (`towertool release dist`, `release_feeds`, `toolbox.update_earlier`):
-  the same program under Opencode Native's file name, with Opencode Native's manifests (`EARLIER_PRODUCT`, its own
-  context), in `build/dist/earlier`. The same key signs both: it is the publisher's.
-- **The earlier feed has a repository of its own: `sachahjkl/opencode_native`** (`EARLIER_REPOSITORY`), made again
-  after the repository is renamed `tower`. Both feeds name their manifests `update-<platform>-<channel>.json`, so they
-  cannot share one release. `release publish` puts the earlier feed in that repository's release of the same tag (its
-  latest: the stable channel) and its `channel-beta`, with the token `EARLIER_GH_TOKEN`. The new repository ends
-  GitHub's redirect of the old URLs, and from then on it answers them.
-- **Tower's versions continue above Opencode Native's last** (`EARLIER_LAST_VERSION`, 0.88.1): Tower starts at 0.89.0.
-  `update_earlier` refuses a version that is not above it, so a release cannot publish a feed every copy ignores.
-- An old copy of any age takes the update as any other and puts Tower in place of its own file. At its next start Tower
-  adopts the install (below).
-- **How long.** The earlier feed is written at each release while it costs little. Then it is frozen at its last release
-  and never deleted: an install older than the freeze arrives in two hops.
+- **The earlier feed remains at `sachahjkl/opencode_native`.** It serves the last Tower downloads published under the
+  Opencode Native product. Its manifests have a separate signing context. The current pipeline leaves those releases
+  and downloads intact.
+- An Opencode Native install reaches Tower in two hops. The published bridge first takes over the earlier install and
+  adopts it. Tower then checks its own feed.
 - Refused: one release under the old product only (a bridge). It is the frozen feed from its first day, and Tower's own
   check would read the old product's manifest until the next release.
 - Refused: keeping `opencode-native` forever as the update name. Every release file would carry the old name.
@@ -83,5 +74,4 @@ the log and the settings, with `Setup_Options.earlier` (`earlier()`: the old ide
 
 ## Later
 
-Once the earlier feed is frozen and no copy below Tower's first release is known, a release removes `EARLIER_*`,
-`earlier_identity`, the adoption, `EARLIER_PRODUCT` and the earlier feed's steps of the release tool.
+Keep `earlier_identity` and adoption so the bridge can still carry old installs forward.

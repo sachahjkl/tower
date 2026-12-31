@@ -1,13 +1,14 @@
 #+build !darwin
 #module towertool
 
-#import "std:collections"
 #import "std:memory"
 fmt :: #import "std:format"
 #import "std:os"
 #import "std:slice"
+#import "std:strings"
 #import "std:testing"
 signing :: #import "trame:signing"
+fixture :: #import "trame:testkit/update_fixture"
 toolbox :: #import "trame:toolbox"
 update :: #import "trame:update"
 tower_update :: #import "../../src/update"
@@ -16,12 +17,11 @@ tower_update :: #import "../../src/update"
 @(private = "file")
 TEST_SEED :: "Z3QtbGljZW5jZS1zYW1wbGUtZGV2LXNlZWQtMDAwMSE"
 
-// A release writes Tower's own manifests and, beside them, the earlier feed: the same program under Opencode Native's
-// file name, with that product's manifests, which a copy of Opencode Native verifies with its own context and key. A
-// version that is not above Opencode Native's last is refused: no copy of it would take it.
 @(test)
-the_release_writes_both_feeds :: proc(t: ^testing.T) {
-	dist := fmt.temp("{}/tower-feeds-{}", shots_temp_root(), os.pid())
+the_release_publishes_only_tower :: proc(t: ^testing.T) {
+	temporary := os.get_env("TMPDIR", context.temp_allocator)
+	if temporary == "" do temporary = shots_temp_root()
+	dist := fmt.temp("{}/tower-feeds-{}", temporary, os.pid())
 	defer _ = os.remove_all(dist)
 	testing.expect(t, os.make_directory_all(dist) == .None)
 	saved, had := os.lookup_env(toolbox.UPDATE_KEY_ENV, context.temp_allocator)
@@ -35,33 +35,174 @@ the_release_writes_both_feeds :: proc(t: ^testing.T) {
 	testing.expect_value(t, release_feeds(program, VERSION, false, dist), "")
 
 	// (the products as the test's key signs them)
-	seed, _      := signing.key_decode(TEST_SEED)
-	key, _       := signing.public_key_of(seed, context.temp_allocator)
-	own, earlier := tower_update.PRODUCT, tower_update.EARLIER_PRODUCT
-	own.public_key, earlier.public_key = key, key
+	seed, _ := signing.key_decode(TEST_SEED)
+	key, _  := signing.public_key_of(seed, context.temp_allocator)
+	own     := tower_update.PRODUCT
+	own.public_key = key
 
 	for c in ([2]string { "stable", "beta" }) {
 		name   := update.manifest_name(update.PLATFORM, c, context.temp_allocator)
 		m, err := manifest_read(own, fmt.temp("{}/{}", dist, name), c)
 		testing.expectf(t, err == .None && m.file == update.expected_file_name(own, VERSION, update.PLATFORM, context.temp_allocator), "Tower's {} manifest: {} {}", c, int(err), m.file)
-		e, eerr := manifest_read(earlier, fmt.temp("{}/{}/{}", dist, EARLIER_DIST, name), c)
-		file    := update.expected_file_name(earlier, VERSION, update.PLATFORM, context.temp_allocator)
-		testing.expectf(t, eerr == .None && e.file == file && e.version == VERSION, "the earlier {} manifest: {} {}", c, int(eerr), e.file)
-		testing.expect(t, os.exists(fmt.temp("{}/{}/{}", dist, EARLIER_DIST, file)), "the program under the earlier name")
-		_, cross := manifest_read(earlier, fmt.temp("{}/{}", dist, name), c)
-		testing.expect(t, cross != .None, "Tower's manifest is not valid as Opencode Native's")
 	}
 
-	late := fmt.temp("{}/{}", dist, update.expected_file_name(tower_update.PRODUCT, tower_update.EARLIER_LAST_VERSION, update.PLATFORM, context.temp_allocator))
-	testing.expect(t, os.write_entire_file(late, transmute([]byte) string("\x7fELF")) == .None)
-	testing.expect(t, release_feeds(late, tower_update.EARLIER_LAST_VERSION, false, dist) != "", "a version not above Opencode Native's last")
+	testing.expect(t, !os.exists(fmt.temp("{}/earlier", dist)))
 	check_release_licenses(t, dist, VERSION)
+	check_mac_release(t, dist, VERSION, own)
+	check_release_publication(t, dist)
+}
+
+@(test)
+release_program_manifests_match_the_staged_executables :: proc(t: ^testing.T) {
+	temporary := os.get_env("TMPDIR", context.temp_allocator)
+	if temporary == "" do temporary = shots_temp_root()
+	folder := fmt.temp("{}/tower-manifests-{}", temporary, os.pid())
+	defer _ = os.remove_all(folder)
+	if !testing.expect(t, os.make_directory_all(folder) == .None) do return
+
+	VERSION :: "1.2.3"
+	seed    := transmute([]byte) fixture.TEST_SEED
+	product := tower_update.PRODUCT
+	product.public_key, _ = signing.public_key_of(seed, context.temp_allocator)
+
+	for platform in ([2]string { update.PLATFORM_LINUX_X64, update.PLATFORM_WINDOWS_X64 }) {
+		data := memory.make_slice(byte, int(update.MIN_BINARY), context.temp_allocator) or_else nil
+		if !testing.expect(t, len(data) == update.MIN_BINARY) do return
+		copy(data, platform == update.PLATFORM_LINUX_X64 ?"ELF": "MZ")
+		program := update.expected_file_name(product, VERSION, platform, context.temp_allocator)
+		testing.expect(t, os.write_entire_file(fmt.temp("{}/{}", folder, program), data) == .None)
+
+		for channel in ([2]string { "stable", "beta" }) {
+			manifest := update.manifest_of(product, data, {version = VERSION, .platform, .channel}, context.temp_allocator)
+			path     := fmt.temp("{}/{}", folder, update.manifest_name(platform, channel, context.temp_allocator))
+			write_program_manifest(t, path, product, manifest, seed)
+		}
+	}
+
+	testing.expect_value(t, verify_release_programs(folder, VERSION, false, product), "")
+
+	for platform in ([2]string { update.PLATFORM_LINUX_X64, update.PLATFORM_WINDOWS_X64 }) {
+		beta_path      := fmt.temp("{}/{}", folder, update.manifest_name(platform, "beta", context.temp_allocator))
+		stable_name    := update.manifest_name(platform, "stable", context.temp_allocator)
+		stable_path    := fmt.temp("{}/{}", folder, stable_name)
+		program        := fmt.temp("{}/{}", folder, update.expected_file_name(product, VERSION, platform, context.temp_allocator))
+		data, readable := read_bytes(context.temp_allocator, program)
+		if !testing.expect(t, readable) do return
+		manifest := update.manifest_of(product, data, {version = VERSION, .platform, channel = "stable"}, context.temp_allocator)
+		testing.expect(t, os.remove(fmt.temp("{}.sig", stable_path)) == .None)
+		why := verify_release_programs(folder, VERSION, false, product)
+		testing.expect(t, strings.contains(why, stable_name), "missing Stable signature")
+		testing.expect(t, os.remove(stable_path) == .None)
+		testing.expect_value(t, verify_release_programs(folder, VERSION, true, product), "")
+		write_program_manifest(t, stable_path, product, manifest, seed)
+		data[len(data) - 1] = 1
+		testing.expect(t, os.write_entire_file(program, data) == .None)
+		why = verify_release_programs(folder, VERSION, true, product)
+		testing.expect(t, strings.contains(why, update.error_text(.Hash_Mismatch)), why)
+		testing.expect(t, os.write_entire_file(program, data[:len(data) - 1]) == .None)
+		why = verify_release_programs(folder, VERSION, true, product)
+		testing.expect(t, strings.contains(why, update.error_text(.Size_Mismatch)), why)
+		data[len(data) - 1] = 0
+		testing.expect(t, os.write_entire_file(program, data) == .None)
+
+		manifest.channel = "beta"
+		check_program_manifest_refusals(t, folder, beta_path, product, manifest, seed, data)
+	}
+
+	testing.expect_value(t, verify_release_programs(folder, VERSION, false, product), "")
+}
+
+@(private = "file")
+check_program_manifest_refusals :: proc(t: ^testing.T, folder, path: string, product: update.Product, manifest: update.Manifest, seed, data: []byte) {
+	wrong_channel        := manifest
+	wrong_channel.channel = "stable"
+	wrong_platform       := manifest
+	wrong_platform.platform = manifest.platform == update.PLATFORM_LINUX_X64 ?update.PLATFORM_WINDOWS_X64: update.PLATFORM_LINUX_X64
+	wrong_name        := manifest
+	wrong_name.file    = "another-program.exe"
+	wrong_version     := update.manifest_of(product, data, {version = "1.2.2", platform = manifest.platform, channel = manifest.channel}, context.temp_allocator)
+	wrong_product     := product
+	wrong_product.name = "another-product"
+
+	cases := [6]struct { signer: update.Product, manifest: update.Manifest, seed: []byte, error: update.Error } {
+		{product, manifest, transmute([]byte) fixture.OTHER_SEED, .Bad_Signature},
+		{wrong_product, manifest, seed, .Wrong_Product},
+		{product, wrong_channel, seed, .Wrong_Channel},
+		{product, wrong_platform, seed, .Wrong_Platform},
+		{product, wrong_version, seed, .Version_Mismatch},
+		{product, wrong_name, seed, .Bad_File_Name},
+	}
+
+	for mismatch in cases {
+		write_program_manifest(t, path, mismatch.signer, mismatch.manifest, mismatch.seed)
+		why := verify_release_programs(folder, manifest.version, true, product)
+		testing.expect(t, strings.contains(why, update.error_text(mismatch.error)), why)
+	}
+
+	write_program_manifest(t, path, product, manifest, seed)
+	bytes, readable := read_bytes(context.temp_allocator, path)
+	if !testing.expect(t, readable && len(bytes) > 0) do return
+	bytes[len(bytes) - 1] = ' '
+	testing.expect(t, os.write_entire_file(path, bytes) == .None)
+	why := verify_release_programs(folder, manifest.version, true, product)
+	testing.expect(t, strings.contains(why, update.error_text(.Bad_Signature)), why)
+
+	program    := fmt.temp("{}/{}", folder, manifest.file)
+	first_byte := data[0]
+	data[0]     = 0
+	testing.expect(t, os.write_entire_file(program, data) == .None)
+	wrong_program := update.manifest_of(product, data, manifest, context.temp_allocator)
+	write_program_manifest(t, path, product, wrong_program, seed)
+	why = verify_release_programs(folder, manifest.version, true, product)
+	testing.expect(t, strings.contains(why, update.error_text(.Not_A_Program)), why)
+	data[0] = first_byte
+	testing.expect(t, os.write_entire_file(program, data) == .None)
+	write_program_manifest(t, path, product, manifest, seed)
+}
+
+@(private = "file")
+write_program_manifest :: proc(t: ^testing.T, path: string, product: update.Product, manifest: update.Manifest, seed: []byte) {
+	bytes         := update.manifest_bytes(product, manifest, context.temp_allocator)
+	signature, ok := update.sign(product, seed, bytes, context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect(t, os.write_entire_file(path, bytes) == .None)
+	testing.expect(t, os.write_entire_file(fmt.temp("{}.sig", path), transmute([]byte) signature) == .None)
+}
+
+@(private = "file")
+check_mac_release :: proc(t: ^testing.T, dist, version: string, product: update.Product) {
+	names := mac_release_assets(version)
+	testing.expect_value(t, names[0], fmt.temp("tower-{}-macos-arm64.dmg", version))
+	testing.expect_value(t, names[1], fmt.temp("{}.sha256", names[0]))
+	testing.expect_value(t, names[2], "update-macos-arm64-stable.json")
+	testing.expect_value(t, names[3], "update-macos-arm64-stable.json.sig")
+	files := release_assets(names[:2], names[2:])
+	beta  := release_beta_assets(files)
+
+	for name in names { testing.expect(t, slice.contains(files, name) && !slice.contains(beta, name)) }
+
+	image    := fmt.temp("{}/{}", dist, names[0])
+	manifest := fmt.temp("{}/{}", dist, names[2])
+	data     := fixture.disk_image()
+	if !testing.expect(t, len(data) == update.MIN_BINARY) do return
+	testing.expect(t, os.write_entire_file(image, data) == .None)
+	testing.expect(t, verify_mac_release(dist, version, product) == .Failed)
+	testing.expect(t, toolbox.update_command(product, {"manifest-dmg", image, version, "stable", manifest}) == .Done)
+	testing.expect(t, verify_mac_release(dist, version, product) == .Done)
+	testing.expect(t, toolbox.update_command(product, {"verify-dmg", manifest, image, version, "beta"}) == .Failed)
+	testing.expect(t, write_release_sums(dist, names[:2], names) != "", "missing Mac checksum")
+	checksum := fmt.temp("{}/{}", dist, names[1])
+	testing.expect(t, os.write_entire_file(checksum, transmute([]byte) fmt.temp("{}  {}\n", toolbox.sha256_hex(data), names[0])) == .None)
+	testing.expect_value(t, write_release_sums(dist, names[:2], names), "")
+	data[0] = 1
+	testing.expect(t, os.write_entire_file(image, data) == .None)
+	testing.expect(t, verify_mac_release(dist, version, product) == .Failed)
+	testing.expect(t, write_release_sums(dist, names[:2], names) != "", "incorrect Mac checksum")
 }
 
 @(private = "file")
 check_release_licenses :: proc(t: ^testing.T, dist, version: string) {
 	project := fmt.temp("{}/project", dist)
-	earlier := fmt.temp("{}/{}", dist, EARLIER_DIST)
 	sdk     := fmt.temp("{}/D3D12", project)
 	testing.expect(t, os.make_directory_all(sdk) == .None)
 	// Deliberate CRLF, LF and trailing spaces catch any text normalization during either copy.
@@ -81,7 +222,6 @@ check_release_licenses :: proc(t: ^testing.T, dist, version: string) {
 	staged := fmt.temp("{}/{}", dist, AGILITY_LICENSE)
 	testing.expect(t, os.write_entire_file(staged, transmute([]byte) string("SDK terms  \n\nLast line \n")) == .None)
 	testing.expect(t, prepare_release_licenses(dist, project, digest) != "", "reject a changed Agility licence")
-	testing.expect(t, !os.exists(fmt.temp("{}/{}", earlier, AGILITY_LICENSE)), "do not stage the changed licence")
 	testing.expect_value(t, copy_agility_license(sdk, dist, digest), "")
 	testing.expect_value(t, prepare_release_licenses(dist, project, digest), "")
 
@@ -96,20 +236,11 @@ check_release_licenses :: proc(t: ^testing.T, dist, version: string) {
 	testing.expect(t, slice.contains(files, archive) && slice.contains(files, RELEASE_SUMS) && slice.contains(files, stable))
 	testing.expect(t, !slice.contains(beta_assets, archive) && !slice.contains(beta_assets, RELEASE_SUMS) && !slice.contains(beta_assets, stable))
 	testing.expect(t, slice.contains(beta_assets, beta) && slice.contains(beta_assets, program))
-	entries, err := os.read_directory(earlier, context.temp_allocator)
-	testing.expect(t, err == .None)
-	earlier_files := collections.array_make(string, len(entries), context.temp_allocator)
 
-	for entry in entries { _ = collections.append(&earlier_files, entry.name) }
-
-	for feed in ([2]struct { folder: string, assets: []string } { { dist, files }, { earlier, collections.to_slice(&earlier_files) } }) {
-		beta_files := release_beta_assets(feed.assets)
-
-		for name in ([3]string { PROJECT_LICENSES[0], PROJECT_LICENSES[1], AGILITY_LICENSE }) {
-			testing.expect(t, slice.contains(feed.assets, name) && slice.contains(beta_files, name), "both channels need each licence")
-			text := name == AGILITY_LICENSE ?AGILITY_TEXT: fmt.temp(PROJECT_TEXT, name)
-			testing.expect_value(t, read_text(fmt.temp("{}/{}", feed.folder, name)), text)
-		}
+	for name in ([3]string { PROJECT_LICENSES[0], PROJECT_LICENSES[1], AGILITY_LICENSE }) {
+		testing.expect(t, slice.contains(files, name) && slice.contains(beta_assets, name), "both channels need each licence")
+		text := name == AGILITY_LICENSE ?AGILITY_TEXT: fmt.temp(PROJECT_TEXT, name)
+		testing.expect_value(t, read_text(fmt.temp("{}/{}", dist, name)), text)
 	}
 }
 

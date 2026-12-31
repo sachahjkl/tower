@@ -1,6 +1,7 @@
 #module tower
 
 #import "std:bytes"
+#import "std:collections"
 #import "std:memory"
 #import "std:os"
 #import "std:strings"
@@ -27,9 +28,10 @@ fmt :: #import "std:format"
 
 @(private)
 Darwin_Launches :: struct {
-	queue:     ui.Post_Queue,
-	server:    ^instance.Server,
-	active:    ^Darwin_Launch_Request,
+	queue:         ui.Post_Queue,
+	server:        ^instance.Server,
+	private_owner: instance.Owner,
+	active:        ^Darwin_Launch_Request,
 	app:       ^App,
 	allocator: Allocator,
 	closing:   Atomic(bool),
@@ -128,7 +130,7 @@ launch_message :: proc(original: Cli_Options) -> []byte {
 	return instance.launch_encode({args = words}, memory.fixed_arena_allocator(&arena))
 }
 
-@(private = "file")
+@(private)
 Darwin_Claim :: struct {
 	app:     ^App,
 	options: Cli_Options,
@@ -160,7 +162,11 @@ darwin_instance_claim :: proc(data: rawptr) {
 		claim.error = "Cannot resolve the Tower profile folder."
 		return
 	}
-	options     := profile_instance_options(profile)
+	darwin_profile_claim(claim, &darwin_launches, profile_instance_options(profile))
+}
+
+@(private)
+darwin_profile_claim :: proc(claim: ^Darwin_Claim, launches: ^Darwin_Launches, options: instance.Instance_Options) {
 	private_run := instance_own_run(claim.options)
 	message     := transmute([]byte) string(instance.MESSAGE_PING)
 	if !private_run {
@@ -177,9 +183,11 @@ darwin_instance_claim :: proc(data: rawptr) {
 		claim.error = private_run ?"This run needs an unused Tower profile. Close the other window or use a separate profile.": "Cannot reach the Tower profile owner. Close the other window or check access to the profile."
 		return
 	}
-	// A private run keeps the claim until exit. It never accepts another process's launch.
-	if private_run do return
-	if !darwin_launch_start(&darwin_launches, owner, claim.app, os.heap_allocator()) {
+	if private_run {
+		launches.private_owner = owner
+		return
+	}
+	if !darwin_launch_start(launches, owner, claim.app, os.heap_allocator()) {
 		claim.error = "Cannot start the Tower profile listener."
 	}
 }
@@ -342,25 +350,56 @@ darwin_launch_stop_begin :: proc(launches: ^Darwin_Launches) {
 	launches.server = nil
 }
 
-instance_finish :: proc(release_profile: bool, launches := &darwin_launches) {
-	if launches.server == nil do return
+instance_finish :: proc(release_profile: bool, launches := &darwin_launches) -> bool {
+	if launches.server == nil {
+		if !release_profile || launches.private_owner.state == .None do return false
+		// An unserved claim was never registered on a listener thread.
+		instance.owner_stop(&launches.private_owner)
+		return true
+	}
 	// Trame bounds peer reads to one second. Allow another second for worker shutdown.
 	STOP_BOUND :: 2 * time.Second
 	STOP_CHECK_INTERVAL :: time.Millisecond
 	started := time.monotonic_now()
 
 	for !instance.serve_closing_done(launches.server) {
-		if time.monotonic_since(started) >= STOP_BOUND do return
+		if time.monotonic_since(started) >= STOP_BOUND do return false
 		threads.sleep(STOP_CHECK_INTERVAL)
 	}
 
 	if !release_profile {
 		darwin_launch_queue_destroy(launches)
-		return
+		return false
 	}
 	darwin_launch_stop_begin(launches)
 
 	for !instance.serve_stop_done(&launches.stop) && time.monotonic_since(started) < STOP_BOUND {
 		threads.sleep(STOP_CHECK_INTERVAL)
 	}
+
+	return instance.serve_stop_done(&launches.stop)
+}
+
+darwin_restart_arguments :: proc(args: []string) -> ([]string, bool) {
+	arguments  := cli.parse(OPTIONS, cli.launch_arguments(args), context.temp_allocator)
+	persistent := collections.array_make(string, len(arguments), context.temp_allocator)
+	directory: string
+
+	for argument in arguments {
+		value := argument.value
+		switch argument.name {
+		case "server", "pref", "scale", "size", "slow-motion":
+		case "font-dir":
+			value = darwin_launch_path(value, &directory) or { return nil, false }
+		case "no-fixed-surface":
+			collections.append(&persistent, "--no-fixed-surface") or { return nil, false }
+			continue
+		case: continue
+		}
+		// Pass each value with its option so Launch Services cannot reinterpret it as a path or a switch.
+		word := strings.concatenate({ "--", argument.name, "=", value }, context.temp_allocator) or { return nil, false }
+		collections.append(&persistent, word) or { return nil, false }
+	}
+
+	return collections.to_slice(&persistent), true
 }

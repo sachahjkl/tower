@@ -1,5 +1,34 @@
 # Updating a running Tower
 
+## Apple Silicon
+
+Only stable releases carry a tested disk image. Keep the stable channel in both the
+preference choices and the updater so the signed channel and download URL agree.
+Trame validates and replaces the whole bundle on its worker. An executable handoff
+would leave the old bundle resources and signature behind. After installation, wait
+for an explicit restart. Reopen the original bundle path from the shutdown worker
+only after the profile owner has released the claim. This also applies to a private run
+that did not publish a listener.
+
+LaunchServices starts a new process at that path. Keep the saved server name, window
+options and repeated preference overrides. Resolve the font folder before the working
+directory changes. A temporary server URL and its password apply only to the original
+run. Never send them through the launcher's argument list. Do not replay display
+requests, attachments or startup checks. The new process uses its normal startup
+preference to decide whether to reopen the last session.
+
+Ship tags a release before it advances master. Wait for the Apple Silicon push run
+on the release branch at the signed commit. At publication, verify that provenance
+again and sign the tested disk image with Tower's existing product key. Keep the
+disk image, checksum and signed pair out of both the rolling beta and earlier feeds.
+
+## Windows and Linux
+
+Before any upload, verify the existing signed manifests against Tower's public update key.
+Require the release version, platform, channel and asset name to match the staged files.
+Check the executable type, byte count and SHA-256 against each manifest.
+Check Stable and Beta for a stable release, and only Beta for a beta release.
+
 The ordinary second launch forwards its command line and exits. A replacement needs a
 private rendezvous with the current owner. It must not take over a shared store or cause
 the original client to quit until it has restored the view and synchronized the session.
@@ -92,7 +121,7 @@ The two builds can be visually identical. Use Nova for the committed handoff onl
 a brief contraction, then a wide illuminated front. Input and generation stay live.
 Keep the reduced-motion fade and immediate replacement independent of the full duration.
 
-The Restart action on an installed update takes a bounded snapshot and launches the
+The Restart action on a staged update takes a bounded snapshot and launches the
 candidate with a private rendezvous ID. The old process continues to draw and handle input
 while the candidate restores without input. The interface handles actions in the old windows
 and invalidates the snapshot in the same frame. Escape only cancels. Passive

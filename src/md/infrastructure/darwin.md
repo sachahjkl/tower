@@ -6,9 +6,20 @@ Build and verification commands are in [Darwin development](../../../docs/darwin
 
 Use one title bar for navigation and window controls. Apply the saved preference and command-line overrides before creating the window.
 Switching styles after creation changes the first content rectangle. Leave window controls and their placement to Trame.
+For detached conversations, Trame reserves the native buttons' width before the grip, title and session tools.
+Tower draws these tools once. Check their position before and after a native resize in the input replay.
+
+The release branch supplies the exact disk image for the stable tag. Pages always builds from master.
+If the tag arrives first, the push to master publishes the new site.
+If master arrives first, completion of the matching release triggers the download checks again.
+
 The installed application must open without a profile or server, show its own window and exit on a normal quit request.
 The disk image can travel without the download page. Let Trame copy `LICENSE` and `THIRD-PARTY-NOTICES`
 into the application resources before signing. Installation must verify both files against the project.
+Run Tower's version, frame, ACP and connected-window checks through Trame's `installed-document` hook.
+The hook receives the private copy after Trame verifies the disk image, the app signature and the copied resources.
+Check the installed bundle identifier and both version fields against the release source.
+This keeps the check tied to the image that the workflow uploads. The staged application cannot qualify the image.
 Record only that window, including the frame, on the isolated Mac runner.
 Use the Metal device for offscreen checks too. Metal has no software adapter.
 
@@ -68,7 +79,7 @@ check each drawn frame and report the minimum and maximum after the timer stops.
 The connected-view check runs offscreen on Darwin and Linux. It gives Tower a temporary profile and a password-free
 IPv4 loopback server on an ephemeral port. The worker serves the existing synthetic session fixtures over HTTP and
 holds the event stream open through the menu check. This exercises the real transport without starting OpenCode.
-The installed-window check copies the production bundle into a temporary Applications directory.
+The installed-window check copies the verified installation into its own temporary Applications directory.
 Launch Services opens the copy with the usual server and session options. The same loopback worker serves
 a short transcript. It holds the event stream open through capture and normal quit.
 A ready-window launch uses the capture's temporary directory for its profile before any store opens.

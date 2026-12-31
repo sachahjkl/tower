@@ -12,8 +12,13 @@ HTTP and SSE and Network.framework for WSS. The toolkit's design is in its `src/
   Accept an SSH URL or an OpenSSH command with connection options. Parse arguments without a local shell.
   The system client owns keys, the agent, host verification and SSH configuration. Tower never prompts for an SSH password.
 - **Reuse the remote service.** Follow OpenCode Desktop's discovery and forwarding model.
-  A worker contacts the remote user's OpenCode service over SSH. Use its registered loopback port, including nonstandard ports.
+  A worker contacts the remote user's OpenCode service over SSH. Keep its registered port, including nonstandard ports.
+  OpenCode can report `0.0.0.0` when it listens on every IPv4 interface. This includes the remote loopback interface.
+  Accept that bind address, `127.0.0.1` and `localhost`. Always forward between `127.0.0.1` on each machine.
+  The registration cannot change the forward's destination host or expose a local listener to the network.
   Keep service authentication in memory. Never include the registration in logs, server settings or process arguments.
+  Exercise both address forms through the server dialog. Reopen the saved list and check the selected server.
+  A stopped SSH connection must refuse requests, events and WebSockets before any direct connection attempt.
   The connection owns the tunnel. All its HTTP, event and socket traffic uses the same forward.
   A parked tab keeps its connection. Closing the connection stops only its own SSH client.
   Never replace a failed SSH route with a direct connection.

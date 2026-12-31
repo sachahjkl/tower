@@ -1,0 +1,162 @@
+#module tower
+
+#import "base:target"
+#import "std:memory"
+#import "std:os"
+#import "std:sync"
+#import "std:testing"
+time :: #import "std:temporal"
+#import "trame:platform"
+store :: #import "trame:store"
+#import "trame:tasks"
+#import "trame:testkit"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+ssh_server_dialog_saves_and_selects_both_addresses :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx
+			path := persistence_test_path(t, "servers.txt")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			app, view     := bench_app(t, draw_frames = false, turns = 1)
+			reopened, err := memory.new(App, context.allocator)
+			if !testing.expect(t, err == .None) do return
+			defer memory.free(reopened, context.allocator)
+			defer {
+				for server in to_slice(reopened.servers) { server_free(server) }
+
+				delete(reopened.servers)
+				app_store_close(&reopened.stores.settings)
+			}
+			Fixture :: struct { app, reopened: ^App, path: string, loaded: bool }
+			fixture := Fixture {app, reopened, path, false}
+			if !testkit.run_worker(t, proc(data: rawptr) {
+					f := (^Fixture)(data)
+					_  = store.open(&f.app.stores.servers, f.path, private = true)
+				}, &fixture) do return
+			defer _ = testkit.run_worker(t, proc(data: rawptr) {
+					f := (^Fixture)(data)
+					store.close(&f.reopened.stores.servers)
+					store.close(&f.app.stores.servers)
+				}, &fixture)
+
+			// Hold the event starts until the test has stopped every connection.
+			gate: sync.Sema
+			released := false
+			tasks.start(&app.cx.chores, {threads = CHORES_WORKERS, submission_capacity = CHORE_SUBMISSIONS})
+			tasks.add(&app.cx.chores, proc(data: rawptr) { sync.sema_wait((^sync.Sema)(data)) }, &gate)
+			defer {
+				for conn in to_slice(app.cx.conns) { conn_stop(conn) }
+
+				if !released { sync.sema_post(&gate) }
+				tasks.stop(&app.cx.chores)
+				app.cx.chores = {}
+			}
+
+			cases := []struct { name, typed, saved: string } {
+				{"Command", "ssh sacha@workhorse", "ssh sacha@workhorse"},
+				{"URL", "ssh://sacha@workhorse", "ssh://sacha@workhorse"},
+				{"Spaces", "  ssh  sacha@workhorse  ", "ssh  sacha@workhorse"},
+			}
+
+			for test_case, index in cases {
+				#if target.OS == .Darwin {
+					items: [len(DARWIN_MENU)]platform.Menu_Command
+					enabled := false
+
+					for item in darwin_menu_model(app, &items) {
+						if item.command == "app.add_server" { enabled = item.menu == .File && !item.disabled }
+					}
+
+					if !testing.expect(t, enabled && menu_dispatch(&app.window, "app.add_server")) do return
+				} else {
+					if !testing.expect(t, ui.command_run(&app.palette.actions, "app.add_server")) do return
+					commands_apply(app)
+				}
+				if !testing.expect(t, ui.view_is_open(&app.program_views, SERVER_VIEW)) do return
+				// Start at an incomplete SSH address so the fixture never queries the secret store.
+				ui.line_edit_set(&app.server_edit.url, "ssh")
+				session.wait_idle(view)
+				session.click_at(view, session.center(session.get(view, "e", within = session.get(view, "fn"))))
+				session.type_text(view, test_case.name)
+				session.key(view, .Return)
+				if !testing.expect_value(t, app.servers.count, index + 1) do return
+				if !testing.expect(t, session.find(view, "fp") == nil && session.find(view, "ssh") != nil) do return
+
+				session.click_at(view, session.center(session.get(view, "e", within = session.get(view, "fu"))))
+				session.key(view, .A, {.Ctrl})
+				session.type_text(view, test_case.typed)
+				if !testing.expect_value(t, ui.line_edit_string(&app.server_edit.url), test_case.typed) do return
+				if !testing.expect(t, session.find(view, "fp") == nil && session.find(view, "ssh") == nil) do return
+				if index == 0 { session.key(view, .Return) } else { session.click(view, "ok") }
+				if !testing.expect_value(t, app.servers.count, index + 2) do return
+				ssh_server_dialog_expect_transport(t, app, index + 1, test_case.saved)
+				testing.expect(t, !ui.view_is_open(&app.program_views, SERVER_VIEW))
+			}
+
+			menu_items := []string {"mi_1_srv1", "mi_2_srv2"}
+
+			for menu_item, index in menu_items {
+				session.wait_idle(view)
+				session.click(view, "srv_menu")
+				session.click(view, menu_item)
+				ssh_server_dialog_expect_transport(t, app, index + 1, cases[index].saved)
+			}
+
+			for conn in to_slice(app.cx.conns) { conn_stop(conn) }
+
+			sync.sema_post(&gate)
+			released = true
+			// The stopped connections must drain their queued event starts before the store reopens.
+			DRAIN_LIMIT :: 3 * time.Second
+			if !testing.expect(t, tasks.wait_rest(&app.cx.chores, DRAIN_LIMIT)) do return
+
+			if !testkit.run_worker(t, proc(data: rawptr) {
+					f := (^Fixture)(data)
+					store.flush(&f.app.stores.servers)
+					f.loaded = store.open(&f.reopened.stores.servers, f.path, private = true)
+				}, &fixture) do return
+			if !testing.expect(t, fixture.loaded) do return
+			last_server    := settings_get(app, "server")
+			last_selection := len(menu_items) - 1
+			testing.expect_value(t, last_server, cases[last_selection].name)
+			settings_set(reopened, "server", last_server)
+			servers_init(reopened)
+			if !testing.expect_value(t, reopened.servers.count, len(cases) + 1) do return
+			// The built-in server precedes the saved entries.
+			testing.expect_value(t, reopened.server, last_selection + 1)
+
+			for test_case, index in cases {
+				server := to_slice(reopened.servers)[index + 1]
+				testing.expect_value(t, server.name, test_case.name)
+				testing.expect_value(t, server.url, test_case.saved)
+				testing.expect(t, server.password == "" && server.field == "" && server.command == "")
+			}
+
+			testing.expect_value(t, server_normalize("workhorse:4096/"), "http://workhorse:4096")
+			testing.expect_value(t, server_normalize(" https://workhorse:4096/ "), "https://workhorse:4096")
+		})
+}
+
+@(private = "file")
+ssh_server_dialog_expect_transport :: proc(t: ^testing.T, app: ^App, index: int, address: string) {
+	if !testing.expect_value(t, app.server, index) do return
+	server := to_slice(app.servers)[index]
+	testing.expect_value(t, server.url, address)
+	testing.expect(t, server.password == "" && server.field == "" && server.command == "")
+	c := app.conn
+	if !testing.expect(t, c != nil && c.server == index && c.http.tunnel != nil) do return
+	testing.expect_value(t, c.http.base, address)
+	testing.expect_value(t, c.http.auth, "")
+	testing.expect(t, c.transport.call == HTTP_TRANSPORT.call && c.transport.ws_open == http_ws_open && .Shells in c.caps)
+	conn_stop(c)
+	status, body, ok := c.transport.fetch(c, "GET", "/api/session", "", context.allocator)
+	defer delete(body)
+	testing.expect(t, !ok && status == 0)
+	stream_status, stream_error := stream_run(c)
+	testing.expect(t, stream_status == 0 && stream_error == .Unreachable)
+	testing.expect(t, c.transport.ws_open(&c.http, "/api/pty/1/connect") == nil)
+}

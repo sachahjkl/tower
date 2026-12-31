@@ -1,0 +1,291 @@
+#+build !darwin
+#module towertool
+
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:slice"
+#import "std:testing"
+
+FIXTURE_VERSION :: "1.2.3"
+FIXTURE_TAG :: "v" + FIXTURE_VERSION
+FIXTURE_REF :: "refs/tags/" + FIXTURE_TAG
+FIXTURE_BRANCH :: "release/" + FIXTURE_VERSION
+// Distinct Git IDs catch a check that treats the tag object as a commit or master as the release commit.
+FIXTURE\      _COMMIT :: "1234567890123456789012345678901234567890"
+FIXTURE_MASTER_COMMIT :: "fedcba9876fedcba9876fedcba9876fedcba9876"
+FIXTURE_TAG_OBJECT :: "abcdefabcdefabcdefabcdefabcdefabcdefabcd"
+FIXTURE_REF_JSON :: `{"ref":"` + FIXTURE_REF + `","object":{"type":"tag","sha":"` + FIXTURE_TAG_OBJECT + `"}}`
+FIXTURE_TAG_JSON :: `{"sha":"` + FIXTURE_TAG_OBJECT + `","tag":"` + FIXTURE_TAG + `","object":{"type":"commit","sha":"` + FIXTURE_COMMIT + `"},"verification":{"verified":true,"reason":"valid"}}`
+
+MANUAL_CI_RUN_ID :: 14
+MANUAL_CI_ATTEMPT :: 2
+// Use a rerun so the qualification test can reject a successful step from an earlier attempt.
+APPLE_REPLAY_ATTEMPT :: 3
+
+Fake_Release_Replies :: struct {
+	list, ref, tag: string,
+	list_code, ref_code, tag_code: int,
+	manual_ci, apple_push, apple_replay, jobs_endpoint, jobs:   string,
+	branch, master, relation, changelog_commit, changelog_text: string,
+}
+
+@(thread_local)
+fake_release_replies: Fake_Release_Replies
+
+fake_release_capture :: proc(command: []string) -> (string, int) {
+	if slice.contains(command, "--is-shallow-repository") do return "false\n", 0
+	if slice.contains(command, "CHANGELOG.md") do return fake_release_replies.changelog_commit, 0
+	if slice.contains(command, FIXTURE_COMMIT + ":CHANGELOG.md") do return fake_release_replies.changelog_text, 0
+	if len(command) < 5 || command[0] != "gh" || command[1] != "api" || command[2] != "--hostname" || command[3] != "github.com" {
+		return "", -1
+	}
+	endpoint := command[len(command) - 1]
+	if endpoint == fake_release_replies.jobs_endpoint do return fake_release_replies.jobs, 0
+	switch endpoint {
+	case RELEASE_API + "/releases?per_page=100":
+		if len(command) != 7 || command[4] != "--paginate" || command[5] != "--slurp" do return "", -1
+		return fake_release_replies.list, fake_release_replies.list_code
+	case RELEASE_API + "/git/ref/tags/" + FIXTURE_TAG: return fake_release_replies.ref, fake_release_replies.ref_code
+	case RELEASE_API + "/git/tags/" + FIXTURE_TAG_OBJECT: return fake_release_replies.tag, fake_release_replies.tag_code
+	case RELEASE_API + "/git/ref/heads/" + FIXTURE_BRANCH: return fake_release_replies.branch, 0
+	case RELEASE_API + "/git/ref/heads/master": return fake_release_replies.master, 0
+	case RELEASE_API + "/compare/" + FIXTURE_MASTER_COMMIT + "..." + FIXTURE_COMMIT: return fake_release_replies.relation, 0
+	case RELEASE_API + "/actions/workflows/ci.yml/runs?branch=" + FIXTURE_BRANCH + "&head_sha=" + FIXTURE_COMMIT + "&event=workflow_dispatch&per_page=1":
+		return fake_release_replies.manual_ci, 0
+	case RELEASE_API + "/actions/workflows/darwin.yml/runs?branch=" + FIXTURE_BRANCH + "&head_sha=" + FIXTURE_COMMIT + "&event=push&per_page=1":
+		return fake_release_replies.apple_push, 0
+	case RELEASE_API + "/actions/workflows/darwin.yml/runs?branch=" + FIXTURE_BRANCH + "&head_sha=" + FIXTURE_COMMIT + "&event=workflow_dispatch&per_page=1":
+		return fake_release_replies.apple_replay, 0
+	}
+	return "", -1
+}
+
+fixture_run :: proc(id, attempt: i64, workflow, branch, commit, event, conclusion: string) -> string {
+	return fmt.temp(`{{"workflow_runs":[{{"id":{},"run_attempt":{},"head_branch":"{}","head_sha":"{}","event":"{}","path":".github/workflows/{}","head_repository":{{"full_name":"{}"}},"status":"completed","conclusion":"{}"}}]}}`,
+		id, attempt, branch, commit, event, workflow, RELEASE_REPOSITORY, conclusion)
+}
+
+fixture_jobs :: proc(job, step, conclusion: string, attempt: i64) -> string {
+	return fmt.temp(`{{"total_count":1,"jobs":[{{"name":"{}","head_sha":"{}","run_attempt":{},"status":"completed","conclusion":"success","steps":[{{"name":"{}","status":"completed","conclusion":"{}"}}]}}]}}`,
+		job, FIXTURE_COMMIT, attempt, step, conclusion)
+}
+
+qualified_release_replies :: proc() -> Fake_Release_Replies {
+	APPLE_PUSH_RUN_ID :: 15
+	APPLE_PUSH_ATTEMPT :: 1
+	APPLE_REPLAY_RUN_ID :: 16
+	return {
+		list = `[[]]`, ref = FIXTURE_REF_JSON, tag = FIXTURE_TAG_JSON,
+		manual_ci     = fixture_run(MANUAL_CI_RUN_ID, MANUAL_CI_ATTEMPT, RELEASE_CI_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "workflow_dispatch", "success"),
+		apple_push    = fixture_run(APPLE_PUSH_RUN_ID, APPLE_PUSH_ATTEMPT, RELEASE_DARWIN_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "push", "success"),
+		apple_replay  = fixture_run(APPLE_REPLAY_RUN_ID, APPLE_REPLAY_ATTEMPT, RELEASE_DARWIN_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "workflow_dispatch", "success"),
+		jobs_endpoint = fmt.temp("{}/actions/runs/{}/attempts/{}/jobs?per_page=100", RELEASE_API, APPLE_REPLAY_RUN_ID, APPLE_REPLAY_ATTEMPT),
+		jobs     = fixture_jobs(RELEASE_DARWIN_JOB, RELEASE_REPLAY_STEP, "success", APPLE_REPLAY_ATTEMPT),
+		branch   = `{"ref":"refs/heads/` + FIXTURE_BRANCH + `","object":{"type":"commit","sha":"` + FIXTURE_COMMIT + `"}}`,
+		master   = `{"ref":"refs/heads/master","object":{"type":"commit","sha":"` + FIXTURE_MASTER_COMMIT + `"}}`,
+		relation = `{"status":"ahead","merge_base_commit":{"sha":"` + FIXTURE_MASTER_COMMIT + `"}}`,
+		changelog_commit = FIXTURE_COMMIT + "\n",
+		changelog_text   = "## [" + FIXTURE_VERSION + "] - 2026-12-31\n",
+	}
+}
+
+check_release_publication :: proc(t: ^testing.T, dist: string) {
+	check_release_source(t)
+	check_release_listing(t)
+
+	for beta in ([2]bool { false, true }) {
+		folder := fmt.temp("{}/publication-{}", dist, beta)
+		testing.expect(t, os.make_directory_all(folder) == .None)
+		programs, manifests := release_file_names(FIXTURE_VERSION, beta)
+		files := release_assets(programs, manifests)
+
+		for name in files {
+			testing.expect(t, os.write_entire_file(fmt.temp("{}/{}", folder, name), transmute([]byte) "asset") == .None)
+		}
+
+		testing.expect(t, check_release_folder(folder, files) != "", "require release notes")
+		testing.expect(t, os.write_entire_file(fmt.temp("{}/{}", folder, RELEASE_NOTES), transmute([]byte) "notes") == .None)
+		testing.expect_value(t, check_release_folder(folder, files), "")
+
+		command := version_release_command(beta ?FIXTURE_TAG + "-beta.1": FIXTURE_TAG, FIXTURE_VERSION, beta, files)
+		testing.expect(t, command[2] == "create" && slice.contains(command, "--verify-tag") && slice.contains(command, RELEASE_REPO_URL))
+		testing.expect(t, slice.contains(command, "--latest") == !beta && slice.contains(command, "--prerelease") == beta)
+		testing.expect(t, !slice.contains(command, "--clobber"))
+		mac     := mac_release_assets(FIXTURE_VERSION)
+		rolling := release_beta_assets(files)
+
+		for name in mac {
+			testing.expect(t, slice.contains(command, name) == !beta && !slice.contains(rolling, name))
+		}
+
+		earlier := fmt.temp("{}/earlier", folder)
+		testing.expect(t, os.make_directory_all(earlier) == .None)
+		testing.expect(t, check_release_folder(folder, files) != "", "reject a nested historical feed")
+		testing.expect(t, os.remove(earlier) == .None)
+
+		image := fmt.temp("{}/{}", folder, mac[0])
+		if beta {
+			testing.expect(t, os.write_entire_file(image, transmute([]byte) "DMG") == .None)
+			testing.expect(t, check_release_folder(folder, files) != "", "reject any Mac file in beta")
+		} else {
+			for name in mac {
+				asset := fmt.temp("{}/{}", folder, name)
+				testing.expect(t, os.remove(asset) == .None)
+				testing.expect(t, check_release_folder(folder, files) != "", "require each of the four Mac files")
+				testing.expect(t, os.write_entire_file(asset, transmute([]byte) "asset") == .None)
+			}
+
+			testing.expect(t, os.remove(image) == .None)
+			testing.expect(t, os.make_directory_all(image) == .None)
+			testing.expect(t, check_release_folder(folder, files) != "", "reject a directory named as a Mac asset")
+		}
+	}
+}
+
+@(private = "file")
+check_release_source :: proc(t: ^testing.T) {
+	fake_release_replies = qualified_release_replies()
+	source := Release_Source {
+		event = "push", repository = RELEASE_REPOSITORY, ref = FIXTURE_REF, commit = FIXTURE_COMMIT, head = FIXTURE_COMMIT,
+		payload = `{"ref":"` + FIXTURE_REF + `","after":"` + FIXTURE_TAG_OBJECT + `","created":true,"forced":false,"deleted":false}`,
+	}
+	object, reason := verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, source, fake_release_capture)
+	testing.expect_value(t, reason, "")
+	testing.expect_value(t, object, FIXTURE_TAG_OBJECT)
+	_, reason = release_permission(FIXTURE_TAG, FIXTURE_TAG_OBJECT, FIXTURE_VERSION, source, fake_release_capture)
+	testing.expect_value(t, reason, "")
+	_, reason = release_permission(FIXTURE_TAG, FIXTURE_COMMIT, FIXTURE_VERSION, source, fake_release_capture)
+	testing.expect(t, reason != "", "reject a replacement tag after packaging")
+
+	event        := source
+	event.payload = `{"ref":"` + FIXTURE_REF + `","after":"` + FIXTURE_COMMIT + `","created":true,"forced":false,"deleted":false}`
+	_, reason     = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, event, fake_release_capture)
+	testing.expect_value(t, reason, "")
+	event.event = "workflow_dispatch"
+	_, reason   = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, event, fake_release_capture)
+	testing.expect(t, reason != "", "tag dispatch must not publish")
+	event         = source
+	event.payload = `{"ref":"` + FIXTURE_REF + `","after":"` + FIXTURE_TAG_OBJECT + `","created":true,"forced":true,"deleted":false}`
+	_, reason     = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, event, fake_release_capture)
+	testing.expect(t, reason != "", "reject a forced push")
+	event      = source
+	event.head = FIXTURE_TAG_OBJECT
+	_, reason  = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, event, fake_release_capture)
+	testing.expect(t, reason != "", "reject a different checkout")
+	_, reason = verify_release_source(FIXTURE_TAG, "9.0.0", source, fake_release_capture)
+	testing.expect(t, reason != "", "reject a different APP_VERSION")
+
+	for tag in ([]string { "1.2.3", "v01.2.3", "v1.2.3-beta", "v1.2.3-beta.1.extra", "v1.2.3-beta.01", "v1.2.3-beta.-1" }) {
+		version, _ := tag_version(tag)
+		testing.expect_value(t, version, "")
+	}
+
+	fake_release_replies.ref = `{"ref":"` + FIXTURE_REF + `","object":{"type":"commit","sha":"` + FIXTURE_COMMIT + `"}}`
+	_, reason = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, source, fake_release_capture)
+	testing.expect(t, reason != "", "reject a lightweight tag")
+	fake_release_replies.ref = FIXTURE_REF_JSON
+	fake_release_replies.tag = `{"sha":"` + FIXTURE_TAG_OBJECT + `","tag":"` + FIXTURE_TAG + `","object":{"type":"commit","sha":"` + FIXTURE_COMMIT + `"},"verification":{"verified":false,"reason":"unsigned"}}`
+	_, reason = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, source, fake_release_capture)
+	testing.expect(t, reason != "", "reject an unsigned tag")
+	fake_release_replies.tag = `{"sha":"` + FIXTURE_TAG_OBJECT + `","tag":"` + FIXTURE_TAG + `","object":{"type":"commit","sha":"` + FIXTURE_MASTER_COMMIT + `"},"verification":{"verified":true,"reason":"valid"}}`
+	_, reason = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, source, fake_release_capture)
+	testing.expect(t, reason != "", "reject a signed tag for another commit")
+	fake_release_replies.tag      = FIXTURE_TAG_JSON
+	fake_release_replies.tag_code = 1
+	_, reason = verify_release_source(FIXTURE_TAG, FIXTURE_VERSION, source, fake_release_capture)
+	testing.expect(t, reason != "", "reject a network error after the tag ref lookup")
+}
+
+@(private = "file")
+check_release_listing :: proc(t: ^testing.T) {
+	fake_release_replies = {list = `[[],[{"tag_name":"channel-beta","draft":false}]]`}
+	rolling, reason     := release_availability(FIXTURE_TAG, fake_release_capture)
+	testing.expect(t, rolling && reason == "", "read the rolling release from later pages")
+	fake_release_replies.list = `[[]]`
+	rolling, reason = release_availability(FIXTURE_TAG, fake_release_capture)
+	testing.expect(t, !rolling && reason == "", "an empty release page allows the first publication")
+
+	for response in ([]string {
+			`[[],[{"tag_name":"` + FIXTURE_TAG + `","draft":true}]]`,
+			`[[{"tag_name":"` + FIXTURE_TAG + `","draft":false}]]`,
+			`[[{"tag_name":"channel-beta","draft":true}]]`,
+			`[[{"tag_name":"v9.0.0"}]]`,
+			`[[{}]]`,
+			`[[],{}]`,
+			`[]`,
+			`[`,
+		}) {
+		fake_release_replies.list = response
+		_, reason = release_availability(FIXTURE_TAG, fake_release_capture)
+		testing.expectf(t, reason != "", "reject {}", response)
+	}
+
+	fake_release_replies = {list = `[[]]`, list_code = 1}
+	_, reason = release_availability(FIXTURE_TAG, fake_release_capture)
+	testing.expect(t, reason != "", "reject a network failure even after a valid first page")
+}
+
+@(test)
+stable_release_requires_ci_push_and_replay :: proc(t: ^testing.T) {
+	qualified := qualified_release_replies()
+	fake_release_replies = qualified
+	testing.expect_value(t, release_qualification(FIXTURE_VERSION, FIXTURE_COMMIT, fake_release_capture), "")
+
+	fake_release_replies.branch = ""
+	testing.expect_value(t, release_qualification(FIXTURE_VERSION, FIXTURE_COMMIT, fake_release_capture),
+		"the release branch does not point to the release commit")
+	fake_release_replies = qualified
+	fake_release_replies.manual_ci = fixture_run(MANUAL_CI_RUN_ID, MANUAL_CI_ATTEMPT, RELEASE_CI_WORKFLOW, FIXTURE_BRANCH, FIXTURE_COMMIT, "workflow_dispatch", "failure")
+	testing.expect_value(t, release_qualification(FIXTURE_VERSION, FIXTURE_COMMIT, fake_release_capture),
+		"the exact release branch CI must pass")
+	fake_release_replies = qualified
+	fake_release_replies.apple_push = qualified.apple_replay
+	testing.expect_value(t, release_qualification(FIXTURE_VERSION, FIXTURE_COMMIT, fake_release_capture),
+		"the exact Darwin push must pass")
+	fake_release_replies      = qualified
+	fake_release_replies.jobs = fixture_jobs(RELEASE_DARWIN_JOB, RELEASE_REPLAY_STEP, "skipped", APPLE_REPLAY_ATTEMPT)
+	testing.expect_value(t, release_qualification(FIXTURE_VERSION, FIXTURE_COMMIT, fake_release_capture),
+		"the exact Darwin replay step must pass")
+
+	fake_release_replies.jobs = fixture_jobs(RELEASE_DARWIN_JOB, RELEASE_REPLAY_STEP, "success", APPLE_REPLAY_ATTEMPT - 1)
+	testing.expect_value(t, release_qualification(FIXTURE_VERSION, FIXTURE_COMMIT, fake_release_capture),
+		"the exact Darwin replay step must pass")
+}
+
+@(test)
+release_candidate_requires_current_master_and_changelog :: proc(t: ^testing.T) {
+	qualified := qualified_release_replies()
+	fake_release_replies = qualified
+	testing.expect_value(t, release_candidate(FIXTURE_VERSION, FIXTURE_COMMIT, false, fake_release_capture), "")
+	fake_release_replies.branch = ""
+	testing.expect_value(t, release_candidate(FIXTURE_VERSION, FIXTURE_COMMIT, true, fake_release_capture), "")
+
+	fake_release_replies.changelog_commit = FIXTURE_MASTER_COMMIT
+	testing.expect_value(t, release_candidate(FIXTURE_VERSION, FIXTURE_COMMIT, true, fake_release_capture),
+		"the release commit must be the last commit that changed CHANGELOG.md")
+	fake_release_replies = qualified
+	fake_release_replies.changelog_text = "## [1.2.4] - 2026-12-31\n" + "## [" + FIXTURE_VERSION + "] - 2026-12-30\n"
+	testing.expect_value(t, release_candidate(FIXTURE_VERSION, FIXTURE_COMMIT, true, fake_release_capture),
+		"the latest changelog version does not match the release")
+	fake_release_replies = qualified
+	fake_release_replies.relation = `{"status":"behind"}`
+	testing.expect_value(t, release_candidate(FIXTURE_VERSION, FIXTURE_COMMIT, false, fake_release_capture),
+		"the release commit does not contain current master")
+}
+
+@(test)
+published_versions_cannot_move_the_rolling_feed_back :: proc(t: ^testing.T) {
+	for pair in ([4][2]string {
+			{"v1.3.0-beta.1", "v1.2.3"}, {"v1.2.3", "v1.2.3-beta.20"},
+			{"v1.2.3-beta.10", "v1.2.3-beta.9"}, {"v1.2.3-beta.21", "v1.2.3-beta.20"},
+		}) {
+		fake_release_replies = {list = fmt.temp(`[[{{"tag_name":"{}","draft":false}}]]`, pair[0])}
+		_, why := release_availability(pair[1], fake_release_capture)
+		testing.expect(t, why != "", "reject an older version")
+		_, earlier := release_availability(pair[0], fake_release_capture)
+		testing.expect(t, earlier != "", "reject an already published version")
+		fake_release_replies = {list = fmt.temp(`[[{{"tag_name":"{}","draft":false}}]]`, pair[1])}
+		_, later := release_availability(pair[0], fake_release_capture)
+		testing.expect_value(t, later, "")
+	}
+}

@@ -2,7 +2,7 @@ name: Apple Silicon
 
 on:
   push:
-    branches: [master]
+    branches: [master, 'release/**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: darwin-${{ github.ref }}
+  group: darwin-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -24,6 +24,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Require a branch for manual Apple Silicon tests
+        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'branch'
+        run: |
+          echo 'Run manual Apple Silicon tests from a branch.' >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
@@ -50,19 +55,17 @@ jobs:
         id: app
         with:
           program: tower
-      - uses: ./ext/trame/.github/actions/package-darwin
-        timeout-minutes: 20
+      - name: Check the release executable version
         env:
-          TMPDIR: /tmp
-        with:
-          executable: build/tower
-          name: Tower
-          id: software.froment.tower
-          version: ${{ steps.app.outputs.version }}
-          icon: assets/logo.png
-          launch-test: --version
-          window-test: "true"
-          window-screenshot: "true"
+          BUILT_VERSION: ${{ steps.app.outputs.version }}
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^APP_VERSION[[:blank:]]*::[[:blank:]]*"([0-9]+\.[0-9]+\.[0-9]+)"[[:blank:]]*$/\1/p' src/setup.fm)
+          test -n "$version"
+          test "$BUILT_VERSION" = "$version"
+          if [[ "$GITHUB_REF" == refs/heads/release/* ]]; then
+            test "$GITHUB_REF" = "refs/heads/release/$version"
+          fi
       - name: Build the native WebKit and loopback WSS tests
         timeout-minutes: 10
         run: |
@@ -80,6 +83,8 @@ jobs:
             -framework CoreFoundation -framework Network -framework Security -o build/test_wss
       - name: Run isolated Tower and native tests
         timeout-minutes: 25
+        env:
+          INPUT_REPLAY: ${{ inputs.input_replay }}
         run: |
           set -euo pipefail
 
@@ -121,7 +126,7 @@ jobs:
           }
 
           # This selection also verifies that Darwin rejects the unsupported --setup command.
-          checked darwin 13 env "${tool_caches[@]}" ./build/towertool test darwin_
+          checked darwin 15 env "${tool_caches[@]}" ./build/towertool test darwin_
           checked connected 1 env FORMULA_TEST_FILTER=connected_view_over_loopback TOOLKIT_RENDER_TRACE=1 ./build/test_src
           checked dialog-backdrop 1 env FORMULA_TEST_FILTER=tower_dialog_backdrop_blurs_only_the_background ./build/test_src
           checked drops 3 env FORMULA_TEST_FILTER=drop_offer_ ./build/test_src
@@ -137,28 +142,12 @@ jobs:
           checked attachments 2 env FORMULA_TEST_FILTER=launch_attachment_ ./build/test_src
           checked preview-popup 1 env FORMULA_TEST_FILTER=preview_confirms_only_a_current_http_new_window_request ./build/test_src
           checked websocket 3 env FORMULA_TEST_FILTER=http_websocket_ ./build/test_src
-          checked ssh 11 env FORMULA_TEST_FILTER=ssh_ ./build/test_src
+          checked ssh 13 env FORMULA_TEST_FILTER=ssh_ ./build/test_src
           checked webkit 5 env FORMULA_TEST_FILTER=darwin_webview_ ./build/test_webkit
           checked wss 1 env FORMULA_TEST_FILTER=darwin_wss_fixture_checks_upgrade_and_trust ./build/test_wss
 
           checked acp 6 env FORMULA_TEST_FILTER=acp_service_ ./build/test_src
-          installed_app=build/macos/Tower.app
-          installed_binary="$PWD/$installed_app/Contents/MacOS/tower"
-          codesign --verify --strict "$installed_app"
-          # A closed loopback port keeps both launches independent of any installed server.
-          offline=--url=http://127.0.0.1:1
-          isolated "$installed_binary" "$offline" --frames=0 | tee "$RUNNER_TEMP/frames-zero.log"
-          grep -Eq '^tower: 0 frames,' "$RUNNER_TEMP/frames-zero.log"
-          if grep -Fq 'first frame' "$RUNNER_TEMP/frames-zero.log"; then exit 1; fi
-          # Draw the same view twice at a nondefault size, without a display callback.
-          isolated "$installed_binary" "$offline" --frames=2 --size=960x640 | tee "$RUNNER_TEMP/frames-two.log"
-          grep -Eq '^tower: 2 frames, [1-9][0-9]* boxes, .*first frame [0-9]+[.][0-9] ms$' "$RUNNER_TEMP/frames-two.log"
-          checked installed-acp 1 env TOWER_ACP_TEST_APPLICATION="$installed_binary" \
-            FORMULA_TEST_FILTER=acp_service_preserves_refusal_and_cancels_the_active_turn ./build/test_src
-          checked installed-window 1 env "${tool_caches[@]}" \
-            ./build/towertool test --installed-window "$installed_app" build/macos/connected.png
-
-          if [[ "${{ inputs.input_replay }}" == true ]]; then
+          if [[ "$INPUT_REPLAY" == true ]]; then
             echo "Trame renderer: $(git -C ext/trame rev-parse HEAD)"
             test "$(git -C ext/trame rev-parse HEAD)" = "$(git rev-parse HEAD:ext/trame)"
             isolated env "${tool_caches[@]}" ./build/towertool test --build-input-replay
@@ -177,8 +166,22 @@ jobs:
             # Three timing cases and five cases for the upload buffers.
             checked metal-timings 8 env FORMULA_TEST_FILTER=metal_frame_timing_ ./build/test_metal
           fi
-      - name: Check the pinned Trame window and renderer on the replay desktop
-        if: ${{ !cancelled() && inputs.input_replay && steps.app.outcome == 'success' }}
+      - uses: ./ext/trame/.github/actions/package-darwin
+        timeout-minutes: 20
+        env:
+          TMPDIR: /tmp
+        with:
+          executable: build/tower
+          name: Tower
+          id: software.froment.tower
+          version: ${{ steps.app.outputs.version }}
+          icon: assets/logo.png
+          launch-test: --version
+          window-test: "true"
+          window-screenshot: "true"
+          installed-document: ./build/towertool
+      - name: Qualify Apple input replay
+        if: github.event_name == 'workflow_dispatch' && inputs.input_replay == true
         working-directory: ext/trame
         timeout-minutes: 15
         env:

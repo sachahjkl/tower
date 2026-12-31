@@ -1,23 +1,13 @@
 #module towertool
 
 #import "std:collections"
-// What the release workflow does, as commands of this tool (.github/workflows/release.yml):
-//   release dist <tag>             (after build release, on each system) the tag must be APP_VERSION's (vX.Y.Z, or vX.Y.Z-beta.N for
-//                                  a beta); the release files of this system in build/dist (package), and the signed update
-//                                  manifests of its channels: a beta goes to the beta channel, a release to both ($UPDATE_SIGNING_KEY);
-//                                  in build/dist/earlier the earlier feed: the same program and manifests as Opencode Native's
-//   release publish <tag> <folder> (with gh, GH_TOKEN and GH_REPO) the files of every system in <folder>: their SHA256SUMS.txt, the
-//                                  GitHub release (made from the CHANGELOG's section, NOTES.md, when it does not exist yet; its
-//                                  files replaced when it does), and the beta channel's fixed address (the release channel-beta);
-//                                  then <folder>/earlier the same way in sachahjkl/opencode_native ($EARLIER_GH_TOKEN)
-
-sha2 :: #import "std:crypto/sha256"
-hex :: #import "std:encoding/base"
 fmt :: #import "std:format"
+#import "std:memory"
 #import "std:os"
 #import "std:slice"
 #import "std:strings"
 cli :: #import "trame:cli"
+fsx :: #import "trame:fsx"
 update :: #import "trame:update"
 tower_update :: #import "../../src/update"
 toolbox :: #import "trame:toolbox"
@@ -25,48 +15,51 @@ toolbox :: #import "trame:toolbox"
 run_release :: proc(args: []string) -> cli.Exit {
 	switch {
 	case len(args) == 2 && args[0] == "dist": return release_dist(args[1])
-	case len(args) == 3 && args[0] == "publish": return release_publish(args[1], args[2])
+	case len(args) == 2 && args[0] == "verify-tag": return release_verify_tag(args[1])
+	case len(args) == 4 && args[0] == "publish": return release_publish(args[1], args[2], args[3])
 	}
-	_ = os.write_standard_error("release dist <tag> | publish <tag> <folder>\n")
+	_ = os.write_standard_error("release dist <tag> | verify-tag <tag> | publish <tag> <tag-object> <folder>\n")
 	return .Usage
 }
 
-// The version of a tag (v0.20.0, v0.20.0-beta.1: 0.20.0), and whether it is a beta.
 tag_version :: proc(tag: string) -> (version: string, beta: bool) {
-	v := strings.trim_prefix(tag, "v")
-	if i := strings.index_string(v, "-beta"); i >= 0 { return v[:i], true }
-	return v, false
+	if !strings.has_prefix(tag, "v") do return "", false
+	version = tag[1:]
+	if index := strings.index_string(version, "-beta."); index >= 0 {
+		number := version[index + len("-beta."):]
+		if !version_number_is_valid(number) do return "", false
+		version, beta = version[:index], true
+	}
+	if !version_is_valid(version) do return "", false
+	return version, beta
 }
 
 @(private = "file")
 release_dist :: proc(tag: string) -> cli.Exit {
 	version, beta := tag_version(tag)
 	source        := toolbox.project_version(tower_project())
-	found         := source != ""
-	if !found || source != version { _ = os.write_standard_error(fmt.temp("release: tag {} does not match APP_VERSION {} ({})\n", tag, source, SETUP_FILE)); return .Failed }
+	if version == "" || source != version do return release_failure(fmt.temp("tag {} does not match APP_VERSION {} ({})", tag, source, SETUP_FILE))
 	if run_package({ version }) != .Done do return .Failed
-	file := fmt.temp("{}/{}", DIST_DIR, update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM, context.temp_allocator))
-	if why := release_feeds(file, version, beta, DIST_DIR); why != "" { _ = os.write_standard_error(fmt.temp("release: {}\n", why)); return .Failed }
+	program := fmt.temp("{}/{}", DIST_DIR, update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM, context.temp_allocator))
+	if why := release_feeds(program, version, beta, DIST_DIR); why != "" do return release_failure(why)
 	return .Done
 }
 
-// The folder of the earlier feed in a release's files: published to tower_update.EARLIER_REPOSITORY, apart from Tower's
-// own, whose manifests have the same names.
-EARLIER_DIST :: "earlier"
+@(rodata, private = "file")
+RELEASE_CHANNELS := ["stable", "beta"]
 
-// The signed manifests of the program (Tower's file of this release, in dist) on its channels: Tower's own in dist, and
-// the earlier feed in dist/EARLIER_DIST, the program under Opencode Native's file name with that product's manifests, so
-// every copy of Opencode Native updates to Tower (toolbox.update_earlier). A beta goes to the beta channel, a release to
-// both. why: "" when all is written.
+@(rodata, private = "file")
+RELEASE_PROGRAM_PLATFORMS := [update.PLATFORM_LINUX_X64, update.PLATFORM_WINDOWS_X64]
+
+release_channels :: proc(beta: bool) -> []string {
+	return beta ?RELEASE_CHANNELS[1:]: RELEASE_CHANNELS[:]
+}
+
 release_feeds :: proc(program, version: string, beta: bool, dist: string) -> (why: string) {
-	channels := beta ? []string {"beta"}: []string {"stable", "beta"}
-
-	for c in channels {
-		out := fmt.temp("{}/{}", dist, update.manifest_name(update.PLATFORM, c, context.temp_allocator))
-		if w := toolbox.update_manifest(tower_update.PRODUCT, program, version, c, out); w != "" { return fmt.temp("the {} manifest could not be signed: {}", c, w) }
-		earlier := fmt.temp("{}/{}", dist, EARLIER_DIST)
-		if w := toolbox.update_earlier(tower_update.PRODUCT, tower_update.EARLIER_PRODUCT, program, version, tower_update.EARLIER_LAST_VERSION, c, earlier); w != "" {
-			return fmt.temp("the earlier feed's {} manifest could not be written: {}", c, w)
+	for channel in release_channels(beta) {
+		output := fmt.temp("{}/{}", dist, update.manifest_name(update.PLATFORM, channel, context.temp_allocator))
+		if error := toolbox.update_manifest(tower_update.PRODUCT, program, version, channel, output); error != "" {
+			return fmt.temp("the {} manifest could not be signed: {}", channel, error)
 		}
 	}
 
@@ -75,13 +68,11 @@ release_feeds :: proc(program, version: string, beta: bool, dist: string) -> (wh
 
 BETA_RELEASE :: "channel-beta"
 RELEASE_SUMS :: "SHA256SUMS.txt"
+RELEASE_NOTES :: "NOTES.md"
 
-// Prepare both feeds before uploading either one. Only the merged distribution has the pinned Agility licence on Linux.
 prepare_release_licenses :: proc(folder: string, project_folder := ".", expected_sha256 := AGILITY_LICENSE_SHA256) -> string {
-	earlier := fmt.temp("{}/{}", folder, EARLIER_DIST)
 	if why := copy_project_licenses(project_folder, folder); why != "" do return why
-	if why := copy_project_licenses(folder, earlier); why != "" do return why
-	return copy_agility_license(folder, earlier, expected_sha256)
+	return copy_agility_license(folder, folder, expected_sha256)
 }
 
 release_assets :: proc(programs, manifests: []string) -> []string {
@@ -98,6 +89,7 @@ release_beta_assets :: proc(files: []string) -> []string {
 	assets := collections.array_make(string, len(files), context.temp_allocator)
 
 	for name in files {
+		if strings.contains(name, "-macos-arm64") do continue
 		if name == RELEASE_SUMS || strings.has_suffix(name, ".tar.gz") do continue
 		if strings.has_prefix(name, "update-") && !strings.contains(name, "-beta.json") do continue
 		_ = collections.append(&assets, name)
@@ -106,113 +98,154 @@ release_beta_assets :: proc(files: []string) -> []string {
 	return collections.to_slice(&assets)
 }
 
-@(private = "file")
-release_publish :: proc(tag, folder: string) -> cli.Exit {
-	version, beta := tag_version(tag)
-	entries, err  := os.read_directory(folder, context.temp_allocator)
-	if err != .None { _ = os.write_standard_error(fmt.temp("release: cannot read {}\n", folder)); return .Failed }
-	programs  := collections.array_make(string, allocator = context.temp_allocator) // <update name>-*: the files of the release
-	manifests := collections.array_make(string, allocator = context.temp_allocator) // update-*: their signed manifests
-
-	for e in entries {
-		if strings.has_prefix(e.name, tower_update.UPDATE_NAME + "-") { _ = collections.append(&programs, e.name) }
-		if strings.has_prefix(e.name, "update-") { _ = collections.append(&manifests, e.name) }
-	}
-
-	slice.sort(collections.to_slice(&programs))
-	slice.sort(collections.to_slice(&manifests))
-
-	sums := strings.builder_make(allocator = context.temp_allocator)
-
-	for name in collections.to_slice(&programs) {
-		data, rok := read_bytes(context.temp_allocator, fmt.temp("{}/{}", folder, name))
-		if !rok { _ = os.write_standard_error(fmt.temp("release: cannot read {}\n", name)); return .Failed }
-		digest := sha2.hash_bytes(data)
-		hex_buf: [64]u8
-		written, _ := hex.hex_encode_into(hex_buf, digest)
-		_, _        = fmt.write(&sums, "{}  {}\n", string(written), name)
-	}
-
-	if os.write_entire_file(fmt.temp("{}/{}", folder, RELEASE_SUMS), transmute([]byte) strings.to_string(&sums)) != .None { return .Failed }
-	_ = os.write_standard_output(fmt.temp("{}", strings.to_string(&sums)))
-
-	if why := prepare_release_licenses(folder); why != "" { _ = os.write_standard_error(fmt.temp("release: {}\n", why)); return .Failed }
-	files     := release_assets(collections.to_slice(&programs), collections.to_slice(&manifests))
-	in_folder := toolbox.Run_Options {dir = folder, echo = true}
-	if _, code := toolbox.capture({ "gh", "release", "view", tag }); code == 0 {
-		cmd := collections.array_make(string, allocator = context.temp_allocator)
-		_ = collections.append(&cmd, "gh"); _ = collections.append(&cmd, "release"); _ = collections.append(&cmd, "upload"); _ = collections.append(&cmd, tag)
-		_ = collections.append_slice(&cmd, files)
-		_ = collections.append(&cmd, "--clobber")
-		if !toolbox.run(collections.to_slice(&cmd), in_folder) do return .Failed
-	} else {
-		cmd := collections.array_make(string, allocator = context.temp_allocator)
-		_ = collections.append(&cmd, "gh"); _ = collections.append(&cmd, "release"); _ = collections.append(&cmd, "create"); _ = collections.append(&cmd, tag)
-		_ = collections.append_slice(&cmd, files)
-		if beta { _ = collections.append(&cmd, "--prerelease") }
-		_ = collections.append(&cmd, "--title"); _ = collections.append(&cmd, fmt.temp("Tower {}", version)); _ = collections.append(&cmd, "--notes-file"); _ = collections.append(&cmd, "NOTES.md")
-		if !toolbox.run(collections.to_slice(&cmd), in_folder) do return .Failed
-	}
-
-	// the beta channel's fixed address: the programs and their beta manifests
-	beta_files := release_beta_assets(files)
-
-	if _, code := toolbox.capture({ "gh", "release", "view", BETA_RELEASE }); code != 0 {
-		if !run("gh", "release", "create", BETA_RELEASE, "--prerelease", "--title", "Beta channel", "--notes", "What the beta channel of the updater reads.") { return .Failed }
-	}
-	cmd := collections.array_make(string, allocator = context.temp_allocator)
-	_ = collections.append(&cmd, "gh"); _ = collections.append(&cmd, "release"); _ = collections.append(&cmd, "upload"); _ = collections.append(&cmd, BETA_RELEASE)
-	_ = collections.append_slice(&cmd, beta_files)
-	_ = collections.append(&cmd, "--clobber")
-	if !toolbox.run(collections.to_slice(&cmd), in_folder) do return .Failed
-	return toolbox.ended(release_publish_earlier(tag, fmt.temp("{}/{}", folder, EARLIER_DIST), beta))
+mac_release_assets :: proc(version: string) -> [4]string {
+	image    := update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_MACOS_ARM64, context.temp_allocator)
+	manifest := update.manifest_name(update.PLATFORM_MACOS_ARM64, "stable", context.temp_allocator)
+	return {image, fmt.temp("{}.sha256", image), manifest, fmt.temp("{}.sig", manifest)}
 }
 
-// The token of the earlier feed's repository (a secret of the release workflow): the workflow's own token reaches only
-// this repository.
-EARLIER_TOKEN_ENV :: "EARLIER_GH_TOKEN"
+verify_mac_release :: proc(folder, version: string, product: update.Product) -> cli.Exit {
+	names := mac_release_assets(version)
+	return toolbox.update_command(product, {"verify-dmg", fmt.temp("{}/{}", folder, names[2]), fmt.temp("{}/{}", folder, names[0]), version, "stable"})
+}
 
-// The earlier feed in tower_update.EARLIER_REPOSITORY: the release of the tag (the latest, which the stable channel of
-// Opencode Native reads) and its channel-beta, each with the program under the earlier name and its manifests.
-// The default branch of the earlier repository, where its release tags are made.
+verify_release_programs :: proc(folder, version: string, beta: bool, product: update.Product) -> string {
+	for platform in RELEASE_PROGRAM_PLATFORMS {
+		if why := verify_release_program(folder, version, platform, release_channels(beta), product); why != "" do return why
+	}
+
+	return ""
+}
+
 @(private = "file")
-EARLIER_BRANCH :: "master"
+verify_release_program :: proc(folder, version, platform: string, channels: []string, product: update.Product) -> string {
+	program        := update.expected_file_name(product, version, platform, context.temp_allocator)
+	data, readable := fsx.read_all(fmt.temp("{}/{}", folder, program), context.allocator, update.payload_size_limit(product))
+	if !readable do return fmt.temp("cannot read release program {}", program)
+	defer memory.free(data, context.allocator)
 
-@(private = "file")
-release_publish_earlier :: proc(tag, folder: string, beta: bool) -> bool {
-	entries, err := os.read_directory(folder, context.temp_allocator)
-	if err != .None { _ = os.write_standard_error(fmt.temp("release: no earlier feed in {}\n", folder)); return false }
-	token := os.get_env(EARLIER_TOKEN_ENV, context.temp_allocator)
-	if token == "" { _ = os.write_standard_error(fmt.temp("release: no {}: the earlier feed is not published\n", EARLIER_TOKEN_ENV)); return false }
-	env   := toolbox.env_with({"GH_TOKEN", "GH_REPO"}, fmt.temp("GH_TOKEN={}", token), "GH_REPO=" + tower_update.EARLIER_REPOSITORY)
-	o     := toolbox.Run_Options {dir = folder, .env, echo = true}
-	files := collections.array_make(string, allocator = context.temp_allocator)
-
-	for e in entries { _ = collections.append(&files, e.name) }
-
-	slice.sort(collections.to_slice(&files))
-	version, _ := tag_version(tag)
-	notes      := fmt.temp("Opencode Native is now Tower: this release brings Tower {} to the copies of Opencode Native, which then take their install and settings over. https://github.com/sachahjkl/tower", version)
-	if !beta {
-		cmd := collections.array_make(string, allocator = context.temp_allocator)
-		if _, code := toolbox.capture({ "gh", "release", "view", tag }, o); code == 0 {
-			_ = collections.append(&cmd, "gh"); _ = collections.append(&cmd, "release"); _ = collections.append(&cmd, "upload"); _ = collections.append(&cmd, tag)
-			_ = collections.append_slice(&cmd, collections.to_slice(&files))
-			_ = collections.append(&cmd, "--clobber")
-		} else {
-			_ = collections.append(&cmd, "gh"); _ = collections.append(&cmd, "release"); _ = collections.append(&cmd, "create"); _ = collections.append(&cmd, tag)
-			_ = collections.append_slice(&cmd, collections.to_slice(&files))
-			// (--target: run inside Tower's checkout, gh sees Tower's tag of the same name and refuses to make the other repo's)
-			_ = collections.append(&cmd, "--target"); _ = collections.append(&cmd, EARLIER_BRANCH); _ = collections.append(&cmd, "--title"); _ = collections.append(&cmd, fmt.temp("Tower {} (for Opencode Native)", version)); _ = collections.append(&cmd, "--notes"); _ = collections.append(&cmd, notes)
+	for channel in channels {
+		name        := update.manifest_name(platform, channel, context.temp_allocator)
+		path        := fmt.temp("{}/{}", folder, name)
+		bytes, read := fsx.read_all(path, context.temp_allocator, update.MAX_MANIFEST)
+		signature, signed := fsx.read_all(fmt.temp("{}.sig", path), context.temp_allocator, update.MAX_SIGNATURE_TEXT)
+		if !read || !signed do return fmt.temp("cannot read {} or its signature", name)
+		manifest := update.verify(product, bytes, string(signature), { .platform, .channel }, context.temp_allocator) or error {
+			return fmt.temp("{}: {}", name, update.error_text(error))
 		}
-		if !toolbox.run(collections.to_slice(&cmd), o) do return false
+		if manifest.version != version do return fmt.temp("{}: {}", name, update.error_text(.Version_Mismatch))
+		update.check_binary(manifest, data) or error { return fmt.temp("{}: {}: {}", name, program, update.error_text(error)) }
 	}
-	if _, code := toolbox.capture({ "gh", "release", "view", BETA_RELEASE }, o); code != 0 {
-		if !toolbox.run({ "gh", "release", "create", BETA_RELEASE, "--target", EARLIER_BRANCH, "--prerelease", "--title", "Beta channel", "--notes", "What the beta channel of Opencode Native's updater reads." }, o) { return false }
+
+	if !update.is_program(data, platform) do return fmt.temp("{}: {}", program, update.error_text(.Not_A_Program))
+	return ""
+}
+
+release_file_names :: proc(version: string, beta: bool) -> (programs, manifests: []string) {
+	linux    := update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_LINUX_X64, context.temp_allocator)
+	windows  := update.expected_file_name(tower_update.PRODUCT, version, update.PLATFORM_WINDOWS_X64, context.temp_allocator)
+	binaries := collections.array_make(string, allocator = context.temp_allocator)
+	_         = collections.append_slice(&binaries, {linux, fmt.temp("{}.tar.gz", linux), windows})
+	signed   := collections.array_make(string, allocator = context.temp_allocator)
+
+	for platform in RELEASE_PROGRAM_PLATFORMS {
+		for channel in release_channels(beta) {
+			name := update.manifest_name(platform, channel, context.temp_allocator)
+			_     = collections.append_slice(&signed, {name, fmt.temp("{}.sig", name)})
+		}
 	}
-	cmd := collections.array_make(string, allocator = context.temp_allocator)
-	_ = collections.append(&cmd, "gh"); _ = collections.append(&cmd, "release"); _ = collections.append(&cmd, "upload"); _ = collections.append(&cmd, BETA_RELEASE)
-	_ = collections.append_slice(&cmd, release_beta_assets(collections.to_slice(&files)))
-	_ = collections.append(&cmd, "--clobber")
-	return toolbox.run(collections.to_slice(&cmd), o)
+
+	if !beta {
+		mac := mac_release_assets(version)
+		_    = collections.append_slice(&binaries, mac[:2])
+		_    = collections.append_slice(&signed, mac[2:])
+	}
+
+	programs  = collections.to_slice(&binaries)
+	manifests = collections.to_slice(&signed)
+	slice.sort(programs)
+	slice.sort(manifests)
+	return programs, manifests
+}
+
+check_release_folder :: proc(folder: string, files: []string) -> string {
+	entries, err := os.read_directory(folder, context.temp_allocator)
+	if err != .None do return fmt.temp("cannot read {}", folder)
+
+	for entry in entries {
+		if entry.name != RELEASE_NOTES && !slice.contains(files, entry.name) do return fmt.temp("unexpected release entry {}", entry.name)
+		if entry.type != .Regular do return fmt.temp("release entry {} is not a regular file", entry.name)
+	}
+
+	for name in files {
+		if !release_file_exists(folder, name) do return fmt.temp("missing or empty release file {}", name)
+	}
+
+	if !release_file_exists(folder, RELEASE_NOTES) do return fmt.temp("missing or empty release file {}", RELEASE_NOTES)
+	return ""
+}
+
+@(private = "file")
+release_file_exists :: proc(folder, name: string) -> bool {
+	info, err := os.lstat(fmt.temp("{}/{}", folder, name), context.temp_allocator)
+	return err == .None && info.type == .Regular && info.size > 0
+}
+
+write_release_sums :: proc(folder: string, programs: []string, mac: [4]string) -> string {
+	sums := strings.builder_make(allocator = context.temp_allocator)
+
+	for name in programs {
+		if name == mac[1] do continue
+		data, readable := read_bytes(context.temp_allocator, fmt.temp("{}/{}", folder, name))
+		if !readable do return fmt.temp("cannot read {}", name)
+		record := fmt.temp("{}  {}\n", toolbox.sha256_hex(data), name)
+		if name == mac[0] && read_text(fmt.temp("{}/{}", folder, mac[1])) != record {
+			return "missing or incorrect Mac disk image checksum"
+		}
+		_, _ = fmt.write(&sums, "{}", record)
+	}
+
+	text := strings.to_string(&sums)
+	if os.write_entire_file(fmt.temp("{}/{}", folder, RELEASE_SUMS), transmute([]byte) text) != .None {
+		return "cannot write release checksums"
+	}
+	_ = os.write_standard_output(text)
+	return ""
+}
+
+version_release_command :: proc(tag, version: string, beta: bool, files: []string) -> []string {
+	command := collections.array_make(string, allocator = context.temp_allocator)
+	_ = collections.append_slice(&command, {"gh", "release", "create", tag, "--repo", RELEASE_REPO_URL, "--verify-tag",
+			"--title", fmt.temp("Tower {}", version), "--notes-file", RELEASE_NOTES, beta ?"--prerelease": "--latest"})
+	_ = collections.append_slice(&command, files)
+	return collections.to_slice(&command)
+}
+
+@(private = "file")
+release_publish :: proc(tag, signed_object, folder: string) -> cli.Exit {
+	version, beta  := tag_version(tag)
+	source_version := toolbox.project_version(tower_project())
+	if version == "" || version != source_version || !release_sha(signed_object) do return release_failure("invalid tag or signed tag object")
+
+	programs, manifests := release_file_names(version, beta)
+	files := release_assets(programs, manifests)
+	if why := check_release_folder(folder, files); why != "" do return release_failure(why)
+	if why := verify_release_programs(folder, version, beta, tower_update.PRODUCT); why != "" do return release_failure(why)
+	if !beta && verify_mac_release(folder, version, tower_update.PRODUCT) != .Done do return .Failed
+	if why := write_release_sums(folder, programs, mac_release_assets(version)); why != "" do return release_failure(why)
+	if why := prepare_release_licenses(folder); why != "" do return release_failure(why)
+
+	rolling, why := release_permission(tag, signed_object, source_version, release_source(), release_capture)
+	if why != "" do return release_failure(why)
+
+	in_folder := toolbox.Run_Options {dir = folder, echo = true}
+	if !toolbox.run(version_release_command(tag, version, beta, files), in_folder) do return .Failed
+
+	// Only the rolling release replaces files. A failed rolling upload cannot authorize another versioned upload.
+	if !rolling && !run("gh", "release", "create", BETA_RELEASE, "--repo", RELEASE_REPO_URL, "--prerelease",
+		"--title", "Beta channel", "--notes", "What the beta channel of the updater reads.") do return .Failed
+	command := collections.array_make(string, allocator = context.temp_allocator)
+	_        = collections.append_slice(&command, {"gh", "release", "upload", BETA_RELEASE, "--repo", RELEASE_REPO_URL, "--clobber"})
+	_        = collections.append_slice(&command, release_beta_assets(files))
+	return toolbox.ended(toolbox.run(collections.to_slice(&command), in_folder))
 }

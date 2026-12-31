@@ -1,0 +1,279 @@
+#module towertool
+
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+changelog :: #import "trame:changelog"
+cli :: #import "trame:cli"
+update :: #import "trame:update"
+toolbox :: #import "trame:toolbox"
+
+RELEASE_REPOSITORY :: "sachahjkl/tower"
+RELEASE_REPO_URL :: "github.com/" + RELEASE_REPOSITORY
+RELEASE_API :: "repos/" + RELEASE_REPOSITORY
+RELEASE_CI\     _WORKFLOW :: "ci.yml"
+RELEASE_DARWIN\ _WORKFLOW :: "darwin.yml"
+RELEASE_WORKFLOW :: "release.yml"
+RELEASE_PAGES\  _WORKFLOW :: "pages.yml"
+RELEASE_DARWIN_JOB :: "Build, install and test Tower"
+RELEASE_REPLAY_STEP :: "Qualify Apple input replay"
+RELEASE_PAGES_JOB :: "Deploy Pages"
+RELEASE_PAGES_STEP :: "Deploy the verified site"
+
+Release_Capture :: #type proc(command: []string) -> (string, int)
+
+release_capture :: proc(command: []string) -> (string, int) {
+	return toolbox.capture(command)
+}
+
+release_api :: proc(path: string, capture: Release_Capture) -> (json.Value, bool) {
+	text, code := capture({"gh", "api", "--hostname", "github.com", fmt.temp("{}{}", RELEASE_API, path)})
+	if code != 0 do return {}, false
+	value, error := json.parse(text, allocator = context.temp_allocator)
+	return value, error.kind == .None
+}
+
+Release_Run :: struct {
+	id, attempt: i64,
+	passed:      bool,
+}
+
+release_run :: proc(workflow, branch, commit, event: string, capture: Release_Capture) -> Release_Run {
+	// The ref is a versioned branch or tag made of URL-safe segments.
+	query := fmt.temp("/actions/workflows/{}/runs?branch={}&head_sha={}&event={}&per_page=1",
+		workflow, branch, commit, event)
+	value    := release_api(query, capture) or { return {} }
+	runs, ok := (json.get(value, "workflow_runs") or_else nil).(json.Array)
+	if !ok || len(json.array_slice(&runs)) != 1 do return {}
+	run := json.array_slice(&runs)[0]
+	if json.text(run, "head_branch") != branch || json.text(run, "head_sha") != commit ||
+	json.text(run, "event") != event || json.text(run, "head_repository", "full_name") != RELEASE_REPOSITORY ||
+	json.text(run, "path") != fmt.temp(".github/workflows/{}", workflow) do return {}
+	id, attempt := json.integer(run, "id"), json.integer(run, "run_attempt")
+	if id <= 0 || attempt <= 0 do return {}
+	return {id, attempt, json.text(run, "status") == "completed" && json.text(run, "conclusion") == "success"}
+}
+
+release_step_passed :: proc(run: Release_Run, commit, job_name, step_name: string, capture: Release_Capture) -> bool {
+	if !run.passed do return false
+	value    := release_api(fmt.temp("/actions/runs/{}/attempts/{}/jobs?per_page=100", run.id, run.attempt), capture) or_return
+	jobs, ok := (json.get(value, "jobs") or_else nil).(json.Array)
+	if !ok || json.integer(value, "total_count") != i64(len(json.array_slice(&jobs))) do return false
+	job_count, step_count := 0, 0
+
+	for job in json.array_slice(&jobs) {
+		if json.text(job, "name") != job_name do continue
+		job_count += 1
+		if json.text(job, "head_sha") != commit || json.integer(job, "run_attempt") != run.attempt ||
+		json.text(job, "status") != "completed" || json.text(job, "conclusion") != "success" do return false
+		steps, has_steps := (json.get(job, "steps") or_else nil).(json.Array)
+		if !has_steps do return false
+
+		for step in json.array_slice(&steps) {
+			if json.text(step, "name") != step_name do continue
+			step_count += 1
+			if json.text(step, "status") != "completed" || json.text(step, "conclusion") != "success" do return false
+		}
+	}
+
+	return job_count == 1 && step_count == 1
+}
+
+release_branch :: proc(version: string) -> string {
+	return fmt.temp("release/{}", version)
+}
+
+release_qualification :: proc(version, commit: string, capture: Release_Capture) -> string {
+	branch := release_branch(version)
+	if tip := release_branch_tip(branch, capture); tip != commit do return "the release branch does not point to the release commit"
+	if !release_run(RELEASE_CI_WORKFLOW, branch, commit, "workflow_dispatch", capture).passed do return "the exact release branch CI must pass"
+	if !release_run(RELEASE_DARWIN_WORKFLOW, branch, commit, "push", capture).passed do return "the exact Darwin push must pass"
+	replay := release_run(RELEASE_DARWIN_WORKFLOW, branch, commit, "workflow_dispatch", capture)
+	if !release_step_passed(replay, commit, RELEASE_DARWIN_JOB, RELEASE_REPLAY_STEP, capture) do return "the exact Darwin replay step must pass"
+	return ""
+}
+
+release_branch_tip :: proc(branch: string, capture: Release_Capture) -> string {
+	value := release_api(fmt.temp("/git/ref/heads/{}", branch), capture) or { return "" }
+	if json.text(value, "ref") != fmt.temp("refs/heads/{}", branch) || json.text(value, "object", "type") != "commit" do return ""
+	sha := json.text(value, "object", "sha")
+	return release_sha(sha) ?sha: ""
+}
+
+release_changelog :: proc(version, commit: string, capture: Release_Capture) -> string {
+	shallow, shallow_code := capture({"git", "rev-parse", "--is-shallow-repository"})
+	if shallow_code != 0 || strings.trim_space(shallow) != "false" do return "release requires the full changelog history"
+	last, code := capture({"git", "log", "-1", "--format=%H", commit, "--", "CHANGELOG.md"})
+	if code != 0 || strings.trim_space(last) != commit do return "the release commit must be the last commit that changed CHANGELOG.md"
+	text, show_code := capture({"git", "show", fmt.temp("{}:CHANGELOG.md", commit)})
+	if show_code != 0 do return "cannot read the release changelog"
+
+	for line in strings.lines_iterator(&text) {
+		if !strings.has_prefix(line, "## [") || line == "## [Unreleased]" do continue
+		if changelog.heading_version(line) == version do return ""
+		break
+	}
+
+	return "the latest changelog version does not match the release"
+}
+
+release_candidate :: proc(version, commit: string, beta: bool, capture: Release_Capture) -> string {
+	if why := release_changelog(version, commit, capture); why != "" do return why
+	master := release_branch_tip("master", capture)
+	if master == "" do return "cannot read the master commit"
+	if master != commit {
+		relation, ok := release_api(fmt.temp("/compare/{}...{}", master, commit), capture)
+		if !ok || json.text(relation, "status") != "ahead" || json.text(relation, "merge_base_commit", "sha") != master do return "the release commit does not contain current master"
+	}
+	if !beta do return release_qualification(version, commit, capture)
+	return ""
+}
+
+Release_Source :: struct {
+	event:      string,
+	repository: string,
+	ref:        string,
+	commit:     string,
+	head:       string,
+	payload:    string,
+}
+
+release_source :: proc() -> Release_Source {
+	head, code := toolbox.capture({"git", "rev-parse", "HEAD"})
+	return {
+		event      = os.get_env("GITHUB_EVENT_NAME", context.temp_allocator),
+		repository = os.get_env("GITHUB_REPOSITORY", context.temp_allocator),
+		ref        = os.get_env("GITHUB_REF", context.temp_allocator),
+		commit     = os.get_env("GITHUB_SHA", context.temp_allocator),
+		head       = code == 0 ?strings.trim_space(head): "",
+		payload    = read_text(os.get_env("GITHUB_EVENT_PATH", context.temp_allocator)),
+	}
+}
+
+// A tag object's ID and its target commit's ID are different.
+release_sha :: proc(text: string) -> bool {
+	if len(text) != 40 do return false
+
+	for index in 0..<len(text) {
+		switch text[index] {
+		case '0'..='9', 'a'..='f':
+		case: return false
+		}
+	}
+
+	return true
+}
+
+verify_release_source :: proc(tag, version: string, source: Release_Source, capture: Release_Capture) -> (object: string, why: string) {
+	tag_release, _ := tag_version(tag)
+	if tag_release == "" || tag_release != version do return "", "tag does not match APP_VERSION"
+	ref := fmt.temp("refs/tags/{}", tag)
+	if source.event != "push" || source.repository != RELEASE_REPOSITORY || source.ref != ref do return "", "release requires a Tower tag push"
+	if !release_sha(source.commit) || source.head != source.commit do return "", "checkout does not match the push commit"
+
+	event, event_error := json.parse(source.payload, allocator = context.temp_allocator)
+	if event_error.kind != .None || json.text(event, "ref") != ref || !json.boolean(event, "created") ||
+	json.boolean(event, "deleted", default = true) || json.boolean(event, "forced", default = true) {
+		return "", "release requires a new tag push"
+	}
+
+	ref_text, ref_code := capture({"gh", "api", "--hostname", "github.com", fmt.temp("{}/git/ref/tags/{}", RELEASE_API, tag)})
+	if ref_code != 0 do return "", "cannot read the remote tag ref"
+	remote_ref, ref_error := json.parse(ref_text, allocator = context.temp_allocator)
+	object = json.text(remote_ref, "object", "sha")
+	after := json.text(event, "after")
+	if ref_error.kind != .None || json.text(remote_ref, "ref") != ref || json.text(remote_ref, "object", "type") != "tag" ||
+	!release_sha(object) || (after != object && after != source.commit) {
+		return "", "remote annotated tag does not match the push"
+	}
+
+	tag_text, tag_code := capture({"gh", "api", "--hostname", "github.com", fmt.temp("{}/git/tags/{}", RELEASE_API, object)})
+	if tag_code != 0 do return "", "cannot read the remote tag object"
+	signed_tag, tag_error := json.parse(tag_text, allocator = context.temp_allocator)
+	if tag_error.kind != .None || json.text(signed_tag, "sha") != object || json.text(signed_tag, "tag") != tag ||
+	json.text(signed_tag, "object", "type") != "commit" || json.text(signed_tag, "object", "sha") != source.commit ||
+	!json.boolean(signed_tag, "verification", "verified") || json.text(signed_tag, "verification", "reason") != "valid" {
+		return "", "remote tag lacks a valid signature or names a different commit"
+	}
+	return object, ""
+}
+
+release_failure :: proc(why: string) -> cli.Exit {
+	_ = os.write_standard_error(fmt.temp("release: {}\n", why))
+	return .Failed
+}
+
+release_verify_tag :: proc(tag: string) -> cli.Exit {
+	version     := toolbox.project_version(tower_project())
+	source      := release_source()
+	object, why := verify_release_source(tag, version, source, release_capture)
+	if why != "" do return release_failure(why)
+	_, beta := tag_version(tag)
+	if problem := release_candidate(version, source.commit, beta, release_capture); problem != "" do return release_failure(problem)
+	_ = os.write_standard_output(fmt.temp("{}\n", object))
+	return .Done
+}
+
+release_permission :: proc(tag, signed_object, version: string, source: Release_Source, capture: Release_Capture) -> (rolling: bool, why: string) {
+	rolling, why = release_availability(tag, capture)
+	if why != "" do return false, why
+	object, error := verify_release_source(tag, version, source, capture)
+	if error != "" do return false, error
+	if object != signed_object do return false, "the verified tag object changed during packaging"
+	_, beta := tag_version(tag)
+	return rolling, release_candidate(version, source.commit, beta, capture)
+}
+
+release_is_newer :: proc(candidate, other: string) -> (newer, valid: bool) {
+	version, beta := tag_version(candidate)
+	other_version, other_beta := tag_version(other)
+	if version == "" do return false, true // Preview releases do not own an update channel.
+	order, ok := update.version_compare(version, other_version)
+	if !ok do return false, false
+	if order != 0 do return order > 0, true
+	if !beta || !other_beta do return !beta && other_beta, true
+	number       := candidate[len(version) + len("v-beta."):]
+	other_number := other[len(other_version) + len("v-beta."):]
+	if len(number) != len(other_number) do return len(number) > len(other_number), true
+
+	for index in 0..<len(number) {
+		if number[index] != other_number[index] do return number[index] > other_number[index], true
+	}
+
+	return false, true
+}
+
+// This endpoint includes drafts when called with the publication token. A failed request never means "no release".
+release_availability :: proc(tag: string, capture: Release_Capture) -> (rolling: bool, why: string) {
+	text, code := capture({"gh", "api", "--hostname", "github.com", "--paginate", "--slurp", RELEASE_API + "/releases?per_page=100"})
+	if code != 0 do return false, "cannot list Tower releases"
+	result, err := json.parse(text, allocator = context.temp_allocator)
+	pages, ok   := result.(json.Array)
+	if err.kind != .None || !ok || len(json.array_slice(&pages)) == 0 do return false, "invalid Tower release list"
+
+	for page in json.array_slice(&pages) {
+		releases, valid := page.(json.Array)
+		if !valid do return false, "invalid Tower release page"
+
+		for release in json.array_slice(&releases) {
+			name := json.text(release, "tag_name")
+			if name == "" do return false, "release list entry lacks a tag"
+			if name == tag do return false, fmt.temp("a release or draft already exists for {}", tag)
+			draft, has_draft := (json.get(release, "draft") or_else nil).(json.Boolean)
+			if !has_draft do return false, "release list entry lacks a draft status"
+			if name == BETA_RELEASE {
+				if draft do return false, "the rolling beta release is a draft"
+				rolling = true
+				continue
+			}
+			if !draft {
+				newer, comparable := release_is_newer(name, tag)
+				if !comparable do return false, fmt.temp("cannot compare release versions {} and {}", name, tag)
+				if newer do return false, fmt.temp("Tower {} is already published; refusing older {}", name, tag)
+			}
+		}
+	}
+
+	return rolling, ""
+}
