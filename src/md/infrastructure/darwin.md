@@ -16,7 +16,15 @@ Measure the AppKit presentation path separately on an isolated Mac runner. Keep 
 Drive Tower's own window queue so no input reaches another application. Alternate Back and Forward in the title bar:
 both keep a hit target even with empty history. Check the visible transcript, each hover and each draft edit.
 Run the window before the offscreen cases in a separate process and profile. Compare upload counts on the same basis:
-first interaction, entire series, then the series without its first interaction. Rank frames by total CPU time.
+first interaction, entire series, then the series without its first interaction. Rank interactions by elapsed time to submission.
+Inject each action once. The host can process it before the drawable arrives. Follow the normal event loop until
+one submission, including for setup, so a late setup frame cannot count as the next interaction. Cap each wait
+at the earlier of the host wake and the remaining submission budget. A wake never starts a new budget.
+Measure `first_return_ms` from injection to the first UI return. End `total_ms` when the submitting frame returns.
+Count `turns` and report the sum and maximum of the frame calls as `work_ms` and `longest_turn_ms`.
+These two durations exclude event waits. Accumulate build time across turns. Read draw and present times on submission.
+The worker's `nextDrawable` call (`drawable_ms`) can overlap UI work. `request_to_render_ms` also includes scheduling
+and delivery of the wake. Do not add these intervals to the elapsed time.
 Keep each frame's upload allocation and Metal submission phases together so a spike can be traced to the same interaction.
 Read Tower's saved frame times. Its post-frame callback clears the host times before the replay can sample them.
 Print the samples in input order after both series. Logging between frames can change drawable availability.
@@ -25,6 +33,8 @@ Count drawable submissions and timestamped displays independently. Display callb
 Do not wait for callbacks. The wait changes the pacing under test.
 Test the pinned renderer's feedback and timing counters in separate processes after the replay.
 The benchmark needs working counters even when the runner cannot report a physical presentation time.
+Run Trame's AppKit tests on the same runner after the replay. The two surfaces, resize and close checks
+exercise acquisition while another window needs input. Running them first can hide a cold start in Tower.
 
 The short input replay uses the same synthetic Tower conversation on Metal and Vulkan. It needs no server or native
 input. Inject one pointer move or edit per measured frame. Check the hover target or the focused draft after each frame

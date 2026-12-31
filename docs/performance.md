@@ -78,6 +78,7 @@ The last pass measures the same pointer moves after the other cases have used th
 In the Apple Silicon workflow, select `input_replay` for a manual run.
 It measures a [visible window](#visible-metal-window-on-the-mac-runner) first.
 It then runs both offscreen orders at both scales, with and without drawing.
+After the measurements, it runs Trame's AppKit tests on the same Mac.
 For a local run, build the optimized replay with `./build/towertool test --build-input-replay`.
 Use the development shell on Linux. On Apple Silicon, follow [Darwin development](darwin-development.md).
 
@@ -182,20 +183,27 @@ It checks that the last answer intersects the transcript viewport. It sends even
 Each of 40 moves must change the active button between Back and Forward. Another 40 frames alternate typing `x`
 and pressing Backspace in the focused composer. Tower checks each draft and sends no prompt.
 
-The first window frame excludes initialization and activation. Each series excludes setup and reports its first frame,
-the frames at p50 and p95, and the three slowest frames. Rank frames by total CPU time in `frame(app)`.
-The other columns describe that same frame: build, draw, submission and presentation (`present_ms`), Metal command
-recording and upload allocation. These intervals overlap. Tower reports upload counts with and without the first interaction.
-Peak retained bytes measure the upload slots.
-
+The first window frame excludes initialization and activation. Each series excludes setup and reports its first interaction,
+the interactions at p50 and p95, and the three slowest. Tower sorts them by `total_ms`.
 After both series finish, `window_hover sample` and `window_typing sample` list every interaction in input order.
-Compare `allocation_ms` with these CPU times on the same line:
 
-- `drawable_ms`: obtain the next drawable from the layer (`nextDrawable`).
+Tower sends each input once. One interaction can take several turns of the event loop before Metal accepts the frame.
+Each interaction has a ten-second timeout. Compare the following times on the same line. Some intervals overlap.
+
+- `total_ms`: elapsed time from input injection until the turn that submits the frame returns.
+- `first_return_ms`: time from input injection until the first turn returns.
+- `work_ms`, `longest_turn_ms`, `turns`: total time inside `frame(app)`, longest call and number of calls.
+  The event wait between calls contributes only to `total_ms`.
+- `build_ms`: time spent building the interface across all turns.
+- `request_to_render_ms`: time from the drawable request to the start of rendering.
+- `drawable_ms`: time the worker spent in `nextDrawable`. The UI thread can process input during this call.
+- `draw_ms`, `present_ms`: drawing and submission time on the UI thread for the committed frame.
+- `record_ms`, `allocation_ms`: Metal command recording and upload buffer allocation.
 - `intermediate_ms`: create the intermediate texture.
 - `compose_ms`: encode the final image conversion and composition or copy.
 - `commit_ms`: register the presentation callback, schedule presentation and commit the command buffer.
 
+Tower reports upload counts with and without the first interaction. Peak retained bytes measure the upload slots.
 The summary compares the window before its first frame and after the last edit. Counts include setup frames.
 `handler_checked` records whether Trame tried to create the presentation handler. `handler_installed` reports whether it succeeded.
 `presents` counts drawable submissions. `displayed` counts positive display timestamps received so far.

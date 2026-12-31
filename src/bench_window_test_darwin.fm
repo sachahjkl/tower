@@ -5,6 +5,7 @@ fmt :: #import "std:format"
 #import "std:slice"
 time :: #import "std:temporal"
 #import "std:testing"
+#import "trame:host"
 #import "trame:platform"
 #import "trame:render"
 session :: #import "trame:testkit/session"
@@ -22,8 +23,9 @@ session :: #import "trame:testkit/session"
 
 	@(private = "file")
 	Window_Sample :: struct {
-		index: int,
-		total, build, draw, present: f64,
+		index, turns: int,
+		first_return, work, longest_turn: f64,
+		total, build, draw, present:      f64,
 		metal: render.Frame_Timings,
 	}
 
@@ -33,19 +35,60 @@ session :: #import "trame:testkit/session"
 	}
 
 	@(private = "file")
-	window_sample :: proc(t: ^testing.T, app: ^App, index: int) -> Window_Sample {
+	window_wait_ms :: proc(deadline: time.Monotonic_Instant, wake_ms := 0) -> int {
+		// Trame uses zero for an unlimited wait. Stop when less than one whole millisecond remains.
+		left := int(time.monotonic_diff(time.monotonic_now(), deadline) / time.Millisecond)
+		return wake_ms > 0 ?min(left, wake_ms): left
+	}
+
+	@(private = "file")
+	window_sample :: proc(t: ^testing.T, app: ^App, index: int, events: []platform.Event = nil) -> (sample: Window_Sample) {
+		// A busy Mac can spend seconds acquiring a drawable. Bound the whole interaction across retries.
+		submission_limit :: 10 * time.Second
+		hosts := [1]^host.Host {&app.window}
+		if len(events) == 0 { host.host_settle(&app.window) }
+		sample.index  = index
 		before, _, _ := render.present_totals(&app.r)
 		start        := time.monotonic_now()
-		frame(app)
-		total       := time.duration_milliseconds(time.monotonic_since(start))
-		after, _, _ := render.present_totals(&app.r)
-		stats       := render.frame_stats(&app.r)
-		testing.expect(t, window_ready(app.win) && after > before && stats.draw_calls > 0 && stats.timings.recorded,
-			"the active window recorded and submitted a Metal frame")
-		// main_after_frame saves these values before it clears the host counters.
-		times := app.frame_times
-		return {index, total, time.duration_milliseconds(times.build), time.duration_milliseconds(times.draw),
-			time.duration_milliseconds(times.render), stats.timings}
+		deadline     := time.monotonic_advance(start, submission_limit)
+
+		for event in events { platform.inject_event(app.win, event) }
+
+		for time.monotonic_now() < deadline {
+			// A turn without a build must not count the preceding build again.
+			app.frame_times = {}
+			turn := time.monotonic_now()
+			frame(app)
+			end  := time.monotonic_now()
+			work := time.duration_milliseconds(time.monotonic_diff(turn, end))
+			sample.turns += 1
+			sample.total  = time.duration_milliseconds(time.monotonic_diff(start, end))
+			if sample.turns == 1 { sample.first_return = sample.total }
+			sample.work        += work
+			sample.longest_turn = max(sample.longest_turn, work)
+			sample.build       += time.duration_milliseconds(app.frame_times.build)
+			after, _, _        := render.present_totals(&app.r)
+			if app.quit || platform.is_closed(app.win) { testing.fail_now(t, "the replay window closed before submission") }
+			if after != before {
+				stats := render.frame_stats(&app.r)
+				testing.expect(t, window_ready(app.win) && after == before + 1 && stats.draw_calls > 0 && stats.timings.recorded,
+					"the active window recorded and submitted exactly one Metal frame")
+				// main_after_frame saves these values before it clears the host counters.
+				sample.draw    = time.duration_milliseconds(app.frame_times.draw)
+				sample.present = time.duration_milliseconds(app.frame_times.render)
+				sample.metal   = stats.timings
+				return
+			}
+			due, wake := host.hosts_due(hosts)
+			if due do continue
+			wait := window_wait_ms(deadline, wake)
+			if wait <= 0 do break
+			platform.wait_event(app.win, wait)
+			host.hosts_waited(hosts)
+		}
+
+		testing.fail_now(t, fmt.temp("Metal submission timed out at interaction {} after {} turns", index, sample.turns))
+		return
 	}
 
 	@(private = "file")
@@ -62,10 +105,14 @@ session :: #import "trame:testkit/session"
 		platform.show_window(win)
 		// AppKit can deliver activation and occlusion changes on separate pump turns.
 		activation_limit :: 5 * time.Second
-		start := time.monotonic_now()
+		deadline := time.monotonic_advance(time.monotonic_now(), activation_limit)
 
-		for !window_ready(win) && time.monotonic_since(start) < activation_limit {
-			_ = platform.input_pending(win)
+		for !window_ready(win) && !platform.is_closed(win) {
+			wait := window_wait_ms(deadline)
+			if wait <= 0 do break
+			// The first sample requests a fresh picture. A pending paint prevents AppKit from sleeping.
+			_ = platform.take_paint_request(win)
+			_ = platform.poll_events(win, true, wait)
 		}
 
 		if !testing.expect(t, window_ready(win), "AppKit activated the visible window") do return
@@ -102,25 +149,23 @@ session :: #import "trame:testkit/session"
 			key, point := box.key, session.center(box)
 			if !testing.expect(t, point.x > 0 && point.y > 0 && point.x < f32(win.size.x) && point.y < f32(win.size.y)) do return
 			previous := app.state.hot_key
-			platform.inject_event(win, {kind = .Mouse_Move, pos = point})
-			if index == 0 { frame(app) } else { hover[index - 1] = window_sample(t, app, index) }
+			move     := window_sample(t, app, index, {{kind = .Mouse_Move, pos = point}})
+			if index > 0 { hover[index - 1] = move }
 			if !testing.expect(t, app.state.hot_key == key && (index == 0 || previous != key), "the pointer reached the requested navigation button") do return
 		}
 
 		pane.composer.focus_next = true
-		frame(app)
+		_ = window_sample(t, app, 0)
 		if !testing.expect(t, pane.composer.edit_key != 0 && ui.focus_key_of(&app.state) == pane.composer.edit_key) do return
 		if !testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "") do return
 
 		for &sample, index in typing {
 			insert := index % 2 == 0
 			if insert {
-				platform.inject_event(win, {kind = .Text, text = 'x'})
+				sample = window_sample(t, app, index + 1, {{kind = .Text, text = 'x'}})
 			} else {
-				platform.inject_event(win, {kind = .Key_Press, key = .Backspace})
-				platform.inject_event(win, {kind = .Key_Release, key = .Backspace})
+				sample = window_sample(t, app, index + 1, {{kind = .Key_Press, key = .Backspace}, {kind = .Key_Release, key = .Backspace}})
 			}
-			sample = window_sample(t, app, index + 1)
 			if !testing.expect_value(t, ui.text_edit_string(&pane.composer.area), insert ?"x": "") do return
 		}
 
@@ -137,10 +182,11 @@ session :: #import "trame:testkit/session"
 	@(private = "file")
 	window_print_sample :: proc(name, rank: string, sample: Window_Sample) {
 		m := sample.metal
-		_ = os.write_standard_output(fmt.temp("{} {} frame {} total_ms {:.6f} build_ms {:.6f} draw_ms {:.6f} present_ms {:.6f} record_ms {:.6f} allocation_ms {:.6f} drawable_ms {:.6f} intermediate_ms {:.6f} compose_ms {:.6f} commit_ms {:.6f} temporary_buffers {} buffer_reuses {} buffer_allocations {} retained_bytes {}\n",
+		_ = os.write_standard_output(fmt.temp("{} {} frame {} total_ms {:.6f} build_ms {:.6f} draw_ms {:.6f} present_ms {:.6f} record_ms {:.6f} allocation_ms {:.6f} drawable_ms {:.6f} intermediate_ms {:.6f} compose_ms {:.6f} commit_ms {:.6f} temporary_buffers {} buffer_reuses {} buffer_allocations {} retained_bytes {} first_return_ms {:.6f} work_ms {:.6f} longest_turn_ms {:.6f} turns {} request_to_render_ms {:.6f}\n",
 				name, rank, sample.index, sample.total, sample.build, sample.draw, sample.present, m.record_ms, m.allocation_ms,
 				m.drawable_ms, m.intermediate_ms, m.compose_ms, m.commit_ms,
-				m.temporary_buffers, m.buffer_reuses, m.buffer_allocations, m.retained_bytes))
+				m.temporary_buffers, m.buffer_reuses, m.buffer_allocations, m.retained_bytes,
+				sample.first_return, sample.work, sample.longest_turn, sample.turns, m.request_to_render_ms))
 	}
 
 	@(private = "file")

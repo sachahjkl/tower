@@ -16,8 +16,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -25,12 +23,17 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.downloads.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/heads/master
+          fetch-depth: 0
+          persist-credentials: false
           submodules: true   # (towertool signs with the toolkit's update package)
-      - uses: actions/configure-pages@v5
       - uses: ./ext/trame/.github/actions/setup-formula-linux
       - run: |
           mkdir -p build
@@ -39,15 +42,23 @@ jobs:
           rm -f build/towertool.o
       - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends webp   # (cwebp: the screenshots in WebP, site build)
       - run: ./build/towertool site build site _site
+      - id: downloads
+        uses: ./ext/trame/.github/actions/check-site-release
+        with:
+          format: channels
+          nix: "false"
       - uses: actions/upload-pages-artifact@v3
+        if: steps.downloads.outputs.ready == 'true'
         with:
           path: _site
 
-  # A job of its own: the list of a run's artifacts can be late, and a deployment in the step after the upload found none.
-  # It can also run again alone.
   deploy:
     needs: build
+    if: needs.build.outputs.ready == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
