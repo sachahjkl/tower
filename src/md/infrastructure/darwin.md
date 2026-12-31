@@ -17,8 +17,14 @@ Drive Tower's own window queue so no input reaches another application. Alternat
 both keep a hit target even with empty history. Check the visible transcript, each hover and each draft edit.
 Run the window before the offscreen cases in a separate process and profile. Compare upload counts on the same basis:
 first interaction, entire series, then the series without its first interaction. Rank frames by total CPU time.
+Keep each frame's upload allocation and Metal submission phases together so a spike can be traced to the same interaction.
+Read Tower's saved frame times. Its post-frame callback clears the host times before the replay can sample them.
+Print the samples in input order after both series. Logging between frames can change drawable availability.
+Check the presentation handler before and after the replay. Distinguish callbacks without timestamps from missing callbacks.
 Count drawable submissions and timestamped displays independently. Display callbacks can arrive after the sample.
 Do not wait for callbacks. The wait changes the pacing under test.
+Test the pinned renderer's feedback and timing counters in separate processes after the replay.
+The benchmark needs working counters even when the runner cannot report a physical presentation time.
 
 The short input replay uses the same synthetic Tower conversation on Metal and Vulkan. It needs no server or native
 input. Inject one pointer move or edit per measured frame. Check the hover target or the focused draft after each frame

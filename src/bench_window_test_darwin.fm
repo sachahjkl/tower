@@ -42,8 +42,10 @@ session :: #import "trame:testkit/session"
 		stats       := render.frame_stats(&app.r)
 		testing.expect(t, window_ready(app.win) && after > before && stats.draw_calls > 0 && stats.timings.recorded,
 			"the active window recorded and submitted a Metal frame")
-		return {index, total, time.duration_milliseconds(app.frame_times.build), time.duration_milliseconds(app.window.times.draw),
-			time.duration_milliseconds(app.window.times.present), stats.timings}
+		// main_after_frame saves these values before it clears the host counters.
+		times := app.frame_times
+		return {index, total, time.duration_milliseconds(times.build), time.duration_milliseconds(times.draw),
+			time.duration_milliseconds(times.render), stats.timings}
 	}
 
 	@(private = "file")
@@ -68,7 +70,8 @@ session :: #import "trame:testkit/session"
 
 		if !testing.expect(t, window_ready(win), "AppKit activated the visible window") do return
 
-		before, seen_before, _ := render.present_totals(&app.r)
+		before, _, _ := render.present_totals(&app.r)
+		checked_before, installed_before, seen_before, untimed_before := render.present_feedback(&app.r)
 		first := window_sample(t, app, 1)
 		pane  := main_pane(app)
 		// The lazy column can revise its bottom anchor as it learns message heights.
@@ -121,9 +124,11 @@ session :: #import "trame:testkit/session"
 			if !testing.expect_value(t, ui.text_edit_string(&pane.composer.area), insert ?"x": "") do return
 		}
 
-		after, seen_after, _ := render.present_totals(&app.r)
-		_ = os.write_standard_output(fmt.temp("Tower Metal window: {} turns, last answer visible, {}x{} scale {}, presents {} -> {}, displayed {} -> {}\n",
-				BENCH_TURNS, win.size.x, win.size.y, win.dpi_scale, before, after, seen_before, seen_after))
+		after, _, _ := render.present_totals(&app.r)
+		checked_after, installed_after, seen_after, untimed_after := render.present_feedback(&app.r)
+		_ = os.write_standard_output(fmt.temp("Tower Metal window: {} turns, last answer visible, {}x{} scale {}, presents {} -> {}, displayed {} -> {}, handler_checked {} -> {}, handler_installed {} -> {}, without_time {} -> {}\n",
+				BENCH_TURNS, win.size.x, win.size.y, win.dpi_scale, before, after, seen_before, seen_after,
+				checked_before, checked_after, installed_before, installed_after, untimed_before, untimed_after))
 		window_print_sample("window", "first", first)
 		window_report("window_hover", hover)
 		window_report("window_typing", typing)
@@ -132,8 +137,9 @@ session :: #import "trame:testkit/session"
 	@(private = "file")
 	window_print_sample :: proc(name, rank: string, sample: Window_Sample) {
 		m := sample.metal
-		_ = os.write_standard_output(fmt.temp("{} {} frame {} total_ms {:.3f} build_ms {:.3f} draw_ms {:.3f} present_ms {:.3f} record_ms {:.3f} allocation_ms {:.3f} temporary_buffers {} buffer_reuses {} buffer_allocations {} retained_bytes {}\n",
+		_ = os.write_standard_output(fmt.temp("{} {} frame {} total_ms {:.6f} build_ms {:.6f} draw_ms {:.6f} present_ms {:.6f} record_ms {:.6f} allocation_ms {:.6f} drawable_ms {:.6f} intermediate_ms {:.6f} compose_ms {:.6f} commit_ms {:.6f} temporary_buffers {} buffer_reuses {} buffer_allocations {} retained_bytes {}\n",
 				name, rank, sample.index, sample.total, sample.build, sample.draw, sample.present, m.record_ms, m.allocation_ms,
+				m.drawable_ms, m.intermediate_ms, m.compose_ms, m.commit_ms,
 				m.temporary_buffers, m.buffer_reuses, m.buffer_allocations, m.retained_bytes))
 	}
 
@@ -148,6 +154,9 @@ session :: #import "trame:testkit/session"
 		replay_print_upload_summary(name, "all frames", len(samples), all)
 		replay_print_upload_summary(name, "after first frame", len(samples) - 1, later)
 		window_print_sample(name, "first", samples[0])
+
+		for sample in samples { window_print_sample(name, "sample", sample) }
+
 		slice.sort_by(samples, proc(a, b: Window_Sample) -> bool { return a.total < b.total })
 		window_print_sample(name, "p50", samples[(len(samples) - 1) / 2])
 		window_print_sample(name, "p95", samples[bench_p95_index(len(samples))])

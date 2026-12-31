@@ -186,8 +186,21 @@ The first window frame excludes initialization and activation. Each series exclu
 the frames at p50 and p95, and the three slowest frames. Rank frames by total CPU time in `frame(app)`.
 The other columns describe that same frame: build, draw, submission and presentation (`present_ms`), Metal command
 recording and upload allocation. These intervals overlap. Tower reports upload counts with and without the first interaction.
-Peak retained bytes measure the upload slots. Window counters include setup frames. `presents` counts drawable submissions. `displayed` counts
-positive display timestamps received so far. A missing timestamp leaves display unconfirmed. The test adds no GPU wait.
+Peak retained bytes measure the upload slots.
+
+After both series finish, `window_hover sample` and `window_typing sample` list every interaction in input order.
+Compare `allocation_ms` with these CPU times on the same line:
+
+- `drawable_ms`: obtain the next drawable from the layer (`nextDrawable`).
+- `intermediate_ms`: create the intermediate texture.
+- `compose_ms`: encode the final image conversion and composition or copy.
+- `commit_ms`: register the presentation callback, schedule presentation and commit the command buffer.
+
+The summary compares the window before its first frame and after the last edit. Counts include setup frames.
+`handler_checked` records whether Trame tried to create the presentation handler. `handler_installed` reports whether it succeeded.
+`presents` counts drawable submissions. `displayed` counts positive display timestamps received so far.
+`without_time` counts callbacks without a positive timestamp. These callbacks leave display unconfirmed.
+The test adds no GPU wait. Later callbacks can fall outside the summary.
 
 ## Typing into a long draft
 
