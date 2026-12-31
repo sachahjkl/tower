@@ -11,6 +11,9 @@ The saver polls the slot, applies the changes to its own image and formats the c
 
 The startup worker seeds the image from the loaded file before it opens the writer.
 Moving a draft to or from a composer does not change the stored representation.
+An absent key and a draft with no text have the same stored value. Moving between them does not schedule a save.
+Use the restored text as the composer's tracking baseline. This keeps startup quiet and detects a
+deletion even if the composer leaves before its first tracked frame.
 The candidate does not read the previous owner's drafts file. After it restores the transfer,
 prepare a complete independent image before the first frame and open its writer on a startup worker.
 Use the saved drafts of pending worlds until those worlds restore their panes.

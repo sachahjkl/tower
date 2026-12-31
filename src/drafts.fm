@@ -40,10 +40,22 @@ drafts_track :: proc(app: ^App, pane: ^Chat_Pane) {
 
 @(private = "file")
 draft_visible :: proc(app: ^App, pane: ^Chat_Pane) -> (string, bool) {
-	if queue_editing(app, pane) { return pane.queue.edit.draft, pane.queue.edit.draft_hex }
+	if queue_editing(app, pane) { return draft_normalize(pane.queue.edit.draft, pane.queue.edit.draft_hex) }
 	c := &pane.composer
-	if history_browsing(app, pane) { return c.history.draft, c.history.draft_hex }
-	return ui.text_edit_string(&c.area), composer_has_hex(c)
+	if history_browsing(app, pane) { return draft_normalize(c.history.draft, c.history.draft_hex) }
+	return draft_normalize(ui.text_edit_string(&c.area), c.hex)
+}
+
+@(private = "file")
+draft_normalize :: proc(text: string, hex: bool) -> (string, bool) {
+	if strings.trim_space(text) == "" do return "", false
+	return text, hex
+}
+
+@(private = "file")
+drafts_forget_seen :: proc(c: ^Composer) {
+	delete(c.drafts_seen)
+	c.drafts_seen, c.drafts_seen_hex = "", false
 }
 
 // Only shutdown and tests need a complete JSON image of the live interface.
@@ -233,13 +245,16 @@ draft_leave :: proc(app: ^App, pane: ^Chat_Pane) {
 	if queue_editing(app, pane) { queue_edit_end(app, pane, .Cancel) } // (the inbox's prompt goes back: the composer gets its own text)
 	history_leave(app, pane, true)
 	c := &pane.composer
+	defer drafts_forget_seen(c)
 	if other := pane_also_showing(app, pane, pane.chat.id); other != nil { composer_give(app, pane, other); return }
-	text  := ui.text_edit_string(&pane.composer.area)
+	text  := ui.text_edit_string(&c.area)
 	empty := strings.trim_space(text) == "" && c.attachments.count == 0 && c.mentions.chosen.count == 0
 	if empty {
-		draft_drop(app, pane.chat.id)
+		if c.drafts_seen != "" {
+			draft_drop(app, pane.chat.id)
+			drafts_save_soon(app, pane.chat.id)
+		}
 		composer_set(c, "")
-		drafts_save_soon(app, pane.chat.id)
 		return
 	}
 	d := collections.get_ptr(&app.drafts, pane.chat.id)
@@ -256,8 +271,9 @@ draft_leave :: proc(app: ^App, pane: ^Chat_Pane) {
 	clear(&c.attachments)
 	_ = collections.append_slice(&d.mentions, to_slice(c.mentions.chosen))
 	clear(&c.mentions.chosen)
+	saved, hex := draft_normalize(d.text, d.hex)
 	composer_set(c, "")
-	drafts_save_soon(app, pane.chat.id)
+	if saved != c.drafts_seen || hex != c.drafts_seen_hex { drafts_save_soon(app, pane.chat.id) }
 }
 
 // What `pane`'s composer holds goes after what `to`'s holds, its caret kept: the person may be typing there. `pane`'s is empty.
@@ -320,6 +336,10 @@ draft_enter :: proc(app: ^App, pane: ^Chat_Pane) {
 	d := collections.get_ptr(&app.drafts, pane.chat.id)
 	if d == nil do return
 	composer_set(c, d.text, d.hex)
+	// Moving a draft keeps its saved value, even if the first frame clears it.
+	drafts_forget_seen(c)
+	c.drafts_seen, c.drafts_seen_hex = draft_normalize(d.text, d.hex)
+	if c.drafts_seen != "" { d.text = "" }
 	_ = collections.append_slice(&c.attachments, to_slice(d.attachments))
 	_ = collections.append_slice(&c.mentions.chosen, to_slice(d.mentions))
 	clear(&d.attachments)
@@ -409,8 +429,5 @@ drafts_destroy :: proc(app: ^App) {
 	app.drafts = nil
 	drafts_changes_clear(&app.stores.drafts)
 
-	for &pane in app.panes {
-		delete(pane.composer.drafts_seen)
-		pane.composer.drafts_seen = ""
-	}
+	for &pane in app.panes { drafts_forget_seen(&pane.composer) }
 }

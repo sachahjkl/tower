@@ -30,6 +30,66 @@ drafts_test_open :: proc(t: ^testing.T, app: ^App, path: string, wait_ms := 0) -
 }
 
 @(test)
+drafts_frame_startup_keeps_the_writer_idle :: proc(t: ^testing.T) {
+	_ = testkit.run_worker(t, proc(data: rawptr) {
+			t := (^testing.T)(data)
+			// Keep the spacing so an unnecessary rewrite changes the file.
+			BLANK_PROFILE :: `{ "": "", "blank": " \t" }`
+			SAVED_PROFILE :: `{ "": "welcome", "saved": "keep until cleared" }`
+
+			for initial in ["", BLANK_PROFILE, SAVED_PROFILE] {
+				path := persistence_test_path(t, "drafts.json")
+				if path == "" do return
+				defer persistence_test_remove(t, path)
+				if initial != "" && !testing.expect(t, fsx.write_atomic(path, transmute([]byte) initial)) do return
+				heap := os.heap_allocator()
+				app  := memory.new(App, heap) or { testing.expect(t, false, "allocate Tower"); return }
+				defer memory.free(app, heap)
+				pane := main_pane(app)
+				defer chat_destroy(&pane.chat)
+				defer ui.text_edit_destroy(&pane.composer.area)
+				defer drafts_destroy(app)
+				defer drafts_writer_close(&app.stores.drafts)
+				clock := f64(DRAFTS_SAVE_MS)
+				ui.use(&app.state)
+				defer ui.use(nil)
+				ui.set_clock(&app.state, &clock)
+
+				chat_home(app)
+				drafts_open(app, path)
+				app.prefs_file = path
+				drafts_restore_composers(app)
+				if initial == BLANK_PROFILE { composer_set(&pane.composer, " \t", true) }
+				drafts_track(app, pane)
+				deferred_tick(app)
+				testing.expect_value(t, app.state.wake_ms, 0)
+				draft_leave(app, pane)
+				testing.expect_value(t, app.cx.due[.Drafts].due_ms, 0)
+
+				clock += DRAFTS_SAVE_MS
+				deferred_tick(app)
+				if !testing.expect(t, drafts_save_final(app) && store.writer_drain(&app.stores.drafts.file)) do return
+				bytes, found := fsx.read_all(path, context.temp_allocator)
+				testing.expect_value(t, found, initial != "")
+				testing.expect_value(t, string(bytes), initial)
+				if initial != SAVED_PROFILE do continue
+
+				// Clear a restored session before its first tracked frame.
+				pane.chat.id = "saved"
+				draft_enter(app, pane)
+				testing.expect_value(t, ui.text_edit_string(&pane.composer.area), "keep until cleared")
+				composer_set(&pane.composer, "")
+				draft_leave(app, pane)
+				testing.expect(t, app.cx.due[.Drafts].due_ms > clock, "deleting a restored draft must schedule a save")
+				if !testing.expect(t, drafts_save(app) && store.writer_drain(&app.stores.drafts.file)) do return
+				bytes, found = fsx.read_all(path, context.temp_allocator)
+				testing.expect(t, found)
+				testing.expect_value(t, string(bytes), `{"":"welcome"}`)
+			}
+		}, t)
+}
+
+@(test)
 drafts_frame_returns_while_saver_mutex_is_held :: proc(t: ^testing.T) {
 	_ = testkit.run_worker(t, proc(data: rawptr) {
 			t := (^testing.T)(data)
