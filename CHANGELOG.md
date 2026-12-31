@@ -4,6 +4,21 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.116.1] - 2026-12-31 18:16
+
+### Added
+- **Update Tower on Apple Silicon**: Check for stable updates in Settings. Tower verifies and replaces the complete app. Restart when you are ready. Tower keeps run overrides such as `--size` and `--pref` when it restarts.
+- **Download Tower for Mac.** The site offers a DMG and its SHA-256 checksum for Apple Silicon on macOS 13 or later.
+Apple has not notarized the app. macOS can block the first launch.
+
+### Changed
+- **Tower releases publish once**: New versions are published only on Tower. Downloads for older Opencode Native installs remain available.
+- **Choose a download on the home page.** On a desktop, the button downloads the file for your system.
+Use the arrow to choose another file. On mobile, the button opens the full list.
+
+### Fixed
+- **Connect over SSH when OpenCode listens on all IPv4 interfaces.** Tower accepts the address `0.0.0.0` and keeps both ends of the tunnel on `127.0.0.1`.
+
 ## [0.116.0] - 2026-12-31 07:19
 
 ### Added
@@ -2627,6 +2642,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.116.1]: https://github.com/sachahjkl/tower/releases/tag/v0.116.1
 [0.116.0]: https://github.com/sachahjkl/tower/releases/tag/v0.116.0
 [0.115.1]: https://github.com/sachahjkl/tower/releases/tag/v0.115.1
 [0.115.0]: https://github.com/sachahjkl/tower/releases/tag/v0.115.0
