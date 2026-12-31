@@ -73,7 +73,9 @@ purpose, the decisions, what was refused.
 - The interface is trame's. What the toolkit decides is in its own `src/md`; these files record only what this
   program decides on top of it.
 - The release tool advances master after both products and their channels have published. Deploy from that push.
-  Keep the current site until Trame verifies the two stable downloads. A beta manifest cannot authorize either link.
+  Keep the current site until Trame verifies all three stable downloads. A beta manifest cannot authorize a stable download.
+  Linux and Windows use signed updates. The Mac app has a local signature and requires manual replacement.
+  Require the DMG and its SHA-256 file to match the release metadata. Explain the first launch warning on the site.
 
 ## File Index
 

@@ -1,8 +1,8 @@
 # Tower on macOS
 
-The development build targets Apple Silicon and macOS 13 or later. It uses Trame's AppKit window and Metal renderer.
-The [Apple Silicon workflow](../.github/workflows/darwin.yml) builds a disk image for development tests.
-The public releases contain the Windows and Linux packages.
+Tower uses Trame's AppKit window and Metal renderer on Apple Silicon with macOS 13 or later.
+The [Apple Silicon workflow](../.github/workflows/darwin.yml) builds and tests the disk image.
+The [latest release](https://github.com/sachahjkl/tower/releases/latest) provides the versioned DMG and its SHA-256 checksum. See [installation](../README.md) for first launch.
 
 ## Build on the Mac
 
