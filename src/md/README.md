@@ -189,6 +189,7 @@ purpose, the decisions, what was refused.
   its own size and why.
 - [features/setup.md](features/setup.md): trame:setup's screen with Tower's content (identity, logo, vendor); no note,
   no screen of its own.
+- [features/supporter-licences.md](features/supporter-licences.md): closed checkout and offline registration of existing licences.
 - [features/keys.md](features/keys.md): the commands' keys through the toolkit's keymap: a person's key replaces a
   command's own; the keys read elsewhere, shown here.
 - [features/folders.md](features/folders.md): the program's folders and its install in its vendor's
