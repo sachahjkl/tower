@@ -1,0 +1,92 @@
+#module tower
+
+fmt :: #import "std:format"
+time :: #import "std:temporal"
+#import "std:testing"
+#import "trame:draw"
+#import "trame:host"
+#import "trame:platform"
+#import "trame:render"
+#import "trame:testkit/unwatched"
+
+@(test)
+frame_check_decodes_the_last_count :: proc(t: ^testing.T) {
+	LAST_COUNT :: 2 // A later count must replace zero and an earlier invalid value.
+	last := fmt.temp("--frames={}", LAST_COUNT)
+	omitted, omitted_error := cli_read({})
+	testing.expect_value(t, omitted.frames, NO_FRAME_CHECK)
+	testing.expect(t, omitted_error == nil)
+
+	zero, zero_error := cli_read({last, "--frames=0"})
+	testing.expect_value(t, zero.frames, 0)
+	testing.expect(t, zero_error == nil)
+
+	replaced, replaced_error := cli_read({"--frames=invalid", last})
+	testing.expect_value(t, replaced.frames, LAST_COUNT)
+	testing.expect(t, replaced_error == nil)
+
+	upper_bound, upper_error := cli_read({fmt.temp("--frames={}", max(int))})
+	testing.expect_value(t, upper_bound.frames, max(int))
+	testing.expect(t, upper_error == nil)
+	overflow := fmt.temp("{}", u64(max(int)) + 1) // The first value that cannot fit in the frame count.
+
+	for value in ([]string { "-1", "-2", "2x", "1.5", " 2", "", overflow }) {
+		options, invalid := cli_read({last, fmt.temp("--frames={}", value)})
+		got, present     := invalid.?
+		testing.expect(t, present, value)
+		testing.expect_value(t, got, value)
+		testing.expect_value(t, options.frames, NO_FRAME_CHECK)
+	}
+}
+
+@(test)
+frame_check_counts_pictures_after_a_hold :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			INITIAL_TURNS :: 1 // Only one transcript turn is needed to exercise a real Tower draw.
+			PICTURES :: 2 // Include a second picture even if the UI stays the same.
+			LIMIT :: 2 * time.Second // Allow a cold test renderer to submit a picture.
+			app, view := bench_app(t, turns = INITIAL_TURNS, draw_frames = false)
+			if view == nil do return
+			app.window.no_picture = false
+			before := render.submitted_frames(&app.r)
+			app.window.hold = proc(h: ^host.Host, _: draw.Vec2) -> int {
+				HOLD_THIS_TURN_MS :: 1 // A positive hold skips the draw. The window wake ends the wait.
+				h.hold = nil
+				platform.wake(h.win)
+				return HOLD_THIS_TURN_MS
+			}
+
+			count, first := check_frames(app, 0, time.monotonic_now(), LIMIT)
+			testing.expect_value(t, count, 0)
+			testing.expect_value(t, first, time.Duration(0))
+			testing.expect_value(t, render.submitted_frames(&app.r), before)
+			testing.expect(t, app.window.hold != nil, "zero frames do not build a picture")
+
+			count, first = check_frames(app, PICTURES, time.monotonic_now(), LIMIT)
+			testing.expect(t, app.window.hold == nil, "the host skipped the first draw")
+			testing.expect_value(t, count, PICTURES)
+			testing.expect_value(t, render.submitted_frames(&app.r) - before, u64(PICTURES))
+			testing.expect(t, first > 0, "the first submission sets the startup duration")
+		})
+}
+
+@(test)
+frame_check_stops_without_a_picture :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			INITIAL_TURNS :: 1 // No transcript history is needed to make a build without drawing.
+			LIMIT :: 20 * time.Millisecond // Exercise the timeout without the command's full wait.
+			app, view := bench_app(t, turns = INITIAL_TURNS, draw_frames = false)
+			if view == nil do return
+			count, first := check_frames(app, 1, time.monotonic_now(), LIMIT)
+			testing.expect_value(t, count, 0)
+			testing.expect_value(t, first, time.Duration(0))
+			testing.expect_value(t, render.submitted_frames(&app.r), 0)
+			testing.expect(t, !platform.is_closed(app.win), "the caller owns shutdown after a timeout")
+
+			platform.request_close(app.win)
+			count, first = check_frames(app, 1, time.monotonic_now(), LIMIT)
+			testing.expect_value(t, count, 0)
+			testing.expect_value(t, first, time.Duration(0))
+			testing.expect(t, platform.is_closed(app.win), "the check stops on a close request")
+		})
+}

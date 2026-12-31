@@ -236,7 +236,7 @@ Trame uses WinHTTP on Windows and Formula's HTTP and TLS libraries on Linux.
 | `--font-dir=<folder>` | try faces from files, nothing installed (`towertool font_proposals`) |
 | `--pref name=value` | set a preference for the run (names in Settings, e.g. `appearance.theme=Nord`) |
 | `--settings[=page]` | open the settings at start (on that page: general, connections...) |
-| `--frames=N` | N frames of a hidden window, then exit (a check that it runs; it says how long the first frame took) |
+| `--frames=N` | Render N frames without showing a window. Report the first frame time if a frame was submitted. Use 0 to check startup and shutdown without drawing. N must be a non-negative integer. |
 
 Preferences live in `%APPDATA%\FromentSoftware\Tower\prefs.txt` on Windows, `~/.config/FromentSoftware/Tower/prefs.txt` on Linux (only
 what differs from the defaults), the servers in `servers.txt` beside them, what you missed in `notices.txt`, where the dialogs

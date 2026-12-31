@@ -7,7 +7,6 @@
 #import "base:target"
 
 #import "std:collections"
-#import "std:threads"
 fmt :: #import "std:format"
 #import "std:log"
 tasks :: #import "trame:tasks"
@@ -699,7 +698,6 @@ WINDOW_W :: 1320
 WINDOW_H :: 860
 POSTS_CAPACITY :: 4096
 POSTS_PER_BUILD :: 4000
-CHECK_FRAME_SLEEP_MS :: 50 // --frames=N
 ANIMATION_WAIT\  _MS :: 16 // the longest sleep while something pulses (33 made a stutter of what glides)
 
 @(private = "file")
@@ -803,7 +801,7 @@ main :: proc() {
 	if app == nil do os.exit(1)
 	the_app    = app
 	candidate := len(os.args) == 2 && strings.has_prefix(os.args[1], LIVE_ARGUMENT)
-	opts      := Cli_Options {frames = -1}
+	opts      := Cli_Options {frames = NO_FRAME_CHECK}
 	if candidate {
 		#if target.OS == .Darwin {
 			startup_fail(APP_TITLE, "Executable handoff is not available on macOS")
@@ -886,7 +884,9 @@ main :: proc() {
 	// Wren's browser.window.fixed_surface). Where DirectComposition is missing it is an ordinary swap chain.
 	integrated := true
 	#if target.OS == .Darwin { integrated = !config.bool_of(&app.cfg_prefs, prefs_page.SYSTEM_TITLE_PREF) }
-	app.win = platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, transparent = true, integrated_title = integrated)
+	offscreen_check := target.OS == .Darwin && opts.frames >= 0
+	app.win = offscreen_check ?platform.open_window_offscreen(APP_TITLE, {WINDOW_W, WINDOW_H}):
+	platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, transparent = true, integrated_title = integrated)
 	if app.win == nil {
 		shutdown_startup_failure(app)
 		render.release_preloaded_device()
@@ -902,7 +902,9 @@ main :: proc() {
 	if wh, ok := opts.size.?; ok { // --size=<w>x<h>: the window's size in pixels, whichever screen it opens on (towertool shots)
 		platform.set_size(app.win, {int(math.round(wh.x / app.win.dpi_scale)), int(math.round(wh.y / app.win.dpi_scale))})
 	}
-	if !render.init_window(&app.r, app.win, app.win.size, transparent = true) {
+	renderer_ready := offscreen_check ?render.init_offscreen(&app.r, app.win.size, software = false):
+	render.init_window(&app.r, app.win, app.win.size, transparent = true)
+	if !renderer_ready {
 		why := render.init_failure_text(&app.r, context.temp_allocator)
 		shutdown_startup_failure(app)
 		startup_fail(APP_TITLE, why != "" ?why: "no renderer")
@@ -946,22 +948,7 @@ main :: proc() {
 	}
 	_ = devtools.start_from_env_async(app.devtools, app.win)
 
-	if frames := opts.frames; frames >= 0 { // --frames=N: N frames of the hidden window, then exit (a check that it runs)
-		first: time.Duration // from the start of main to the end of the first frame
-
-		for i in 0..<frames {
-			frame(app)
-			if i == 0 { first = time.monotonic_since(started) }
-			threads.sleep(CHECK_FRAME_SLEEP_MS * time.Millisecond)
-		}
-
-		_ = os.write_standard_output(fmt.temp("tower: {} frames, {} boxes, online={}, {} sessions, {} messages, first frame {:.1f} ms\n", frames, app.state.boxes_built, online(app), app.sessions.count, main_pane(app).chat.messages.count, time.duration_milliseconds(first)))
-		if !app_shutdown(app, &program) {
-			_ = os.write_standard_error("tower: Cannot start a shutdown worker\n")
-			os.exit(1)
-		}
-		os.exit(0)
-	}
+	if opts.frames >= 0 { os.exit(run_frame_check(app, &program, started)) }
 
 	if !candidate {
 		if owns { app.instance_server = instance_serve(app, owner) }

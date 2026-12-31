@@ -24,6 +24,12 @@ purpose, the decisions, what was refused.
 - Tests that do not read frame pixels can skip drawing while keeping Tower's normal frame builds.
   Pixel checks, screenshots and performance measurements use the renderer.
   Even a layout test needs a device for texture uploads. Report the renderer's startup error before the test uses it.
+- The startup check reads Trame's final GPU submission count for the main window. CPU frames, transfers, abandoned
+  frames and secondary views do not count. Give a CPU startup frame one immediate turn to hand off to the GPU.
+  Bound each wait for a new picture. A hidden window cannot use physical display feedback to make progress.
+  Report the first frame time only after a submission. Write the report on a worker and use the normal shutdown path.
+- An omitted frame count opens the app as usual. Zero checks startup and shutdown without drawing.
+  Validate the last frame count before startup. The option decoder reports validity without writing to the console.
 - Each test app starts with empty transport lists. The test runner can reuse a thread while an earlier app
   still has unanswered requests.
   For a simulated connection delay, use a remote server fixture. Local discovery can replace the test transport.

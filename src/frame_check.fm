@@ -1,0 +1,86 @@
+#module tower
+
+fmt :: #import "std:format"
+time :: #import "std:temporal"
+#import "trame:host"
+#import "trame:platform"
+#import "trame:render"
+#import "trame:ui"
+
+@(private = "file")
+Frame_Check_Report :: struct {
+	requested, produced, boxes, sessions, messages: int,
+	online, closed, shutdown_ok: bool,
+	first: time.Duration,
+}
+
+run_frame_check :: proc(app: ^App, program: ^host.Program_Start, started: time.Monotonic_Instant) -> int {
+	// Allow a slow GPU or a loading view to make progress, but fail if the next picture never comes.
+	PICTURE_WAIT_LIMIT :: 5 * time.Second
+	report := Frame_Check_Report {requested = app.cli.frames}
+	report.produced, report.first    = check_frames(app, report.requested, started, PICTURE_WAIT_LIMIT)
+	report.boxes, report.online      = app.state.boxes_built, online(app)
+	report.sessions, report.messages = app.sessions.count, main_pane(app).chat.messages.count
+	report.closed      = app.quit || platform.is_closed(app.win)
+	report.shutdown_ok = app_shutdown(app, program)
+	if !shutdown_run(frame_check_write, &report) do return 1
+	return report.produced == report.requested && report.shutdown_ok ?0: 1
+}
+
+check_frames :: proc(app: ^App, requested: int, started: time.Monotonic_Instant, wait_limit: time.Duration) -> (produced: int, first: time.Duration) {
+	if requested == 0 do return
+	// An unchanged UI must draw again. Only the main window can submit a picture for this check.
+	partial, paced, paint := app.window.partial_redraw, app.window.paced, app.win.on_frame
+	app.window.partial_redraw, app.window.paced, app.win.on_frame = false, false, nil
+	defer { app.window.partial_redraw, app.window.paced, app.win.on_frame = partial, paced, paint }
+	last      := time.monotonic_now()
+	cpu_retry := false
+
+	for !app.quit && !platform.is_closed(app.win) {
+		pictures  := app.window.frames.count
+		submitted := render.submitted_frames(&app.r)
+		frame(app, inner = true)
+		if render.submitted_frames(&app.r) > submitted {
+			produced += 1
+			last      = time.monotonic_now()
+			if produced == 1 { first = time.monotonic_diff(started, last) }
+			if produced == requested do break
+			// A hidden Wayland surface can submit without receiving a display callback.
+			platform.frame_shown_forget(app.win)
+			continue
+		}
+		if app.quit || platform.is_closed(app.win) do break
+		left := wait_limit - time.monotonic_since(last)
+		if left <= 0 do break
+		// Once a CPU picture is ready, the next turn can start the GPU without an external wake.
+		// Give it one immediate turn so a CPU stage that cannot end does not spin.
+		if owed, _ := render.cpu_stage_next(&app.r); owed && !cpu_retry && app.window.frames.count > pictures {
+			cpu_retry = true
+			continue
+		}
+		wait := int((left + time.Millisecond - 1) / time.Millisecond)
+		// A loading view can keep its last picture and asks for a wake when the hold ends.
+		if wake := ui.wake_in_ms(&app.state); wake > 0 { wait = min(wait, wake) }
+		platform.wait_event(app.win, wait)
+		if time.monotonic_since(last) >= wait_limit do break
+	}
+
+	return
+}
+
+@(private = "file")
+frame_check_write :: proc(data: rawptr) {
+	report := (^Frame_Check_Report)(data)
+	fmt.print("tower: {} frames, {} boxes, online={}, {} sessions, {} messages",
+		report.produced, report.boxes, report.online, report.sessions, report.messages)
+	if report.produced > 0 {
+		fmt.println(", first frame {:.1f} ms", time.duration_milliseconds(report.first))
+	} else {
+		fmt.println("")
+	}
+	if report.produced != report.requested {
+		reason := report.closed ?"the window closed": "the next picture timed out"
+		fmt.eprint("tower: Produced {} of {} requested frames: {}\n", report.produced, report.requested, reason)
+	}
+	if !report.shutdown_ok { fmt.eprint("tower: Cannot start a shutdown worker\n") }
+}

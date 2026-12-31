@@ -38,9 +38,12 @@ times each; the numbers are the median of the runs' medians, the range in bracke
 from a sampler of the test's thread written for the occasion (1 ms, the stack walked with `RtlVirtualUnwind`, named with
 DbgHelp afterwards), not kept.
 
-Start-up: `tower --frames=1` prints how long the first frame took from the start of `main`
-(`--url=http://127.0.0.1:1`, nothing to connect to; on a desktop of its own: `wrentool desktop`), 15 runs of each build
-alternated.
+Startup: `tower --frames=1` measures from startup in `main` to the return of the first frame that submits a GPU picture.
+It counts submissions of the main view and exits with an error if it cannot produce the requested count.
+The check does not wait for GPU completion or a physical display. On macOS, Metal draws to an offscreen texture.
+Use `--frames=0` to run startup and shutdown without drawing. If no frame is submitted, the report omits the first frame time.
+Invalid counts are usage errors before a window opens. For the startup comparison, use
+`--url=http://127.0.0.1:1` and alternate 15 runs of each build.
 
 With `--define TOWER_PROFILE=true` the bench also samples its own thread at 1 kHz (`src/profile_test.fm`): for each
 case the functions samples fell in, those on the stack, and the five last frames of the commonest stacks. The GPU's time of

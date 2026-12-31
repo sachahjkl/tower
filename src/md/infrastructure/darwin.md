@@ -12,6 +12,9 @@ into the application resources before signing. Installation must verify both fil
 Record only that window, including the frame, on the isolated Mac runner.
 Use the Metal device for offscreen checks too. Metal has no software adapter.
 
+`--frames` uses an offscreen Metal texture. A hidden AppKit window cannot acquire a drawable.
+Run the check on its own event queue, without creating an AppKit window.
+
 Measure the AppKit presentation path separately on an isolated Mac runner. Keep its screen scale and native menu.
 Drive Tower's own window queue so no input reaches another application. Alternate Back and Forward in the title bar:
 both keep a hit target even with empty history. Check the visible transcript, each hover and each draft edit.

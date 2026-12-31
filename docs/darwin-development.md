@@ -17,6 +17,9 @@ The build command verifies the application's version before it returns success. 
 and builds the native text, Mermaid, WebP and VT archives for arm64. Use `towertool test --build-only` to compile the
 application tests. The Linux and Windows screenshot, live review and distribution commands are absent on macOS.
 
+Run `./build/tower --frames=2 --size=960x640` with an unused profile to check startup and Metal rendering.
+The check submits two pictures to an offscreen texture. It does not open an AppKit window or measure display time.
+
 ## Profile and connection
 
 - Tower puts navigation in the title bar. To use a separate title bar, select **The system's title bar** in Settings.
