@@ -82,6 +82,11 @@ purpose, the decisions, what was refused.
   The site check must build the same metadata, screenshots and WebP files as the published site.
   Pass the release URL table to Trame so the browser check also verifies the repository and version.
 
+## Mac installation
+
+Keep the airport control tower in the Tower repository. The image contains the product name and installation text.
+Trame supplies the Finder layout. Keep the artwork outside the signed application.
+
 ## File Index
 
 - [infrastructure/darwin.md](infrastructure/darwin.md): AppKit startup, profile ownership and transport limits.
