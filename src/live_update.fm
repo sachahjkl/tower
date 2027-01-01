@@ -198,9 +198,7 @@ live_update_request :: proc(app: ^App) {
 	state := &app.live_update
 	if state.receiving || state.thread != nil do return
 	if state.requested {
-		live_update_reset_preview_sample(app)
-		state.requested = false
-		state.wait_until_ms, state.recheck_ms = 0, 0
+		live_update_clear_request(app)
 		ui.announce(&app.announcer, .Info, i18n.tr("The update was cancelled"))
 		return
 	}
@@ -210,6 +208,15 @@ live_update_request :: proc(app: ^App) {
 	state.requested      = true
 	state.wait_announced = false
 	host.host_settle(&app.window)
+}
+
+// Clear the wait without cancelling a download or a worker that already owns a handoff.
+live_update_clear_request :: proc(app: ^App) {
+	state := &app.live_update
+	if !state.requested do return
+	live_update_reset_preview_sample(app)
+	state.requested, state.wait_announced = false, false
+	state.wait_until_ms, state.recheck_ms = 0, 0
 }
 
 @(private = "file")
@@ -273,6 +280,8 @@ live_update_wait :: proc(app: ^App, now_ms: f64) -> Live_Wait {
 		return .Expired
 	}
 	if now_ms < state.recheck_ms do return .Waiting
+	// A focused Settings field can still hold an edit. Its commit can start new work.
+	prefs_page.flush(&app.settings.prefs)
 	if live_pending_work(app) == "" && live_update_drain_chores(app) &&
 	live_update_preferences_queued(app) && !transfer_previews_navigating(app) {
 		state.preview_sampling = true
@@ -492,18 +501,25 @@ live_update_refuse_startup :: proc(app: ^App, reason: string) {
 	live_update_exit_candidate(app)
 }
 
-live_update_exit_candidate :: proc(app: ^App, deadline := shutdown_deadline()) -> ! {
-	shutdown_close_posts(app)
-	if !live_update_stop(app, deadline) { os.exit(1) }
-	live_update_discard_candidate(app, deadline)
+live_update_exit_candidate :: proc(app: ^App) -> ! {
+	live_update_shutdown_candidate(app)
+	os.exit(1)
 }
 
-live_update_discard_candidate :: proc(app: ^App, deadline: time.Monotonic_Instant) -> ! {
-	if shutdown_run(shutdown_updater, app, deadline) {
-		preview_forget(app)
-		shutdown_startup_failure(app, &app.state, deadline)
-	}
-	os.exit(1)
+@(private = "file")
+live_update_shutdown_candidate :: proc(app: ^App) {
+	if !platform.shutdown_begin(shutdown_deadline()) do return
+	defer platform.shutdown_end()
+	shutdown_close_posts(app)
+	live_update_stop(app)
+	live_update_discard_candidate(app)
+}
+
+// A refused candidate has no profile authority. Discard its UI without saving its drafts.
+live_update_discard_candidate :: proc(app: ^App) {
+	shutdown_run(shutdown_updater, app)
+	preview_forget(app)
+	shutdown_startup_finish(app, &app.state)
 }
 
 // Call after the worker finishes. Complete publishes the durable decision after claiming the profile.
@@ -526,6 +542,8 @@ live_update_verify_frame :: proc(app: ^App) {
 		}
 		allowed = ready && !failed
 	} else {
+		// A field edited after capture must invalidate cession before input is blocked.
+		prefs_page.flush(&app.settings.prefs)
 		preferences_current := !app.prefs_writer.open || app.cfg_prefs.user_version == state.preferences_version
 		allowed = preferences_current && !state.cancel.load(.Acquire) && !app.quit &&
 		!platform.is_closed(app.win) && live_services_check(app) == ""
@@ -631,7 +649,7 @@ live_update_candidate_ready :: proc(app: ^App) -> (ready, failed: bool) {
 	return services_ready && view_ready, services_failed || view_failed
 }
 
-live_update_stop :: proc(app: ^App, deadline: time.Monotonic_Instant) -> bool {
+live_update_stop :: proc(app: ^App) {
 	state := &app.live_update
 	if state.thread != nil {
 		if state.receiving {
@@ -641,21 +659,20 @@ live_update_stop :: proc(app: ^App, deadline: time.Monotonic_Instant) -> bool {
 		} else {
 			_ = live_update_cancel_pending(app)
 		}
-		if !shutdown_run(proc(data: rawptr) {
+		shutdown_run(proc(data: rawptr) {
 				worker := (^Live_Update)(data).thread
 				threads.join(worker)
 				threads.destroy(worker)
-			}, state, deadline) do return false
+			}, state)
 		state.thread = nil
 		if !state.receiving {
 			acp_offers_release(app, state.result == .Committed)
 			if state.result == .Committed { state.transferred = true }
 		}
 	} else if state.receiving && state.incoming.directory != "" {
-		if !shutdown_run(live_update_refuse_incoming, app, deadline) do return false
+		shutdown_run(live_update_refuse_incoming, app)
 	}
 	delete(state.snapshot, os.heap_allocator())
 	state.snapshot = nil
 	visual_update_destroy(app)
-	return true
 }

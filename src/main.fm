@@ -34,7 +34,6 @@ process :: #import "trame:process"
 #import "std:strings"
 #import "trame:ui"
 lucide :: #import "trame:lucide"
-i18n :: #import "trame:i18n"
 
 // A face of the fonts. (Inside App, `font` names the face of the interface, from host.Shared: not the package.)
 Face_Id :: font.Font_Id
@@ -270,8 +269,15 @@ Frame_Times :: struct {
 // frame is the toolkit's, in the order its parts must come (host.host_frame); what is this program's goes in its hooks. The windows
 // of the views come after it, in it; then the page of the Preview goes where its panel was laid out, in whichever window.
 frame :: proc(app: ^App, inner := false) {
-	if !inner { logo_follow_accent(app) }
+	if !inner {
+		settings_follow(app)
+		logo_follow_accent(app)
+	}
 	host.host_frame(&app.window, inner)
+	// The host builds detached views after the main window's after_frame hook.
+	settings_follow(app)
+	// Save after all views have settled; a detached Settings visit can edit or close this turn.
+	prefs_save(app)
 	if app.logo.tex != 0 && app.logo.tint != app.prefs.accent_hex { ui.wake_within(&app.state, 1) }
 	if !inner {
 		preview_after_frames(app)
@@ -281,6 +287,8 @@ frame :: proc(app: ^App, inner := false) {
 
 main_window_adopt :: proc(app: ^App) {
 	host.host_adopt(&app.window, &app.gfx, app.win, nil, app)
+	// The writer retains the wake target until it joins, even after the host releases the window.
+	_  = prefs_page.user_writer_wake_on(&app.prefs_writer, app.win)
 	h := &app.window
 	h.background = draw.hex(theme_colors().steps[1]) // (before any build: the theme's own page)
 	h.dragging   = main_dragging
@@ -515,11 +523,7 @@ main_after_frame :: proc(h: ^host.Host) {
 	app.chrome.work_ms += (work - app.chrome.work_ms) * FPS_SMOOTH
 	h.times = {} // (a frame held draws nothing: it costs nothing either)
 	answers_spent_free(app)
-	// The transfer worker verifies the last accepted version before it launches the candidate.
-	if app.live_update.thread == nil && !live_update_input_blocked(app) {
-		config.user_writer_save(&app.prefs_writer, &app.cfg_prefs)
-	}
-	if config.user_writer_failed(&app.prefs_writer) { ui.announce(&app.announcer, .Bad, i18n.tr("The preferences could not be saved")) }
+	settings_follow(app)
 	posts_moved(app, ui.post_stats(&app.state).run)
 	terminals_reap(app)
 	output_views_tick(app)
@@ -869,12 +873,12 @@ main :: proc() {
 
 	startup := Startup_Load {.app}
 	if !tasks.run_startup(startup_load, &startup) {
-		render.release_preloaded_device()
+		shutdown_startup_failure(app)
 		startup_fail(APP_TITLE, "Cannot start the settings worker")
 		os.exit(1)
 	}
 	if !startup.chores_ready {
-		render.release_preloaded_device()
+		shutdown_startup_failure(app)
 		startup_fail(APP_TITLE, "Cannot start the interface workers")
 		os.exit(1)
 	}
@@ -893,13 +897,11 @@ main :: proc() {
 	platform.open_window(APP_TITLE, {WINDOW_W, WINDOW_H}, transparent = true, integrated_title = integrated)
 	if app.win == nil {
 		shutdown_startup_failure(app)
-		render.release_preloaded_device()
 		startup_fail(APP_TITLE, "no window")
 		os.exit(1)
 	}
 	if !fonts_init(app) {
 		shutdown_startup_failure(app)
-		render.release_preloaded_device()
 		startup_fail(APP_TITLE, "no UI font")
 		os.exit(1)
 	}
@@ -969,7 +971,21 @@ main :: proc() {
 	// (the windows of the views are the main window's: host_frame makes their frames after its own, hosts_wait counts them)
 	hosts := [1]^host.Host {&app.window}
 
-	for !app.quit && (!platform.is_closed(app.win) || app.window.close_asked != nil) {
+	for {
+		if app.quit || (platform.is_closed(app.win) && app.window.close_asked == nil) {
+			switch app_shutdown(app, &program) {
+			case .Closed: os.exit(0)
+			case .Candidate_Refused: os.exit(1)
+			case .Refused:
+				if app.live_update.transferred {
+					// The new owner has committed. Keep input blocked while waiting to retry admission.
+					ADMISSION_RETRY_MS :: 100
+					platform.wait_event(app.win, ADMISSION_RETRY_MS)
+					continue
+				}
+				shutdown_refused(app, &program)
+			}
+		}
 		launch_due := false
 		#if target.OS == .Darwin { launch_due = launch_pending() }
 		if due, _ := host.hosts_due(hosts); !due && !launch_due {
@@ -988,12 +1004,6 @@ main :: proc() {
 		}
 		if !live_update_input_blocked(app) { placement_track(app) }
 	}
-
-	if !app_shutdown(app, &program) {
-		_ = os.write_standard_error("tower: Cannot start a shutdown worker\n")
-		os.exit(1)
-	}
-	os.exit(0)
 }
 
 @(private = "file")

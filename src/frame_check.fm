@@ -10,7 +10,7 @@ time :: #import "std:temporal"
 @(private = "file")
 Frame_Check_Report :: struct {
 	requested, produced, boxes, sessions, messages: int,
-	online, closed, shutdown_ok: bool,
+	online, closed: bool,
 	first: time.Duration,
 }
 
@@ -22,10 +22,11 @@ run_frame_check :: proc(app: ^App, program: ^host.Program_Start, started: time.M
 	report.boxes, report.online      = app.state.boxes_built, online(app)
 	report.sessions, report.messages = app.sessions.count, main_pane(app).chat.messages.count
 	report.closed = app.quit || platform.is_closed(app.win)
-	deadline     := shutdown_deadline()
-	report.shutdown_ok = app_shutdown(app, program, deadline)
-	if !shutdown_run(frame_check_write, &report, deadline) do return 1
-	return report.produced == report.requested && report.shutdown_ok ?0: 1
+	if !platform.shutdown_begin(shutdown_deadline()) do return 1
+	defer platform.shutdown_end()
+	result := shutdown_admitted(app, program)
+	shutdown_run(frame_check_write, &report)
+	return report.produced == report.requested && result == .Closed ?0: 1
 }
 
 check_frames :: proc(app: ^App, requested: int, started: time.Monotonic_Instant, wait_limit: time.Duration) -> (produced: int, first: time.Duration) {
@@ -83,5 +84,4 @@ frame_check_write :: proc(data: rawptr) {
 		reason := report.closed ?"the window closed": "the next picture timed out"
 		fmt.eprint("tower: Produced {} of {} requested frames: {}\n", report.produced, report.requested, reason)
 	}
-	if !report.shutdown_ok { fmt.eprint("tower: Cannot start a shutdown worker\n") }
 }

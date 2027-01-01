@@ -10,10 +10,12 @@ time :: #import "std:temporal"
 #import "trame:devtools"
 #import "trame:host"
 #import "trame:instance"
+i18n :: #import "trame:i18n"
 #import "trame:markdown"
 #import "trame:pictures"
 #import "trame:platform"
 #import "trame:prefs_page"
+#import "trame:render"
 #import "trame:tasks"
 #import "trame:ui"
 
@@ -26,21 +28,49 @@ Shutdown :: struct {
 	direct_posts_quiet: bool,
 }
 
-app_shutdown :: proc(app: ^App, program: ^host.Program_Start, deadline := shutdown_deadline()) -> bool {
+Shutdown_Result :: enum { Refused, Closed, Candidate_Refused }
+
+app_shutdown :: proc(app: ^App, program: ^host.Program_Start) -> Shutdown_Result {
+	if !platform.shutdown_begin(shutdown_deadline()) do return .Refused
+	defer platform.shutdown_end()
+	return shutdown_admitted(app, program)
+}
+
+shutdown_refused :: proc(app: ^App, program: ^host.Program_Start) {
+	// A later Quit must not borrow a launch request from this failed attempt.
+	app.quit         = false
+	app.launch_after = ""
+	setup_cancel_launch(app)
+	live_update_clear_request(app)
+	commands_cancel_restart(app)
+	program.restart = false
+
+	for argument in program.restart_args { memory.free(argument, program.allocator) }
+
+	memory.free(program.restart_args, program.allocator)
+	program.restart_args = nil
+	platform.cancel_close(app.win)
+	ui.announce(&app.announcer, .Bad, i18n.tr("Tower could not close. Try again."))
+	host.host_settle(&app.window)
+}
+
+// The caller owns the shutdown scope until the last native and worker phases finish.
+shutdown_admitted :: proc(app: ^App, program: ^host.Program_Start) -> Shutdown_Result {
 	shutdown := Shutdown {.app, .program}
 	#if target.OS == .Darwin { instance_close_launches() }
 
 	// Native completions can run during shutdown. Frames and new posts cannot.
 	shutdown_close_posts(app)
-	if !live_update_stop(app, deadline) do return false
+	live_update_stop(app)
 	if app.live_update.receiving {
 		if !live_update_adopt_candidate(app, closing = true) {
 			#if LIVE_UPDATE_TEST { say("tower: candidate window closed before commit\n") }
-			live_update_discard_candidate(app, deadline)
+			live_update_discard_candidate(app)
+			return .Candidate_Refused
 		}
 		program.session = true
 	}
-	if !shutdown_run(shutdown_updater, app, deadline) do return false
+	shutdown_run(shutdown_updater, app)
 
 	// A live update worker can change the listener until it has joined.
 	#if target.OS != .Darwin { instance.serve_closing_begin(app.instance_server) }
@@ -62,61 +92,54 @@ app_shutdown :: proc(app: ^App, program: ^host.Program_Start, deadline := shutdo
 	threads_stop(app)
 	file_link_preview_clear(app)
 	file_link_free(&app.ctx_menu.target.file)
-	if !shutdown_run(shutdown_producers, &shutdown, deadline) do return false
+	shutdown_run(shutdown_producers, &shutdown)
 
 	if shutdown.ui_chores_done {
 		session_drag_destroy(app)
 		markdown.diagrams_destroy(&app.equations)
-		ui.views_destroy_begin(&app.program_views, &shutdown.storage)
 		palette_destroy_begin(app, &shutdown.storage)
 	}
 	if shutdown.direct_posts_quiet {
+		// A direct publisher can still borrow a detached State after its native window is gone.
+		ui.views_destroy_begin(&app.program_views, &shutdown.storage)
 		pictures.cache_destroy(&app.pictures)
 		host.host_close_begin(&app.window)
 		if !host.host_close_ready(&app.window) {
-			if !shutdown_run(proc(data: rawptr) { host.host_close_wait((^host.Host)(data)) }, &app.window, deadline) do return false
+			shutdown_run(proc(data: rawptr) { host.host_close_wait((^host.Host)(data)) }, &app.window)
 		}
 		host.host_close_finish(&app.window)
 		draw_discard_dialog(app)
-	} else {
-		// Destroying a detached view would also wait for any active font jobs on its State.
-		for window := app.gfx.hosts; window != nil; window = window.next {
-			if window.win != nil { platform.hide_window(window.win) }
-		}
 	}
-	return shutdown_run(shutdown_writes, &shutdown, deadline)
+	shutdown_run(shutdown_writes, &shutdown)
+	return .Closed
 }
 
 shutdown_close_posts :: proc(app: ^App) {
-	app.terminal_closing.store(true, .Release)
 	app.quit = true
-	platform.wait_deadline_clear(&app.gfx)
-
-	for window := app.gfx.hosts; window != nil; window = window.next {
-		if window.win != nil { window.win.on_frame = nil }
-		ui.post_close(&window.state)
-	}
+	settings_leave(app)
+	host.hosts_withdraw(&app.gfx)
+	app.terminal_closing.store(true, .Release)
 }
 
 shutdown_deadline :: proc() -> time.Monotonic_Instant {
-	// Producer stops and final storage share the same exit budget.
+	// Allow network workers and final storage to finish within one process deadline.
 	SHUTDOWN_BOUND :: 40 * time.Second
 	return time.monotonic_advance(time.monotonic_now(), SHUTDOWN_BOUND)
 }
 
-shutdown_run :: proc(work: tasks.Work, data: rawptr, deadline := shutdown_deadline()) -> bool {
+shutdown_run :: proc(work: tasks.Work, data: rawptr) {
 	Job :: struct { work: tasks.Work, data: rawptr, caller: Context }
-	job  := Job {.work, .data, caller = context}
-	left := time.monotonic_diff(time.monotonic_now(), deadline)
-	if left <= 0 do return false
-	return platform.run_shutdown(proc(data: rawptr) {
+	job := Job {.work, .data, caller = context}
+	// Admission reserved the worker. A refused phase here is a programming error.
+	ran := platform.run_shutdown(proc(data: rawptr) {
 			job := (^Job)(data)
 			// Keep the caller's services, but keep both worker allocators independent.
 			worker_context := job.caller
 			worker_context.allocator, worker_context.temp_allocator = context.allocator, context.temp_allocator
 			context = worker_context
 			job.work(job.data)
-		}, &job, left)
+		}, &job)
+	assert(ran, "tower: shutdown worker rejected an admitted phase")
 }
 
 shutdown_updater :: proc(data: rawptr) { updates_stop((^App)(data)) }
@@ -130,6 +153,12 @@ shutdown_producers :: proc(data: rawptr) {
 	worker_context := context
 	worker_context.temp_allocator = memory.allocator(&scratch)
 	context = worker_context
+	// The listener keeps the profile while its last handler finishes under the process deadline.
+	#if target.OS == .Darwin {
+		instance_wait_launches()
+	} else {
+		instance.serve_closing_wait(app.instance_server)
+	}
 	shutdown_devtools_finish(app)
 	cli_launch_clear(app)
 	file_link_workers_stop(app)
@@ -148,18 +177,32 @@ shutdown_producers :: proc(data: rawptr) {
 	}
 }
 
-shutdown_startup_failure :: proc(app: ^App, state: ^ui.State = nil, deadline := shutdown_deadline()) {
-	if state != nil { shutdown_close_posts(app) }
-	devtools.stop_begin(app.devtools, state)
-	if !shutdown_run(shutdown_startup_workers, app, deadline) {
-		_ = os.write_standard_error("tower: Cannot start a shutdown worker\n")
+shutdown_startup_failure :: proc(app: ^App, state: ^ui.State = nil) {
+	if !platform.shutdown_begin(shutdown_deadline()) do return
+	defer platform.shutdown_end()
+	#if target.OS == .Darwin { instance_close_launches() }
+	if state != nil {
+		shutdown_close_posts(app)
+	} else if app.win != nil {
+		// Startup can fail after opening the native window and before adopting it into the host.
+		platform.withdraw_window(app.win)
 	}
+	shutdown_startup_finish(app, state)
+	shutdown_run(proc(_: rawptr) { render.release_preloaded_device() }, nil)
+}
+
+shutdown_startup_finish :: proc(app: ^App, state: ^ui.State) {
+	devtools.stop_begin(app.devtools, state)
+	shutdown_run(shutdown_startup_workers, app)
 }
 
 @(private = "file")
 shutdown_startup_workers :: proc(data: rawptr) {
-	shutdown_devtools_finish((^App)(data))
+	app := (^App)(data)
+	shutdown_devtools_finish(app)
 	_ = ui.chores_stop()
+	#if target.OS == .Darwin { instance_wait_launches() }
+	_ = config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
 }
 
 @(private = "file")
@@ -200,7 +243,8 @@ shutdown_writes :: proc(data: rawptr) {
 	preferences_saved := config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
 	// Admission only queues the final drafts. Closing reports the disk result.
 	drafts_saved := stores_finish(app, close_servers = shutdown.app_chores_done)
-	can_restart  := app.live_update.transferred || (drafts_admitted && drafts_saved && preferences_saved)
+	saved        := drafts_admitted && drafts_saved && preferences_saved
+	can_restart  := !app.live_update.transferred && saved
 	if !shutdown.direct_posts_quiet {
 		// A detached producer can still log. Clear the session marker while the profile is ours.
 		if shutdown.program.session { crash.end_session() }
@@ -213,26 +257,40 @@ shutdown_writes :: proc(data: rawptr) {
 		}
 		return
 	}
-	if !can_restart {
-		if app.install.launch != "" || app.launch_after != "" || shutdown.program.restart {
-			_ = os.write_standard_error("tower: Cannot restart because the preferences or drafts could not be saved\n")
-		}
-		shutdown.program.restart = false
+	if !saved && !app.live_update.transferred &&
+	(app.install.launch != "" || app.launch_after != "" || shutdown.program.restart) {
+		_ = os.write_standard_error("tower: Cannot restart because the preferences or drafts could not be saved\n")
 	}
+	shutdown_release_profile(app, shutdown.program, can_restart)
+}
+
+@(private = "file")
+shutdown_release_profile :: proc(app: ^App, program: ^host.Program_Start, can_restart: bool) {
+	// Transfer ownership of the fallback restart before ending the session and closing its log.
+	restart := host.Program_Start {allocator = program.allocator}
+	if can_restart && app.install.launch == "" && app.launch_after == "" && program.restart {
+		restart.executable, restart.restart_args, restart.launch = program.executable, program.restart_args, program.launch
+		program.executable, program.restart_args = "", nil
+	}
+	program.restart = false
+	host.program_end(program)
+	after_log       := context
+	after_log.logger = {}
+	context = after_log
+	defer host.program_end(&restart)
+
 	#if target.OS == .Darwin {
-		host.program_end(shutdown.program)
-		// The profile must still be ours when the session log closes.
-		after_log       := context
-		after_log.logger = {}
-		context = after_log
-		// A timeout leaves the old profile claimed. A new copy cannot take it over.
-		if instance_finish(release_profile = true) && can_restart { app_launch_after(app) }
+		if !instance_finish(release_profile = true) do return
 	} else {
 		live_update_instance_stop(app)
-		if can_restart {
-			prefs_page.install_launch(&app.install)
-			app_launch_after(app)
-		}
-		host.program_end(shutdown.program)
 	}
+	if !can_restart do return
+	#if target.OS != .Darwin {
+		if app.install.launch != "" {
+			prefs_page.install_launch(&app.install)
+			return
+		}
+	}
+	app_launch_after(app)
+	restart.restart = restart.executable != ""
 }

@@ -39,7 +39,7 @@ Darwin_Launches :: struct {
 }
 
 // Only the process's main window serves launches.
-@(private = "file") darwin_launches: Darwin_Launches
+@(private) darwin_launches: Darwin_Launches
 
 @(private)
 Darwin_Launch_Request :: struct {
@@ -327,6 +327,9 @@ instance_close_launches :: proc() {
 	darwin_launch_close(launches)
 }
 
+// Wait on the shutdown worker before discarding the launch queue or releasing the claim.
+instance_wait_launches :: proc() { instance.serve_closing_wait(darwin_launches.server) }
+
 @(private)
 darwin_launch_close :: proc(launches: ^Darwin_Launches) {
 	launches.closing.store(true, .Release)
@@ -357,27 +360,20 @@ instance_finish :: proc(release_profile: bool, launches := &darwin_launches) -> 
 		instance.owner_stop(&launches.private_owner)
 		return true
 	}
-	// Trame bounds peer reads to one second. Allow another second for worker shutdown.
-	STOP_BOUND :: 2 * time.Second
-	STOP_CHECK_INTERVAL :: time.Millisecond
-	started := time.monotonic_now()
-
-	for !instance.serve_closing_done(launches.server) {
-		if time.monotonic_since(started) >= STOP_BOUND do return false
-		threads.sleep(STOP_CHECK_INTERVAL)
-	}
-
+	// The caller must wait for the handler before it can consume the server.
+	if !instance.serve_closing_done(launches.server) do return false
 	if !release_profile {
 		darwin_launch_queue_destroy(launches)
 		return false
 	}
 	darwin_launch_stop_begin(launches)
 
-	for !instance.serve_stop_done(&launches.stop) && time.monotonic_since(started) < STOP_BOUND {
-		threads.sleep(STOP_CHECK_INTERVAL)
-	}
+	// Trame publishes stop completion without a wake. Yield between checks under the process deadline.
+	STOP_CHECK_INTERVAL :: time.Millisecond
 
-	return instance.serve_stop_done(&launches.stop)
+	for !instance.serve_stop_done(&launches.stop) { threads.sleep(STOP_CHECK_INTERVAL) }
+
+	return true
 }
 
 darwin_restart_arguments :: proc(args: []string) -> ([]string, bool) {

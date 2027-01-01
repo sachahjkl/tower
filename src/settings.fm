@@ -206,6 +206,16 @@ prefs_load :: proc(app: ^App, file: string) {
 	}
 }
 
+prefs_save :: proc(app: ^App) {
+	// The transfer worker verifies the last accepted version before it launches the candidate.
+	if app.live_update.thread == nil && !live_update_input_blocked(app) {
+		config.user_writer_save(&app.prefs_writer, &app.cfg_prefs)
+	}
+	if config.user_writer_failed(&app.prefs_writer) {
+		ui.announce(&app.announcer, .Bad, i18n.tr("The preferences could not be saved"))
+	}
+}
+
 PARTIAL_REDRAW_PREF :: "rendering.partial_redraw"
 
 @(private)
@@ -794,6 +804,7 @@ saved_done_on_fail :: proc(app: ^App, r: ^Request, _: Failure, _: string) -> (to
 // The settings dialog: its pages (prefs_page: the client's preferences, from the registry, and the server's pages).
 Settings_View :: struct {
 	prefs:        prefs_page.Page,
+	visiting:     bool,
 	show_licence: bool, // Ghostty's
 }
 
@@ -830,6 +841,7 @@ SETTINGS_PAGES := [20]prefs_page.Page_Info {
 SETTINGS_CLIENT_PAGES :: 13
 
 settings_open :: proc(app: ^App) {
+	settings_follow(app)
 	ui.view_open(&app.program_views, SETTINGS_VIEW, app)
 	prefs_page.focus_search(&app.settings.prefs)
 	server_facts_load(app)
@@ -862,7 +874,7 @@ settings_task :: proc(category, name: string) -> string {
 settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 	return {
 		user    = app,
-		changed = proc(user: rawptr, _: string) { prefs_refresh((^App)(user)) }, // (main_after_frame's writer saves)
+		changed = proc(user: rawptr, _: string) { prefs_refresh((^App)(user)) }, // The frame saves after all views have settled.
 		title_scale = 1.55, page_margin = ui.SPACE_6, row_pad = ui.SPACE_1, nav_height = 1.9,
 		group_panels = true, task = settings_task,
 		// (in English: the toolkit's page translates their titles and headings. An agent has no server's pages: backend module)
@@ -886,7 +898,35 @@ settings_options :: proc(app: ^App) -> prefs_page.Page_Options {
 	}
 }
 
+// Check the view rather than its focus: moving Settings or opening a file picker keeps the visit.
+settings_follow :: proc(app: ^App) {
+	if !app.settings.visiting do return
+	info, open := ui.view_info(&app.program_views, SETTINGS_VIEW)
+	if !open || !info.active {
+		settings_leave(app)
+		return
+	}
+	if info.presentation != .Panel || ui.building() do return
+
+	// A folded or covered dock stack can keep the active tab without building its body.
+	page := &app.settings.prefs
+
+	for window := app.gfx.hosts; window != nil; window = window.next {
+		if page.state != &window.state do continue
+		if page.last_build != window.state.build_index { settings_leave(app) }
+		break
+	}
+}
+
+settings_leave :: proc(app: ^App) {
+	if !app.settings.visiting do return
+	app.settings.visiting = false
+	prefs_page.leave(&app.settings.prefs)
+}
+
 settings_view :: proc(v: ^ui.View, app: ^App) {
+	if v.rail do return
+	app.settings.visiting = true
 	// (a server's page opens with what the server said: settings_open asked for it)
 	dialog_reads(app, v)
 	// one sidebar for every page: the toolkit's page holds the client's preferences and the server's pages alike

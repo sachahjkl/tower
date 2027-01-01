@@ -50,6 +50,8 @@ owner interactive for up to 30 seconds. Let its normal completion handlers publi
 Recheck at most four times per second while waiting. A second request cancels the wait.
 Capture only after all such work settles. Check again before ceding authority. Never copy
 a worker, restart a download or resend a command. A timeout cancels only the switch.
+Refused shutdown also cancels a transfer that has not started. Downloads continue, but their
+completion cannot launch the candidate. A committed transfer keeps its new owner.
 
 Keep the Hex lease and heartbeat in the recording process. Only the user ends a recording.
 The interface owns the wait condition: a finished HTTP request can still have a transcript
@@ -133,10 +135,12 @@ while the candidate restores without input. The interface handles actions in the
 and invalidates the snapshot in the same frame. Escape only cancels. Passive
 pointer movement and system focus changes do not invalidate the snapshot.
 
-The candidate reads its user preferences from the profile. Before launch, the owner drains its queued
-preference save on the transfer worker and verifies that the file holds the captured user layer.
-If the interface cannot submit its current layer, keep waiting within the existing readiness bound.
-If the saved layer differs or the preference version changes before cession, refuse the transfer.
+The candidate reads its user preferences from the profile. Before checking readiness, commit pending
+Settings fields, including the focused field. Keep the view and its file choices open.
+The readiness check includes work that the preference change starts. Capture the layout only after
+the writer accepts that user layer. Before launch, verify the saved layer on the transfer worker.
+Before cession, commit any new field edit and check the version again. If the file differs or an
+edit changed the version, refuse cession. The old owner keeps the edits and saves them normally.
 The candidate does not write the profile, start its updater or open its DevTools listener before commit.
 
 The interface decides whether to cede at the end of a frame, after reading the detached
@@ -147,6 +151,12 @@ keeps ordinary starts from taking the instance name during the exchange. A faile
 restores authority to the old process. A brief disconnect during the final grant keeps
 verification pending within the worker's three-second bound. A late frame cannot approve a
 verification that the worker timed out.
+
+Reserve Trame's shutdown worker and watchdog before closing any admissions. Refusal leaves the windows,
+workers and profile available for retry. The single 40-second deadline covers native withdrawal,
+worker joins, window destruction, storage, profile release, restart and the startup-check report.
+Withdraw all windows together, including detached views. Keep their states alive until their last
+direct publisher stops. A publisher that cannot stop keeps the state and the profile claim.
 
 Closing a receiving window stops new work, then joins the transfer worker through the shutdown pump.
 Approval to continue verification does not grant writes. After the join, the durable commit and the

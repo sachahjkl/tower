@@ -1,13 +1,19 @@
 #module tower
 
+#import "std:collections"
 #import "std:memory"
 #import "std:os"
 filepath :: #import "std:path"
+#import "std:strings"
 #import "std:testing"
+time :: #import "std:temporal"
 #import "trame:config"
 #import "trame:fsx"
 #import "trame:prefs_page"
 #import "trame:testkit"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
 
 @(test)
 live_update_prepares_the_current_preferences_before_launch :: proc(test: ^testing.T) {
@@ -47,4 +53,85 @@ live_update_prepares_the_current_preferences_before_launch :: proc(test: ^testin
 			if !testing.expect(test, fsx.write_atomic(path, transmute([]byte) old_text)) do return
 			testing.expect(test, !live_update_prepare(app, filepath.parent(path)), "a different saved layer must prevent launch")
 		}, test)
+}
+
+@(test)
+live_update_keeps_a_focused_settings_edit_across_capture_and_refusal :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, view := bench_app(t, draw_frames = false, turns = 1)
+			if view == nil do return
+			path := persistence_test_path(t, "prefs.txt")
+			if path == "" do return
+			defer persistence_test_remove(t, path)
+			// Stop the writer before removing the file. The fixture owns the path.
+			Writer :: struct { app: ^App, path: string, read: string, ok: bool }
+			writer := Writer {.app, .path}
+			if !testkit.run_worker(t, proc(data: rawptr) {
+					writer := (^Writer)(data)
+					config.user_writer_start(&writer.app.prefs_writer, &writer.app.cfg_prefs, writer.path)
+				}, &writer) do return
+			defer _ = testkit.run_worker(t, proc(data: rawptr) {
+					app := (^Writer)(data).app
+					_    = config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
+				}, &writer)
+			defer delete(app.live_update.agent_decision, os.heap_allocator())
+
+			FIELD :: "general.test_handoff_field"
+			_ = config.register(&app.cfg_prefs, {{name = FIELD, kind = .String}})
+			settings_open_on(app, "general")
+			session.wait_until(view, proc(view: ^session.Session) -> bool {
+					_, found := collections.get(&(^App)(view.user).settings.prefs.fields, FIELD)
+					return found
+				}, "the Settings free field is ready")
+			field, found := collections.get(&app.settings.prefs.fields, FIELD)
+			if !testing.expect(t, found) do return
+			// Drain the fixture's startup work before putting an uncommitted edit in the field.
+			prepared_at := time.monotonic_now()
+			session.wait_until(view, prepared_at, proc(view: ^session.Session, start: time.Monotonic_Instant) -> bool {
+					now := 1 + f64(time.duration_milliseconds(time.monotonic_since(start)))
+					return live_update_wait((^App)(view.user), now) == .Ready
+				}, "unrelated work is ready for live update")
+			app.state.focus_key = field.box
+			field.was_focused   = true
+			ui.line_edit_set(&field.text, "captured edition")
+			field.dirty = true
+
+			// Prepare just as the frame does, without a focus change or another Settings build.
+			if !testing.expect_value(t, live_update_wait(app, 100), Live_Wait.Ready) do return
+			layout, reason := transfer_layout_capture(app)
+			testing.expect_value(t, reason, "")
+			testing.expect_value(t, layout.settings_page, "general")
+			app.live_update.preferences_version = app.cfg_prefs.user_version
+			testing.expect_value(t, config.string_of(&app.cfg_prefs, FIELD), "captured edition")
+			if !testkit.run_worker(t, proc(data: rawptr) {
+					writer    := (^Writer)(data)
+					writer.ok  = live_update_prepare(writer.app, filepath.parent(writer.path))
+					candidate := config.prefs_make()
+					defer config.prefs_destroy(&candidate)
+					_ = config.register(&candidate, {{name = FIELD, kind = .String}})
+					config.load_file(&candidate, writer.path, .User)
+					if value := config.string_of(&candidate, FIELD); value != "" {
+						writer.read, _ = strings.clone(value, os.heap_allocator())
+					}
+				}, &writer) do return
+			testing.expect(t, writer.ok)
+			testing.expect_value(t, writer.read, "captured edition")
+			delete(writer.read, os.heap_allocator())
+
+			// A later edit invalidates cession. The old owner must still save it.
+			ui.line_edit_set(&field.text, "edition kept by old owner")
+			field.dirty = true
+			app.live_update.final.store(.Verify, .Release)
+			live_update_verify_frame(app)
+			testing.expect_value(t, app.live_update.final.load(.Acquire), Live_Progress.Reject)
+			testing.expect_value(t, config.string_of(&app.cfg_prefs, FIELD), "edition kept by old owner")
+			prefs_save(app)
+			testing.expect_value(t, app.prefs_writer.version, app.cfg_prefs.user_version)
+			if !testkit.run_worker(t, proc(data: rawptr) {
+					writer   := (^Writer)(data)
+					writer.ok = config.user_writer_verify(&writer.app.prefs_writer)
+				}, &writer) do return
+			testing.expect(t, writer.ok)
+			testing.expect(t, ui.view_is_open(&app.program_views, SETTINGS_VIEW))
+		})
 }

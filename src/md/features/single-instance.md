@@ -40,8 +40,14 @@ toolkit's (`trame:instance`, `setup.Setup_Options.running` and `quit`; trame's `
 
 - The name is taken before the log starts and before the window opens: a start that hands over writes nothing and shows
   nothing. It is served only once `app_init` made the posts' queue; a second start that comes before waits (`wait_ms`).
-- Ordinary restarts launch `App.exe` after the old window releases the instance name.
-  This path survives a Windows rename and outlives the frame that requested the restart.
+- After shutdown admission, close the instance listener to new requests. Wait for the last handler on
+  the shutdown worker before checking for remaining publishers. The one process deadline bounds the wait.
+  The server retains the instance name until the stores and log close.
+- Restart once after releasing the instance name. Prefer the installed copy, then Tower's explicit
+  restart, then the host restart. The executable path survives a Windows rename and outlives the frame.
+- A refused shutdown cancels restart and transfer requests that have not started.
+  It discards queued restart commands and installation launch events, even if a detached view sent them.
+  A later Quit has no restart to replay.
 - For a [live update](live-update.md), the candidate uses a private rendezvous. It claims the
   instance name only after the old owner grants it. A separate lock excludes ordinary starts during the exchange.
 - If the owner does not answer (`Unresponsive`), the second start reports the failure and exits.

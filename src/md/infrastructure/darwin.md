@@ -104,7 +104,8 @@ Start the listener before opening a window. Decode and validate launches on its 
 and apply them at a bounded rate. Bring the window forward even when a launch has no options.
 When the main loop ends, stop accepting new launches before closing the display queue.
 Keep the profile lock while the stores finish writing. The launch queue wakes the application, which outlives its windows.
-After the final handler returns, the shutdown worker discards queued launches and any unfinished attachment request.
+The shutdown worker waits for the final handler within the process deadline. It then discards queued
+launches and any unfinished attachment request.
 Release the profile after the stores and log close. If a publisher can still reach the old host, keep ownership until exit.
 Trame acknowledges receipt. A full queue or a launch already in progress when the window closes can prevent display.
 Keep connection overrides and test launches private. They take the same profile name without publishing a listener.

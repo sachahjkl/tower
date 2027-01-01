@@ -51,7 +51,8 @@ shutdown_candidate_draft_refusal_keeps_existing :: proc(t: ^testing.T) {
 			if path == "" do return
 			defer persistence_test_remove(t, path)
 			if !testing.expect(t, fsx.write_atomic(path, transmute([]byte) string(SAVED_DRAFT))) do return
-			_ = shutdown_candidate_run(t, path, "refused", 1, SAVED_DRAFT)
+			if !shutdown_candidate_run(t, path, "refused", 1, SAVED_DRAFT) do return
+			_ = shutdown_candidate_run(t, path, "standalone", 1, SAVED_DRAFT)
 		}, t)
 }
 
@@ -96,12 +97,14 @@ shutdown_candidate_child :: proc(t: ^testing.T) -> bool {
 	scenario := os.get_env(CANDIDATE_QUIT_CASE, context.temp_allocator)
 	push_context (allocator = os.heap_allocator()) {
 		app := bench_new()
+		app.gfx.main, app.gfx.hosts = &app.window, &app.window
 		// Keep the test host alive while shutdown drains the stores.
 		conn_hold(app.conn)
 		app.prefs_file = path
 		composer_set(&main_pane(app).composer, "latest draft from the transfer")
 		app.live_update.receiving = scenario != "outgoing"
-		app.live_update.final.store(scenario == "refused" ? .Verify: .Allow, .Release)
+		refusal := scenario == "refused" || scenario == "standalone"
+		app.live_update.final.store(refusal ? .Verify: .Allow, .Release)
 		store.writes_suspend()
 		if app.live_update.receiving {
 			if !testing.expect(t, drafts_candidate_start(app, path)) do return true
@@ -118,14 +121,16 @@ shutdown_candidate_child :: proc(t: ^testing.T) -> bool {
 				app     := transfer.app
 				started := time.monotonic_now()
 
-				for !app.terminal_closing.load(.Acquire) || (transfer.scenario == "refused" && !app.live_update.cancel.load(.Acquire)) {
+				refusal := transfer.scenario == "refused" || transfer.scenario == "standalone"
+
+				for !app.terminal_closing.load(.Acquire) || (refusal && !app.live_update.cancel.load(.Acquire)) {
 					if time.monotonic_since(started) >= WORKER_BOUND do return
 					threads.yield()
 				}
 
 				switch transfer.scenario {
 				case "outgoing": app.live_update.result = .Committed
-				case "refused": app.live_update.final.store(.Failed, .Release)
+				case "refused", "standalone": app.live_update.final.store(.Failed, .Release)
 				case "committed", "unowned":
 					if transfer.scenario == "committed" {
 						options        := instance.Instance_Options {name = fmt.temp("shutdown.candidate.{}", os.pid()), wait_ms = -1}
@@ -145,7 +150,13 @@ shutdown_candidate_child :: proc(t: ^testing.T) -> bool {
 		program := host.Program_Start {allocator = os.heap_allocator()}
 		tk_base.interface_thread_mark()
 		blocking := tk_base.blocking_count_here()
-		if testing.expect(t, app_shutdown(app, &program), "shutdown completes after joining the worker") {
+		if scenario == "standalone" { live_update_exit_candidate(app) }
+		result := app_shutdown(app, &program)
+		if scenario == "refused" || scenario == "unowned" {
+			if testing.expect_value(t, result, Shutdown_Result.Candidate_Refused) { os.exit(1) }
+			return true
+		}
+		if testing.expect_value(t, result, Shutdown_Result.Closed) {
 			testing.expect_value(t, tk_base.blocking_count_here() - blocking, 0)
 			if scenario == "outgoing" {
 				testing.expect(t, app.live_update.transferred && app.cx.due[.Drafts].due_ms != 0, "the old owner did not submit another draft")

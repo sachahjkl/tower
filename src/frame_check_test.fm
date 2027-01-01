@@ -1,11 +1,14 @@
 #module tower
 
 fmt :: #import "std:format"
+#import "base:target"
+#import "std:os"
 time :: #import "std:temporal"
 #import "std:testing"
 #import "trame:draw"
 #import "trame:host"
 #import "trame:platform"
+#import "trame:prefs_page"
 #import "trame:render"
 #import "trame:testkit/unwatched"
 
@@ -89,4 +92,27 @@ frame_check_stops_without_a_picture :: proc(t: ^testing.T) {
 			testing.expect_value(t, first, time.Duration(0))
 			testing.expect(t, platform.is_closed(app.win), "the check stops on a close request")
 		})
+}
+
+@(test)
+frame_check_zero_finishes_shutdown_and_reports_without_a_picture :: proc(t: ^testing.T) {
+	push_context (allocator = os.heap_allocator()) {
+		app    := bench_new()
+		window := platform.open_window_offscreen("Tower startup check", {1, 1})
+		if !testing.expect(t, window != nil) do return
+		defer platform.destroy_window(window)
+		app.win = window
+		host.host_adopt(&app.window, &app.gfx, window, nil)
+		// Retain the host so the fixture can inspect the window after the final report.
+		conn_hold(app.conn)
+		defer conn_release(app, app.conn)
+		#if target.OS != .Darwin { prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options()) }
+		program       := host.Program_Start {allocator = os.heap_allocator()}
+		app.cli.frames = 0
+
+		testing.expect_value(t, run_frame_check(app, &program, time.monotonic_now()), 0)
+		testing.expect(t, app.gfx.withdrawn && window.on_frame == nil)
+		testing.expect(t, !platform.frame_gate().suspended)
+		testing.expect_value(t, render.submitted_frames(&app.r), 0)
+	}
 }

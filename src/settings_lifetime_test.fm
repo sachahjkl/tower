@@ -1,0 +1,153 @@
+#module tower
+
+#import "std:collections"
+#import "std:memory"
+#import "std:os"
+#import "std:testing"
+#import "std:threads"
+time :: #import "std:temporal"
+#import "trame:config"
+#import "trame:fsx"
+#import "trame:platform"
+#import "trame:testkit"
+#import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+#import "trame:ui"
+
+@(test)
+settings_writer_wakes_an_inactive_window_for_a_failed_save :: proc(t: ^testing.T) {
+	push_context (allocator = os.heap_allocator()) {
+		app  := bench_new()
+		path := persistence_test_path(t, "not-a-folder")
+		if path == "" do return
+		app.prefs_file = path
+		defer {
+			app.prefs_file = ""
+			persistence_test_remove(t, path)
+		}
+		if !testkit.run_worker(t, proc(data: rawptr) {
+				app := (^App)(data)
+				_    = fsx.write_atomic(app.prefs_file, []byte {1})
+				config.user_writer_start(&app.prefs_writer, &app.cfg_prefs, fsx.path_join(app.prefs_file, "settings.txt"))
+			}, app) do return
+		defer _ = testkit.run_worker(t, proc(data: rawptr) {
+				app := (^App)(data)
+				_    = config.user_writer_stop(&app.prefs_writer, &app.cfg_prefs)
+			}, app)
+		app.win = platform.open_window_offscreen("Tower preference writer", {1, 1})
+		if !testing.expect(t, app.win != nil) do return
+		defer {
+			platform.destroy_window(app.win)
+			app.win, app.gfx.main, app.gfx.hosts = nil, nil, nil
+		}
+		main_window_adopt(app)
+		platform.set_offscreen_active(app.win, false)
+		_ = platform.poll_events(app.win, false)
+		_ = platform.take_wake(app.win)
+		_ = platform.take_paint_request(app.win)
+
+		// Bound both wakes. An inactive window cannot rely on user input to get another turn.
+		WAKE_LIMIT_MS :: 2000
+		// Exceed the inline journal so the saver must provision a larger buffer.
+		TEXT_BYTES :: 4 * 1024
+		payload := memory.make_slice(byte, TEXT_BYTES, context.temp_allocator) or { return }
+
+		for &value in payload { value = 'a' }
+
+		_ = config.set_string(&app.cfg_prefs, "test.writer", string(payload))
+		prefs_save(app)
+		testing.expect(t, app.prefs_writer.version != app.cfg_prefs.user_version, "the first save was refused")
+		_ = platform.poll_events(app.win, true, WAKE_LIMIT_MS)
+		if !testing.expect(t, platform.take_wake(app.win), "the saver wakes Tower for a retry") do return
+		prefs_save(app)
+		testing.expect_value(t, app.prefs_writer.version, app.cfg_prefs.user_version)
+		_ = platform.poll_events(app.win, true, WAKE_LIMIT_MS)
+		testing.expect(t, platform.take_wake(app.win), "the saver wakes Tower for a disk failure")
+		testing.expect(t, config.user_writer_failed(&app.prefs_writer))
+	}
+}
+
+@(test)
+settings_leave_discards_file_choices_for_each_presentation :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			app, view := bench_app(t, draw_frames = false, turns = 1)
+			if view == nil do return
+			page := &app.settings.prefs
+			vs   := &app.program_views
+			FIELD :: "general.test_field"
+			NEIGHBOUR :: "settings-test-neighbour"
+			_ = config.register(&app.cfg_prefs, {{name = FIELD, kind = .String}})
+			ui.view_register(vs, NEIGHBOUR, proc(_: ^ui.View, _: ^App) {}, {})
+			dock := ui.View_Place {edge = .Right}
+
+			for presentation, index in [ui.View_Presentation.Dialog, .Internal, .Panel, .External] {
+				settings_open_on(app, "general")
+				ui.view_present(vs, SETTINGS_VIEW, presentation, dock)
+				session.wait_until(view, presentation, proc(view: ^session.Session, presentation: ui.View_Presentation) -> bool {
+						app      := (^App)(view.user)
+						page     := &app.settings.prefs
+						_, found := collections.get(&page.fields, FIELD)
+						if !app.settings.visiting || !found do return false
+						if presentation != .External do return true
+						return page.state == ui.view_window_state(&app.program_views, SETTINGS_VIEW)
+					}, "Settings built its free field")
+				field, found := collections.get(&page.fields, FIELD)
+				if !testing.expect(t, found && page.prefs == &app.cfg_prefs && page.state != nil) do return
+
+				// Track text that belongs to the field and has not reached the registry.
+				edited := [4]string {"dialog edit", "floating edit", "dock edit", "detached edit"} [index]
+				ui.line_edit_set(&field.text, edited)
+				field.dirty = true
+
+				// Publish a late choice on a separate queue so a layout pass cannot consume the fixture.
+				reply: ui.State
+				ui.post_configure(&reply)
+				defer ui.destroy(&reply)
+				delivered: bool
+				ui.task_latest(&reply, &page.import_choice, proc(_: rawptr) {},
+					proc(data: rawptr, _: u64) { (^bool)(data)^ = true }, &delivered, proc(_: rawptr) {})
+				// Bound the wait for the fixture to publish its reply.
+				REPLY_LIMIT :: 2 * time.Second
+				start := time.monotonic_now()
+
+				for !ui.posts_pending(&reply) && time.monotonic_since(start) < REPLY_LIMIT { threads.yield() }
+
+				if !testing.expect(t, ui.posts_pending(&reply) && ui.task_pending(&page.import_choice)) do return
+				switch presentation {
+				case .Dialog:
+					// Search receives the first Escape while it owns keyboard focus.
+					session.key(view, .Escape)
+					session.key(view, .Escape)
+				case .Internal:
+					ui.view_close(vs, SETTINGS_VIEW)
+				case .Panel:
+					ui.view_open(vs, NEIGHBOUR, app)
+					ui.view_present(vs, NEIGHBOUR, .Panel, dock)
+				case .External:
+					detached := session.view_window(view, vs, SETTINGS_VIEW)
+					if !testing.expect(t, detached != nil) do return
+					session.system_close(detached)
+					// The native cross reattaches the view. Its new binding must outlive the old file choice.
+					session.wait_until(view, proc(view: ^session.Session) -> bool {
+							app        := (^App)(view.user)
+							info, open := ui.view_info(&app.program_views, SETTINGS_VIEW)
+							return open && info.presentation == .Dialog && app.settings.prefs.state == &app.state
+						}, "the detached Settings view reattached")
+					testing.expect(t, !ui.task_pending(&page.import_choice))
+					ui.view_close(vs, SETTINGS_VIEW)
+				}
+				session.frame(view)
+				_ = ui.drain_posts(&reply, 1)
+				testing.expect(t, !delivered, "a finished Settings visit cannot apply a late file choice")
+				testing.expect_value(t, config.string_of(&app.cfg_prefs, FIELD), edited)
+				info, open := ui.view_info(vs, SETTINGS_VIEW)
+				if presentation == .Panel {
+					testing.expect(t, open && !info.active, "another dock tab hides Settings")
+					ui.view_close(vs, NEIGHBOUR)
+					ui.view_close(vs, SETTINGS_VIEW)
+				} else {
+					testing.expect(t, !open)
+				}
+			}
+		})
+}

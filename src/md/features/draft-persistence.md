@@ -25,6 +25,11 @@ Only after frames stop can the shutdown worker read the interface's drafts. If p
 a composer changed since tracking last ran, replace the queued changes with the full authoritative JSON.
 Wait for the last write and include its result in the voluntary restart decision.
 
+Bind the preferences writer to the main window once, after startup loads preferences and before
+the first save. Keep the wake target until the saver joins. Its wake gives the normal loop
+a turn to retry a refused save and report a failure, even when the window has no focus.
+A failed final preference or draft save prevents a voluntary restart.
+
 If the commit arrives during shutdown, the candidate drains its image before releasing the profile.
 A refused candidate leaves the old file intact. The outgoing process cannot submit after transfer.
 Trame's suspended writers do not drain to disk after a successful transfer.

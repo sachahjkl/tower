@@ -1,6 +1,7 @@
 #module tower
 
 #import "base:target"
+#import "std:collections"
 fmt :: #import "std:format"
 #import "std:memory"
 #import "std:os"
@@ -62,6 +63,7 @@ shutdown_refuses_restart_after_a_profile_save_fails :: proc(t: ^testing.T) {
 					launch = proc(_: string, _: []string) -> bool { shutdown_test_restarted = true; return true },
 				}
 				shutdown_test_restarted = false
+				#if target.OS == .Darwin { if !shutdown_test_claim_darwin_profile(t) do return }
 				shutdown := Shutdown {app, &program, direct_posts_quiet = true}
 				shutdown_writes(&shutdown)
 				testing.expectf(t, shutdown_test_restarted == (failure == .None), "restart after a {} save failure", failure)
@@ -72,14 +74,43 @@ shutdown_refuses_restart_after_a_profile_save_fails :: proc(t: ^testing.T) {
 @(private = "file") shutdown_test_restarted: bool
 
 @(test)
+shutdown_refusal_keeps_windows_and_posts_available :: proc(t: ^testing.T) {
+	push_context (allocator = os.heap_allocator()) {
+		app    := bench_new()
+		window := platform.open_window_offscreen("Tower shutdown admission", {1, 1})
+		if !testing.expect(t, window != nil) do return
+		defer platform.destroy_window(window)
+		app.win = window
+		host.host_adopt(&app.window, &app.gfx, window, nil)
+		paint   := window.on_frame
+		program := host.Program_Start {allocator = os.heap_allocator(), restart = true}
+		// Nested admission is refused even when the caller's deadline is still in the future.
+		if !testing.expect(t, platform.shutdown_begin(shutdown_deadline())) do return
+		defer platform.shutdown_end()
+
+		// Keep the host alive even if a regression starts teardown inside the enclosing scope.
+		conn_hold(app.conn)
+		#if target.OS != .Darwin { prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options()) }
+		accepted := app_shutdown(app, &program)
+		posted   := ui.post(&app.state, proc(_: rawptr, _: u64) {})
+		_         = ui.drain_posts(&app.state, 1)
+		// Each assertion names a separate effect that reservation must precede.
+		testing.expect_value(t, accepted, Shutdown_Result.Refused)
+		testing.expect(t, posted && !app.quit && !app.terminal_closing.load(.Acquire))
+		testing.expect(t, window.on_frame == paint && !app.gfx.withdrawn)
+		testing.expect(t, program.restart)
+		conn_release(app, app.conn)
+	}
+}
+
+@(test)
 instance_quit_closes_admission_in_every_window :: proc(t: ^testing.T) {
 	{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
 	app := bench_new()
 	detached: host.Host
 	ui.post_configure(&detached.state)
 	defer ui.destroy(&detached.state)
-	app.gfx.hosts, detached.next = &detached, &app.window
-	defer { app.gfx.hosts = nil }
+	app.gfx.main, app.gfx.hosts, detached.next = &app.window, &detached, &app.window
 
 	shutdown_close_posts(app)
 	instance_message(app, transmute([]u8) string(instance.MESSAGE_QUIT))
@@ -95,12 +126,28 @@ shutdown_waits_for_live_update_without_building_a_frame :: proc(t: ^testing.T) {
 	window := platform.open_window_offscreen("Tower shutdown test", {1, 1})
 	if !testing.expect(t, window != nil) do return
 	defer platform.destroy_window(window)
-	app.win, app.gfx.hosts = window, &app.window
-	defer { app.win, app.gfx.hosts = nil, nil }
+	app.win = window
+	host.host_adopt(&app.window, &app.gfx, window, nil)
+	detached: host.Host
+	child := platform.open_window_offscreen("Tower detached view", {1, 1})
+	if !testing.expect(t, child != nil) do return
+	defer platform.destroy_window(child)
+	host.host_adopt(&detached, &app.gfx, child, nil)
+	ui.post_configure(&detached.state)
+	defer ui.destroy(&detached.state)
 	frames := 0
 	window.user, window.on_frame = &frames, proc(user: rawptr) { (^int)(user)^ += 1 }
 	if !testing.expect(t, ui.post(&app.state, proc(user: rawptr, _: u64) { (^int)(user)^ += 1 }, &frames),
 		"queue work that a frame would deliver") do return
+	// Native preview destruction runs between the updater and producer phases.
+	protected_native_close := false
+	tab: Preview_Tab
+	web     := Web_View {app, &tab, native = &protected_native_close}
+	tab.view = &web
+	_        = collections.append(&app.previews.views, &web)
+	defer collections.destroy(&app.previews.views)
+	app.previews.host.close = proc(data: rawptr) { (^bool)(data)^ = platform.frame_gate().suspended }
+
 	// Keep the window alive through every phase so the test can inspect its frame callback.
 	conn_hold(app.conn)
 	#if target.OS != .Darwin { prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options()) }
@@ -150,10 +197,15 @@ shutdown_waits_for_live_update_without_building_a_frame :: proc(t: ^testing.T) {
 	testing.expect(t, transfer.ready.load(.Acquire), "the transfer is already in progress")
 
 	program := host.Program_Start {allocator = os.heap_allocator()}
-	if !testing.expect(t, app_shutdown(app, &program), "shutdown ran on the window's owner thread") do return
+	if !testing.expect_value(t, app_shutdown(app, &program), Shutdown_Result.Closed) do return
 	testing.expect(t, transfer.safe, "the transfer had its snapshot and updater after admission closed")
+	testing.expect(t, app.gfx.withdrawn && detached.win == child && child.on_frame == nil,
+		"withdraw the detached window but retain its state while a publisher can still borrow it")
+	testing.expect(t, !ui.post(&detached.state, proc(_: rawptr, _: u64) {}))
+	testing.expect(t, !platform.frame_gate().suspended, "the shutdown scope ends after the final write")
 	testing.expect(t, app.live_update.thread == nil && app.live_update.snapshot == nil, "shutdown joined and cleaned up the transfer")
 	testing.expect(t, app.updates.updater == nil, "shutdown stopped the updater after the transfer")
+	testing.expect(t, protected_native_close, "the same shutdown scope covers native teardown between workers")
 	testing.expect_value(t, frames, 0)
 	testing.expect_value(t, ui.post_stats(&app.state).run, u64(0))
 	conn_release(app, app.conn)
@@ -231,7 +283,7 @@ shutdown_waits_for_live_update_without_building_a_frame :: proc(t: ^testing.T) {
 			shutdown_startup_failure(app)
 			return
 		}
-		app.gfx.hosts = &app.window
+		host.host_adopt(&app.window, &app.gfx, app.win, nil)
 		ui.post_configure(&app.state)
 		defer ui.destroy(&app.state)
 
@@ -247,8 +299,7 @@ shutdown_waits_for_live_update_without_building_a_frame :: proc(t: ^testing.T) {
 	instance_shutdown_keeps_the_profile_with_a_direct_publisher :: proc(t: ^testing.T) {
 		{ctx := context; ctx.allocator = os.heap_allocator(); context = ctx}
 		app := bench_new()
-		app.gfx.hosts = &app.window
-		defer { app.gfx.hosts = nil }
+		app.gfx.main, app.gfx.hosts = &app.window, &app.window
 		program: host.Program_Start = {allocator = os.heap_allocator()}
 		options      := instance.Instance_Options {name = fmt.temp("shutdown-{}", os.pid()), wait_ms = -1}
 		first, owner := instance.acquire(options, nil)
@@ -277,7 +328,7 @@ shutdown_waits_for_live_update_without_building_a_frame :: proc(t: ^testing.T) {
 		}
 		tk_base.interface_thread_mark()
 		before := tk_base.blocking_count_here()
-		if !testing.expect(t, app_shutdown(app, &program), "shutdown workers ran from the main thread") do return
+		if !testing.expect_value(t, app_shutdown(app, &program), Shutdown_Result.Closed) do return
 		testing.expect_value(t, tk_base.blocking_count_here() - before, 0)
 		testing.expect(t, app.install.ending && app.install.prefs == nil && app.install.watch == 0, "Setup detached")
 		#if devtools.TRAME_DEVTOOLS {
@@ -293,5 +344,199 @@ shutdown_waits_for_live_update_without_building_a_frame :: proc(t: ^testing.T) {
 		conn_release_post(app.conn)
 		testing.expect_value(t, ui.post_stats(&app.state).refused, refused + 1)
 		testing.expect_value(t, app.conn.refused_releases.load(.Acquire), 1)
+	}
+}
+
+@(test)
+shutdown_refusal_drops_all_restarts_before_an_ordinary_quit :: proc(t: ^testing.T) {
+	push_context (allocator = os.heap_allocator()) {
+		app    := bench_new()
+		window := platform.open_window_offscreen("Tower restart refusal", {1, 1})
+		if !testing.expect(t, window != nil) do return
+		host.host_adopt(&app.window, &app.gfx, window, nil)
+		app.win = window
+		defer {
+			if app.window.win != nil { platform.destroy_window(window) }
+			app.win, app.gfx.main, app.gfx.hosts = nil, nil, nil
+		}
+		app.announcer.mode = .Off
+		program := host.Program_Start {
+			allocator = os.heap_allocator(), executable = strings.clone("Tower restart fixture", os.heap_allocator()) or_else "",
+			launch = proc(_: string, _: []string) -> bool { shutdown_test_restarted = true; return true },
+		}
+		defer {
+			program.restart = false
+			host.program_end(&program)
+		}
+		#if target.OS != .Darwin {
+			prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options())
+			// A missing executable lets the red test observe a stale request without opening another window.
+			app.install.launch         = strings.clone("./tower-test-no-installed-copy", app.install.allocator) or_else ""
+			app.install.pending        = .Launched
+			app.install.dialog.pending = .Launched
+		} else {
+			if !shutdown_test_claim_darwin_profile(t) do return
+		}
+		defer { #if target.OS == .Darwin { shutdown_test_detach_darwin_listener() } }
+		app.launch_after = "./tower-test-no-restart-copy"
+		host.restart_after_exit(&program, {"--server=saved"})
+
+		download := Download {state = .Running}
+		if !testing.expect(t, collections.append(&app.downloads.list, &download) == .None) do return
+		defer collections.destroy(&app.downloads.list)
+		// Advance the interface clock by one normal readiness interval after the download finishes.
+		CHECK_STARTED_MS :: 100
+		live_update_request(app)
+		if !testing.expect_value(t, live_update_wait(app, CHECK_STARTED_MS), Live_Wait.Started) do return
+		// A detached view can still queue a command after the main window processed Quit.
+		command_run(app, command_find("app.update_restart"))
+		command_run(app, command_find("nav.home"))
+		defer collections.destroy(&app.cx.commands_due)
+		app.quit = true
+		shutdown_test_restarted = false
+		{
+			// An enclosing scope makes admission fail without touching the application.
+			if !testing.expect(t, platform.shutdown_begin(shutdown_deadline())) do return
+			defer platform.shutdown_end()
+			if !testing.expect_value(t, app_shutdown(app, &program), Shutdown_Result.Refused) do return
+		}
+		shutdown_refused(app, &program)
+		testing.expect(t, !app.quit && app.launch_after == "" && app.install.launch == "")
+		testing.expect(t, app.install.pending != .Launched && app.install.dialog.pending != .Launched)
+		testing.expect(t, !program.restart && len(program.restart_args) == 0)
+		testing.expect(t, program.executable != "" && window.on_frame != nil)
+		testing.expect(t, !app.live_update.requested, "the refused shutdown cancelled the queued transfer")
+		commands := collections.to_slice(&app.cx.commands_due)
+		if testing.expect_value(t, len(commands), 1) {
+			testing.expect_value(t, commands[0].id, "nav.home")
+		}
+		testing.expect(t, app.live_update.wait_until_ms == 0 && app.live_update.recheck_ms == 0)
+		testing.expect(t, download.state == .Running && !download.stop.asked.load(.Acquire))
+
+		download.state     = .Done
+		app.window.last_ms = CHECK_STARTED_MS + LIVE_RECHECK_MS
+		live_update_tick(app)
+		// The fixture has no candidate launcher. Sampling would show that the tick tried to prepare a launch.
+		testing.expect(t, app.live_update.thread == nil && !app.live_update.preview_sampling,
+			"download completion cannot prepare a candidate after cancellation")
+
+		live_update_request(app)
+		testing.expect(t, app.live_update.requested, "Restart can queue a new transfer")
+		live_update_request(app)
+		testing.expect(t, !app.live_update.requested, "the explicit action can also cancel the new request")
+		collections.clear(&app.downloads.list)
+		testing.expect_value(t, app_shutdown(app, &program), Shutdown_Result.Closed)
+		testing.expect(t, !shutdown_test_restarted && app.live_update.thread == nil,
+			"an ordinary Quit cannot replay the refused restart or transfer")
+	}
+}
+
+@(private = "file")
+Late_Instance_Handler :: struct {
+	app:     ^App,
+	options: instance.Instance_Options,
+	entered, returned:   Atomic(bool),
+	shutdown_returned:   Atomic(bool),
+	held_profile, early: bool,
+	launches: int,
+	launch_after_release: bool,
+}
+
+@(private = "file") late_instance_handler: ^Late_Instance_Handler
+
+@(test)
+shutdown_waits_for_last_instance_handler_and_restarts_once :: proc(t: ^testing.T) {
+	push_context (allocator = os.heap_allocator()) {
+		app    := bench_new()
+		window := platform.open_window_offscreen("Tower late launcher", {1, 1})
+		if !testing.expect(t, window != nil) do return
+		host.host_adopt(&app.window, &app.gfx, window, nil)
+		app.win = window
+		defer {
+			if app.window.win != nil { platform.destroy_window(window) }
+			app.win, app.gfx.main, app.gfx.hosts = nil, nil, nil
+		}
+		#if target.OS != .Darwin { prefs_page.install_init(&app.install, &app.cfg_prefs, setup_options()) }
+
+		fixture := Late_Instance_Handler {app, options = {name = fmt.temp("tower.close.test.{}", os.pid()), wait_ms = -1}}
+		late_instance_handler = &fixture
+		defer late_instance_handler = nil
+		first, owner := instance.acquire(fixture.options, nil)
+		if !testing.expect_value(t, first, instance.Outcome.First) do return
+		// Give the sender time to enter the handler and the handler time to observe shutdown admission.
+		ENTER_LIMIT :: 3 * time.Second
+		server := instance.serve_start(owner, proc(data: rawptr, _: []byte) {
+				fixture := (^Late_Instance_Handler)(data)
+				if fixture.entered.exchange(true, .Acq_Rel) do return
+				if !testkit.await(fixture.app, proc(app: ^App) -> bool {
+						return app.terminal_closing.load(.Acquire)
+					}, ENTER_LIMIT) do return
+
+				// Leave enough time for an incorrect shutdown to skip the handler and return.
+				EARLY_RETURN_LIMIT :: time.Second
+				fixture.early = testkit.await(&fixture.shutdown_returned, proc(done: ^Atomic(bool)) -> bool {
+						return done.load(.Acquire)
+					}, EARLY_RETURN_LIMIT)
+				outcome, other      := instance.acquire(fixture.options, nil)
+				fixture.held_profile = outcome != .First
+				if outcome == .First { instance.owner_stop(&other) }
+				fixture.returned.store(true, .Release)
+			}, &fixture)
+		if !testing.expect(t, server != nil) do return
+		#if target.OS == .Darwin {
+			shutdown_test_attach_darwin_listener(server)
+		} else {
+			app.instance_server = server
+		}
+		defer {
+			fixture.shutdown_returned.store(true, .Release)
+			#if target.OS == .Darwin {
+				shutdown_test_detach_darwin_listener()
+			} else {
+				instance.serve_closing_begin(app.instance_server)
+				instance.serve_closing_wait(app.instance_server)
+				live_update_instance_stop(app)
+			}
+		}
+		sender := threads.create_and_start_with_poly_data(&fixture, proc(fixture: ^Late_Instance_Handler) {
+				_ = instance.send(fixture.options, []byte {1})
+			})
+		if !testing.expect(t, sender != nil) do return
+		defer threads.destroy(sender)
+		if !testing.expect(t, testkit.await(&fixture.entered, proc(entered: ^Atomic(bool)) -> bool {
+					return entered.load(.Acquire)
+				}, ENTER_LIMIT)) do return
+
+		program := host.Program_Start {
+			allocator = os.heap_allocator(), executable = strings.clone("Tower restart fixture", os.heap_allocator()) or_else "",
+			launch = proc(_: string, args: []string) -> bool {
+				fixture := late_instance_handler
+				fixture.launches += 1
+				outcome, owner   := instance.acquire(fixture.options, nil)
+				if outcome == .First { instance.owner_stop(&owner) }
+				fixture.launch_after_release = outcome == .First && fixture.returned.load(.Acquire) &&
+				len(args) == 1 && args[0] == "--server=saved"
+				return true
+			},
+		}
+		defer {
+			program.restart = false
+			host.program_end(&program)
+		}
+		host.restart_after_exit(&program, {"--server=saved"})
+		tk_base.interface_thread_mark()
+		blocking := tk_base.blocking_count_here()
+		result   := app_shutdown(app, &program)
+		fixture.shutdown_returned.store(true, .Release)
+
+		testing.expect_value(t, result, Shutdown_Result.Closed)
+		testing.expect_value(t, tk_base.blocking_count_here() - blocking, 0)
+		if !testing.expect(t, testkit.await(&fixture.returned, proc(returned: ^Atomic(bool)) -> bool {
+					return returned.load(.Acquire)
+				}, ENTER_LIMIT)) do return
+		testing.expect(t, !fixture.early, "shutdown waited for its final instance handler")
+		testing.expect(t, fixture.held_profile, "the handler still owned the profile before returning")
+		testing.expect_value(t, fixture.launches, 1)
+		testing.expect(t, fixture.launch_after_release, "one restart takes the released profile with its arguments")
 	}
 }

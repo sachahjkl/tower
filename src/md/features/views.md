@@ -3,6 +3,14 @@
 The dialogs and the panels are trame's views (its `docs/views.md`, its intent `src/md/features/views.md`). This
 file records what Tower decided on top of them.
 
+## Settings lifetime
+
+A Settings visit owns its file choices and the remaining rows of an import. When the view closes
+or its dock hides it, cancel those requests and commit any pending field edit.
+Do this after all windows have read their input, before the next delivery of worker replies.
+Changing the presentation keeps pending field edits. If the view moves to another window, its file
+choices from the previous window expire. Shutdown leaves the page before retiring its state.
+
 ## Named layouts
 
 The palette saves the frame and the session space together. Apply the layout to live views before the
