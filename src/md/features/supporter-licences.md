@@ -7,5 +7,6 @@ the previous Worker issues OCN1 licences and still handles earlier orders. The T
 with the key that installed versions trust. Trame supplies its code; Tower pins it alongside the desktop verifier.
 Keep both receipt origins during the website move. Open sales only on a domain approved by Paddle.
 
-Keep the local licence store and its
-paste and file commands. Tower checks existing licences offline. It does not query the shop or the delivery service.
+The settings link opens the public pricing page. The receipt returns to the same site after checkout.
+Keep the local licence store and its paste and file commands. Tower checks existing licences offline.
+It does not query the shop or the delivery service.
