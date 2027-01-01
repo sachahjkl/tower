@@ -4,6 +4,7 @@
 fmt :: #import "std:format"
 #import "std:os"
 filepath :: #import "std:path"
+#import "std:strings"
 time :: #import "std:temporal"
 #import "std:testing"
 #import "std:threads"
@@ -64,6 +65,10 @@ shutdown_candidate_run :: proc(t: ^testing.T, path, scenario: string, exit_code:
 	// Do not wait indefinitely after asking a failed child to exit.
 	KILL_BOUND :: 2 * time.Second
 	joined := fsx.path_join(filepath.parent(path), scenario)
+	// A file keeps the child's PASS summary out of the parent log without a pipe that can fill during the wait.
+	output_path    := fmt.temp("{}.stdout", joined)
+	output, opened := os.open(output_path, {.Write, .Create, .Excl}, {.Read_User, .Write_User})
+	if !testing.expect_value(t, opened, os.Error.None) do return false
 	child, error := process.start({
 			command = {process.executable_path()},
 			env = {
@@ -72,21 +77,41 @@ shutdown_candidate_run :: proc(t: ^testing.T, path, scenario: string, exit_code:
 				fmt.temp("{}={}", CANDIDATE_QUIT_CASE, scenario),
 				fmt.temp("XDG_RUNTIME_DIR={}", os.get_env("XDG_RUNTIME_DIR", context.temp_allocator)),
 			},
-			stdout = os.stdout, stderr = os.stderr,
+			stdout = output, stderr = os.stderr,
 		})
+	_ = os.close(output)
 	if !testing.expect_value(t, error, os.Error.None) do return false
 	defer _ = os.process_close(&child)
 	result, waited := os.process_wait(&child, CHILD_BOUND)
-	if !testing.expect(t, waited == .None && result.exited, "the shutdown child did not exit") {
+	finished       := testing.expect(t, waited == .None && result.exited, "the shutdown child did not exit")
+	if !finished {
 		_    = os.process_kill(&child)
 		_, _ = os.process_wait(&child, KILL_BOUND)
-		return false
 	}
+	captured, read := fsx.read_all(output_path, context.temp_allocator)
+	if !testing.expectf(t, read, "could not read stdout for {}", scenario) do return false
+	text   := string(captured)
+	passed := false
+	defer if !passed || result.exit_code != 0 {
+		for line in strings.lines_iterator(&text) { fmt.eprintln("{} stdout: {}", scenario, line) }
+	}
+	if !finished do return false
 	if !testing.expectf(t, os.exists(joined), "{} did not reach the simulated handoff outcome", scenario) do return false
 	bytes, found := fsx.read_all(path, context.temp_allocator)
 	saved        := testing.expect(t, found) && testing.expect_value(t, string(bytes), expected)
 	exited       := testing.expect_value(t, result.exit_code, exit_code)
-	return saved && exited
+	// A refused candidate exits directly. A test summary means it returned to the runner, which can also exit with 1.
+	if exit_code != 0 {
+		remaining := text
+
+		for line in strings.lines_iterator(&remaining) {
+			if strings.has_prefix(line, "PASS ") {
+				return testing.expectf(t, false, "{} returned to the test runner instead of exiting after refusal", scenario)
+			}
+		}
+	}
+	passed = saved && exited
+	return passed
 }
 
 // Each child has its own saver authority, as the real old and new processes do.
