@@ -1,5 +1,9 @@
 # Tower: intent
 
+Tower shows the seven-day trial on the Licence page only when no support licence takes precedence.
+All features stay free under the MIT licence after expiry. Only interactive sessions with a persistent profile
+start the clock. Trame reads and updates it on workers so saving and closing remain independent of its status.
+
 The design of Tower's parts, beside the code (https://srcmd.org). The code says how; these files say why: the
 purpose, the decisions, what was refused.
 
