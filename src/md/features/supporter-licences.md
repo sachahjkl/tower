@@ -2,10 +2,10 @@
 
 Tower is free. A supporter licence is optional and does not unlock features.
 
-Keep the public shop closed while licence delivery is unavailable. Leave Trame's checkout client token empty so its
-pricing page keeps the purchase button disabled. State the pause and the free use of Tower next to the price.
-Keep the pricing and policy pages for reference and the thank-you
-page at its existing address for earlier buyers. The website link in About still opens the home page.
+Tower has its own Paddle price, webhook, order storage and Worker. Never reuse the OpenCode Native price:
+the previous Worker issues OCN1 licences and still handles earlier orders. The Tower Worker signs TWR1 files
+with the key that installed versions trust. Trame supplies its code; Tower pins it alongside the desktop verifier.
+Keep both receipt origins during the website move. Open sales only on a domain approved by Paddle.
 
-Leave the settings page's pricing URL empty to hide its purchase button. Keep the local licence store and its
+Keep the local licence store and its
 paste and file commands. Tower checks existing licences offline. It does not query the shop or the delivery service.

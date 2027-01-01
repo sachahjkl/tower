@@ -33,6 +33,9 @@ sops set secrets/production.yaml '["LICENSE_PRIVATE_KEY"]' '"…"'   # one value
 
 ## The Worker's secrets
 
+Deploy `licence/wrangler.jsonc` from the Tower repository. It uses the pinned Trame Worker and Tower's own KV namespace.
+Use the Tower notification destination for `PADDLE_WEBHOOK_SECRET`. OpenCode Native uses a separate destination and price.
+
 ```sh
 towertool licence secrets secrets/production.yaml <toolkit>/licence-worker/secrets.env
 towertool licence secrets secrets/development.yaml <toolkit>/licence-worker/secrets.sandbox.env
