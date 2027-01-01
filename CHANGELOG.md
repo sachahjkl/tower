@@ -4,17 +4,6 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
-## [0.116.3] - 2027-01-01 12:48
-
-### Added
-- **Seven-day trial.** The Licence page shows the time left unless you have a support licence. All features stay free after the trial ends.
-
-### Changed
-- **Mac installation.** Finder shows Tower beside the Applications folder. The background shows where to drag the app.
-
-### Fixed
-- **Single-line fields.** Text stays visible as you type. On Windows, the caret and selection stay aligned with the text while fonts load.
-
 ## [0.116.2] - 2027-01-01 05:04
 
 ### Fixed
@@ -2669,7 +2658,6 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
-[0.116.3]: https://github.com/sachahjkl/tower/releases/tag/v0.116.3
 [0.116.2]: https://github.com/sachahjkl/tower/releases/tag/v0.116.2
 [0.116.1]: https://github.com/sachahjkl/tower/releases/tag/v0.116.1
 [0.116.0]: https://github.com/sachahjkl/tower/releases/tag/v0.116.0
