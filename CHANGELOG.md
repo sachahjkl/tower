@@ -4,6 +4,22 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.116.2] - 2027-01-01 05:04
+
+### Fixed
+- **Cancel a restart when closing is refused**: Completing a download cannot start a cancelled transfer. A later Quit closes Tower without replaying the old request.
+- **Wait for the final launch request before restarting**: Tower keeps the profile while the last handler returns, then releases it and restarts once.
+- **Keep focused Settings edits during live updates**: Tower saves the edit before handing off the profile. A later edit cancels the handoff and stays with the current copy.
+- **Finish Settings edits on close**: Tower keeps pending field edits and ignores late file choices from a closed Settings view. Save failures surface without waiting for input.
+- **Close Tower within one deadline**: Tower withdraws every window before cleanup. If shutdown cannot start, the current session stays open.
+- **Leave draft files alone at rest**: Opening Tower no longer wakes the window to save an unchanged draft.
+- **Editing a draft no longer slows down with more parked drafts**: Tower sends only changed drafts to the writer. It cancels a requested restart if it cannot save the preferences or drafts.
+- **DevTools waits for live update confirmation**: The replacement opens its DevTools listener after it takes ownership of the profile.
+- **Live updates keep your latest preferences**: Tower saves the current preferences before it opens the replacement window.
+- **Draft saves keep the window responsive**: Tower can save your draft while you type, switch versions, or quit.
+- **Quit keeps your draft after a live update**: if the new copy takes over while closing, it saves the restored draft before it exits.
+- **Quit during an update.** Tower keeps processing native events while an active transfer finishes or cancels, including on Linux and Windows.
+
 ## [0.116.1] - 2026-12-31 18:16
 
 ### Added
@@ -2642,6 +2658,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.116.2]: https://github.com/sachahjkl/tower/releases/tag/v0.116.2
 [0.116.1]: https://github.com/sachahjkl/tower/releases/tag/v0.116.1
 [0.116.0]: https://github.com/sachahjkl/tower/releases/tag/v0.116.0
 [0.115.1]: https://github.com/sachahjkl/tower/releases/tag/v0.115.1
