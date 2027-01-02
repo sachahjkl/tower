@@ -8,7 +8,6 @@ fmt :: #import "std:format"
 #import "std:strings"
 #import "std:testing"
 #import "trame:ui"
-i18n :: #import "trame:i18n"
 session :: #import "trame:testkit/session"
 #import "trame:testkit/unwatched"
 
@@ -16,7 +15,8 @@ session :: #import "trame:testkit/session"
 @(private = "file")
 two_servers :: proc() -> ^App {
 	app := bench_new()
-	_ = collections.append(&app.servers, Server {name = (strings.clone("A", context.allocator) or_else "")}); _ = collections.append(&app.servers, Server {name = (strings.clone("B", context.allocator) or_else "")})
+	_    = collections.append(&app.servers, Server {name = (strings.clone("A", context.allocator) or_else ""), local = true})
+	_    = collections.append(&app.servers, Server {name = (strings.clone("B", context.allocator) or_else ""), url = (strings.clone("https://b.test", context.allocator) or_else "")})
 	app.conn.server = 0
 	_ = collections.append(&app.live, app.conn)
 	return app
@@ -68,9 +68,10 @@ all_servers_reads_the_current_selection_without_a_server_event :: proc(t: ^testi
 }
 
 @(test)
-all_servers_follows_tabs_then_activity_within_projects :: proc(t: ^testing.T) {
+all_servers_orders_groups_by_first_activity :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := two_servers()
+	app.prefs.sidebar_group = .Server
 	listed(t, app, `{"data":[{"id":"a1","time":{"updated":300}},{"id":"a2","time":{"updated":100}}]}`)
 	shown_b(app)
 	listed(t, app, `{"data":[{"id":"b1","time":{"updated":200}}]}`)
@@ -80,6 +81,12 @@ all_servers_follows_tabs_then_activity_within_projects :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(order), len(want)) do return
 
 	for w, i in want { testing.expect_value(t, order[i], w) }
+
+	testing.expect_value(t, app.sidebar.all.rows.count, 5)
+
+	for row in to_slice(app.sidebar.all.rows) {
+		testing.expect_value(t, row.depth, row.branch ?0: 1)
+	}
 
 	// (the list is kept: a frame with nothing new makes nothing)
 	made := app.sidebar.all.computed
@@ -97,6 +104,11 @@ all_servers_follows_tabs_then_activity_within_projects :: proc(t: ^testing.T) {
 	session_archived_seen(app, "b1", 0)
 	rosters_follow(app)
 	testing.expect_value(t, len(all_order(app)), 3)
+	server_move(app, 1, 0)
+	testing.expect_value(t, all_order(app)[0], Session_Ref {"A", "a1"})
+	listed(t, app, `{"data":[{"id":"b1","time":{"updated":400}}]}`)
+	rosters_follow(app)
+	testing.expect_value(t, all_order(app)[0], Session_Ref {"B", "b1"})
 }
 
 @(test)
@@ -150,35 +162,33 @@ a_disconnected_servers_rows_stay_offline_and_come_back :: proc(t: ^testing.T) {
 all_servers_keeps_identical_project_paths_separate :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := two_servers()
+	app.prefs.sidebar_group = .Project
 	listed(t, app, `{"data":[{"id":"same","location":{"directory":"/src/app"},"time":{"updated":30}},{"id":"other","location":{"directory":"/work/app"},"time":{"updated":20}},{"id":"last","location":{"directory":"/src/app"},"time":{"updated":10}}]}`)
 	shown_b(app)
 	listed(t, app, `{"data":[{"id":"same","location":{"directory":"/src/app"},"time":{"updated":40}}]}`)
 	rosters_follow(app)
 	order := all_order(app)
-	want  := []Session_Ref {{"A", "same"}, {"A", "last"}, {"A", "other"}, {"B", "same"}}
+	want  := []Session_Ref {{"B", "same"}, {"A", "same"}, {"A", "last"}, {"A", "other"}}
 	if !testing.expect_value(t, len(order), len(want)) do return
 
 	for w, i in want { testing.expect_value(t, order[i], w) }
 
 	k := &app.sidebar.all
-	if !testing.expect_value(t, k.rows.count, 9) do return
+	if !testing.expect_value(t, k.rows.count, 7) do return
 	rows := to_slice(k.rows)
-	testing.expect_value(t, rows[1].label, "/src/app")
-	testing.expect_value(t, rows[4].label, "/work/app")
-	testing.expect(t, rows[1].id != rows[7].id && rows[2].id != rows[8].id, "server scopes both projects and sessions")
-	server, project := rows[0].id, rows[1].id
+	testing.expect_value(t, rows[2].label, "/src/app")
+	testing.expect_value(t, rows[5].label, "/work/app")
+	testing.expect(t, rows[0].id != rows[2].id && rows[1].id != rows[3].id, "server scopes both projects and sessions")
+	project := rows[2].id
 	ui.tree_set_open(&k.tree, project, false)
 	testing.expect_value(t, len(all_order(app)), 2)
-	ui.tree_set_open(&k.tree, server, false)
-	testing.expect_value(t, len(all_order(app)), 1)
-	testing.expect_value(t, all_view(app, "SRC last").rows.count, 3)
+	testing.expect_value(t, all_view(app, "SRC last").rows.count, 2)
 	ui.tree_set_open(&k.tree, to_slice(k.rows)[0].id, false)
 	testing.expect_value(t, all_view(app, "SRC last").rows.count, 1)
-	testing.expect_value(t, all_view(app, "work other").rows.count, 3)
-	ui.tree_set_open(&k.tree, server, true)
+	testing.expect_value(t, all_view(app, "work other").rows.count, 2)
 	testing.expect_value(t, len(all_order(app)), 2)
-	server_move(app, 1, 0)
-	testing.expect_value(t, all_order(app)[0], Session_Ref {"B", "same"})
+	ui.tree_set_open(&k.tree, project, true)
+	testing.expect_value(t, len(all_order(app)), 4)
 }
 
 all_row_id :: proc(app: ^App, key: u64) -> string {
@@ -190,51 +200,110 @@ all_row_id :: proc(app: ^App, key: u64) -> string {
 }
 
 @(test)
-sidebar_mode_menu_below_search :: proc(t: ^testing.T) {
-	unwatched.run(t, proc(t: ^testing.T) {
-			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-			app, s         := bench_app(t)
-			app.conn        = conn_make(app, {}, BENCH_TRANSPORT, 0)
-			app.conn.server = 0
-			_ = collections.append(&app.live, app.conn)
-			app.prefs.sidebar_mode = .Inbox
-			session.frames(s, 4)
-			previous := i18n.current()
-			fr, _    := i18n.load("fr", PROGRAM_CATALOGUES)
-			i18n.use(fr)
-			defer { i18n.use(previous); i18n.destroy(fr) }
-			session.frames(s, 3)
-			search := session.get(s, "search_well")
-			mode   := session.get(s, "side_mode")
-			if !testing.expect(t, mode.rect.min.y > search.rect.max.y && search.size.x == mode.size.x && mode.rect.min.x == search.rect.min.x, "two full-width rows, search first") { return }
-			testing.expect(t, session.find(s, "eyebrow") == nil, "the mode fits on one line")
-			if !testing.expect(t, mode.size.y == search.size.y && mode.size.y <= ui.font_size() * FIELD_H_EM + 1, "one field high") { return }
-			session.click(s, "side_mode")
-			session.frames(s, 3)
-			session.save_png(s, "sidebar-menu-fr.png")
-			choice := session.find_text(s, "Tous les serveurs")
-			if !testing.expect(t, choice != nil, "the menu shows every mode") do return
-			session.click_at(s, session.center(choice))
-			session.frames(s, 4)
-			testing.expect_value(t, app.prefs.sidebar_mode, Sidebar_Mode.Servers)
-			testing.expect(t, session.find(s, "all_rows") != nil, "the menu selects the tree")
-			session.save_png(s, "sidebar-servers-fr.png")
-			handle := session.center(session.get(s, "view_handle_Left"))
-			session.drag(s, handle, {ui.font_size() * (SIDEBAR_MIN_EM + 0.5), handle.y})
-			session.frames(s, 4)
-			session.save_png(s, "sidebar-narrow-fr.png")
-			search = session.get(s, "search_well")
-			mode   = session.get(s, "side_mode")
-			testing.expect(t, search.rect.max.y < mode.rect.min.y && search.size.x == mode.size.x && search.size.x >= 10 * ui.font_size(), "both rows keep their width")
-			testing.expect(t, session.find_text(s, "Tous les serveurs") != nil, "the selected mode stays visible")
-			session.click(s, "side_mode")
-			session.frames(s, 3)
-			inbox := session.find_text(s, "Réception")
-			if !testing.expect(t, inbox != nil, "the narrow menu has full labels") do return
-			session.click_at(s, session.center(inbox))
-			session.frames(s, 3)
-			testing.expect_value(t, app.prefs.sidebar_mode, Sidebar_Mode.Inbox)
-		})
+all_servers_flat_orders_interleave_and_keep_session_keys :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := two_servers()
+	app.prefs.sidebar_group = .None
+	listed(t, app, `{"data":[{"id":"a1","title":"zebra","time":{"updated":300}},{"id":"a2","title":"Bravo","time":{"updated":100}}]}`)
+	shown_b(app)
+	listed(t, app, `{"data":[{"id":"b1","title":"alpha","time":{"updated":200}}]}`)
+	rosters_follow(app)
+	recent := all_order(app)
+	if !testing.expect_value(t, len(recent), 3) do return
+	testing.expect_value(t, recent[0], Session_Ref {"A", "a1"})
+	testing.expect_value(t, recent[1], Session_Ref {"B", "b1"})
+	testing.expect_value(t, recent[2], Session_Ref {"A", "a2"})
+	k := &app.sidebar.all
+	testing.expect_value(t, to_slice(k.rows)[0].label, "Other sessions")
+	b_key := to_slice(k.rows)[2].id
+
+	app.prefs.sidebar_order = .Oldest
+	oldest := all_order(app)
+	testing.expect_value(t, oldest[0], recent[2])
+	testing.expect_value(t, oldest[1], recent[1])
+	testing.expect_value(t, oldest[2], recent[0])
+	app.prefs.sidebar_order = .Title
+	title := all_order(app)
+	testing.expect_value(t, title[0], recent[1])
+	testing.expect_value(t, title[1], recent[2])
+	testing.expect_value(t, title[2], recent[0])
+	testing.expect_value(t, to_slice(k.rows)[1].id, b_key)
+
+	app.prefs.sidebar_group = .Server
+	by_server := all_order(app)
+	testing.expect_value(t, by_server[0], recent[1])
+	testing.expect_value(t, by_server[1], recent[2])
+	testing.expect_value(t, by_server[2], recent[0])
+	testing.expect_value(t, all_view(app, "alpha b").rows.count, 2)
+}
+
+@(test)
+all_servers_only_visible_conversations_are_open :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := two_servers()
+	app.prefs.sidebar_group = .None
+	a := app.conn
+	listed(t, app, `{"data":[{"id":"done","time":{"updated":300,"idle":200}},{"id":"wait","time":{"updated":100}}]}`)
+	event_take(app, event_read(a, `{"type":"permission.asked","data":{"request":{"id":"p","sessionID":"wait"}}}`))
+	b := shown_b(app)
+	listed(t, app, `{"data":[{"id":"run","time":{"updated":250}},{"id":"pin","time":{"updated":200}}]}`)
+	set_busy(app, "run", true)
+	rosters_follow(app)
+	session_pin(app, "pin", true)
+	main_pane(app).chat.id = "run"
+	sidebar_open_add(app, "run")
+	k     := all_view(app, "")
+	order := all_order(app)
+	want  := []Session_Ref {{"B", "run"}, {"B", "pin"}, {"A", "done"}, {"A", "wait"}}
+	if !testing.expect_value(t, len(order), len(want)) do return
+
+	for w, i in want { testing.expect_value(t, order[i], w) }
+
+	labels := []string {"Open", "Pinned", "Other sessions"}
+
+	for label, i in labels {
+		testing.expect_value(t, to_slice(k.rows)[2 * i].label, label)
+	}
+
+	testing.expect_value(t, roster_light(app, roster_find(app, "A"), "done"), Session_Light.Unseen)
+	made := k.computed
+	data := roster_find(app, "B").rows
+	set_busy(app, "run", false)
+	rosters_follow(app)
+	order = all_order(app)
+	testing.expect_value(t, k.computed, made)
+	testing.expect(t, &roster_find(app, "B").rows[0] == &data[0], "a status change keeps the roster")
+	testing.expect_value(t, to_slice(k.rows)[0].label, "Open")
+	testing.expect_value(t, order[2], Session_Ref {"A", "done"})
+	main_pane(app).chat.id = ""
+	testing.expect_value(t, all_order(app)[0], Session_Ref {"B", "run"})
+	sidebar_open_remove(app, "run")
+	conn_disconnect(app, b)
+	rosters_follow(app)
+	testing.expect_value(t, all_order(app)[0], Session_Ref {"B", "pin"})
+}
+
+@(test)
+all_servers_sees_list_changes_on_both_connections :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := two_servers()
+	app.prefs.sidebar_group = .None
+	app.prefs.sidebar_order = .Title
+	a := app.conn
+	listed(t, app, `{"data":[{"id":"a","title":"First"}]}`)
+	shown_b(app)
+	listed(t, app, `{"data":[{"id":"b","title":"Second"}]}`)
+	rosters_follow(app)
+	testing.expect_value(t, all_order(app)[0], Session_Ref {"A", "a"})
+
+	session_renamed(app, find_session(app, "b"), "New first")
+	if !testing.expect(t, world_enter(app, a), "enter the parked world") do return
+	session_renamed(app, find_session(app, "a"), "New second")
+	world_leave(app, a)
+	rosters_follow(app)
+	testing.expect_value(t, roster_find(app, "A").rows[0].title, "New second")
+	testing.expect_value(t, roster_find(app, "B").rows[0].title, "New first")
+	testing.expect_value(t, all_order(app)[0], Session_Ref {"B", "b"})
 }
 
 // Two servers, one running session, one wait, then a disconnect.
@@ -255,12 +324,12 @@ the_all_servers_tree_as_shown :: proc(t: ^testing.T) {
 			b.server = 1
 			world_new(app, b)
 			app.server, app.link = 1, .Online
-			listed_text         := fmt.temp(`{{"data":[{{"id":"w1","title":"Fix the release pipeline","location":{{"directory":"/srv/release"}},"time":{{"updated":{:f}}}}},{{"id":"w2","title":"Profile the build cache","location":{{"directory":"/srv/cache"}},"time":{{"updated":{:f}}}}}]}}`, top - 1, top - 1e9)
+			listed_text         := fmt.temp(`{{"data":[{{"id":"w1","title":"Fix the release pipeline","location":{{"directory":"/srv/release"}},"time":{{"updated":{:f}}}}},{{"id":"w2","title":"Profile the build cache","location":{{"directory":"/srv/cache"}},"time":{{"updated":{:f}}}}}]}}`, top - 1e8, top - 1e9)
 			v, _ := json.parse(transmute([]u8)(listed_text), allocator = context.temp_allocator)
 			sessions_load(app, v)
 			world_show(app, a)
 			app.server = 0
-			app.prefs.sidebar_mode = .Servers
+			app.prefs.sidebar_all, app.prefs.sidebar_group = true, .Server
 			session.frames(s, 4)
 			k      := &app.sidebar.all
 			before := k.rows.count
@@ -268,21 +337,14 @@ the_all_servers_tree_as_shown :: proc(t: ^testing.T) {
 			derived := k.tree.rows_derived
 			session.frames(s, 2)
 			testing.expect_value(t, k.tree.rows_derived, derived)
-			session.click(s, "lrow_1")
+			session.click(s, "lrow_2")
 			session.frames(s, 3)
-			closed := k.rows.count
-			testing.expect(t, closed < before, "the project closes")
-			session.click(s, "lrow_0")
-			session.frames(s, 3)
-			testing.expect(t, k.rows.count < closed, "the server closes")
-			session.click(s, "lrow_0")
-			session.frames(s, 3)
-			testing.expect_value(t, k.rows.count, closed)
-			session.click(s, "lrow_1")
+			testing.expect(t, k.rows.count < before, "the server closes")
+			session.click(s, "lrow_2")
 			session.frames(s, 3)
 			testing.expect_value(t, k.rows.count, before)
-			// The first server has 320 sessions. Bring the second server into the viewport.
-			session.click(s, "lrow_0")
+			// Collapse the first server below Open to reveal the second server.
+			session.click(s, "lrow_2")
 			session.frames(s, 4)
 			session.save_png(s, "all-servers.png")
 			w := roster_find(app, "Work laptop")
@@ -290,6 +352,7 @@ the_all_servers_tree_as_shown :: proc(t: ^testing.T) {
 			id  := all_row_id(app, w.rows[0].key)
 			box := session.find(s, id)
 			if !testing.expect(t, box != nil, "its row") do return
+			testing.expect(t, session.find(s, "face", within = box) != nil && session.find(s, "details", within = box) != nil)
 			rect := box.rect
 			session.click(s, id)
 			session.frames(s, 3)
@@ -300,12 +363,13 @@ the_all_servers_tree_as_shown :: proc(t: ^testing.T) {
 			session.frames(s, 4)
 			session.save_png(s, "all-servers-offline.png")
 			testing.expect(t, roster_find(app, "Work laptop").offline, "offline")
-			box = session.find(s, id)
+			// Opening the conversation moved it into Open. Look it up by its stable key.
+			box = session.find(s, all_row_id(app, w.rows[0].key))
 			if testing.expect(t, box != nil, "the row stays") { testing.expect_value(t, box.rect.max.y - box.rect.min.y, rect.max.y - rect.min.y) }
 		})
 }
 
-// In the window: the rows keep their number, their place and their height when their server is disconnected.
+// Disconnecting keeps Open membership and row geometry.
 @(test)
 offline_rows_keep_their_place_and_height :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
@@ -314,7 +378,7 @@ offline_rows_keep_their_place_and_height :: proc(t: ^testing.T) {
 			app.conn        = conn_make(app, {}, BENCH_TRANSPORT, 0)
 			app.conn.server = 0
 			_ = collections.append(&app.live, app.conn)
-			app.prefs.sidebar_mode = .Servers
+			app.prefs.sidebar_all, app.prefs.sidebar_group = true, .Server
 			session.frames(s, 3)
 			r := roster_find(app, "This computer")
 			if !testing.expect(t, r != nil && len(r.rows) > 0, "this computer's roster") { return }

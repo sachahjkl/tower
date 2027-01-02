@@ -196,6 +196,7 @@ bench_app :: proc(t: ^testing.T, draw_frames := true, turns := BENCH_TURNS, wind
 	app.window.no_picture = !draw_frames
 	app.opened_first      = true
 	pane.chat.id = (strings.clone(BENCH_CHAT_ID, pane.chat.alloc) or_else "")
+	sidebar_open_add(app, BENCH_CHAT_ID)
 	{
 		parse_arena := memory.growing_arena_make(os.heap_allocator())
 		defer memory.destroy(&parse_arena)
@@ -2917,11 +2918,8 @@ a_password_can_be_shown :: proc(t: ^testing.T) {
 @(private = "file") chores_gate: sync.Sema
 @(private = "file") chores_passed: Atomic(bool)
 
-// The servers are the toolkit's tabs at the top of the sidebar: one each, the one connected chosen. A click on another connects to
-// it; the menu button after them opens the menu of the servers, which adds one. The status bar's bottom left says the link
-// and the versions of OpenCode and of this program, and has no server button any more.
 @(test)
-the_servers_are_tabs_of_the_sidebar :: proc(t: ^testing.T) {
+the_sidebar_selector_switches_servers :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
 			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 			app, s := bench_app(t)
@@ -2929,12 +2927,8 @@ the_servers_are_tabs_of_the_sidebar :: proc(t: ^testing.T) {
 			app.server         = 1
 			app.server_version = (strings.clone("1.4.2", context.allocator) or_else "")
 			session.frames(s, 3)
-			here, work := session.find(s, "srv_tab_0"), session.find(s, "srv_tab_1")
-			if !testing.expect(t, here != nil && work != nil, "a tab per server") do return
-			testing.expect(t, session.find(s, "srv_tab_2") == nil, "no other")
-			testing.expect(t, session.find_text(s, "This computer") != nil && session.find_text(s, "Work") != nil, "their names")
-			testing.expect(t, here.a11y != nil && !(here.a11y.selected.? or_else true), "this computer's: not the one connected")
-			testing.expect(t, work.a11y != nil && (work.a11y.selected.? or_else false), "Work's: the one connected")
+			testing.expect(t, session.find(s, "srv_menu") != nil && session.find(s, "srv_tabs") == nil)
+			testing.expect(t, session.find_text(s, "Work") != nil, "the selector names the active server")
 
 			// the status bar: the link and the versions, no server button
 			testing.expect(t, session.find(s, "server_btn") == nil, "no server button in the status bar")
@@ -2944,7 +2938,9 @@ the_servers_are_tabs_of_the_sidebar :: proc(t: ^testing.T) {
 
 			// the one connected: no connection again; the menu button: the menu
 			seq := app.connect_seq
-			session.click(s, "srv_tab_1")
+			session.click(s, "srv_menu")
+			session.click(s, "mi_2_srv1")
+			session.wait_idle(s)
 			testing.expect_value(t, app.connect_seq, seq)
 			session.click(s, "srv_menu")
 			testing.expect(t, session.find_text(s, "Edit this server…") != nil, "the menu button: the menu")
@@ -2955,7 +2951,8 @@ the_servers_are_tabs_of_the_sidebar :: proc(t: ^testing.T) {
 
 			// another: connected to (this computer's is found on a chore first: held here, then dropped, so nothing is connected)
 			tasks.add(&app.cx.chores, proc(_: rawptr) { sync.sema_wait(&chores_gate) }, nil)
-			session.click(s, "srv_tab_0")
+			session.click(s, "srv_menu")
+			session.click(s, "mi_1_srv0")
 			testing.expect_value(t, app.connect_seq, seq + 1)
 			app.connect_seq += 1 // (what is read is then for an earlier choice: no connection in a test)
 			tasks.add(&app.cx.chores, proc(_: rawptr) { chores_passed.store(true, .Release) }, nil)
@@ -2995,7 +2992,7 @@ an_archived_session_is_put_away :: proc(t: ^testing.T) {
 			testing.expect(t, session.find(s, "r_ses_2") == nil, "out of its section; Archived is folded")
 			header := session.find_text(s, "ARCHIVED")
 			if !testing.expect(t, header != nil, "the Archived section") do return
-			secs := sidebar_sections(app, sidebar_rows(app, ""), app.prefs.sidebar_mode)
+			secs := sidebar_sections(app, sidebar_rows(app, ""), app.prefs.sidebar_group)
 			last := secs[len(secs) - 1]
 			testing.expect(t, last.title == ARCHIVED_TITLE && last.items.count == 1 && to_slice(app.sessions)[to_slice(last.items)[0]].id == id, "the last section, with it alone")
 			_ = collections.set(&app.sidebar.folded, last.key, false) // (opened, as its header's click does)

@@ -1,7 +1,7 @@
 # Pinned sessions
 
-A person pins the sessions they come back to. Pinned sessions lead the sidebar's list in a section "Pinned", whatever
-their state, as in opencode 2.4.2's desktop. The server has no pins: the client keeps them.
+Pinned sessions follow Open. An open conversation keeps its pin and returns to Pinned when closed.
+The client stores pins for each server.
 
 ## The model
 
@@ -17,10 +17,9 @@ their state, as in opencode 2.4.2's desktop. The server has no pins: the client 
 - **A pin is an input of the sidebar's sections.** A pin or an unpin calls `marks_changed`: the kept sections
   (`Side_Kept`) are made again once. It ends the hold under the pointer (`sidebar_hold_end`), as an archive does: the
   person's own act shows at once.
-- **The section.** `sidebar_sections` takes the pinned root sessions out of the mode's dealing into a first section
-  "Pinned", in both modes, in the list's order (by recency). Each row keeps its lamp. In Projects mode a pinned row says
-  its project (`Side_Section.across`), as the Inbox's rows do: no project header names it.
-- **The rail** reads the same sections (`sidebar_view`): the pinned marks come first, a groove after them.
+- **The section.** Pinned roots keep their own section and follow the selected order. A pinned row shows
+  its project because the section header names no project.
+- **The rail** reads the same sections (`sidebar_view`): Open precedes Pinned.
 - **Where a pin is made.** The session's right-click menu (Pin, Unpin), in the list and on the rail. The palette's
   command `session.pin` acts on the session shown, checked while it is pinned. In `@`, Alt+Enter pins or unpins the row
   (`Palette_Source.alternates`); a pinned row has the pin icon.

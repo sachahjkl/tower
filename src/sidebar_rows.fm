@@ -1,4 +1,4 @@
-// The sidebar's rows: its top (new session, search, modes), the sections and their sessions, the menus of a session and of a
+// The sidebar's rows: its top (new session, search, scope, grouping, and order), the sections and their sessions, the menus of a session and of a
 // project, the dialog that deletes a session. What it lists, and in what order, is in sidebar module.
 #module tower
 
@@ -40,14 +40,14 @@ item_draw :: proc(b: ^ui.Box, user: rawptr, dc: ^draw.Context) {
 // The sidebar zone's fold button (the toolkit's Minimise or Restore, ui.view_fold_button), at the start of a row: its
 // centre on the rail's centre, so that it is the same pixel in the list and in the rail and stays under the pointer
 // that folds and unfolds. Its space before it is set from the button's own width once it is built (the toolkit's
-// size, never a copy of it here). False: the sidebar is in no side zone, no button.
-sidebar_fold :: proc(v: ^ui.View, em: f32) -> bool {
+// size, never a copy of it here). Return the space taken by the button and its lead.
+sidebar_fold :: proc(v: ^ui.View, em: f32) -> f32 {
 	ui.next({width = ui.px(0), height = ui.px(0)})
 	lead := ui.build_box({}, "###fold_lead")
 	sig  := ui.view_fold_button(v)
-	if sig.box == nil do return false
+	if sig.box == nil do return 0
 	lead.pref[.X] = ui.px(math.round((math.round(SIDEBAR_RAIL_EM * em) - sig.box.pref[.X].value) * 0.5))
-	return true
+	return lead.pref[.X].value + sig.box.pref[.X].value
 }
 
 @(private = "file")
@@ -66,29 +66,47 @@ sidebar_actions :: proc(app: ^App, v: ^ui.View, em: f32) {
 	start   := i18n.tr("New session")
 	actions := &app.palette.actions
 	reload, state, known := ui.command_by_id(actions, "session.refresh_list")
-	width    := sidebar_action_width(v)
-	inset    := math.round(em * ui.SPACE_3)
-	gap      := math.round(em * ui.SPACE_2)
-	room     := width - 2 * inset - gap
-	side     := ui.control_height()
-	start_w  := ui.button_width(start, true)
-	offered  := known && !state.hidden
-	folded   := offered && (width <= math.round(em * SIDEBAR_MIN_EM) || room < start_w + side)
-	trailing := inset
-	if folded {
-		// At minimum width, a long translation can need the gap and part of the end inset.
-		spare   := max(0, width - inset - start_w - side)
-		trailing = min(inset, spare)
-		gap      = min(gap, spare - trailing)
-	}
+	width   := sidebar_action_width(v)
+	inset   := math.round(em * ui.SPACE_3)
+	gap     := math.round(em * ui.SPACE_2)
+	height  := math.round(em * SIDEBAR_ACTIONS_H_EM)
+	side    := min(height, ui.control_height())
+	start_w := ui.button_width(start, true)
+	offered := known && !state.hidden
 	menu_id :: "sidebar_more_actions"
 	open := ui.menu_is_open(menu_id)
-	if open && !folded { ui.menu_close() }
 
-	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
+	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
 	if ui.row(.Center, id = "###session_actions") {
-		ui.space(ui.SPACE_3)
-		_ = ui.command_button(actions, "session.new", {intent = .Primary, width = ui.fill()})
+		fold_width := sidebar_fold(v, em)
+		lead       := fold_width > 0 ?gap: inset
+		room       := width - fold_width - lead - inset - (offered ?gap: 0)
+		minimum    := width <= math.round(em * SIDEBAR_MIN_EM)
+		compact    := room < start_w + (offered ?side: 0)
+		folded     := offered && (minimum || compact)
+		if compact {
+			// Keep the edge aligned with the search field.
+			gap = math.round(em * ui.SPACE_1)
+			if fold_width > 0 { lead = gap }
+		}
+		if open && !folded { ui.menu_close() }
+
+		ui.spacer(ui.px(lead))
+		if compact {
+			command, new_state, found := ui.command_by_id(actions, "session.new")
+			if found && !new_state.hidden {
+				ui.next({height = ui.pct(1), text_pad = math.floor(em * ui.SPACE_1)})
+				button := ui.button("session.new", start, o = {
+						intent = .Primary, size = .Small, width = ui.fill(),
+						disabled = new_state.disabled || new_state.reason != "", tip = new_state.reason, shortcut = ui.command_shortcut(command),
+					})
+				ui.act_command(button.box, command.id)
+				if button.clicked { _ = ui.command_run(actions, command.id) }
+			}
+		} else {
+			ui.next({height = ui.pct(1)})
+			_ = ui.command_button(actions, "session.new", {intent = .Primary, width = ui.fill()})
+		}
 		if offered {
 			ui.spacer(ui.px(gap))
 			if folded {
@@ -101,12 +119,12 @@ sidebar_actions :: proc(app: ^App, v: ^ui.View, em: f32) {
 			} else {
 				refresh := i18n.tr(reload.label)
 				words   := room >= start_w + ui.button_width(refresh, true)
-				options := ui.Button_Options {face = .Raised}
-				if !words { options.width, options.height = ui.px(side), side }
+				options := ui.Button_Options {face = .Raised, height = side}
+				if !words { options.width = ui.px(side) }
 				_ = ui.command_button(actions, reload.id, options, icon_only = !words)
 			}
 		}
-		ui.spacer(ui.px(trailing))
+		ui.spacer(ui.px(inset))
 	}
 	if ui.menu(menu_id) { _ = ui.menu_command(actions, reload.id) }
 }
@@ -114,8 +132,6 @@ sidebar_actions :: proc(app: ^App, v: ^ui.View, em: f32) {
 sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 	ui.next({width = ui.fill(), height = ui.fill(), axis = .Y, bg = ui.theme_color("bar background"), radius = 0}) // (square: its rounded corner notched the bar's edge; as wide as its view)
 	if ui.column(flags = { .Draw_Background }, id = "###sidebar") {
-		ui.space(ui.SPACE_2)
-		server_tabs(app, v, em)
 		ui.space(ui.SPACE_2)
 		sidebar_actions(app, v, em)
 		ui.space(ui.SPACE_3)
@@ -136,19 +152,13 @@ sidebar :: proc(app: ^App, v: ^ui.View, em: f32) {
 			ui.space(ui.SPACE_3)
 		}
 		ui.space(ui.SPACE_2)
-		ui.next({width = ui.fill(), height = ui.children_sum(), axis = .X})
-		if ui.row(id = "###side_modes") {
-			ui.space(ui.SPACE_3)
-			sidebar_mode_menu(app, height)
-			ui.space(ui.SPACE_3)
-		}
+		compact := sidebar_action_width(v) < 18 * em
+		sidebar_controls(app, em, height, compact)
 		ui.space(ui.SPACE_2)
-		ui.next({width = ui.fill(), height = ui.px(GROOVE_BOX_PX)})
-		groove("###sg")
 
 		ui.next({width = ui.fill(), height = ui.fill()})
-		if app.prefs.sidebar_mode == .Servers {
-			all_list(app)
+		if app.prefs.sidebar_all {
+			all_list(app, compact)
 		} else if ui.scroll_y("###sessions") {
 			sessions_list(app, em)
 		}
@@ -176,8 +186,7 @@ sessions_list :: proc(app: ^App, em: f32) {
 	if query != "" || sidebar_near_end(list) { sessions_more(app, all = query != "") }
 	sections := sidebar_view(app, query, sidebar_hold_wanted(app, list))
 
-	mode := app.prefs.sidebar_mode
-	now  := now_epoch_ms()
+	now := now_epoch_ms()
 	ui.space(ui.SPACE_2)
 
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
@@ -189,39 +198,38 @@ sessions_list :: proc(app: ^App, em: f32) {
 			ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 			if ui.column(id = sec.lazy_id) {
 				if gap { ui.space(ui.SPACE_2) }
-				if sec.title != "" { inbox_header(app, &sec, folded, em) } else { group_header(app, &sec, folded, em) }
+				if sec.title != "" { sidebar_section_header(app, &sec, folded, em) } else { group_header(app, &sec, folded, em) }
 				gap = !folded
 				if folded do continue
-				project := mode == .Inbox || sec.across
-				items   := to_slice(sec.items)
-				first   := 0
+				items := to_slice(sec.items)
+				first := 0
 
 				for pos in to_slice(sec.special) {
-					sidebar_range(app, items[first:pos], em, now, project)
-					sidebar_item(app, items[pos], em, now, project)
+					sidebar_range(app, items[first:pos], em, now)
+					sidebar_item(app, items[pos], em, now)
 					first = pos + 1
 				}
 
-				sidebar_range(app, items[first:], em, now, project)
+				sidebar_range(app, items[first:], em, now)
 			}
 		}
 	}
 }
 
 @(private = "file")
-sidebar_item :: proc(app: ^App, index: int, em: f32, now: f64, project: bool) {
+sidebar_item :: proc(app: ^App, index: int, em: f32, now: f64) {
 	s    := &to_slice(app.sessions)[index]
 	kids := app.prefs.subagents == "nested" ?children_of(app, s.id, app.sidebar.kept.kids): nil
-	session_item(app, s, em, now, 0, kids, project)
+	session_item(app, s, em, now, 0, kids)
 }
 
 @(private = "file")
-sidebar_range :: proc(app: ^App, items: []int, em: f32, now: f64, project: bool) {
+sidebar_range :: proc(app: ^App, items: []int, em: f32, now: f64) {
 	if len(items) == 0 do return
 	ui.next({width = ui.fill(), height = ui.children_sum(), axis = .Y})
 	if ui.column(id = to_slice(app.sessions)[items[0]].lazy_id) {
 		lz     := ui.lazy_begin()
-		height := session_item_height(em, project, 0)
+		height := session_item_height(em, 0)
 		cursor := 0
 
 		// Keep three nearby keyboard focus targets at rest. During motion the next layout can move by more than a row.
@@ -236,7 +244,7 @@ sidebar_range :: proc(app: ^App, items: []int, em: f32, now: f64, project: bool)
 			if band.first >= band.after do continue
 			if band.first > cursor { ui.spacer(ui.px(f32(band.first - cursor) * height)) }
 
-			for i in items[band.first:band.after] { sidebar_item(app, i, em, now, project) }
+			for i in items[band.first:band.after] { sidebar_item(app, i, em, now) }
 
 			cursor = band.after
 		}
@@ -245,8 +253,8 @@ sidebar_range :: proc(app: ^App, items: []int, em: f32, now: f64, project: bool)
 	}
 }
 
-session_item_height :: proc(em: f32, project: bool, depth: int) -> f32 {
-	return math.round(em * (project ?SIDE_INBOX_ROW_EM: depth > 0 ?2.0: 2.3))
+session_item_height :: proc(em: f32, depth: int) -> f32 {
+	return math.round(em * (depth > 0 ?2.0: SIDE_INBOX_ROW_EM))
 }
 
 @(private = "file")
@@ -271,7 +279,7 @@ sidebar_footer :: proc(app: ^App, em: f32) {
 group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 	pane := main_pane(app)
 	gkey := gr.key
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * 2)), axis = .X, cross = .Center})
+	ui.next({width = ui.fill(), height = ui.px(sidebar_header_height(em, project = true)), axis = .X, cross = .Center})
 	hdr := ui.build_box({.Clickable, .Hot_Within}, fmt.temp("###g{}", gkey))
 	hs  := ui.signal(hdr)
 	if hs.clicked { _ = collections.set(&app.sidebar.folded, gkey, !folded) }
@@ -284,17 +292,9 @@ group_header :: proc(app: ^App, gr: ^Side_Section, folded: bool, em: f32) {
 		ui.menu_open("project_menu", ui.mouse_pos(), hdr.key)
 	}
 	if ui.parent(hdr) {
-		ui.space(ui.SPACE_3)
-		glyph(folded ?lucide.CHEVRON_RIGHT: lucide.CHEVRON_DOWN, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 0.9)
-		// the project's logo, else a folder
 		logo := gr.items.count > 0 ?project_logo(app, to_slice(app.sessions)[to_slice(gr.items)[0]].project): nil
-		if !logo_of(app, "###glogo", logo, math.round(em * 1.25)) { glyph(lucide.FOLDER, ui.hue(.Accent), math.round(em * ICON_REGULAR)) }
-		ui.space(ui.SPACE_1)
 		name := gr.dir != "" ?base_name(gr.dir): i18n.tr("(no folder)")
-		text("n", (strings.to_upper(name, context.temp_allocator) or_else ""), hs.hovering ?ui.theme_color("text"): ui.theme_color("weak text"), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_SMALL)})
-		ui.space(ui.SPACE_2)
-		text("c", fmt.temp("{}", gr.items.count), ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
-		ui.spacer(ui.fill())
+		sidebar_header_content(app, name, gr.items.count, folded, em, project = true, logo = logo)
 		// "+": always there (built only while the header was hovered, it vanished as soon as the pointer moved onto
 		// it: the header is no longer the box under the pointer), shown while the header is hot (Hot_Within keeps it
 		// hot over its button)
@@ -329,10 +329,18 @@ sidebar_dot_size :: proc(em: f32) -> f32 { return 2 * math.round(em * 0.36) }
 
 sidebar_lamp_detail :: proc(radius: f32) -> f32 { return clamp((radius - 3.2) / 4, 0, 1) }
 
-sidebar_session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32, light: Session_Light, row: ^ui.Box, selected: bool) {
+sidebar_session_badge :: proc(app: ^App, s: ^Session_Info, size, em: f32, light: Session_Light, row: ^ui.Box, selected: bool, roster: ^Roster = nil) {
 	ui.next({width = ui.px(size), height = ui.px(size), axis = .X})
 	if ui.parent(ui.build_box({}, "###face")) {
-		session_badge(app, s, size, em)
+		if roster == nil || (!roster.offline && roster.conn == app.conn) {
+			session_badge(app, s, size, em)
+		} else {
+			logo: ^Image_Ref
+			if !roster.offline && roster.conn != nil && roster.conn.world != nil {
+				if p := collections.get_ptr(&roster.conn.world.known.projects, s.project); p != nil && p.has_ref { logo = &p.ref }
+			}
+			if !logo_of(app, "###badge_logo", logo, size) { letter_badge(app, s.id, s.title, size) }
+		}
 		if light != .Rest {
 			half := sidebar_dot_size(em) * 0.5
 			ui.next({fixed_x = size - half, fixed_y = -half, width = ui.children_sum(), height = ui.children_sum()})
@@ -480,18 +488,78 @@ session_details :: proc(app: ^App, s: ^Session_Info, kids: []int, em: f32, now: 
 	return open
 }
 
-// Depth 1 is a sub-agent listed under its parent. Project adds the folder on a second line.
-session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0, kids: []int = nil, project := false, ghost_key := "") {
-	key := ghost_key
-	if key == "" && session_window_for(app, s.id) != nil {
-		if !session_list_ghost(app, s.id) do return
-		key = "###session_gap"
+session_content :: proc(app: ^App, s: ^Session_Info, b: ^ui.Box, em: f32, now: f64, depth: int, kids: []int, selected, ghost: bool, roster: ^Roster = nil, source := "") -> bool {
+	sub_list := false
+	if ui.parent(b) {
+		ui.spacer(ui.px(em * (s.parent != "" && depth == 0 ?1.6: ui.SPACE_4))) // (1.6: a sub-agent's row lines up under its parent's title)
+		if depth == 0 {
+			size  := math.round(em * SESSION_BADGE_INBOX_EM)
+			light := roster == nil ?session_light(app, s): roster_light(app, roster, s.id)
+			sidebar_session_badge(app, s, size, em, light, b, selected, roster)
+			ui.space(ui.ICON_GAP)
+		}
+		busy := depth > 0 && (collections.get(&app.busy, s.id) or_else false)
+		if depth > 0 {
+			// a sub-agent: its state's mark (a lamp while it runs, a sign once it ended), its agent in its colour
+			st, _ := state_of_word(s.outcome)
+			if busy { st = .Running }
+			state_mark("###st", st, size = em * 0.75)
+			ui.space(ui.SPACE_1)
+			text("ag", s.agent, inked(b, ui.theme_color("faint text")), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_CAPTION)})
+			ui.space(ui.SPACE_1)
+		}
+		title := s.title != "" ?s.title: i18n.tr("Untitled")
+		// a sub-agent: lit while it runs, dimmed once it is done
+		tcol := ui.theme_color("soft text")
+		if depth > 0 { tcol = busy ?ui.theme_color("text"): ui.theme_color("weak text") }
+		if selected { tcol = inked(b, ui.theme_color("bright text")) }
+		surface     := sidebar_surface(b, selected)
+		quiet       := ui.readable(inked(b, ui.theme_color("weak text")), surface, READABLE_TEXT)
+		title_style := ui.Style_Mod {font_size = math.round(em * (depth > 0 ?FS_NOTE: FS_LABEL))}
+		if selected { title_style.font = ui.styled_face(app.font, true, false) }
+		if depth == 0 {
+			ui.next({width = ui.fill(), height = ui.pct(1), axis = .Y})
+			if ui.column(id = "###words") {
+				ui.spacer(ui.fill())
+				title_style.height = ui.px(math.round(em * 1.3))
+				if roster == nil && !ghost && renaming_at(app, s.id, .Side) { rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.3)) } else { text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill()) }
+				where_ := s.directory != "" ?base_name(s.directory): i18n.tr("(no folder)")
+				if (roster == nil || (roster.conn != nil && roster.conn == app.conn)) && session_window_for(app, s.id) != nil { where_ = fmt.temp("{} · {}", where_, i18n.tr("Window")) }
+				if source != "" { where_ = fmt.temp("{} · {}", where_, source) }
+				if (roster == nil ?session_unseen(app, s): roster_light(app, roster, s.id) == .Unseen) && s.outcome != "succeeded" && s.outcome != "" { where_ = fmt.temp("{} · {}", where_, s.outcome) }
+				ui.next({width = ui.fill(), height = ui.px(math.round(em * PILL_H_EM)), axis = .X, cross = .Center})
+				if ui.row(.Center, id = "###details") {
+					text("p", ellipsize(where_, SIDE_PROJECT_CHARS), quiet, ui.Style_Mod {font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
+					sub_list = session_details(app, s, kids, em, now, quiet, surface, ghost)
+				}
+				ui.spacer(ui.fill())
+			}
+		} else if roster == nil && !ghost && renaming_at(app, s.id, .Side) {
+			rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.6))
+		} else {
+			text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill())
+		}
+		if depth > 0 { sub_list = session_details(app, s, kids, em, now, quiet, surface, ghost) }
+		if depth == 0 && s.archived == 0 && sidebar_is_open(app, s.id, roster) {
+			ui.space(ui.SPACE_1)
+			if ui.button("remove_open", icon = lucide.X, o = { face = .Ghost, size = .Small, disabled = ghost, tip = i18n.tr("Remove from Open") }).clicked {
+				sidebar_open_remove(app, s.id, roster)
+			}
+		}
+		ui.space(ui.SPACE_3)
 	}
+	return sub_list
+}
+
+// Nested subagents have one line. All roots share the same two-line layout.
+session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0, kids: []int = nil, ghost_key := "") {
+	key := ghost_key
+	if key == "" && session_list_ghost(app, s.id) { key = "###session_gap" }
 	ghost := key != ""
 	if !ghost { key = fmt.temp("###r_{}", s.id) }
 	selected := !ghost && s.id == main_pane(app).chat.id
 	sub_list := false
-	height   := session_item_height(em, project, depth)
+	height   := session_item_height(em, depth)
 	ui.next({width = ui.fill(), height = ui.px(height), axis = .X, cross = .Center})
 	if ui.row(.Center, id = key) {
 		if ghost {
@@ -507,8 +575,8 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 			d.selected = selected
 			b.custom, b.custom_user = item_draw, d
 			sig      := ui.signal(b)
-			dragging := session_drag_source(app, s.id, SESSION_LIST_BAR, sig)
-			if sig.clicked && !dragging {
+			dragging := session_window_for(app, s.id) == nil && session_drag_source(app, s.id, SESSION_LIST_BAR, sig)
+			if sig.clicked && !dragging && !sidebar_raise_window(app, s.id) {
 				if depth > 0 && s.parent != "" {
 					// a sub-agent: Back returns to its parent
 					open_root(app, s.parent)
@@ -522,55 +590,7 @@ session_item :: proc(app: ^App, s: ^Session_Info, em: f32, now: f64, depth := 0,
 				app.sidebar.menu_session = (strings.clone(s.id, context.allocator) or_else "")
 			}
 		}
-		if ui.parent(b) {
-			ui.spacer(ui.px(em * (s.parent != "" && depth == 0 ?1.6: ui.SPACE_4))) // (1.6: a sub-agent's row lines up under its parent's title)
-			if depth == 0 {
-				size := math.round(em * (project ?SESSION_BADGE_INBOX_EM: SESSION_BADGE_EM))
-				sidebar_session_badge(app, s, size, em, session_light(app, s), b, selected)
-				ui.space(ui.ICON_GAP)
-			}
-			busy := collections.get(&app.busy, s.id) or_else false
-			if depth > 0 {
-				// a sub-agent: its state's mark (a lamp while it runs, a sign once it ended), its agent in its colour
-				st, _ := state_of_word(s.outcome)
-				if busy { st = .Running }
-				state_mark("###st", st, size = em * 0.75)
-				ui.space(ui.SPACE_1)
-				text("ag", s.agent, inked(b, ui.theme_color("faint text")), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_CAPTION)})
-				ui.space(ui.SPACE_1)
-			}
-			title := s.title != "" ?s.title: i18n.tr("Untitled")
-			// a sub-agent: lit while it runs, dimmed once it is done
-			tcol := ui.theme_color("soft text")
-			if depth > 0 { tcol = busy ?ui.theme_color("text"): ui.theme_color("weak text") }
-			if selected { tcol = inked(b, ui.theme_color("bright text")) }
-			surface     := sidebar_surface(b, selected)
-			quiet       := ui.readable(inked(b, ui.theme_color("weak text")), surface, READABLE_TEXT)
-			title_style := ui.Style_Mod {font_size = math.round(em * (depth > 0 ?FS_NOTE: FS_LABEL))}
-			if selected { title_style.font = ui.styled_face(app.font, true, false) }
-			if project {
-				ui.next({width = ui.fill(), height = ui.pct(1), axis = .Y})
-				if ui.column(id = "###words") {
-					ui.spacer(ui.fill())
-					title_style.height = ui.px(math.round(em * 1.3))
-					if !ghost && renaming_at(app, s.id, .Side) { rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.3)) } else { text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill()) }
-					where_ := s.directory != "" ?base_name(s.directory): i18n.tr("(no folder)")
-					if session_unseen(app, s) && s.outcome != "succeeded" && s.outcome != "" { where_ = fmt.temp("{} · {}", where_, s.outcome) }
-					ui.next({width = ui.fill(), height = ui.px(math.round(em * PILL_H_EM)), axis = .X, cross = .Center})
-					if ui.row(.Center, id = "###details") {
-						text("p", ellipsize(where_, SIDE_PROJECT_CHARS), quiet, ui.Style_Mod {font_size = math.round(em * FS_CAPTION), height = ui.px(math.round(em * 1.1))}, ui.fill())
-						sub_list = session_details(app, s, kids, em, now, quiet, surface, ghost)
-					}
-					ui.spacer(ui.fill())
-				}
-			} else if !ghost && renaming_at(app, s.id, .Side) {
-				rename_in_place(app, em, title_style.font_size.?, math.round(em * 1.6))
-			} else {
-				text_found("t", title, ui.line_edit_string(&app.sidebar.search), tcol, title_style, ui.fill())
-			}
-			if !project { sub_list = session_details(app, s, kids, em, now, quiet, surface, ghost) }
-			ui.space(ui.SPACE_3)
-		}
+		sub_list = session_content(app, s, b, em, now, depth, kids, selected, ghost)
 		ui.space(ui.SPACE_2)
 	}
 	if sub_list && !ghost {

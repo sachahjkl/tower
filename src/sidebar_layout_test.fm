@@ -1,0 +1,176 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+fmt :: #import "std:format"
+#import "std:os"
+#import "std:strings"
+#import "std:testing"
+#import "trame:ui"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(private = "file")
+sidebar_sample :: proc(app: ^App, remote: bool) {
+	Example :: struct { id, title, project: string, minutes: int }
+	here := []Example {
+		{"ses_bench", "Plan the release", "Tower", 2},
+		{"icons", "Update the icons", "Trame", 8},
+		{"theme", "Check dark mode", "Tower", 13},
+		{"tests", "Fix the build", "Formula", 28},
+		{"docs", "Edit the handbook", "Formula", 67},
+		{"nav", "Polish navigation", "Trame", 106},
+	}
+	there := []Example {
+		{"trace", "Inspect live logs", "Relay", 1},
+		{"docs", "Review the docs", "Tower", 10},
+		{"queue", "Clean up the queue", "Relay", 38},
+		{"agent", "Add agent presets", "Tower", 122},
+	}
+	rows := remote ?there: here
+	body := strings.builder_make(allocator = context.temp_allocator)
+	_     = strings.builder_write_string(&body, `{"data":[`)
+	now  := now_epoch_ms()
+
+	for item, i in rows {
+		if i > 0 { _ = strings.builder_write_byte(&body, ',') }
+		stamp := now - f64(item.minutes) * 60000
+		_, _   = fmt.write(&body, `{{"id":"{}","title":"{}","location":{{"directory":"/work/{}"}},"time":{{"created":{:f},"updated":{:f}}}}}`, item.id, item.title, item.project, stamp, stamp)
+	}
+
+	_         = strings.builder_write_string(&body, `]}`)
+	value, _ := json.parse(transmute([]u8) strings.to_string(&body), allocator = context.temp_allocator)
+	sessions_load(app, value)
+}
+
+@(test)
+sidebar_layout_gallery :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s := bench_app(t)
+			session.resize(s, {1216, 906})
+			pref_set(app, "appearance.mode", "dark")
+			session.move(s, {900, 600})
+			_        = collections.append(&app.servers, Server {name = (strings.clone("Work laptop", context.allocator) or_else ""), url = (strings.clone("http://work:4096", context.allocator) or_else "")})
+			a       := conn_make(app, {}, BENCH_TRANSPORT, 0)
+			a.server = 0
+			app.conn = a
+			_        = collections.append(&app.live, a)
+			sidebar_sample(app, false)
+			sidebar_open_add(app, "docs")
+			set_busy(app, "icons", true)
+			session_ended(app, "tests", "completed")
+			event_take(app, event_read(a, `{"type":"permission.asked","data":{"request":{"id":"p","sessionID":"theme"}}}`))
+			b       := conn_make(app, {}, BENCH_TRANSPORT, 0)
+			b.server = 1
+			world_new(app, b)
+			app.server, app.link = 1, .Online
+			sidebar_sample(app, true)
+			set_busy(app, "trace", true)
+			world_show(app, a)
+			app.server = 0
+			session.wait_idle(s)
+			full := os.get_env("TOWER_SIDEBAR_GALLERY", context.temp_allocator) == "1"
+
+			for scope in 0..<2 {
+				if scope == 1 {
+					session.click(s, "srv_menu")
+					session.wait_box(s, "mi_0_srv_all")
+					if full { session.save_png(s, "scope.png") }
+					session.click(s, "mi_0_srv_all")
+					session.wait_idle(s)
+					testing.expect(t, app.prefs.sidebar_all && app.conn == a)
+				}
+
+				for group in Sidebar_Group {
+					session.click(s, "side_group")
+					choice := fmt.temp("mi_{}_side_group_{}", int(group), int(group))
+					session.wait_box(s, choice)
+					if full && scope == 1 && group == .Server { session.save_png(s, "groups.png") }
+					session.click(s, choice)
+					session.wait_idle(s)
+					testing.expect_value(t, app.prefs.sidebar_group, group)
+
+					for order in Sidebar_Order {
+						session.click(s, "side_order")
+						item := fmt.temp("mi_{}_side_order_{}", int(order), int(order))
+						session.wait_box(s, item)
+						if full && scope == 1 && group == .Project && order == .Oldest { session.save_png(s, "orders.png") }
+						session.click(s, item)
+						session.move(s, {900, 600})
+						session.wait_idle(s)
+						testing.expect_value(t, app.prefs.sidebar_order, order)
+						testing.expect_value(t, app.prefs.sidebar_group, group)
+						testing.expect_value(t, app.prefs.sidebar_all, scope == 1)
+						if full {
+							session.save_png(s, fmt.temp("view-{}-{}-{}.png", scope, SIDEBAR_GROUPS[group].word, SIDEBAR_ORDERS[order].word))
+						}
+					}
+				}
+			}
+
+			// Both servers have a session called docs. Closing the remote row must leave the local one open.
+			sidebar_group_set(app, .None)
+			sidebar_order_set(app, .Recent)
+			if !testing.expect(t, world_enter(app, b)) do return
+			sidebar_open_add(app, "docs")
+			world_leave(app, b)
+			session.wait_idle(s)
+			work := roster_find(app, "Work laptop")
+			if !testing.expect(t, work != nil && len(work.rows) == 4) do return
+			remote_row := session.get(s, all_row_id(app, work.rows[1].key))
+			session.click_at(s, session.center(session.get(s, "remove_open", within = remote_row)))
+			session.wait_idle(s)
+			testing.expect(t, !sidebar_is_open(app, "docs", work) && sidebar_is_open(app, "docs"))
+			testing.expect(t, app.conn == a && main_pane(app).chat.id == BENCH_CHAT_ID && app.prefs.sidebar_all)
+			sidebar_group_set(app, .Server)
+			sidebar_order_set(app, .Title)
+			session.wait_idle(s)
+			session.click(s, "srv_menu")
+			session.click(s, "mi_1_srv0")
+			session.wait_idle(s)
+			testing.expect(t, !app.prefs.sidebar_all && app.conn == a)
+			testing.expect(t, app.prefs.sidebar_group == .Server && app.prefs.sidebar_order == .Title)
+			sidebar_group_set(app, .None)
+			sidebar_order_set(app, .Recent)
+			session.wait_idle(s)
+			row := session.get(s, "r_docs")
+			session.click_at(s, session.center(session.get(s, "remove_open", within = row)))
+			session.wait_idle(s)
+			testing.expect(t, !sidebar_is_open(app, "docs") && sidebar_is_open(app, BENCH_CHAT_ID))
+			testing.expect(t, app.conn == a && main_pane(app).chat.id == BENCH_CHAT_ID && !session_is_archived(app, "docs"))
+			testing.expect(t, session.find(s, "remove_open", within = session.get(s, "r_docs")) == nil)
+			if !full {
+				active := session.get(s, "r_ses_bench")
+				session.click_at(s, session.center(session.get(s, "remove_open", within = active)))
+				session.wait_idle(s)
+				testing.expect(t, !sidebar_is_open(app, BENCH_CHAT_ID) && main_pane(app).chat.id == BENCH_CHAT_ID)
+				session.click(s, "r_ses_bench")
+				session.wait_idle(s)
+				testing.expect(t, sidebar_is_open(app, BENCH_CHAT_ID))
+				return
+			}
+			session.move(s, {900, 600})
+			session_window_detach(app, "docs", nil)
+			session.wait_idle(s)
+			w := session_window_for(app, "docs")
+			if !testing.expect(t, w != nil) do return
+			session.save_png(s, "open-windows.png")
+			session_window_discard(w)
+			sidebar_order_set(app, .Recent)
+			pref_set(app, "appearance.mode", "light")
+			handle := session.center(session.get(s, "view_handle_Left"))
+			session.drag(s, handle, {ui.font_size() * (SIDEBAR_MIN_EM + 0.5), handle.y})
+			session.move(s, {900, 600})
+
+			for scope in 0..<2 {
+				sidebar_all_set(app, scope == 1)
+
+				for group in Sidebar_Group {
+					sidebar_group_set(app, group)
+					session.wait_idle(s)
+					session.save_png(s, fmt.temp("narrow-{}-{}.png", scope, SIDEBAR_GROUPS[group].word))
+				}
+			}
+		})
+}

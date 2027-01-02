@@ -137,7 +137,7 @@ Trame supplies the Finder layout. Keep the artwork outside the signed applicatio
 - [features/provider-failures.md](features/provider-failures.md): why a run stopped and which Code Mode calls stopped with it.
 - [features/free-limit.md](features/free-limit.md): the free limit reached: a panel in the composer's place until it
   resets, unless a provider is paid.
-- [features/all-servers.md](features/all-servers.md): sessions grouped by server and project, including offline rosters.
+- [features/all-servers.md](features/all-servers.md): sessions across servers, including offline rosters.
 - [features/server-switch.md](features/server-switch.md): a server switch without a blink: the status bar holds the
   old server's values until the new one says its own; the changes morph.
 - [features/session-links.md](features/session-links.md): a session's id in a message is a link that opens it, with
@@ -171,6 +171,7 @@ Trame supplies the Finder layout. Keep the artwork outside the signed applicatio
   back into the empty composer, images included (opencode 2.4.2): interrupt, wait, revert without files, commit.
 - [features/permission-always.md](features/permission-always.md): "Always" on a permission only when its `save` list is not
   empty (opencode 2.4.4's `experimental.permission.save` policy); an ACP agent's `allow_always` as that list.
+- [features/sidebar-options.md](features/sidebar-options.md): how server scope, grouping and sorting interact.
 - [features/sidebar-rail.md](features/sidebar-rail.md): the sidebar minimised to a rail of the sessions' marks, their
   details in a rich tooltip; the toolkit's minimise of a side zone, no fold of Tower's own.
 - [features/pinned-sessions.md](features/pinned-sessions.md): pinned sessions lead the sidebar in a section of their
@@ -198,7 +199,7 @@ Trame supplies the Finder layout. Keep the artwork outside the signed applicatio
   the viewer's four directions, remembered per diagram for the program's run; why not a preference.
 - [features/palette.md](features/palette.md): the toolkit's palette with Tower's sources; the shared prefixes; what was
   lost and why.
-- [features/hidden-servers.md](features/hidden-servers.md): Hide removes a server from tabs, All servers and
+- [features/hidden-servers.md](features/hidden-servers.md): Hide removes a server from the selector, All servers and
   notifications. The chevron menu restores it.
 - [features/server-passwords.md](features/server-passwords.md): the servers' passwords sealed with `trame:secrets`; the
   field kept per server, the one forget after the seals, a password in clear where no store answers.

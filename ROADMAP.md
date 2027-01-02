@@ -4,7 +4,7 @@
 
 - **Tab numbers while the modifier is held** (opencode 2.3.0). Holding Ctrl shows the number of each tab that Ctrl+1 to Ctrl+9 opens, as
   the desktop does after 400 ms. Tower has no such shortcuts yet: decide first which list gets them (the
-  sidebar's sessions, the server tabs).
+  sidebar's sessions, the server menu).
 
 ## Next
 

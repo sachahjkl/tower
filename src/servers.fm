@@ -28,12 +28,12 @@ Server :: struct {
 	// an ACP agent (agents.md): the command line that starts it ("": an opencode server), the folder its new sessions start in
 	command: string,
 	folder:  string,
-	hidden:  bool, // Hidden from tabs, All servers and notifications (hidden-servers.md).
+	hidden:  bool, // Hidden from the selector, All servers and notifications (hidden-servers.md).
 }
 
 // The value of an agent's line in servers.txt starts with this word and a tab: no address does.
 AGENT_ENTRY :: "agent"
-// The value of "This computer"'s line in servers.txt, keeping its place in the tab order: no address equals it.
+// The value of "This computer"'s line in servers.txt, keeping its place in the server order: no address equals it.
 LOCAL_ENTRY :: "local"
 
 // The value of a hidden server's line starts with this word and a tab, then the line as it would be: no address does.
@@ -123,7 +123,7 @@ servers_init :: proc(app: ^App) {
 	}
 }
 
-// The servers that are not hidden, by their index in app.servers: the tabs, in order (temp).
+// The indices of the visible servers, in configured order.
 servers_visible :: proc(app: ^App) -> []int {
 	out := collections.array_make(int, app.servers.count, context.temp_allocator)
 
@@ -418,7 +418,7 @@ server_connect :: proc(app: ^App, i: int, all := false, again := false) {
 	#if !LOCAL_AGENT_SUPPORTED {
 		if to_slice(app.servers)[i].command != "" do return
 	}
-	// (a server shown has its tab: a hidden one asked for comes back, hidden-servers.md)
+	// A connection brings a hidden server back to the selector and roster.
 	if to_slice(app.servers)[i].hidden { to_slice(app.servers)[i].hidden = false; servers_save(app) }
 	app.connect_seq += 1
 	if live := live_find(app, i); live != nil {
@@ -723,7 +723,7 @@ threads_stop :: proc(app: ^App) {
 }
 
 ////////////////////////////////
-// The interface: the servers' tabs at the top of the sidebar, their menu, the link's state, the dialog that adds or edits one
+// The interface: the servers' menu, the link's state, and the dialog that adds or edits a server.
 
 // The state of the link to the server connected: a pip when it is up (the normal state), a lamp that breathes while it is not.
 link_lamp :: proc(app: ^App, id: string, size: f32) {
@@ -761,126 +761,50 @@ link_word :: proc(app: ^App) -> string {
 	return ""
 }
 
-SERVER_MENU\   _KEY :: "server_menu"
-SERVER_TAB_MENU_KEY :: "server_tab_menu"
+SERVER_MENU\  _KEY :: "server_menu"
+SERVER_ACTIONS_KEY :: "server_actions"
 
-// A tab per server, at the top of the sidebar: the toolkit's Underline tabs (ui.tabs_ex) over the sidebar's ground; a click on
-// another shows it, and a right click (or Menu / Shift+F10) opens that tab's menu (server_tab_menu). Even a single server has its tab:
-// the choice is always in the same place. After the tabs, the state of the link (a pip when it is up, a lamp that breathes
-// while it is not) and the menu of the servers, which adds a server or an agent (no "+" of its own: two servers' names had
-// no room beside it). Each tab keeps its full natural text width (server_tab_content); when the tabs exceed the row, the
-// toolkit's strip scrolls with arrows and faded edges. The row starts with the sidebar's fold button (`v`: the sidebar's
-// view), where the rail has it too (sidebar-rail.md).
-server_tabs :: proc(app: ^App, v: ^ui.View, em: f32) {
-	h := math.round(em * SERVER_TABS_H_EM)
-	ui.next({width = ui.fill(), height = ui.px(h), axis = .X, cross = .Center})
-	if ui.row(.Center, id = "###srv_tabs") {
-		if sidebar_fold(v, em) { ui.space(ui.SPACE_1) } else { ui.space(ui.SPACE_3) }
-		fs := math.round(em * FS_SMALL)
-		ui.next({width = ui.fill(), height = ui.pct(1), axis = .X, cross = .Center})
-		if ui.row(.Start, id = "###srv_tab_room") {
-			room   := ui.parent_box()
-			room_w := room.rect.max.x - room.rect.min.x
-			// (a tab per server that is not hidden: a tab's index is a position in `shown`, mapped to app.servers here)
-			shown := servers_visible(app)
-			names := (mem.make_slice(string, int(len(shown)), context.temp_allocator) or_else nil)
-
-			for i, k in shown { names[k] = label_safe(i18n.tr(to_slice(app.servers)[i].name)) } // ("This computer" is the program's word)
-
-			icons: []string
-			if all := server_tab_icons(app); all != nil {
-				icons = (mem.make_slice(string, int(len(shown)), context.temp_allocator) or_else nil)
-
-				for i, k in shown { icons[k] = all[i] }
-			}
-			chosen := -1
-
-			for i, k in shown { if i == app.server { chosen = k } }
-
-			if ui.tabs_over(.Underline, { ground = ui.theme_color("bar background") }) {
-				if ui.style({ font_size = fs }) {
-					// (strictness 0 px width keeps the strip from inflating past ###srv_tab_room when a single tab is wider than the sidebar)
-					if room_w > 0 { ui.next({ width = ui.px(room_w, 0), height = ui.pct(1) }) }
-					tab_ctx := Server_Tab_Ctx {.icons, .fs}
-					res     := ui.tabs_ex("###srv_tab", names, icons, &chosen, {style = .Underline, reorder = true, content = server_tab_content, user = &tab_ctx})
-					if res.moved.from >= 0 {
-						server_move(app, shown[res.moved.from], shown[res.moved.to])
-					} else if res.changed && chosen >= 0 && shown[chosen] != app.server {
-						server_connect(app, shown[chosen])
-					}
-					if res.menu >= 0 {
-						app.tab_menu = shown[res.menu]
-						ui.menu_open(SERVER_TAB_MENU_KEY, res.menu_at, from_keyboard = res.menu_keyboard)
-					}
-				}
-			}
-		}
-		ui.space(ui.SPACE_1)
-		link_lamp(app, "###srv_lamp", em * 0.8)
-		menu := ui.button("srv_menu", icon = lucide.CHEVRON_DOWN, o = {tip = i18n.tr("Servers"), height = h - 2 * math.round(em * 0.15), face = .Ghost})
-		if menu.clicked { ui.menu_open(SERVER_MENU_KEY, menu.box.rect, menu.box.key) }
-		ui.space(ui.SPACE_3)
-	}
-	server_menu(app, SERVER_MENU_KEY, em)
-	server_tab_menu(app, SERVER_TAB_MENU_KEY, em)
+@(private = "file")
+server_activate :: proc(app: ^App, i: int) {
+	sidebar_all_set(app, false)
+	if i != app.server { server_connect(app, i) }
 }
 
-// What a tab of a live connection in the background shows (connections module world_marks): a wait, else a run. nil when no tab has
-// a mark: the tabs keep no room for an icon. (Temp.)
-server_tab_icons :: proc(app: ^App) -> []string {
-	icons: []string
-
-	for c in to_slice(app.live) {
-		if c == app.conn || (!c.waiting && !c.running) || c.server < 0 || c.server >= app.servers.count { continue }
-		if icons == nil { icons = (mem.make_slice(string, int(app.servers.count), context.temp_allocator) or_else nil) }
-		icons[c.server] = c.waiting ?lucide.BELL_DOT: lucide.CIRCLE_DOT
-	}
-
-	return icons
+@(private = "file")
+server_menu_icon :: proc(s: Server) -> string {
+	return s.command != "" ?lucide.BOT: lucide.SERVER
 }
 
-// A tab's own menu (a right click, Menu, Shift+F10): its connection, and its entry.
-server_tab_menu :: proc(app: ^App, key: string, em: f32) {
-	if ui.menu(key, em * 16) { server_tab_actions(app, app.tab_menu) }
-}
-
-server_tab_actions :: proc(app: ^App, i: int) {
+@(private = "file")
+server_menu_actions :: proc(app: ^App, i: int, move := false) {
 	if i < 0 || i >= app.servers.count do return
+	s         := to_slice(app.servers)[i]
+	available := s.command == "" || LOCAL_AGENT_SUPPORTED
 	if live := live_find(app, i); live != nil {
 		if ui.menu_item(i18n.tr("Disconnect"), icon = lucide.UNPLUG).clicked { conn_disconnect(app, live) }
 	} else {
-		if ui.menu_item(i18n.tr("Connect"), icon = lucide.PLUG).clicked { server_connect(app, i) }
+		if ui.menu_item(i18n.tr("Connect"), icon = lucide.PLUG, disabled = !available).clicked { server_connect(app, i) }
 	}
-	ui.menu_separator()
-	s := to_slice(app.servers)[i]
 	if s.command != "" {
-		if ui.menu_item(i18n.tr("Edit this agent…"), icon = lucide.PENCIL).clicked { agent_edit_open(app, i) }
+		if ui.menu_item(i18n.tr("Edit this agent…"), icon = lucide.PENCIL, disabled = !available).clicked { agent_edit_open(app, i) }
 	} else {
 		if ui.menu_item(i18n.tr("Edit this server…"), icon = lucide.PENCIL, disabled = s.local || s.argv).clicked { server_edit_open(app, i) }
 	}
 	if ui.menu_item(i18n.tr("Hide"), icon = lucide.EYE_OFF, disabled = !server_hideable(app, i)).clicked { server_hide(app, i, true) }
-}
+	if !move do return
+	shown := servers_visible(app)
 
-@(private = "file")
-Server_Tab_Ctx :: struct {
-	icons: []string,
-	fs:    f32,
-}
-
-// Each server tab keeps its full natural text width (strictness 1, no truncation) so the strip scrolls via < / > arrows
-// instead of compressing or eliding server names.
-@(private = "file")
-server_tab_content :: proc(user: rawptr, t: ui.Tab_Content) {
-	ctx := (^Server_Tab_Ctx)(user)
-	pad := math.round(ctx.fs * 0.7)
-	ui.spacer(ui.px(pad))
-	if t.index < len(ctx.icons) && ctx.icons[t.index] != "" {
-		ui.icon(ctx.icons[t.index], ctx.fs * 1.3)
-		ui.spacer(ui.px(math.round(ctx.fs * 0.25)))
+	for index, pos in shown {
+		if index != i do continue
+		if ui.menu_item(i18n.tr("Move up"), icon = lucide.ARROW_UP, disabled = pos == 0).clicked {
+			server_move(app, i, shown[pos - 1])
+			return
+		}
+		if ui.menu_item(i18n.tr("Move down"), icon = lucide.ARROW_DOWN, disabled = pos + 1 == len(shown)).clicked {
+			server_move(app, i, shown[pos + 1])
+		}
+		break
 	}
-	ui.next({width = ui.text_size(0), height = ui.pct(1), text_pad = 0, font_size = ctx.fs})
-	ui.build_box({.Draw_Text, .No_Text_Trunc}, t.label)
-	ui.spacer(ui.px(pad))
 }
 
 Server_Edit :: struct {
@@ -908,48 +832,74 @@ server_edit_open :: proc(app: ^App, i: int) {
 	}
 }
 
-server_menu :: proc(app: ^App, key: string, em: f32) {
+server_menu :: proc(app: ^App, key: string, em: f32, scope := false) {
 	if !ui.menu_is_open(key) { app.facts.shell_menu_read = false }
-	if ui.menu(key, em * 26) {
-		// (once per opening: what its shell submenu shows, read again)
+	if ui.menu(key, em * 24) {
+		// Read shell configuration once per opening and only on a server that supports it.
 		if !app.facts.shell_menu_read && app.conn != nil && caps_has(app, .Server_Config) {
 			app.facts.shell_menu_read = true
 			shell_menu_read(app)
 		}
-		hidden := 0
+		if scope && ui.menu_item(fmt.temp("{}###srv_all", i18n.tr("All servers")), checked = app.prefs.sidebar_all, icon = lucide.NETWORK).clicked {
+			sidebar_all_set(app, true)
+		}
+		marks := collections.map_make(int, string, allocator = context.temp_allocator)
 
-		for s, i in to_slice(app.servers) {
-			if s.hidden { hidden += 1; continue }
-			label := fmt.temp("{}   {}###srv{}", label_safe(i18n.tr(s.name)), label_safe(s.command != "" ?s.command: s.url), i)
-			if ui.menu_item(label, "", i == app.server, icon = s.command != "" ?lucide.BOT: lucide.SERVER, disabled = s.command != "" && !LOCAL_AGENT_SUPPORTED).clicked && i != app.server { server_connect(app, i) }
+		for c in to_slice(app.live) {
+			if c == app.conn || (!c.waiting && !c.running) do continue
+			_ = collections.set(&marks, c.server, c.waiting ?lucide.BELL_DOT: lucide.CIRCLE_DOT)
 		}
 
-		// (a hidden server shown again: chosen here, it comes back to the tabs and connects)
-		if hidden > 0 {
+		hidden := false
+
+		for s, i in to_slice(app.servers) {
+			if s.hidden { hidden = true; continue }
+			command := s.command != "" ?s.command: s.url
+			name    := label_safe(i18n.tr(s.name))
+			label   := command == "" ?fmt.temp("{}###srv{}", name, i): fmt.temp("{}   {}###srv{}", name, label_safe(command), i)
+			icon    := collections.get(&marks, i) or_else server_menu_icon(s)
+			item    := ui.menu_item(label, checked = i == app.server && (!scope || !app.prefs.sidebar_all), icon = icon, disabled = s.command != "" && !LOCAL_AGENT_SUPPORTED)
+			if item.clicked { server_activate(app, i); return }
+			if item.right_clicked {
+				app.server_action_index = i
+				ui.menu_open(SERVER_ACTIONS_KEY, ui.mouse_pos())
+				return
+			}
+		}
+
+		if hidden {
 			if ui.menu_submenu(i18n.tr("Hidden servers"), lucide.EYE_OFF, icon_font = ui.lucide_icons()) {
 				for s, i in to_slice(app.servers) {
 					if !s.hidden do continue
-					label := fmt.temp("{}   {}###srvh{}", label_safe(i18n.tr(s.name)), label_safe(s.command != "" ?s.command: s.url), i)
-					if ui.menu_item(label, icon = lucide.EYE).clicked { server_hide(app, i, false) }
+					command := s.command != "" ?s.command: s.url
+					label   := fmt.temp("{}   {}###srvh{}", label_safe(i18n.tr(s.name)), label_safe(command), i)
+					if ui.menu_item(label, icon = lucide.EYE, disabled = s.command != "" && !LOCAL_AGENT_SUPPORTED).clicked {
+						sidebar_all_set(app, false)
+						server_hide(app, i, false)
+						return
+					}
 				}
 			}
 		}
+
 		ui.menu_separator()
 		if ui.menu_item(i18n.tr("Add a server…"), icon = lucide.PLUG).clicked { server_edit_open(app, -1) }
 		#if LOCAL_AGENT_SUPPORTED {
 			if ui.menu_item(i18n.tr("Add an agent…"), icon = lucide.BOT).clicked { agent_edit_open(app, -1) }
 		}
-		cur := app.server >= 0 && app.server < app.servers.count ?to_slice(app.servers)[app.server]: Server {local = true}
-		if cur.command != "" {
-			if ui.menu_item(i18n.tr("Edit this agent…"), icon = lucide.PENCIL).clicked { agent_edit_open(app, app.server) }
-		} else {
-			if ui.menu_item(i18n.tr("Edit this server…"), icon = lucide.PENCIL, disabled = cur.local || cur.argv).clicked { server_edit_open(app, app.server) }
+		server_menu_actions(app, app.server)
+		if ui.menu_submenu(i18n.tr("Manage servers"), lucide.SETTINGS_2, icon_font = ui.lucide_icons()) {
+			for s, i in to_slice(app.servers) {
+				if s.hidden || (s.command != "" && !LOCAL_AGENT_SUPPORTED) do continue
+				name := fmt.temp("{}###srv_manage{}", label_safe(i18n.tr(s.name)), i)
+				if ui.menu_submenu(name, server_menu_icon(s), icon_font = ui.lucide_icons()) { server_menu_actions(app, i, move = true) }
+			}
 		}
-		// (this server's terminal shell, as opencode 2.3.0's server menu; an agent has none)
 		if caps_has(app, .Server_Config) {
 			if ui.menu_submenu(i18n.tr("Terminal shell"), lucide.SQUARE_TERMINAL, disabled = app.conn == nil, icon_font = ui.lucide_icons()) { shell_menu_items(app) }
 		}
 	}
+	if ui.menu(SERVER_ACTIONS_KEY, em * 16) { server_menu_actions(app, app.server_action_index, move = true) }
 }
 
 SERVER_DIALOG_TOP :: f32(0.2) // of the window's height
@@ -1103,12 +1053,11 @@ server_password_moves :: proc(old, new: Server) -> (field, forget: string) {
 	return "", old.field
 }
 
-// Moves server `from` to `to` (drag or keyboard reorder on the tab strip): updates the shown index, every live
-// connection's index, any open tab menu or edit dialog, and saves the new order to servers.txt.
+// Move the server and keep the active connection, background connections, and edit dialogs on their servers.
 server_move :: proc(app: ^App, from, to: int) {
 	if from == to || from < 0 || from >= app.servers.count || to < 0 || to >= app.servers.count { return }
 	app.server       = ui.list_move(to_slice(app.servers), from, to, app.server)
-	app.rosters_ver += 1 // All servers follows the tab order.
+	app.rosters_ver += 1 // The server groups follow the configured order.
 	seen_conn       := false
 
 	for c in to_slice(app.live) {
@@ -1119,7 +1068,7 @@ server_move :: proc(app: ^App, from, to: int) {
 	if app.conn != nil && !seen_conn && app.conn.server >= 0 {
 		app.conn.server = ui.reorder_index_after(from, to, app.conn.server)
 	}
-	if app.tab_menu >= 0 { app.tab_menu = ui.reorder_index_after(from, to, app.tab_menu) }
+	if app.server_action_index >= 0 { app.server_action_index = ui.reorder_index_after(from, to, app.server_action_index) }
 	if app.server_edit.index >= 0 { app.server_edit.index = ui.reorder_index_after(from, to, app.server_edit.index) }
 	if app.agent_edit.index >= 0 { app.agent_edit.index = ui.reorder_index_after(from, to, app.agent_edit.index) }
 	servers_save(app)

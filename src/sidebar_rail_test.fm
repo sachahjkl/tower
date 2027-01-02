@@ -308,13 +308,8 @@ the_sidebar_project_logo_keeps_its_square_corners :: proc(t: ^testing.T) {
 		})
 }
 
-// The sidebar's zone minimised builds the sidebar as its rail (src/md/features/sidebar-rail.md): New session, Search, the
-// server's mark, then a mark per session in the list's order (what waits first; no sub-agent, its parent's lamp says it
-// runs), each lit as its row. A hover shows its card at once (title, project · folder, state, what waits) and the next
-// mark's as the pointer goes down, a click opens the session,
-// Down moves the keyboard to the next mark and its card follows; Restore brings the list back. A window too narrow for
-// the sidebar and the conversation folds it to the same rail. A Minimise or a Restore by hand holds until the width next
-// crosses the threshold where the sidebar folds by itself.
+// The rail keeps the list's section and row order. Lamps show activity, including a sub-agent's activity on its parent.
+// Hover and keyboard navigation show a mark's card. The sidebar can fold or restore by hand or when it crosses its width threshold.
 @(test)
 the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 	unwatched.run(t, proc(t: ^testing.T) {
@@ -330,18 +325,17 @@ the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 			session.wait_idle(s)
 			testing.expect(t, session.find(s, "sidebar") != nil && session.find(s, "sidebar_rail") == nil, "the list at first")
 
-			// the list's Minimise is the first box of the servers' row, before the server's tab, at rest (no hover); no row
-			// of its own above it: the sidebar starts at its zone's top
-			em   := ui.font_size()
-			tabs := session.get(s, "srv_tabs")
-			fold := session.find(s, "view_fold", within = tabs)
-			if !testing.expect(t, fold != nil, "the fold button in the servers' row") { return }
+			// The fold button stays aligned with Restore when New session moves out of the rail.
+			em      := ui.font_size()
+			actions := session.get(s, "session_actions")
+			fold    := session.find(s, "view_fold", within = actions)
+			if !testing.expect(t, fold != nil, "the fold button is in the actions row") { return }
 			first: ^ui.Box
 
-			for c := tabs.first; c != nil; c = c.next { if c.name != "fold_lead" && c.name != "" { first = c; break } }
+			for c := actions.first; c != nil; c = c.next { if c.name != "fold_lead" && c.name != "" { first = c; break } }
 
-			testing.expectf(t, first == fold, "the fold button first in the servers' row: {:q}", first != nil ?first.name: "")
-			testing.expectf(t, fold.rect.max.x <= session.get(s, "srv_tab_0").rect.min.x, "left of the server's tab: {}", fmt_rect(fold.rect))
+			testing.expectf(t, first == fold, "the fold button is first in the actions row: {:q}", first != nil ?first.name: "")
+			testing.expectf(t, fold.rect.max.x <= session.get(s, "session.new", within = actions).rect.min.x, "fold is left of New session: {}", fmt_rect(fold.rect))
 			zone := session.get(s, "view_zone_Left")
 			side := session.get(s, "sidebar")
 			testing.expectf(t, abs(side.rect.min.y - zone.rect.min.y) <= 0.5, "no row above the sidebar: {} in {}", fmt_rect(side.rect), fmt_rect(zone.rect))
@@ -366,6 +360,10 @@ the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 			testing.expectf(t, abs((zone.rect.max.x - zone.rect.min.x) - SIDEBAR_RAIL_EM * em) <= 1.5, "the rail's width: {}", fmt_rect(zone.rect))
 			testing.expect(t, session.find(s, "rail_new") != nil && session.find(s, "rail_search") != nil && session.find(s, "rail_server") != nil, "New session, Search, the server")
 			testing.expect(t, session.find(s, "view_rail_restore") == nil, "no Restore of the toolkit's: the view's own")
+			session.click(s, "rail_server")
+			testing.expect(t, ui.menu_is_open(SERVER_MENU_KEY) && session.find_text(s, "Add a server…") != nil, "server commands are available in the rail")
+			testing.expect(t, session.find_text(s, "All servers") == nil, "the rail stays tied to one server")
+			session.key(s, .Escape)
 			session.save_png(s, "fold-B-rail.png")
 
 			// the list's order, sub-agents left out
@@ -385,7 +383,10 @@ the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 				testing.expectf(t, b.a11y != nil && b.a11y.name == to_slice(want)[i], "mark {}: {:q}, want {:q}", i, b.a11y != nil ?b.a11y.name: "", to_slice(want)[i])
 			}
 
-			testing.expect(t, marks.count > 1 && to_slice(marks)[0].a11y.name == bench_title(6) && to_slice(marks)[1].a11y.name == bench_title(3), "what waits first, then what runs")
+			if !testing.expect(t, marks.count > 5, "the rail has visible recent marks") do return
+			testing.expect_value(t, to_slice(marks)[0].a11y.name, bench_title(0))
+			testing.expect_value(t, to_slice(marks)[1].a11y.name, bench_title(1))
+			testing.expect_value(t, to_slice(marks)[2].a11y.name, bench_title(2))
 			testing.expect(t, rail_mark_of(s, bench_title(9)) == nil, "no mark for a sub-agent")
 			lit :: proc(s: ^session.Session, title, lamp: string) -> bool {
 				b := rail_mark_of(s, title)
@@ -402,7 +403,9 @@ the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 				tip := session.find(s, "tooltip")
 				return tip != nil && tip.transparency < 1 && ui.box_find(s.state, "", text, 0, tip) != nil
 			}
-			session.move(s, session.center(to_slice(marks)[0]))
+			waiting := rail_mark_of(s, bench_title(6))
+			if !testing.expect(t, waiting != nil, "the waiting session's mark is visible") do return
+			session.move(s, session.center(waiting))
 			testing.expect(t, in_card(s, bench_title(6)), "the card at once: its title")
 			testing.expect(t, in_card(s, "project_6 · C:/code"), "its project and the folder that holds it, on one line")
 			testing.expect(t, in_card(s, "Waits for you · "), "its state in words, then its last activity")
@@ -412,9 +415,10 @@ the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 			testing.expectf(t, tip != nil && tip.rect.min.x >= zone.rect.max.x, "the card past the rail's edge: {}, the rail {}", fmt_rect(tip != nil ?tip.rect: ui.Rect {}), fmt_rect(zone.rect))
 			testing.expectf(t, tip != nil && tip.rect.max.x - tip.rect.min.x <= RAIL_CARD_EM * em + 1, "the card at most RAIL_CARD_EM wide: {}", fmt_rect(tip != nil ?tip.rect: ui.Rect {}))
 			session.save_png(s, "rail-card.png")
-			// the pointer down the rail: the next mark's card at once
-			session.move(s, session.center(to_slice(marks)[1]))
-			testing.expect(t, in_card(s, bench_title(3)) && !in_card(s, bench_title(6)), "the next mark: its card at once")
+			running := rail_mark_of(s, bench_title(3))
+			if !testing.expect(t, running != nil, "the running session's mark is visible") do return
+			session.move(s, session.center(running))
+			testing.expect(t, in_card(s, bench_title(3)) && !in_card(s, bench_title(6)), "the card follows the pointer")
 			testing.expect(t, in_card(s, "Running · "), "it runs")
 			session.save_png(s, "rail-card-running.png")
 
@@ -424,14 +428,15 @@ the_sidebar_minimised_is_a_rail_of_marks :: proc(t: ^testing.T) {
 			session.click_at(s, session.center(other))
 			session.frames(s, 2)
 			testing.expect_value(t, main_pane(app).chat.id, "ses_2")
+			testing.expect(t, sidebar_is_open(app, BENCH_CHAT_ID) && sidebar_is_open(app, "ses_2"))
 			session.move(s, {f32(BENCH_SIZE.x) * 0.6, f32(BENCH_SIZE.y) * 0.5})
 			session.key(s, .Down)
 			session.frames(s, 2)
-			next := ""
-
-			for b, i in to_slice(rail_marks_built(s)) { if b.a11y.name == bench_title(2) && i + 1 < want.count { next = to_slice(want)[i + 1] } }
-
-			testing.expectf(t, next != "" && session.find_text(s, next) != nil, "Down: the card of the next mark, {:q}", next)
+			open_marks := rail_marks_built(s)
+			if !testing.expect(t, open_marks.count > 2, "the Open and recent marks are visible") do return
+			testing.expect_value(t, to_slice(open_marks)[0].a11y.name, bench_title(0))
+			testing.expect_value(t, to_slice(open_marks)[1].a11y.name, bench_title(2))
+			testing.expect(t, session.find_text(s, bench_title(1)) != nil, "Down reaches the first mark after Open")
 			testing.expect_value(t, session.focused_name(s), "rail_mark")
 			session.key(s, .Up)
 			session.frames(s, 2)

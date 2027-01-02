@@ -1,7 +1,7 @@
 #module tower
 
 #import "std:collections"
-// The sidebar's modes, what is not seen, what holds the rows under the pointer, and where a fork stops.
+// Sidebar grouping, order, unread state, pointer hold, and conversation forks.
 
 #import "std:encoding/json"
 fmt :: #import "std:format"
@@ -62,7 +62,7 @@ dealt :: proc(app: ^App, sections: []Side_Section) -> string {
 }
 
 @(private = "file")
-inbox_app :: proc() -> ^App {
+sidebar_app :: proc() -> ^App {
 	app := bench_new()
 	sessions(app, LIST)
 	asks(app, "waits")
@@ -71,29 +71,35 @@ inbox_app :: proc() -> ^App {
 }
 
 @(test)
-the_inbox_puts_what_needs_the_person_first :: proc(t: ^testing.T) {
+sidebar_grouping_keeps_open_sessions_separate :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app := inbox_app()
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Inbox)),
-		"Waits for you: waits | Finished: ended never | Running: runs | Recent: seen new")
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "alpha: waits runs seen | beta: ended never | gamma: new")
+	app  := sidebar_app()
+	rows := sidebar_rows(app, "")
+	_     = collections.append(&app.servers, Server {name = "Work"})
+	app.server = app.servers.count - 1
+	testing.expect_value(t, dealt(app, sidebar_sections(app, rows, .None)), "Other sessions: waits ended never runs seen new")
+	show(app, "runs")
+	show(app, "new")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, rows, .None)), "Open: runs new | Other sessions: waits ended never seen")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, rows, .Project)), "Open: runs new | alpha: waits seen | beta: ended never")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, rows, .Server)), "Open: runs new | Work: waits ended never seen")
 }
 
 @(test)
-sections_with_nothing_do_not_show_and_search_works_in_both_modes :: proc(t: ^testing.T) {
+sidebar_search_omits_empty_sections :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app := inbox_app()
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, "beta"), .Inbox)), "Finished: ended never")
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, "beta"), .Projects)), "beta: ended never")
-	testing.expect_value(t, len(sidebar_sections(app, sidebar_rows(app, "nothing like it"), .Inbox)), 0)
+	app := sidebar_app()
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, "beta"), .None)), "Other sessions: ended never")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, "beta"), .Project)), "beta: ended never")
+	testing.expect_value(t, len(sidebar_sections(app, sidebar_rows(app, "nothing like it"), .None)), 0)
 }
 
 // Each word of a search in one of a session's fields: its title, its id, its folder; a sub-agent found alone has a row of its own.
 @(test)
 a_search_looks_in_every_field_of_a_session :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app := inbox_app()
-	rows :: proc(app: ^App, q: string) -> string { return dealt(app, sidebar_sections(app, sidebar_rows(app, q), .Projects)) }
+	app := sidebar_app()
+	rows :: proc(app: ^App, q: string) -> string { return dealt(app, sidebar_sections(app, sidebar_rows(app, q), .Project)) }
 	testing.expect_value(t, rows(app, "never"), "beta: never") // its id ("Never viewed": its title too)
 	testing.expect_value(t, rows(app, "ended"), "beta: ended") // its id and title
 	testing.expect_value(t, rows(app, "beta viewed"), "beta: never") // its folder and its title
@@ -115,24 +121,67 @@ a_wait_of_a_sub_agent_is_its_parents_and_a_sub_agent_is_never_unseen :: proc(t: 
 	testing.expect(t, session_waits(app, "seen"))
 	testing.expect(t, !session_unseen(app, find_session(app, "sub")), "nobody views them: it would stay for ever")
 	app.prefs.subagents = "flat"
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Inbox)),
-		"Waits for you: seen sub | Finished: ended never runs | Recent: waits new")
+	testing.expect_value(t, session_light(app, find_session(app, "seen")), Session_Light.Waits)
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .None)),
+		"Other sessions: waits ended never runs seen new sub")
 }
 
 @(test)
-the_modes_are_the_preferences_words :: proc(t: ^testing.T) {
+sidebar_group_and_order_match_preferences :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app := bench_new()
-	def := config.entry(&app.cfg_prefs, config.ref_of(&app.cfg_prefs, "sidebar.mode")).def
-	testing.expect_value(t, len(def.choices), len(Sidebar_Mode))
+	app   := bench_new()
+	group := config.entry(&app.cfg_prefs, config.ref_of(&app.cfg_prefs, "sidebar.group")).def
+	order := config.entry(&app.cfg_prefs, config.ref_of(&app.cfg_prefs, "sidebar.order")).def
+	testing.expect_value(t, len(group.choices), len(Sidebar_Group))
+	testing.expect_value(t, len(order.choices), len(Sidebar_Order))
 
-	for m in Sidebar_Mode {
-		testing.expect_value(t, def.choices[int(m)], SIDEBAR_MODES[m].word)
-		testing.expect_value(t, sidebar_mode_of(SIDEBAR_MODES[m].word), m)
+	for g in Sidebar_Group {
+		testing.expect_value(t, group.choices[int(g)], SIDEBAR_GROUPS[g].word)
+		testing.expect_value(t, sidebar_group_of(SIDEBAR_GROUPS[g].word), g)
 	}
 
-	testing.expect_value(t, def.default.s, "inbox")
-	testing.expect_value(t, sidebar_mode_of("what a newer version wrote"), Sidebar_Mode.Inbox)
+	for o in Sidebar_Order {
+		testing.expect_value(t, order.choices[int(o)], SIDEBAR_ORDERS[o].word)
+		testing.expect_value(t, sidebar_order_of(SIDEBAR_ORDERS[o].word), o)
+	}
+
+	testing.expect_value(t, group.default.s, "none")
+	testing.expect_value(t, order.default.s, "recent")
+	testing.expect_value(t, sidebar_group_of("unknown"), Sidebar_Group.None)
+	testing.expect_value(t, sidebar_order_of("unknown"), Sidebar_Order.Recent)
+}
+
+@(test)
+sidebar_order_is_independent_of_grouping :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := sidebar_app()
+	app.prefs.sidebar_order = .Oldest
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Other sessions: new seen runs never ended waits")
+	app.prefs.sidebar_group = .Project
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "gamma: new | alpha: seen runs waits | beta: never ended")
+	app.prefs.sidebar_order = .Title
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "beta: ended never | gamma: new | alpha: runs seen waits")
+	session_renamed(app, find_session(app, "new"), "able")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "beta: ended never | gamma: new | alpha: runs seen waits")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", false)), "gamma: new | beta: ended never | alpha: runs seen waits")
+	session_renamed(app, find_session(app, "new"), "zebra")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", false)), "beta: ended never | alpha: runs seen waits | gamma: new")
+}
+
+@(test)
+sidebar_marks_only_unseen_rows_in_the_section :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := sidebar_app()
+	app.prefs.subagents     = "flat"
+	app.prefs.sidebar_group = .None
+	sections := sidebar_view(app, "", true)
+	if !testing.expect_value(t, len(sections), 1) do return
+	testing.expect(t, sections[0].unseen)
+	section_seen(app, &sections[0])
+	testing.expect_value(t, bench_take(t, .Session_Viewed).path, "/api/session/ended/view")
+	testing.expect_value(t, bench_take(t, .Session_Viewed).path, "/api/session/never/view")
+	testing.expect_value(t, bench_count(.Session_Viewed), 0)
+	testing.expect(t, !sidebar_view(app, "", true)[0].unseen)
 }
 
 @(test)
@@ -159,11 +208,12 @@ a_run_ended_elsewhere_is_not_seen_at_once_and_the_one_shown_is_seen :: proc(t: ^
 	show(app, "seen")
 	bench_event(app, `{"type":"session.execution.started","data":{"sessionID":"seen"}}`)
 	bench_event(app, `{"type":"session.execution.started","data":{"sessionID":"new"}}`)
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, "run yet"), .Inbox)), "Running: new")
+	testing.expect_value(t, session_light(app, find_session(app, "new")), Session_Light.Running)
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, "run yet"), .None)), "Other sessions: new")
 	bench_event(app, `{"type":"session.execution.failed","data":{"sessionID":"new"}}`)
 	bench_event(app, `{"type":"session.execution.succeeded","data":{"sessionID":"seen"}}`)
 	s := find_session(app, "new")
-	testing.expect(t, session_unseen(app, s), "without waiting for the list, nor going through Recent")
+	testing.expect(t, session_unseen(app, s), "the row lights before the next list")
 	testing.expect_value(t, s.outcome, "failed")
 	testing.expect_value(t, find_session(app, "seen").idle, 20)
 	testing.expect_value(t, bench_count(.Session_Viewed), 0) // (the time of that end is the server's: the list brings it)
@@ -197,18 +247,47 @@ a_view_refused_says_nothing :: proc(t: ^testing.T) {
 @(test)
 rows_do_not_move_under_the_pointer :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app   := inbox_app()
+	app   := sidebar_app()
 	first := (strings.clone(dealt(app, sidebar_view(app, "", true)), context.allocator) or_else "")
 	bench_event(app, `{"type":"session.execution.failed","data":{"sessionID":"runs"}}`)
 	permission_remove(app, "p")
-	sessions(app, (strings.concatenate({LIST[:len(LIST) - 3], `,{"id":"born","title":"Born meanwhile","time":{"created":1,"updated":99}}]}`}, context.temp_allocator) or_else ""))
+	newer, _ := strings.replace(LIST, `"updated":20`, `"updated":99`, 1, context.temp_allocator)
+	sessions(app, newer)
 	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), first)
 	testing.expect(t, app.sidebar.hold.on)
 
-	// (the pointer left, or rested)
 	testing.expect_value(t, dealt(app, sidebar_view(app, "", false)),
-		"Finished: ended never runs | Recent: born waits seen new")
+		"Other sessions: new waits ended never runs seen")
 	testing.expect(t, !app.sidebar.hold.on)
+}
+
+@(test)
+sidebar_keeps_open_sessions_until_explicit_removal :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	app := sidebar_app()
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Other sessions: waits ended never runs seen new")
+	show(app, "waits")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Open: waits | Other sessions: ended never runs seen new")
+
+	// Simulate the detached pane without opening a native window.
+	pane := pane_free(app, session_window = true)
+	if !testing.expect(t, pane != nil) do return
+	slot        := pane_index(app, pane)
+	pane.chat.id = "seen"
+	app.session_windows.slots[slot] = Session_Window {.app, .slot}
+	app.session_windows.count       = 1
+	testing.expect(t, !sidebar_is_open(app, "seen"))
+	sidebar_open_add(app, "seen")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Open: waits seen | Other sessions: ended never runs new")
+
+	app.session_windows.slots[slot] = {}
+	app.session_windows.count       = 0
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Open: waits seen | Other sessions: ended never runs new")
+	show(app, "new")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Open: waits seen new | Other sessions: ended never runs")
+	sidebar_open_remove(app, "waits")
+	testing.expect(t, !sidebar_is_open(app, "waits"))
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Open: seen new | Other sessions: waits ended never runs")
 }
 
 @(test)
@@ -216,21 +295,21 @@ sidebar_history_reaches_a_held_list :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := bench_new()
 	sessions(app, `{"data":[{"id":"one","time":{"updated":30}},{"id":"two","time":{"updated":20}}]}`)
-	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Recent: one two")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Other sessions: one two")
 	set_busy(app, "two", true)
 	sessions(app, `{"data":[{"id":"one","time":{"updated":30}},{"id":"two","time":{"updated":20}},{"id":"older","time":{"updated":10}},{"id":"archive","time":{"archived":1}}]}`)
 	app.prepared.depth = 2
-	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Recent: one two older | Archived: archive")
-	testing.expect_value(t, dealt(app, sidebar_view(app, "", false)), "Running: two | Recent: one older | Archived: archive")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Other sessions: one two older | Archived: archive")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "", false)), "Other sessions: one two older | Archived: archive")
 }
 
 @(test)
 what_the_reader_asks_for_is_not_held :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app := inbox_app()
+	app := sidebar_app()
 	_    = sidebar_view(app, "", true)
-	testing.expect_value(t, dealt(app, sidebar_view(app, "beta", true)), "Finished: ended never")
-	app.prefs.sidebar_mode = .Projects
+	testing.expect_value(t, dealt(app, sidebar_view(app, "beta", true)), "Other sessions: ended never")
+	app.prefs.sidebar_group = .Project
 	testing.expect_value(t, dealt(app, sidebar_view(app, "beta", true)), "beta: ended never")
 }
 
@@ -241,20 +320,20 @@ a_session_gone_leaves_a_held_list :: proc(t: ^testing.T) {
 	sessions(app, LIST)
 	_ = sidebar_view(app, "beta", true)
 	sessions(app, `{"data":[{"id":"never","title":"Never viewed","location":{"directory":"C:/code/beta"},"time":{"created":1,"updated":45,"idle":40}}]}`)
-	testing.expect_value(t, dealt(app, sidebar_view(app, "beta", true)), "Finished: never")
+	testing.expect_value(t, dealt(app, sidebar_view(app, "beta", true)), "Other sessions: never")
 	server_forget(app)
 	testing.expect(t, !app.sidebar.hold.on)
 }
 
-// What the list shows is kept: a build that changes nothing makes nothing again, and each change shows at the next one (a session
-// renamed, a new one, one archived, a run that ends, a wait answered, the one opened).
+// The list shows data changes on the next build. Activity changes the lamps without moving the rows.
 @(test)
 the_sidebar_is_made_again_only_when_what_it_shows_changes :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app := inbox_app()
+	app := sidebar_app()
 	k   := &app.sidebar.kept
 	view :: proc(app: ^App, q := "") -> string { return dealt(app, sidebar_view(app, q, false)) }
-	testing.expect_value(t, view(app), "Waits for you: waits | Finished: ended never | Running: runs | Recent: seen new")
+	testing.expect_value(t, view(app), "Other sessions: waits ended never runs seen new")
+	testing.expect(t, session_waits(app, "waits"))
 	rows, secs, waits := k.rows_computed, k.sections_computed, app.cx.waiting.computed
 
 	for _ in 0..<3 {
@@ -266,28 +345,39 @@ the_sidebar_is_made_again_only_when_what_it_shows_changes :: proc(t: ^testing.T)
 	testing.expect_value(t, k.sections_computed, secs)
 	testing.expect_value(t, app.cx.waiting.computed, waits)
 
+	jobs, _ := json.parse(transmute([]u8)(`{"data":[{"sessionID":"new","kind":"shell"}]}`), allocator = context.temp_allocator)
+	background_load(app, jobs)
+	testing.expect_value(t, session_light(app, find_session(app, "new")), Session_Light.Background)
+	testing.expect_value(t, view(app), "Other sessions: waits ended never runs seen new")
+	background_load(app, nil)
+	testing.expect_value(t, session_light(app, find_session(app, "new")), Session_Light.Rest)
+	testing.expect_value(t, view(app), "Other sessions: waits ended never runs seen new")
+
 	testing.expect_value(t, view(app, "renamed"), "")
 	renamed, _ := strings.replace(LIST, `"title":"Seen"`, `"title":"Renamed"`, 1, context.temp_allocator)
 	sessions(app, renamed)
-	testing.expect_value(t, view(app, "renamed"), "Recent: seen")
+	testing.expect_value(t, view(app, "renamed"), "Other sessions: seen")
 
 	sessions(app, (strings.concatenate({LIST[:len(LIST) - 3], `,{"id":"born","title":"Born","time":{"created":1,"updated":99}}]}`}, context.temp_allocator) or_else ""))
-	testing.expect_value(t, view(app), "Waits for you: waits | Finished: ended never | Running: runs | Recent: born seen new")
+	testing.expect_value(t, view(app), "Other sessions: born waits ended never runs seen new")
 
 	session_archive(app, "new", true)
 	bench_answer(app, bench_take(t, .Archive), 200, "{}")
 	bench_clear(app)
-	testing.expect_value(t, view(app), "Waits for you: waits | Finished: ended never | Running: runs | Recent: born seen | Archived: new")
+	testing.expect_value(t, view(app), "Other sessions: born waits ended never runs seen | Archived: new")
 
 	bench_event(app, `{"type":"session.execution.failed","data":{"sessionID":"runs"}}`)
-	testing.expect_value(t, view(app), "Waits for you: waits | Finished: ended never runs | Recent: born seen | Archived: new")
+	testing.expect_value(t, session_light(app, find_session(app, "runs")), Session_Light.Unseen)
+	testing.expect_value(t, view(app), "Other sessions: born waits ended never runs seen | Archived: new")
 
 	permission_remove(app, "p")
 	testing.expect(t, !session_waits(app, "waits"))
-	testing.expect_value(t, view(app), "Finished: ended never runs | Recent: born waits seen | Archived: new")
+	testing.expect_value(t, view(app), "Other sessions: born waits ended never runs seen | Archived: new")
 
+	testing.expect(t, session_unseen(app, find_session(app, "ended")))
 	show(app, "ended")
-	testing.expect_value(t, view(app), "Finished: never runs | Recent: born waits ended seen | Archived: new")
+	testing.expect(t, !session_unseen(app, find_session(app, "ended")))
+	testing.expect_value(t, view(app), "Open: ended | Other sessions: born waits never runs seen | Archived: new")
 	secs = k.sections_computed
 	_    = view(app)
 	testing.expect_value(t, k.sections_computed, secs)
@@ -365,7 +455,7 @@ what_an_automation_row_says :: proc(t: ^testing.T) {
 @(test)
 a_toast_names_its_session_and_opens_it :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
-	app    := inbox_app()
+	app    := sidebar_app()
 	pane   := main_pane(app)
 	the_app = app // (a toast's action finds the app there, as in the program)
 	defer the_app = nil
@@ -409,42 +499,81 @@ slice_has :: proc(list: []string, s: string) -> bool {
 ////////////////////////////////
 // Pinned sessions (src/md/features/pinned-sessions.md)
 
-// The inbox's sessions on this computer's server, with another server beside it.
+// Add a second server to test that pins stay on their original server.
 @(private = "file")
 pins_app :: proc() -> ^App {
-	app := inbox_app()
+	app := sidebar_app()
 	_ = collections.append(&app.servers, Server {name = "This computer", local = true}); _ = collections.append(&app.servers, Server {name = "Work", url = "http://work:4096"})
 	app.server = 0
 	return app
 }
 
-// A pin takes the session out of its mode's section into the first one, Pinned, whatever its state, in both modes; an
-// unpin puts it back. The list kept for the builds (and held under the pointer) shows it at once.
+// Pin and unpin take effect even while the pointer holds the list.
 @(test)
-a_pinned_session_leads_the_list_and_an_unpin_puts_it_back :: proc(t: ^testing.T) {
+a_pinned_session_appears_once_and_an_unpin_puts_it_back :: proc(t: ^testing.T) {
 	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
 	app := pins_app()
-	inbox :: proc(app: ^App) -> string { return dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Inbox)) }
-	before := (strings.clone(inbox(app), context.allocator) or_else "")
-	_       = sidebar_view(app, "", true) // (the pointer over the list: it holds)
+	view :: proc(app: ^App) -> string { return dealt(app, sidebar_view(app, "", true)) }
+	before := strings.clone(view(app), context.allocator) or_else ""
 	session_pin(app, "runs", true)
+	testing.expect_value(t, view(app), "Pinned: runs | Other sessions: waits ended never seen new")
 	show(app, "new")
 	command_find("session.pin").run(app) // (the palette's command: the session shown)
-	testing.expect_value(t, inbox(app), "Pinned: runs new | Waits for you: waits | Finished: ended never | Recent: seen")
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "Pinned: runs new | alpha: waits seen | beta: ended never")
-	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), "Pinned: runs new | Waits for you: waits | Finished: ended never | Recent: seen")
+	testing.expect_value(t, view(app), "Open: new | Pinned: runs | Other sessions: waits ended never seen")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Project)), "Open: new | Pinned: runs | alpha: waits seen | beta: ended never")
 	testing.expect(t, command_find("session.pin").checked(app))
 	session_pin(app, "sub", true)
 	testing.expect(t, !session_pinned(app, "sub"), "a sub-agent has no row of its own: its pin would show nowhere")
+
+	show(app, "seen")
+	testing.expect_value(t, view(app), "Open: seen new | Pinned: runs | Other sessions: waits ended never")
+	sidebar_open_remove(app, "new")
+	testing.expect_value(t, view(app), "Open: seen | Pinned: runs new | Other sessions: waits ended never")
 	session_archive(app, "runs", true)
 	bench_answer(app, bench_take(t, .Archive), 200, "{}")
-	testing.expect_value(t, inbox(app), "Pinned: new | Waits for you: waits | Finished: ended never | Recent: seen | Archived: runs")
+	testing.expect_value(t, view(app), "Open: seen | Pinned: new | Other sessions: waits ended never | Archived: runs")
 	session_archive(app, "runs", false)
 	bench_answer(app, bench_take(t, .Archive), 200, "{}")
 	session_pin(app, "runs", false)
+
+	show(app, "new")
+	session_archive(app, "new", true)
+	bench_answer(app, bench_take(t, .Archive), 200, "{}")
+	testing.expect_value(t, view(app), "Open: seen | Other sessions: waits ended never runs | Archived: new")
+	sidebar_open_remove(app, "new")
+	testing.expect_value(t, view(app), "Open: seen | Other sessions: waits ended never runs | Archived: new")
+	session_archive(app, "new", false)
+	bench_answer(app, bench_take(t, .Archive), 200, "{}")
 	command_find("session.pin").run(app)
-	testing.expect_value(t, inbox(app), before)
-	testing.expect_value(t, dealt(app, sidebar_view(app, "", true)), before)
+	show(app, "")
+	sidebar_open_remove(app, "seen")
+	testing.expect_value(t, view(app), before)
+}
+
+@(test)
+sidebar_open_sessions_survive_a_restart :: proc(t: ^testing.T) {
+	{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+	path := persistence_test_path(t, "open-sessions.txt")
+	if path == "" do return
+	defer persistence_test_remove(t, path)
+
+	app := sidebar_app()
+	if !persistence_test_store_open(t, &app.stores.open_sessions, path) do return
+	show(app, "new")
+	show(app, "seen")
+	if !persistence_test_store_close(t, &app.stores.open_sessions) do return
+
+	again := sidebar_app()
+	if !persistence_test_store_open(t, &again.stores.open_sessions, path) do return
+	testing.expect_value(t, main_pane(again).chat.id, "")
+	testing.expect_value(t, dealt(again, sidebar_view(again, "", false)), "Open: seen new | Other sessions: waits ended never runs")
+	sidebar_open_remove(again, "new")
+	if !persistence_test_store_close(t, &again.stores.open_sessions) do return
+
+	last := sidebar_app()
+	if !persistence_test_store_open(t, &last.stores.open_sessions, path) do return
+	testing.expect_value(t, dealt(last, sidebar_view(last, "", false)), "Open: seen | Other sessions: waits ended never runs new")
+	_ = persistence_test_store_close(t, &last.stores.open_sessions)
 }
 
 // The pins file is written by the store's worker, never by the interface's thread (it waits a minute here: only the
@@ -472,7 +601,7 @@ a_pin_is_written_off_the_interface_and_read_again_at_the_next_start :: proc(t: ^
 
 	again := pins_app()
 	if !persistence_test_store_open(t, &again.stores.pins, path) do return
-	testing.expect_value(t, dealt(again, sidebar_sections(again, sidebar_rows(again, ""), .Inbox)), "Pinned: new | Waits for you: waits | Finished: ended never | Running: runs | Recent: seen")
+	testing.expect_value(t, dealt(again, sidebar_sections(again, sidebar_rows(again, ""), .None)), "Pinned: new | Other sessions: waits ended never runs seen")
 	session_pin(again, "new", false)
 	if !persistence_test_store_close(t, &again.stores.pins) do return
 	empty, exists := pin_file_read(t, path)
@@ -500,10 +629,10 @@ each_server_has_its_own_pins :: proc(t: ^testing.T) {
 	session_pin(app, "new", true)
 	app.server = 1
 	testing.expect(t, !session_pinned(app, "new"))
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "alpha: waits runs seen | beta: ended never | gamma: new")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Project)), "alpha: waits runs seen | beta: ended never | gamma: new")
 	session_pin(app, "ended", true)
 	app.server = 0
-	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Projects)), "Pinned: new | alpha: waits runs seen | beta: ended never")
+	testing.expect_value(t, dealt(app, sidebar_sections(app, sidebar_rows(app, ""), .Project)), "Pinned: new | alpha: waits runs seen | beta: ended never")
 	_, here  := app_store_get(&app.stores.pins, "local new")
 	_, there := app_store_get(&app.stores.pins, "http://work:4096 ended")
 	testing.expect(t, here && there)

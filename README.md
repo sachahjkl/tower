@@ -129,15 +129,18 @@ See [Mac profiles and connections](docs/darwin-development.md#profile-and-connec
   For a custom key, enter `ssh -i "~/.ssh/work key" -p 2222 user@host`.
   Tower uses the system OpenSSH client. Verify the host in a terminal first. Use a key or your SSH agent.
   The remote account needs OpenCode and a POSIX shell.
-  Each server is a tab at the top of the sidebar: a click on a tab connects to its server; the menu after
-  the tabs, beside the state of the link, switches, adds a server or an agent, and edits. Another computer's server is named in the title bar. The bottom left of the status bar shows the
-  state of the link, the versions of OpenCode and of Tower.
+  The server menu below search connects to a server and lets you add or edit servers and agents.
+  The status bar shows the connection state and the versions of OpenCode and Tower.
 - **Find in the conversation** (Ctrl+F, or the magnifier above the prompt marks): every match counted, folded tool
   outputs and messages far up included, lit, and marked on the scroll bar; the current one opened and scrolled into view.
   Enter or F3 for the next, Shift+Enter or Shift+F3 for the previous, Escape to close. The scope "Prompts" searches your
   prompts alone.
-- **Three sidebar views**: Inbox puts sessions that need you first. Projects groups sessions on the current server.
-  In All servers, expand a server, then a project. Search reveals matches even in closed groups.
+- **Organize sessions.** Below search, select one server or **All servers**. Choose **Group by** to group sessions by project or server.
+  Select **None** for one list. Use **Sort by** to show the most recent activity first, the oldest activity first, or titles in alphabetical order.
+  **Open** keeps conversations you open, including after a restart. Select **×** to remove a conversation from Open.
+  The conversation stays available in its usual group. Select a detached conversation to raise its window.
+  Waiting, running and unread indicators stay on each row. The most recently updated sessions come first by default.
+  **All servers** lists sessions from servers you have visited. Select a session to open it on its server.
   If the sidebar is narrow, open **More tools** for **Refresh list**. **New session** (Ctrl+N) stays visible longer.
   When connected, use **Refresh list** in the sidebar or palette to update only the list. F5 also reloads visible conversations.
   Minimised (or in a narrow window), the sidebar is a rail of the sessions' marks with their lamps; a card beside a mark says the rest.
@@ -215,7 +218,7 @@ OpenCode creates a persistent directory on the selected server. Files stay there
 
 Without arguments the client uses this computer's opencode server: where the background service runs
 (`~/.local/state/opencode/service.json`, what `opencode service status` prints), else what `~/.config/opencode/service.json`
-asks for; with its password (Basic authentication as `opencode`). Until it answers, the client looks again every few seconds. Others: the servers' tabs at the top of the sidebar (saved in
+asks for; with its password (Basic authentication as `opencode`). Until it answers, the client looks again every few seconds. Others: the server menu below search (saved in
 `servers.txt` beside the preferences), or
 
     tower --url=https://host[:port] --password=...
@@ -292,7 +295,7 @@ The Linux archive includes the file. The release publishes it beside the executa
 | `src/main.fm` | window, loop, fonts, frame pacing (the toolkit's cadence model: a resize step is presented at once) |
 | `src/net.fm`, `src/http.fm` | requests and their answers, the event stream (`ui.post`) |
 | `src/conn.fm`, `src/work_pool.fm` | a connection: its transport, its pool of workers and timed queue, when it is freed |
-| `src/servers.fm` | the servers: discovery, the saved ones, connections, the tabs, the menu and the dialog |
+| `src/servers.fm` | the servers: discovery, the saved ones, connections, the menu and the dialog |
 | `src/model.fm` | sessions, messages, parts and projects; events applied as they stream |
 | `src/views.fm` | the window's layout: its parts, the conversation the views go around, the application menu |
 | `src/window_views.fm` | the views (trame's): every dialog and panel declared, where the user put each, their answers |

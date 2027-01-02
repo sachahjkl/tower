@@ -1,0 +1,58 @@
+#module tower
+
+#import "std:collections"
+#import "std:encoding/json"
+#import "std:os"
+#import "std:strings"
+time :: #import "std:temporal"
+#import "std:testing"
+session :: #import "trame:testkit/session"
+#import "trame:testkit/unwatched"
+
+@(test)
+sidebar_header_marks_only_online_sessions_on_their_own_servers :: proc(t: ^testing.T) {
+	unwatched.run(t, proc(t: ^testing.T) {
+			{_ctx := context; _ctx.allocator = os.heap_allocator(); context = _ctx}
+			app, s         := bench_app(t)
+			app.prefs.start = "home"
+			_        = collections.append(&app.servers, Server {name = (strings.clone("Work laptop", context.allocator) or_else ""), url = (strings.clone("http://work:4096", context.allocator) or_else "")})
+			a       := bench_conn(app)
+			a.server = 0
+			app.conn, app.link = a, .Online
+			_        = collections.append(&app.live, a)
+			here, _ := json.parse(transmute([]u8) `{"data":[{"id":"same","time":{"updated":300,"idle":200}}]}`, allocator = context.temp_allocator)
+			sessions_load(app, here)
+			b       := bench_conn(app)
+			b.server = 1
+			world_new(app, b)
+			app.server, app.link = 1, .Online
+			there, _ := json.parse(transmute([]u8) `{"data":[{"id":"same","time":{"updated":400,"idle":100}}]}`, allocator = context.temp_allocator)
+			sessions_load(app, there)
+			a.world.known.link = .Connecting
+			app.prefs.sidebar_all, app.prefs.sidebar_group = true, .None
+			session.wait_box(s, "seen_all", 2 * time.Second)
+			session.wait_idle(s)
+			session.click(s, "seen_all")
+			if !testing.expect_value(t, bench_count(.Session_Viewed), 1) do return
+			req := bench_take(t, .Session_Viewed)
+			testing.expect_value(t, req.conn, b)
+			testing.expect_value(t, req.body, `{"idle":100}`)
+			testing.expect_value(t, bench_count(.Session_Viewed), 0)
+			bench_answer(app, req, 200, "{}")
+			session.wait_idle(s)
+			testing.expect(t, session.find(s, "seen_all") == nil, "the only unseen row is offline")
+
+			// A link change invalidates the action without changing the branch or its row identities.
+			made := app.sidebar.all.computed
+			a.world.known.link = .Online
+			session.wait_box(s, "seen_all", 2 * time.Second)
+			testing.expect_value(t, app.sidebar.all.computed, made)
+			session.click(s, "seen_all")
+			if !testing.expect_value(t, bench_count(.Session_Viewed), 1) do return
+			req = bench_take(t, .Session_Viewed)
+			testing.expect_value(t, req.conn, a)
+			testing.expect_value(t, req.body, `{"idle":200}`)
+			testing.expect_value(t, app.conn, b)
+			bench_answer(app, req, 200, "{}")
+		})
+}

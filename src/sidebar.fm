@@ -1,6 +1,4 @@
-// What the sidebar lists, and in what order. A mode is a way of dealing the sessions into sections: an entry of Sidebar_Mode, its
-// word and label below, a case of sidebar_sections. Everything else (the search, the rows, the headers, folding, what holds the order
-// under the pointer) is the same for all of them. The rows themselves are in sidebar rows.
+// The sidebar filters and orders sessions before grouping them. The hold keeps rows in place under the pointer.
 #module tower
 
 #import "std:collections"
@@ -9,6 +7,7 @@ fmt :: #import "std:format"
 #import "std:encoding/json"
 #import "std:math"
 mem :: #import "std:memory"
+#import "std:slice"
 
 #import "std:strings"
 #import "trame:draw"
@@ -17,32 +16,8 @@ mem :: #import "std:memory"
 lucide :: #import "trame:lucide"
 i18n :: #import "trame:i18n"
 
-Sidebar_Mode :: enum u8 { Inbox, Projects, Servers }
-
-// (`word`: the value of sidebar.mode, PREF_DEFS lists the same ones.)
-SIDEBAR_MODES := [Sidebar_Mode]struct { word, label: string } {
-	.Inbox = {"inbox", i18n.later("Inbox")},
-	.Projects = {"projects", i18n.later("Projects")},
-	.Servers = {"servers", i18n.later("All servers")},
-}
-
-sidebar_mode_of :: proc(word: string) -> Sidebar_Mode {
-	for m in Sidebar_Mode { if SIDEBAR_MODES[m].word == word do return m }
-
-	return {}
-}
-
-sidebar_mode_set :: proc(app: ^App, m: Sidebar_Mode) { pref_set(app, "sidebar.mode", SIDEBAR_MODES[m].word) }
-
-// The palette's switch: the next one, however many there are.
-sidebar_mode_next :: proc(app: ^App) {
-	sidebar_mode_set(app, Sidebar_Mode((int(app.prefs.sidebar_mode) + 1) % len(Sidebar_Mode)))
-}
-
-// What needs the person first. A session is in the first of these that it can be: one that runs again is no longer finished.
-Inbox_Class :: enum u8 { Waiting, Finished, Running, Rest }
-
-INBOX_TITLES := [Inbox_Class]string {.Waiting = i18n.later("Waits for you"), .Finished = i18n.later("Finished"), .Running = i18n.later("Running"), .Rest = i18n.later("Recent")}
+SIDEBAR_OPEN\  _TITLE: string = i18n.later("Open")
+SIDEBAR_OTHER\ _TITLE: string = i18n.later("Other sessions")
 
 // A section of the list. `items`: indices into app.sessions, in order.
 Side_Section :: struct {
@@ -64,7 +39,8 @@ PINNED\ _TITLE: string = i18n.later("Pinned")
 // at (time.viewed), POST /view says one was. Its own rule, on the sessions one opens: sub-agents are read through their parent, and
 // nobody ever views them. The one shown is seen; one at work has not finished.
 session_unseen :: proc(app: ^App, s: ^Session_Info) -> bool {
-	return session_end_unseen(main_pane(app).chat.id, s) && !(collections.get(&app.busy, s.id) or_else false)
+	return session_end_unseen(main_pane(app).chat.id, s) &&
+	!(collections.get(&app.busy, s.id) or_else false) && !session_in_background(app, s.id)
 }
 
 // Says that the end of its last run was seen, once it is known: `idle` must be the server's. (A failure says nothing: the next list
@@ -77,8 +53,7 @@ session_seen :: proc(app: ^App, s: ^Session_Info) {
 	marks_changed(app)
 }
 
-// A run ended: until the list says when, the row must not go through Recent to get to Finished. (No clock here: only that it is later
-// than what was seen.)
+// Give the row its unread signal until the list supplies the end time.
 session_ended :: proc(app: ^App, id, outcome: string) {
 	pane := main_pane(app)
 	s    := find_session(app, id)
@@ -105,27 +80,85 @@ sessions_seen_shown :: proc(app: ^App) {
 	if s := find_session(app, pane.chat.id); s != nil { session_seen(app, s) }
 }
 
-// The rows of the list before they are dealt, in the mode's order: sub-agents as the preference says, what the search leaves.
-// A search keeps a session when each of its words is in one of its fields (session_matches). A sub-agent found while its parent
-// is not has a row of its own: nested under a parent that is not shown, it would not be seen.
+// Prepare case-insensitive title order with recency for equal titles.
+sidebar_title_order :: proc(rows: []Session_Info, allocator: Allocator) -> []int {
+	Title_Row :: struct { title: string, index: int }
+	titles := mem.make_slice(Title_Row, len(rows), context.temp_allocator) or_else nil
+	result := mem.make_slice(int, len(rows), allocator) or_else nil
+
+	for row, i in rows { titles[i] = { strings.to_lower(row.title, context.temp_allocator) or_else "", i } }
+
+	slice.sort_by(titles, proc(a, b: Title_Row) -> bool {
+			if a.title == b.title do return a.index < b.index
+			return a.title < b.title
+		})
+
+	for row, i in titles { result[i] = row.index }
+
+	return result
+}
+
+// Relocate only the renamed row. The other rows still follow the snapshot order.
+sidebar_title_renamed :: proc(p: ^Prepared_Sessions, s: ^Session_Info) {
+	index, found := collections.get(&p.index, s.id)
+	if !found do return
+	titles := p.sidebar_titles
+	rows   := to_slice(p.sessions)
+	at     := 0
+
+	for i, pos in titles { if i == index { at = pos; break } }
+
+	title  := strings.to_lower(s.title, context.temp_allocator) or_else ""
+	lo, hi := 0, len(titles) - 1
+
+	for lo < hi {
+		mid   := lo + (hi - lo) / 2
+		pos   := mid < at ?mid: mid + 1
+		i     := titles[pos]
+		other := strings.to_lower(rows[i].title, context.temp_allocator) or_else ""
+		if other < title || (other == title && i < index) { lo = mid + 1 } else { hi = mid }
+	}
+
+	if lo < at { copy(titles[lo + 1:at + 1], titles[lo:at]) }
+	if lo > at { copy(titles[at:lo], titles[at + 1:lo + 1]) }
+	titles[lo] = index
+}
+
+// A search match with a parent outside the result needs its own row.
 sidebar_rows :: proc(app: ^App, query: string, allocator := context.temp_allocator) -> []int {
+	sessions  := to_slice(app.sessions)
 	rows      := collections.array_make(int, app.sessions.count, allocator)
 	nested    := app.prefs.subagents != "flat"
 	words     := config.search_words(query)
 	searching := len(words) > 0
-	shown     := collections.map_make(string, bool, allocator = context.temp_allocator)
-
-	for s, i in to_slice(app.sessions) {
-		if s.parent != "" && nested do continue
-		if searching && !session_matches(s, words) do continue
-		_ = collections.append(&rows, i)
-		_ = collections.set(&shown, s.id, true)
+	titles: []int
+	if app.prefs.sidebar_order == .Title && len(sessions) > 0 {
+		titles = app.prepared.sidebar_titles
 	}
 
-	if !searching || !nested do return to_slice(rows)
+	shown: collections.Map(string, bool)
+	if searching && nested {
+		shown = collections.map_make(string, bool, allocator = context.temp_allocator)
 
-	for s, i in to_slice(app.sessions) {
-		if s.parent == "" || (collections.get(&shown, s.parent) or_else {}) || !session_matches(s, words) { continue }
+		for s in sessions {
+			if s.parent == "" && session_matches(s, words) { _ = collections.set(&shown, s.id, true) }
+		}
+	}
+
+	for pos in 0..<len(sessions) {
+		i := pos
+		switch app.prefs.sidebar_order {
+		case .Recent:
+		case .Oldest: i = len(sessions) - 1 - pos
+		case .Title: i = titles[pos]
+		}
+		s := sessions[i]
+		if nested && s.parent != "" && (!searching || collections.has(&shown, s.parent)) do continue
+		if searching {
+			matches := nested && s.parent == "" ?collections.has(&shown, s.id): session_matches(s, words)
+			if !matches do continue
+		}
+
 		_ = collections.append(&rows, i)
 	}
 
@@ -137,39 +170,59 @@ session_matches :: proc(s: Session_Info, words: []string) -> bool {
 	return config.words_match_fields(words, s.title, s.id, s.directory, s.agent, s.model, s.provider, s.parent)
 }
 
-// The one place that knows the modes. What was pinned is in none of their sections: it is in the first one, Pinned, whatever
-// its state (src/md/features/pinned-sessions.md). What was archived is in the last one, Archived, folded until it is opened,
-// even when pinned. Both whatever the mode.
-sidebar_sections :: proc(app: ^App, rows: []int, mode: Sidebar_Mode, allocator := context.temp_allocator) -> []Side_Section {
-	live     := collections.array_make(int, len(rows), context.temp_allocator)
-	archived := collections.array_make(int, allocator = allocator)
-	pinned   := collections.array_make(int, allocator = allocator)
-	pins     := pins_of(app)
+sidebar_sections :: proc(app: ^App, rows: []int, group: Sidebar_Group, allocator := context.temp_allocator) -> []Side_Section {
+	live_alloc := group == .Server || group == .None ?allocator: context.temp_allocator
+	live       := collections.array_make(int, len(rows), live_alloc)
+	archived   := collections.array_make(int, allocator = allocator)
+	opened     := collections.array_make(int, allocator = allocator)
+	pinned     := collections.array_make(int, allocator = allocator)
+	pins       := pins_of(app)
 
 	for i in rows {
 		s := &to_slice(app.sessions)[i]
 		switch {
 		case s.archived > 0: _ = collections.append(&archived, i)
+		case sidebar_is_open(app, s.id): _ = collections.append(&opened, i)
 		case s.parent == "" && (collections.get(pins, s.id) or_else {}): _ = collections.append(&pinned, i)
 		case: _ = collections.append(&live, i)
 		}
 	}
 
 	sections := collections.array_make(Side_Section, allocator = allocator)
+	if opened.count > 0 {
+		_ = collections.append(&sections, Side_Section {key = hash.fnv64a(transmute([]u8) string("open")), title = SIDEBAR_OPEN_TITLE, items = opened})
+	}
 	if pinned.count > 0 {
 		_ = collections.append(&sections, Side_Section {key = hash.fnv64a(transmute([]u8) string("pinned")), title = PINNED_TITLE, across = true, items = pinned})
 	}
-	switch mode {
-	case .Inbox, .Servers: _ = collections.append_slice(&sections, to_slice(inbox_sections(app, to_slice(live), allocator))) // (Servers: the rail's, of the server shown)
-	case .Projects: _ = collections.append_slice(&sections, to_slice(project_sections(app, to_slice(live), allocator)))
+	if live.count > 0 {
+		switch group {
+		case .Project: _ = collections.append_slice(&sections, to_slice(project_sections(app, to_slice(live), allocator)))
+		case .Server:
+			name := sidebar_server_name(app)
+			key  := hash.fnv64a(transmute([]u8) fmt.temp("server:{}", name))
+			_     = collections.append(&sections, Side_Section {.key, title = strings.clone(name, allocator) or_else "", items = live})
+		case .None:
+			key := hash.fnv64a(transmute([]u8) string("other"))
+			_    = collections.append(&sections, Side_Section {.key, title = SIDEBAR_OTHER_TITLE, items = live})
+		}
 	}
 	if archived.count > 0 {
 		_ = collections.append(&sections, Side_Section {key = hash.fnv64a(transmute([]u8) string("archived")), title = ARCHIVED_TITLE, shut = true, items = archived})
 	}
 
-	for &sec in to_slice(sections) { sec.lazy_id = side_section_lazy_id(sec.key, allocator) }
+	for &sec in to_slice(sections) {
+		sec.lazy_id = side_section_lazy_id(sec.key, allocator)
+		sec.unseen  = section_has_unseen(app, &sec)
+	}
 
 	return to_slice(sections)
+}
+
+@(private = "file")
+sidebar_server_name :: proc(app: ^App) -> string {
+	if app.server < 0 || app.server >= app.servers.count do return SIDEBAR_OTHER_TITLE
+	return to_slice(app.servers)[app.server].name
 }
 
 @(private = "file")
@@ -182,7 +235,7 @@ session_archived_seen :: proc(app: ^App, id: string, at: f64) {
 	if s == nil || (s.archived > 0) == (at > 0) do return
 	s.archived = at
 	session_row_changed(app, s)
-	app.roster_dirty = true
+	app.cx.roster_ver += 1
 	marks_changed(app)
 }
 
@@ -204,7 +257,7 @@ session_is_archived :: proc(app: ^App, id: string) -> bool {
 	return s != nil && s.archived > 0
 }
 
-// The present grouping: a section per folder, the one last active first.
+// The first row in the selected order determines a project's place.
 @(private = "file")
 project_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Array(Side_Section) {
 	sections := collections.array_make(Side_Section, allocator = a)
@@ -224,64 +277,33 @@ project_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Ar
 	return sections
 }
 
-// What needs attention first, across projects; those with nothing do not show. What lights a row decides its section: session_waits,
-// app.busy, session_unseen. (app.sessions is by recency: so is each section.)
-@(private = "file")
-inbox_sections :: proc(app: ^App, rows: []int, a: Allocator) -> collections.Array(Side_Section) {
-	waiting := sessions_waiting(app)
-	dealt: [Inbox_Class]collections.Array(int)
-
-	for c in Inbox_Class { dealt[c] = collections.array_make(int, allocator = a) }
-
-	for i in rows {
-		s     := &to_slice(app.sessions)[i]
-		class := Inbox_Class.Rest
-		switch {
-		case collections.has(&waiting, s.id): class = .Waiting
-		case collections.get(&app.busy, s.id) or_else false: class = .Running
-		case session_unseen(app, s): class = .Finished
-		}
-		_ = collections.append(&dealt[class], i)
-	}
-
-	sections := collections.array_make(Side_Section, allocator = a)
-
-	for c in Inbox_Class {
-		if dealt[c].count == 0 do continue
-		key := fmt.temp("inbox:{}", int(c))
-		_    = collections.append(&sections, Side_Section {key = hash.fnv64a(transmute([]u8) key), title = INBOX_TITLES[c], unseen = c == .Finished, items = dealt[c]})
-	}
-
-	return sections
-}
-
 // Rows do not move under a pointer about to click one. While it moves over the list, sections and order stay what they were when it came
 // (the sessions in them stay live: a lamp changes at once, a title too); a run that ends meanwhile moves its row when the pointer has
 // left the list, or has stayed still for SIDEBAR_HOLD_MS. New sessions wait as well: a row added above would push the others down.
-Side_Held :: struct { key: u64, dir, title: string, unseen, shut, across: bool, ids: collections.Array(string) } // (owned)
+Side_Held :: struct { key: u64, dir, title: string, shut, across: bool, ids: collections.Array(string) } // (owned)
 
 Side_Hold :: struct {
 	depth:    int,
 	on:       bool,
 	sections: collections.Array(Side_Held),
-	over:     u64, // what the list is of: another search, mode or preference is another list
+	over:     u64, // Identifies the list configuration.
 	ver:      u64, // moves when a hold starts or ends (Side_Kept)
 }
 
-// What the list shows, kept until what it is made from changes. Its rows: the list of sessions (sessions_ver), the search, the mode and
-// the sub-agents preference. Its sections: the rows, what deals a session or lights it (marks_ver), the session shown (it is never
-// unseen) and the hold. Made at every build, they went through every session, with a map, a string and a hash each.
+// Invalidate rows on a new session list or list configuration. Invalidate sections when a mark, the selection or the hold changes.
 Side_Kept :: struct {
 	rows_arena:    mem.Growing_Arena,
 	rows_made:     bool,
 	rows_sessions: u64, // sessions_ver they were made at
 	query:         string, // the search as typed (rows_arena)
-	mode:      Sidebar_Mode,
-	subagents: string, // the preference (rows_arena)
-	rows:      []int,
-	kids:      collections.Map(string, collections.Array(int)), // each session's sub-agents among the loaded ones, newest first (indices into app.sessions)
-	of:        u64, // what the list is of (Side_Hold.over)
-	rows_ver:  u64, // counts the rows made: what the sections were made from
+	group:         Sidebar_Group,
+	order:         Sidebar_Order,
+	all: bool,
+	server, subagents: string, // Copy these into rows_arena.
+	rows:     []int,
+	kids:     collections.Map(string, collections.Array(int)), // each session's sub-agents among the loaded ones, newest first (indices into app.sessions)
+	of:       u64, // what the list is of (Side_Hold.over)
+	rows_ver: u64, // counts the rows made: what the sections were made from
 
 	sections_arena: mem.Growing_Arena,
 	sections_made:  bool,
@@ -300,6 +322,7 @@ Sidebar :: struct {
 	sub_open: collections.Map(u64, bool), // sessions whose sub-agents are listed under them
 	hold:     Side_Hold, // the order, under the pointer
 	kept:     Side_Kept, // the rows and sections
+	open_ver: u64,
 	all:      All_Kept, // ... of the All servers tree
 	rail:     Side_Rail, // the keyboard among the marks, while minimised
 	menu_session:     string, // the session the context menu is about (owned)
@@ -313,14 +336,14 @@ sidebar_view :: proc(app: ^App, query: string, wanted: bool) -> []Side_Section {
 	k := &app.sidebar.kept
 	h := &app.sidebar.hold
 	side_rows_refresh(app, query)
-	if h.on && (!wanted || h.over != k.of) { sidebar_hold_end(app) }
+	if h.on && (!wanted || h.over != k.of || k.shown != main_pane(app).chat.id || k.windows != app.session_windows.count) { sidebar_hold_end(app) }
 	side_sections_refresh(app)
 	if !h.on && wanted {
 		h.on, h.over = true, k.of
 		h.depth      = app.prepared != nil ?app.prepared.depth: 0
 
 		for &sec in k.sections {
-			held := Side_Held {key = sec.key, dir = (strings.clone(sec.dir, context.allocator) or_else ""), title = (strings.clone(sec.title, context.allocator) or_else ""), unseen = sec.unseen, shut = sec.shut, across = sec.across}
+			held := Side_Held {key = sec.key, dir = (strings.clone(sec.dir, context.allocator) or_else ""), title = (strings.clone(sec.title, context.allocator) or_else ""), shut = sec.shut, across = sec.across}
 
 			for i in to_slice(sec.items) { _ = collections.append(&held.ids, (strings.clone(to_slice(app.sessions)[i].id, context.allocator) or_else "")) }
 
@@ -335,11 +358,15 @@ sidebar_view :: proc(app: ^App, query: string, wanted: bool) -> []Side_Section {
 
 @(private = "file")
 side_rows_refresh :: proc(app: ^App, query: string) {
-	k    := &app.sidebar.kept
-	mode := app.prefs.sidebar_mode
-	if k.rows_made && k.rows_sessions == app.cx.sessions_ver && k.mode == mode && k.query == query && k.subagents == app.prefs.subagents { return }
+	k := &app.sidebar.kept
+	group, order, all := app.prefs.sidebar_group, app.prefs.sidebar_order, app.prefs.sidebar_all
+	server := group == .Server ?sidebar_server_name(app): ""
+	if k.rows_made && k.rows_sessions == app.cx.sessions_ver && k.group == group && k.order == order && k.all == all &&
+	k.server == server && k.query == query && k.subagents == app.prefs.subagents {return}
 	a := arena_renew(&k.rows_arena)
-	k.rows_made, k.rows_sessions, k.mode = true, app.cx.sessions_ver, mode
+	k.rows_made, k.rows_sessions = true, app.cx.sessions_ver
+	k.group, k.order, k.all      = group, order, all
+	k.server = strings.clone(server, a) or_else ""
 	k.query, k.subagents = (strings.clone(query, a) or_else ""), (strings.clone(app.prefs.subagents, a) or_else "")
 	lower := (strings.to_lower(query, context.temp_allocator) or_else "")
 	k.rows = sidebar_rows(app, query, a)
@@ -352,7 +379,7 @@ side_rows_refresh :: proc(app: ^App, query: string) {
 		_     = collections.set(&k.kids, s.parent, list)
 	}
 
-	k.of        = hash.fnv64a(transmute([]u8) fmt.temp("{} {} {}", int(mode), app.prefs.subagents, lower))
+	k.of        = hash.fnv64a(transmute([]u8) fmt.temp("{} {} {} {} {} {} {}", int(group), int(order), all, len(server), server, app.prefs.subagents, lower))
 	k.rows_ver += 1
 	k.rows_computed += 1
 }
@@ -364,7 +391,7 @@ side_sections_refresh :: proc(app: ^App) {
 	h    := &app.sidebar.hold
 	if k.sections_made && k.windows == app.session_windows.count && k.sections_rows == k.rows_ver && k.sections_marks == app.cx.marks_ver && k.sections_hold == h.ver && k.shown == pane.chat.id { return }
 	a         := arena_renew(&k.sections_arena)
-	k.sections = h.on ?held_sections(app, k.rows, a): sidebar_sections(app, k.rows, k.mode, a)
+	k.sections = h.on ?held_sections(app, k.rows, a): sidebar_sections(app, k.rows, k.group, a)
 
 	// Regular rows have one height. These few exceptions split them into constant-height ranges.
 	for &sec in k.sections {
@@ -396,12 +423,13 @@ held_sections :: proc(app: ^App, rows: []int, a: Allocator) -> []Side_Section {
 	sections := collections.array_make(Side_Section, h.sections.count, a)
 
 	for &held in to_slice(h.sections) {
-		sec := Side_Section {key = held.key, dir = (strings.clone(held.dir, a) or_else ""), title = (strings.clone(held.title, a) or_else ""), unseen = held.unseen, shut = held.shut, across = held.across, items = collections.array_make(int, held.ids.count, a)}
+		sec := Side_Section {key = held.key, dir = (strings.clone(held.dir, a) or_else ""), title = (strings.clone(held.title, a) or_else ""), shut = held.shut, across = held.across, items = collections.array_make(int, held.ids.count, a)}
 
 		for id in to_slice(held.ids) { if i, there := collections.get(&app.session_at, id); there && listed[i] { _ = collections.append(&sec.items, i); listed[i] = false } }
 
 		if sec.items.count == 0 do continue
 		sec.lazy_id = side_section_lazy_id(sec.key, a)
+		sec.unseen  = section_has_unseen(app, &sec)
 		_ = collections.append(&sections, sec)
 	}
 
@@ -415,9 +443,11 @@ held_sections :: proc(app: ^App, rows: []int, a: Allocator) -> []Side_Section {
 
 		for sec, i in to_slice(sections) { _ = collections.set(&positions, sec.key, i) }
 
-		for sec in sidebar_sections(app, to_slice(older), app.prefs.sidebar_mode, a) {
+		for sec in sidebar_sections(app, to_slice(older), app.prefs.sidebar_group, a) {
 			if i, ok := collections.get(&positions, sec.key); ok {
-				_ = collections.append_slice(&to_slice(sections)[i].items, to_slice(sec.items))
+				current := &to_slice(sections)[i]
+				_        = collections.append_slice(&current.items, to_slice(sec.items))
+				current.unseen = current.unseen || sec.unseen
 			} else { _ = collections.append(&sections, sec) }
 		}
 	}
@@ -450,43 +480,64 @@ sidebar_hold_wanted :: proc(app: ^App, list: ^ui.Box) -> bool {
 	return true
 }
 
-// Marks all that the section shows as seen.
 @(private = "file")
+section_has_unseen :: proc(app: ^App, sec: ^Side_Section) -> bool {
+	if sec.title == "" || sec.across || sec.shut do return false
+
+	for i in to_slice(sec.items) {
+		if session_unseen(app, &to_slice(app.sessions)[i]) do return true
+	}
+
+	return false
+}
+
+// Recheck the live row because a held section can contain a session that started running again.
 section_seen :: proc(app: ^App, sec: ^Side_Section) {
-	for i in to_slice(sec.items) { session_seen(app, &to_slice(app.sessions)[i]) }
-}
-
-sidebar_mode_menu :: proc(app: ^App, height: f32) {
-	labels: [len(Sidebar_Mode)]string
-
-	for m in Sidebar_Mode { labels[m] = i18n.tr(SIDEBAR_MODES[m].label) }
-
-	icons := [Sidebar_Mode]string {.Inbox = lucide.INBOX, .Projects = lucide.FOLDER, .Servers = lucide.SERVER}
-	sel   := int(app.prefs.sidebar_mode)
-	ui.next({height = ui.px(height), width = ui.fill()})
-	ui.a11y({name = i18n.tr("What the sidebar shows")})
-	if ui.dropdown("###side_mode", labels, &sel, { icons = icons[:], icon_font = ui.lucide_icons() }) {
-		sidebar_mode_set(app, Sidebar_Mode(sel))
+	for i in to_slice(sec.items) {
+		s := &to_slice(app.sessions)[i]
+		if session_unseen(app, s) { session_seen(app, s) }
 	}
 }
 
-// A section of the inbox: its name, how many, and for what is finished the way to say all of it was seen.
-inbox_header :: proc(app: ^App, sec: ^Side_Section, folded: bool, em: f32) {
-	ui.next({width = ui.fill(), height = ui.px(math.round(em * 1.9)), axis = .X, cross = .Center})
+sidebar_section_header :: proc(app: ^App, sec: ^Side_Section, folded: bool, em: f32) {
+	ui.next({width = ui.fill(), height = ui.px(sidebar_header_height(em)), axis = .X, cross = .Center})
 	hdr := ui.build_box({.Clickable, .Hot_Within}, fmt.temp("###g{}", sec.key))
-	hs  := ui.signal(hdr)
-	if hs.clicked { _ = collections.set(&app.sidebar.folded, sec.key, !folded) }
+	if ui.signal(hdr).clicked { _ = collections.set(&app.sidebar.folded, sec.key, !folded) }
 	if ui.parent(hdr) {
-		ui.space(ui.SPACE_3)
-		glyph(folded ?lucide.CHEVRON_RIGHT: lucide.CHEVRON_DOWN, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 0.9)
-		ui.space(ui.SPACE_1)
-		text("n", (strings.to_upper(i18n.tr(sec.title), context.temp_allocator) or_else ""), hs.hovering ?ui.theme_color("text"): ui.theme_color("weak text"), ui.Style_Mod {font = app.mono_bold, font_size = math.round(em * FS_SMALL)})
-		ui.space(ui.SPACE_2)
-		text("c", fmt.temp("{}", sec.items.count), ui.theme_color("faint text"), ui.Style_Mod {font = app.mono, font_size = math.round(em * FS_SMALL)})
-		ui.spacer(ui.fill())
-		if sec.unseen {
-			if hint_action("###seen_all", i18n.tr("Mark as seen"), em) { section_seen(app, sec) }
-			ui.space(ui.SPACE_4)
-		}
+		sidebar_header_content(app, sidebar_section_name(sec.title), sec.items.count, folded, em)
+		if sec.unseen && online(app) && caps_has(app, .Viewed) && sidebar_header_seen(em) { section_seen(app, sec) }
 	}
+}
+
+sidebar_header_height :: proc(em: f32, project := false) -> f32 {
+	return math.round(em * (project ?2.0: 1.9))
+}
+
+sidebar_header_content :: proc(app: ^App, name: string, count: int, folded: bool, em: f32, project := false, logo: ^Image_Ref = nil, detail := "") {
+	ui.space(ui.SPACE_3)
+	glyph(folded ?lucide.CHEVRON_RIGHT: lucide.CHEVRON_DOWN, ui.theme_color("faint text"), math.round(em * ICON_TINY), em * 0.9)
+	if project && !logo_of(app, "###glogo", logo, math.round(em * 1.25)) {
+		glyph(lucide.FOLDER, ui.hue(.Accent), math.round(em * ICON_REGULAR))
+	}
+	ui.space(ui.SPACE_1)
+	size := math.round(em * FS_SMALL)
+	text("n", (strings.to_upper(name, context.temp_allocator) or_else ""), ui.theme_color("weak text"), ui.Style_Mod {font = app.mono_bold, font_size = size}, width = ui.text_size(0, strictness = 0))
+	ui.space(ui.SPACE_2)
+	quiet := ui.theme_color("faint text")
+	style := ui.Style_Mod {font = app.mono, font_size = size}
+	text("c", fmt.temp("{}", count), quiet, style)
+	if detail != "" {
+		ui.space(ui.SPACE_2)
+		text("header_detail", detail, quiet, style)
+	}
+	ui.spacer(ui.fill())
+}
+
+sidebar_header_seen :: proc(em: f32) -> bool {
+	if ui.parent_box().size.x < em * 18 {
+		return ui.button("seen_all", icon = lucide.CHECK, o = {face = .Ghost, size = .Small, tip = i18n.tr("Mark as seen")}).clicked
+	}
+	clicked := hint_action("###seen_all", i18n.tr("Mark as seen"), em)
+	ui.space(ui.SPACE_4)
+	return clicked
 }

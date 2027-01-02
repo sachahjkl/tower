@@ -1,13 +1,13 @@
-// The All servers tree uses light rosters that survive a disconnect.
+// The All servers list uses light rosters that survive a disconnect.
 #module tower
 
 #import "std:collections"
 fmt :: #import "std:format"
 #import "std:hash"
+#import "std:math"
 mem :: #import "std:memory"
 #import "std:strings"
 #import "trame:config"
-#import "trame:draw"
 lucide :: #import "trame:lucide"
 #import "trame:ui"
 i18n :: #import "trame:i18n"
@@ -17,17 +17,15 @@ Session_Ref :: struct { server, id: string }
 
 Roster_Project :: struct {
 	dir, label, lower_dir: string,
-	items:   collections.Array(int),
-	matches: int,
 }
 
 Roster_Row :: struct {
 	id, title: string,
 	lower_title, lower_id: string,
-	key:     u64,
-	outcome: Sub_State,
-	updated: f64,
-	matches: bool,
+	project:  int,
+	key:      u64,
+	updated:  f64,
+	archived: bool,
 }
 
 // A server's rows, as its world last listed them. In the App, not in a world: it outlives its connection.
@@ -35,11 +33,11 @@ Roster :: struct {
 	server:   string, // its server's name (owned)
 	arena:    mem.Growing_Arena,
 	rows:     []Roster_Row,
+	titles:   []int,
 	projects: []Roster_Project,
-	matches:  int,
 	conn:     ^Conn, // the connection it was made from, and that world's count then (World.world_ver)
-	made_ver: u64,
-	offline:  bool, // its server has no live connection, or its link is not up
+	made_ver, list_ver: u64,
+	offline: bool, // its server has no live connection, or its link is not up
 }
 
 roster_find :: proc(app: ^App, server: string) -> ^Roster {
@@ -71,8 +69,11 @@ rosters_follow :: proc(app: ^App) {
 
 	// Until the new list arrives, the snapshot belongs to the disconnected client.
 	for &r in to_slice(app.rosters) {
-		c        := r.conn
-		r.offline = c == nil || (c == app.conn ?app.link != .Online: c.world == nil || c.world.known.link != .Online)
+		c       := r.conn
+		offline := c == nil || (c == app.conn ?app.link != .Online: c.world == nil || c.world.known.link != .Online)
+		if offline != r.offline {
+			r.offline = offline
+		}
 	}
 }
 
@@ -93,22 +94,23 @@ roster_take :: proc(app: ^App) {
 		_ = collections.append(&app.rosters, Roster {server = (strings.clone(name, context.allocator) or_else "")})
 		r = &to_slice(app.rosters)[app.rosters.count - 1]
 	}
-	if r.conn == c && !app.roster_dirty && r.made_ver == app.cx.world_ver do return
+	if r.conn == c && r.made_ver == app.cx.world_ver do return
 	// A parked world's waiting index must be current before the visible rows read it.
 	_ = sessions_waiting(app)
 	r.made_ver = app.cx.world_ver
-	if r.conn == c && !app.roster_dirty do return
-	app.roster_dirty = false
-	r.conn    = c
+	if r.conn == c && r.list_ver == app.cx.roster_ver do return
+	r.conn, r.list_ver = c, app.cx.roster_ver
 	a        := arena_renew(&r.arena)
 	rows     := collections.array_make(Roster_Row, app.sessions.count, a)
 	projects := collections.array_make(Roster_Project, allocator = a)
 	by_dir   := collections.map_make(string, int, allocator = context.temp_allocator)
 	by_name  := collections.map_make(string, int, allocator = context.temp_allocator)
 
-	for &s in to_slice(app.sessions) {
-		if s.parent != "" || s.archived > 0 do continue
-		// The server list is newest first. First occurrence orders projects without another sort.
+	indices := mem.make_slice(int, app.sessions.count, context.temp_allocator) or_else nil
+
+	for &s, i in to_slice(app.sessions) {
+		if s.parent != "" do continue
+		indices[i] = rows.count
 		at, found := collections.get(&by_dir, s.directory)
 		if !found {
 			at     = projects.count
@@ -120,21 +122,25 @@ roster_take :: proc(app: ^App) {
 				prev.label, label = prev.dir, dir
 			} else { _ = collections.set(&by_name, label, at) }
 			_ = collections.set(&by_dir, dir, at)
-			_ = collections.append(&projects, Roster_Project {.dir, .label, lower_dir = strings.to_lower(dir, a) or_else "", items = collections.array_make(int, allocator = a)})
+			_ = collections.append(&projects, Roster_Project {.dir, .label, lower_dir = strings.to_lower(dir, a) or_else ""})
 		}
-		p   := &to_slice(projects)[at]
-		_    = collections.append(&p.items, rows.count)
 		key := hash.fnv64a(transmute([]u8) fmt.temp("session:{}:{}:{}", len(name), name, s.id))
-		outcome, _ := state_of_word(s.outcome)
 		_ = collections.append(&rows, Roster_Row {
 				id = (strings.clone(s.id, a) or_else ""), title = (strings.clone(s.title, a) or_else ""),
 				lower_title = strings.to_lower(s.title, a) or_else "", lower_id = strings.to_lower(s.id, a) or_else "",
-				.outcome, .key, updated = s.updated,
+				project = at, .key, updated = s.updated, archived = s.archived > 0,
 			})
 	}
 
 	r.rows, r.projects = to_slice(rows), to_slice(projects)
-	app.rosters_ver   += 1
+	titles := collections.array_make(int, rows.count, a)
+	if app.prepared != nil {
+		for i in app.prepared.sidebar_titles {
+			if to_slice(app.sessions)[i].parent == "" { _ = collections.append(&titles, indices[i]) }
+		}
+	}
+	r.titles         = to_slice(titles)
+	app.rosters_ver += 1
 }
 
 // A server removed: its roster goes with it.
@@ -150,91 +156,225 @@ roster_forget :: proc(app: ^App, server: string) {
 }
 
 // The tree owns keyboard navigation and folds. The roster owns all session strings.
+All_Kind :: enum { Open, Pinned, Other, Server, Project, Archived }
+
 All_Row :: struct {
 	roster:  ^Roster,
 	session: ^Roster_Row,
-	count:   int,
+	kind:    All_Kind,
+	section: ^All_Section,
+	lead:    bool,
+}
+
+All_Seen_State :: struct {
+	marks:  u64,
+	online: [LIVE_MAX]^Conn,
+}
+
+All_Section :: struct {
+	roster:     ^Roster,
+	project:    ^Roster_Project,
+	items:      collections.Array(All_Row),
+	seen_state: All_Seen_State,
+	unseen:     bool,
 }
 
 All_Kept :: struct {
-	arena: mem.Growing_Arena,
+	arena, outline: mem.Growing_Arena,
 	tree:  ui.Tree,
 	known: collections.Map(u64, bool),
 	ver, opened, computed: u64,
-	language: u32,
-	query:    string,
-	rows:     collections.Array(ui.Tree_Row),
-	items:    collections.Array(All_Row),
+	pins_ver, open_ver:    u64,
+	shown:      string,
+	connection: ^Conn,
+	windows:    int,
+	menu_ver:   u64,
+	menu_row:   int,
+	language:   u32,
+	group:      Sidebar_Group,
+	order:      Sidebar_Order,
+	query:      string,
+	fixed:      [All_Kind]All_Section,
+	groups:     collections.Array(All_Section),
+	rows:       collections.Array(ui.Tree_Row),
+	items:      collections.Array(All_Row),
+	seen_state: All_Seen_State,
 }
 
-// A new branch starts open. Search has its own branches so a closed folder cannot hide a match.
 @(private = "file")
-all_branch :: proc(k: ^All_Kept, r: ^Roster, project: ^Roster_Project, count: int, reveal: bool) -> bool {
-	server := project == nil
-	dir    := server ?"": project.dir
-	key    := hash.fnv64a(transmute([]u8) fmt.temp("branch:{}:{}:{}:{}:{}", k.query != "", server, len(r.server), r.server, dir))
+Roster_Cursor :: struct {
+	roster: ^Roster,
+	name, pin_server: string,
+	at:  int,
+	row: ^Roster_Row,
+}
+
+@(private = "file")
+roster_advance :: proc(c: ^Roster_Cursor, order: Sidebar_Order) {
+	r    := c.roster
+	c.row = nil
+	if c.at >= len(r.rows) do return
+	i := c.at
+	switch order {
+	case .Recent:
+	case .Oldest: i = len(r.rows) - i - 1
+	case .Title: i = r.titles[i]
+	}
+	c.row = &r.rows[i]
+	c.at += 1
+}
+
+@(private = "file")
+roster_before :: proc(x, y: ^Roster_Row, order: Sidebar_Order) -> bool {
+	if order == .Title && x.lower_title != y.lower_title do return x.lower_title < y.lower_title
+	if order == .Oldest do return x.updated < y.updated
+	return x.updated > y.updated
+}
+
+@(private = "file")
+all_kind :: proc(app: ^App, r: ^Roster, row: ^Roster_Row, pin_server: string) -> All_Kind {
+	if row.archived do return .Archived
+	if sidebar_is_open(app, row.id, r) do return .Open
+	if pin_server != "" && collections.has(&app.stores.pins.positions, fmt.temp("{} {}", pin_server, row.id)) do return .Pinned
+	switch app.prefs.sidebar_group {
+	case .Project: return .Project
+	case .Server: return .Server
+	case .None: return .Other
+	}
+	return .Other
+}
+
+// Merge the prepared orders so a status change never sorts the sessions again.
+@(private = "file")
+all_sections :: proc(app: ^App, k: ^All_Kept, query: string) {
+	a := arena_renew(&k.arena)
+	k.language, k.ver      = i18n.version(), app.rosters_ver
+	k.group, k.order       = app.prefs.sidebar_group, app.prefs.sidebar_order
+	k.pins_ver, k.open_ver = app.pins.ver, app.sidebar.open_ver
+	k.shown = strings.clone(main_pane(app).chat.id, a) or_else ""
+	k.connection, k.windows = app.conn, app.session_windows.count
+	k.query  = strings.clone(query, a) or_else ""
+	k.fixed  = {}
+	k.groups = collections.array_make(All_Section, allocator = a)
+
+	for &sec in k.fixed { sec.items = collections.array_make(All_Row, allocator = a) }
+
+	servers := collections.map_make(^Roster, int, allocator = context.temp_allocator)
+	cursors := collections.array_make(Roster_Cursor, allocator = context.temp_allocator)
+	words   := config.search_words(query)
+
+	for s in to_slice(app.servers) {
+		if s.hidden do continue
+		r := roster_find(app, s.name)
+		if r == nil do continue
+		name       := strings.to_lower(i18n.tr(s.name), context.temp_allocator) or_else ""
+		pin_server := ""
+		if app.stores.pins.positions.count > 0 {
+			pin_server = s.local ?PINS_LOCAL: strings.index_byte(s.url, ' ') < 0 ?s.url: ""
+		}
+
+		c := Roster_Cursor {roster = r, .name, .pin_server}
+		roster_advance(&c, k.order)
+		if c.row != nil { _ = collections.append(&cursors, c) }
+	}
+
+	projects := collections.map_make(^Roster_Project, int, allocator = context.temp_allocator)
+
+	for cursors.count > 0 {
+		active := to_slice(cursors)
+		first  := 0
+
+		for c, i in active { if roster_before(c.row, active[first].row, k.order) { first = i } }
+
+		m := active[first]
+		roster_advance(&active[first], k.order)
+		if active[first].row == nil {
+			copy(active[first:], active[first + 1:])
+			cursors.count -= 1
+		}
+		p := &m.roster.projects[m.row.project]
+		if !config.words_match_lower(words, m.row.lower_title, m.row.lower_id, p.lower_dir, m.name) do continue
+		kind := all_kind(app, m.roster, m.row, m.pin_server)
+		sec  := &k.fixed[kind]
+		switch kind {
+		case .Server:
+			at, found := collections.get(&servers, m.roster)
+			if !found {
+				at = k.groups.count
+				_  = collections.set(&servers, m.roster, at)
+				_  = collections.append(&k.groups, All_Section {roster = m.roster, items = collections.array_make(All_Row, allocator = a)})
+			}
+			sec = &to_slice(k.groups)[at]
+		case .Project:
+			at, found := collections.get(&projects, p)
+			if !found {
+				at = k.groups.count
+				_  = collections.set(&projects, p, at)
+				_  = collections.append(&k.groups, All_Section {roster = m.roster, project = p, items = collections.array_make(All_Row, allocator = a)})
+			}
+			sec = &to_slice(k.groups)[at]
+		case .Pinned, .Other, .Open, .Archived:
+		}
+		_ = collections.append(&sec.items, All_Row {roster = m.roster, session = m.row, .kind})
+	}
+}
+
+// Search has its own branches so a closed group cannot hide a match.
+@(private = "file")
+all_branch :: proc(k: ^All_Kept, sec: ^All_Section, kind: All_Kind, reveal: bool) {
+	if sec.items.count == 0 do return
+	server := sec.roster == nil ?"": sec.roster.server
+	dir    := sec.project == nil ?"": sec.project.dir
+	key    := hash.fnv64a(transmute([]u8) fmt.temp("branch:{}:{}:{}:{}:{}", k.query != "", int(kind), len(server), server, dir))
 	if reveal || !collections.has(&k.known, key) {
 		_ = collections.set(&k.known, key, true)
-		ui.tree_set_open(&k.tree, key, true)
+		ui.tree_set_open(&k.tree, key, reveal || kind != .Archived)
 	}
-	label := server ?i18n.tr(r.server): dir == "" ?i18n.tr("(no folder)"): project.label
-	_      = collections.append(&k.rows, ui.Tree_Row {id = key, .label, depth = server ?0: 1, branch = true, icon = server ?lucide.SERVER: lucide.FOLDER})
-	_      = collections.append(&k.items, All_Row {roster = r, .count})
-	return ui.tree_is_open(&k.tree, key)
+	label := ""
+	switch kind {
+	case .Server: label = i18n.tr(server)
+	case .Project: label = dir == "" ?i18n.tr("(no folder)"): sec.project.label
+	case .Pinned: label = i18n.tr(PINNED_TITLE)
+	case .Archived: label = i18n.tr(ARCHIVED_TITLE)
+	case .Other: label = i18n.tr(SIDEBAR_OTHER_TITLE)
+	case .Open: label = sidebar_section_name(SIDEBAR_OPEN_TITLE)
+	}
+	lead := k.items.count == 0 || to_slice(k.items)[k.items.count - 1].session != nil
+	_     = collections.append(&k.rows, ui.Tree_Row {id = key, .label, branch = true})
+	_     = collections.append(&k.items, All_Row {roster = sec.roster, .kind, section = sec, .lead})
+	if !ui.tree_is_open(&k.tree, key) do return
+
+	for item in to_slice(sec.items) {
+		row   := item.session
+		title := row.title != "" ?row.title: i18n.tr("Untitled")
+		_      = collections.append(&k.rows, ui.Tree_Row {id = row.key, depth = 1, label = title})
+		_      = collections.append(&k.items, item)
+	}
 }
 
 all_view :: proc(app: ^App, search: string) -> ^All_Kept {
 	k       := &app.sidebar.all
 	query   := strings.trim_space(search)
-	changed := k.computed == 0 || k.ver != app.rosters_ver || k.query != query || k.language != i18n.version()
+	changed := k.computed == 0 || k.ver != app.rosters_ver || k.query != query || k.language != i18n.version() ||
+	k.group != app.prefs.sidebar_group || k.order != app.prefs.sidebar_order || k.pins_ver != app.pins.ver ||
+	k.open_ver != app.sidebar.open_ver || k.connection != app.conn || k.shown != main_pane(app).chat.id || k.windows != app.session_windows.count
 	if !changed && k.opened == k.tree.open_version do return k
-	searching := query != ""
-	reveal    := searching && query != k.query
-	words: []string
-	if searching && changed { words = config.search_words(query) }
-	a := arena_renew(&k.arena)
-	k.language, k.ver = i18n.version(), app.rosters_ver
-	k.query = strings.clone(query, a) or_else ""
+
+	reveal := query != "" && query != k.query
+	if changed { all_sections(app, k, query) }
+	a      := arena_renew(&k.outline)
 	k.rows  = collections.array_make(ui.Tree_Row, allocator = a)
 	k.items = collections.array_make(All_Row, allocator = a)
 
-	for s in to_slice(app.servers) {
-		if s.hidden do continue
-		r := roster_find(app, s.name)
-		if r == nil || len(r.rows) == 0 do continue
-		// Folding changes the outline, not the matching sessions or either count.
-		if searching && changed {
-			label    := strings.to_lower(i18n.tr(s.name), context.temp_allocator) or_else ""
-			r.matches = 0
+	all_branch(k, &k.fixed[.Open], .Open, reveal)
+	all_branch(k, &k.fixed[.Pinned], .Pinned, reveal)
 
-			for &p in r.projects {
-				p.matches = 0
-
-				for i in to_slice(p.items) {
-					row        := &r.rows[i]
-					row.matches = config.words_match_lower(words, row.lower_title, row.lower_id, p.lower_dir, label)
-					if row.matches { p.matches += 1 }
-				}
-
-				r.matches += p.matches
-			}
-		}
-		count := searching ?r.matches: len(r.rows)
-		if count == 0 || !all_branch(k, r, nil, count, reveal) do continue
-
-		for &p in r.projects {
-			n := searching ?p.matches: p.items.count
-			if n == 0 || !all_branch(k, r, &p, n, reveal) do continue
-
-			for i in to_slice(p.items) {
-				row := &r.rows[i]
-				if searching && !row.matches do continue
-				title := row.title != "" ?row.title: i18n.tr("Untitled")
-				_      = collections.append(&k.rows, ui.Tree_Row {id = row.key, depth = 2, label = title, icon = lucide.MESSAGE_SQUARE})
-				_      = collections.append(&k.items, All_Row {roster = r, session = row})
-			}
-		}
+	for &sec in to_slice(k.groups) {
+		all_branch(k, &sec, k.group == .Server ? .Server: .Project, reveal)
 	}
+
+	all_branch(k, &k.fixed[.Other], .Other, reveal)
+	all_branch(k, &k.fixed[.Archived], .Archived, reveal)
 
 	k.opened    = k.tree.open_version
 	k.computed += 1
@@ -245,7 +385,10 @@ all_view :: proc(app: ^App, search: string) -> ^All_Kept {
 session_ref_open :: proc(app: ^App, ref: Session_Ref) {
 	i := server_index(app, ref.server)
 	if i < 0 do return
-	if i == app.server && app.conn != nil { open_root(app, ref.id); return }
+	if i == app.server && app.conn != nil {
+		if !sidebar_raise_window(app, ref.id) { open_root(app, ref.id) }
+		return
+	}
 	if live := live_find(app, i); live != nil {
 		server_connect(app, i)
 		open_root(app, ref.id)
@@ -271,32 +414,99 @@ open_next_take :: proc(app: ^App, i: int) {
 }
 
 // A list can change before the next snapshot. Resolve by id, never by the old index.
-roster_light :: proc(app: ^App, r: ^Roster, id: string) -> Session_Light {
-	if r.offline || r.conn == nil do return .Rest
-	if r.conn == app.conn {
-		if s := find_session(app, id); s != nil { return session_light(app, s) }
-	} else if w := r.conn.world; w != nil {
-		if i, ok := collections.get(&w.known.session_at, id); ok {
-			return session_light_from(&to_slice(w.known.sessions)[i], w.panes[w.main_slot].chat.id, &w.waiting.set, &w.known.busy, &w.background)
-		}
+@(private = "file")
+roster_session :: proc(app: ^App, r: ^Roster, id: string, check_offline := true) -> ^Session_Info {
+	if (check_offline && r.offline) || r.conn == nil do return nil
+	if r.conn == app.conn do return find_session(app, id)
+	if w := r.conn.world; w != nil {
+		if i, ok := collections.get(&w.known.session_at, id); ok { return &to_slice(w.known.sessions)[i] }
 	}
-	return .Rest
+	return nil
 }
 
-all_list :: proc(app: ^App) {
+roster_light :: proc(app: ^App, r: ^Roster, id: string) -> Session_Light {
+	s := roster_session(app, r, id)
+	if s == nil do return .Rest
+	if r.conn == app.conn do return session_light(app, s)
+	w := r.conn.world
+	return session_light_from(s, w.panes[w.main_slot].chat.id, &w.waiting.set, &w.known.busy, &w.background)
+}
+
+@(private = "file")
+all_can_mark :: proc(app: ^App, c: ^Conn) -> bool {
+	if c == nil || .Viewed not_in c.caps || c.server < 0 || c.server >= app.servers.count do return false
+	if to_slice(app.servers)[c.server].hidden do return false
+	if c == app.conn do return online(app)
+	return c.world != nil && c.world.known.link == .Online
+}
+
+// Link and capability changes do not always move the marks version.
+@(private = "file")
+all_seen_state :: proc(app: ^App) -> All_Seen_State {
+	state := All_Seen_State {marks = app.cx.marks_ver}
+
+	for c, i in to_slice(app.live) {
+		if all_can_mark(app, c) { state.online[i] = c }
+	}
+
+	return state
+}
+
+@(private = "file")
+all_header_unseen :: proc(app: ^App, sec: ^All_Section, state: All_Seen_State) -> bool {
+	if sec.seen_state == state do return sec.unseen
+	sec.seen_state, sec.unseen = state, false
+
+	for item in to_slice(sec.items) {
+		r, id := item.roster, item.session.id
+		if !all_can_mark(app, r.conn) do continue
+		s := roster_session(app, r, id, check_offline = false)
+		if s == nil || s.archived > 0 do continue
+		if r.conn == app.conn {
+			sec.unseen = session_unseen(app, s)
+		} else {
+			w         := r.conn.world
+			sec.unseen = session_end_unseen(w.panes[w.main_slot].chat.id, s) &&
+			!(collections.get(&w.known.busy, id) or_else false) && !(collections.get(&w.background, id) or_else false)
+		}
+		if sec.unseen do break
+	}
+
+	return sec.unseen
+}
+
+// Check each id in its own world again before sending its mark.
+@(private = "file")
+all_header_seen :: proc(app: ^App, sec: ^All_Section) {
+	for c in to_slice(app.live) {
+		if (sec.roster != nil && sec.roster.conn != c) || !all_can_mark(app, c) || !world_enter(app, c) do continue
+
+		for item in to_slice(sec.items) {
+			if item.roster.conn != c || item.roster.server != to_slice(app.servers)[c.server].name do continue
+			if s := find_session(app, item.session.id); s != nil && s.archived == 0 && session_unseen(app, s) { session_seen(app, s) }
+		}
+
+		world_leave(app, c)
+	}
+}
+
+all_list :: proc(app: ^App, compact := false) {
 	k := all_view(app, ui.line_edit_string(&app.sidebar.search))
 	t := &k.tree
-	t.highlight = k.query
-	now        := now_epoch_ms()
+	k.seen_state = all_seen_state(app)
+	t.highlight  = k.query
+	now         := now_epoch_ms()
 	if shown, ok := ui.tree("###all_rows", t, to_slice(k.rows), k.computed); ok {
 		session_list_bar(app)
 
-		for i in shown.first..<shown.last { all_item(app, k, i, now) }
+		for i in shown.first..<shown.last { all_item(app, k, i, now, compact) }
 
+		all_sticky_height(k)
 		if sticky, pinned := ui.tree_sticky(t); pinned {
-			for i in sticky { all_item(app, k, i, now) }
+			for i in sticky { all_item(app, k, i, now, compact) }
 		}
 	}
+	all_row_menu(app, k)
 	// Switching servers can replace the world that supplied these rows.
 	if t.chosen >= 0 {
 		item := to_slice(k.items)[t.chosen]
@@ -305,53 +515,140 @@ all_list :: proc(app: ^App) {
 }
 
 @(private = "file")
-all_item :: proc(app: ^App, k: ^All_Kept, i: int, now: f64) {
-	item   := to_slice(k.items)[i]
-	r, row := item.roster, item.session
-	o      := ui.Tree_Row_Options {trailing_tag = "weak"}
-	if row == nil {
-		server    := to_slice(k.rows)[i].depth == 0
-		o.trailing = server && r.offline ?fmt.temp("{} · {}", i18n.tr("offline"), item.count): fmt.temp("{}", item.count)
-		if server { o.tag = "bright" }
-		o.icon_tint = ui.hue(.Accent)
-	} else {
-		o.trailing = age_text(now, row.updated)
-		// Shape as well as colour distinguishes a wait from a running session.
-		node     := &to_slice(k.rows)[i]
-		node.icon = lucide.MESSAGE_SQUARE
-		if !r.offline {
-			if flying(app, .Archive, row.id, r.conn) { o.trailing = i18n.tr("Archiving…") }
-			if r.conn == app.conn && row.id == main_pane(app).chat.id { o.tag, o.icon_tint = "bright", ui.hue(.Accent) }
-			switch roster_light(app, r, row.id) {
-			case .Waits: node.icon, o.icon_tint = lucide.BELL_DOT, draw.hex(LAMP_WAITS)
-			case .Running: node.icon, o.icon_tint = lucide.CIRCLE_DOT, draw.hex(LAMP_WORKING)
-			case .Background: node.icon, o.icon_tint = lucide.CIRCLE_DOT, draw.hex(LAMP_BACKGROUND)
-			case .Unseen: o.icon_tint = sub_state_color(row.outcome)
-			case .Rest:
+all_row_menu :: proc(app: ^App, k: ^All_Kept) {
+	key := "all_row_menu"
+	t   := &k.tree
+	if ui.menu_is_open(key) && k.menu_ver != k.computed { ui.menu_close() }
+	if t.menu >= 0 {
+		item := to_slice(k.items)[t.menu]
+		if item.session != nil && roster_light(app, item.roster, item.session.id) == .Unseen && .Viewed in item.roster.conn.caps {
+			k.menu_row, k.menu_ver = t.menu, k.computed
+			ui.menu_open(key, t.menu_at, anchor = t.key, from_keyboard = t.menu_keyboard)
+		}
+	}
+	if ui.menu(key) {
+		item   := to_slice(k.items)[k.menu_row]
+		r, id  := item.roster, item.session.id
+		unseen := roster_light(app, r, id) == .Unseen
+		if ui.menu_item(i18n.tr("Mark as seen"), icon = lucide.CHECK, disabled = !unseen).clicked {
+			c := r.conn
+			if world_enter(app, c) {
+				if s := find_session(app, id); s != nil { session_seen(app, s) }
+				world_leave(app, c)
 			}
 		}
 	}
-	if r.offline { o.tag, o.icon_tint = "weak", ui.theme_color("faint text") }
-	if row != nil && r.conn == app.conn && session_list_ghost(app, row.id) {
-		if ui.disabled() {
-			ghost := ui.tree_row(&k.tree, i, o).box
-			// Block tree actions during the build, then use the same opacity as the sidebar row.
-			ghost.flags -= {.Disabled, .Clickable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Hot_Effects, .Chosen, .Row}
+}
 
-			for child := ghost.first; child != nil; child = child.next { child.flags -= { .Disabled } }
+@(private = "file")
+all_header_gap :: proc(item: All_Row, em: f32) -> f32 {
+	return item.lead ?math.round(em * ui.SPACE_2): 0
+}
 
-			ui.a11y_set(ghost, {ignore = true})
-			ghost.transparency = SESSION_GHOST_TRANSPARENCY
-			session_list_ghost_box(app, ghost)
+// All servers has one branch level. Use its actual height before the virtual list has measured it.
+@(private = "file")
+all_sticky_height :: proc(k: ^All_Kept) {
+	t := &k.tree
+	if t.sticky_count == 0 do return
+	i         := t.sticky_rows[0]
+	item      := to_slice(k.items)[i]
+	em        := ui.font_size()
+	height    := sidebar_header_height(em, item.kind == .Project) + all_header_gap(item, em)
+	available := ui.vlist_row_top(&t.vl, int(t.ends.data[i])) - ui.parent_box().view_off.y
+	t.sticky_height = math.round(clamp(available, 0, height))
+	t.sticky_push   = height - t.sticky_height
+	if t.sticky_height <= 0 { t.sticky_count = 0 }
+}
+
+@(private = "file")
+all_header :: proc(app: ^App, k: ^All_Kept, item: All_Row, i: int) {
+	t       := &k.tree
+	row     := to_slice(k.rows)[i]
+	em      := ui.font_size()
+	project := item.kind == .Project
+	height  := sidebar_header_height(em, project)
+	gap     := all_header_gap(item, em)
+	open    := ui.tree_is_open(t, row.id)
+	sticky  := t.building_sticky
+	style   := ui.Style_Mod {width = ui.fill(), height = ui.px(height + gap)}
+	if sticky { style.fixed_y = -t.sticky_push }
+	ui.next(style)
+	sig      := ui.list_row(&t.list, i, row.label)
+	b        := sig.box
+	b.flags  -= {.Draw_Border, .Draw_Hot_Effects}
+	keyboard := ui.keyboard_focused(ui.signal(ui.box_from_key(t.key))) && ui.list_is_selected(&t.list, i)
+	if !keyboard { b.flags -= { .Draw_Background, .Chosen } }
+	if sticky { ui.a11y_set(b, { ignore = true }) } else {
+		ui.a11y_set(b, {role = .Tree_Item, name = row.label, level = 1, expanded = open, selected = keyboard})
+	}
+	if sig.clicked && sig.mods == {} && !t.drag_released {
+		if sticky {
+			if ui.mouse_pos().x < b.rect.min.x + math.round(em * ui.SPACE_3) + em * 0.9 { ui.tree_set_open(t, row.id, false) }
+			ui.tree_reveal(t, row.id)
+		} else if !sig.second_click {
+			ui.tree_set_open(t, row.id, !open)
 		}
+	}
+	if ui.parent(b) {
+		detail := ""
+		if project { detail = b.size.x < 18 * em ?sidebar_short_server(item.roster.server): ellipsize(i18n.tr(item.roster.server), 16) }
+		if item.kind == .Server && item.roster.offline { detail = i18n.tr("offline") }
+		ui.next({width = ui.fill(), height = ui.px(height), fixed_y = gap, axis = .X, cross = .Center})
+		if ui.parent(ui.build_box({}, "###header")) {
+			sidebar_header_content(app, row.label, item.section.items.count, !open, em, project = project, detail = detail)
+			can_mark := item.kind == .Open || item.kind == .Other || item.kind == .Server
+			if can_mark && all_header_unseen(app, item.section, k.seen_state) && sidebar_header_seen(em) {
+				all_header_seen(app, item.section)
+				k.seen_state.marks = app.cx.marks_ver
+			}
+		}
+	}
+	if project && ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(i18n.tr(item.roster.server)) } }
+}
+
+@(private = "file")
+all_item :: proc(app: ^App, k: ^All_Kept, i: int, now: f64, compact: bool) {
+	item   := to_slice(k.items)[i]
+	r, row := item.roster, item.session
+	if row == nil {
+		all_header(app, k, item, i)
 		return
 	}
-	sig := ui.tree_row(&k.tree, i, o)
-	if row != nil && r.conn != nil && r.conn == app.conn {
-		if session_window_for(app, row.id) != nil {
-			sig.box.transparency = 0.65
-		} else if session_drag_source(app, row.id, SESSION_LIST_BAR, sig) && k.tree.chosen == i {
-			k.tree.chosen = -1
+
+	em       := ui.font_size()
+	local    := r.conn != nil && r.conn == app.conn
+	ghost    := local && session_list_ghost(app, row.id)
+	selected := local && !ghost && row.id == main_pane(app).chat.id
+	ui.next({width = ui.fill(), height = ui.px(session_item_height(em, 0)), axis = .X, cross = .Center})
+	sig     := ui.list_row(&k.tree.list, i, to_slice(k.rows)[i].label)
+	b       := sig.box
+	b.flags -= {.Draw_Background, .Draw_Border, .Draw_Hot_Effects, .Chosen}
+	if ghost {
+		b.flags -= {.Clickable, .Focusable, .Row}
+		ui.a11y_set(b, {ignore = true})
+		b.transparency = SESSION_GHOST_TRANSPARENCY
+		session_list_ghost_box(app, b)
+	} else {
+		d         := ui.frame_new(Item_Draw)
+		d.selected = selected
+		b.custom, b.custom_user = item_draw, d
+		ui.a11y_set(b, {role = .Tree_Item, name = to_slice(k.rows)[i].label, level = 2, .selected})
+		if r.offline { b.transparency = 0.35 }
+		dragging := false
+		if local {
+			if session_window_for(app, row.id) == nil { dragging = session_drag_source(app, row.id, SESSION_LIST_BAR, sig) }
 		}
+		if sig.clicked && !dragging && sig.mods == {} { k.tree.chosen = i }
+		if sig.right_clicked { k.tree.menu, k.tree.menu_at, k.tree.menu_keyboard = i, ui.mouse_pos(), false }
 	}
+	snapshot := Session_Info {id = row.id, title = row.title, directory = r.projects[row.project].dir, updated = row.updated}
+	s        := roster_session(app, r, row.id)
+	if s == nil { s = &snapshot }
+	source := ""
+	if item.kind != .Server && item.kind != .Project { source = compact ?sidebar_short_server(r.server): i18n.tr(r.server) }
+	if r.offline && item.kind != .Server { source = source == "" ?i18n.tr("offline"): fmt.temp("{} · {}", source, i18n.tr("offline")) }
+	if ui.parent(b) { ui.space(ui.SPACE_2) }
+	_ = session_content(app, s, b, em, now, 0, nil, selected, ghost, r, source)
+	if ui.parent(b) { ui.space(ui.SPACE_2) }
+	if ui.hovered_for(sig) { if ui.tooltip() { ui.tooltip_text(fmt.temp("{}\n{} · {}", to_slice(k.rows)[i].label, i18n.tr(r.server), s.directory)) } }
 }

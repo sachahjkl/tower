@@ -439,20 +439,39 @@ background_read :: proc(app: ^App) {
 
 // The answer: those sessions, and the sessions above them (a sub-agent's command keeps its parent's lamp on).
 background_load :: proc(app: ^App, v: json.Value) {
-	bg := &app.cx.background
-
-	for _me in bg.entries { if _me.state != .Occupied do continue; k := _me.key; delete(k) }
-
-	clear(bg)
-	mark :: proc(bg: ^collections.Map(string, bool), id: string) { if id != "" && !collections.has(bg, id) { _ = collections.set(bg, (strings.clone(id, context.allocator) or_else ""), true) } }
+	bg   := &app.cx.background
+	next := collections.map_make(string, bool, allocator = context.temp_allocator)
 
 	for it in to_slice(json.array(v, "data")) {
-		if json.text(it, "kind") == "subagent" do continue // (its child says it works: the lamp of a session that runs)
+		if json.text(it, "kind") == "subagent" do continue
 		id := json.text(it, "sessionID")
-		mark(bg, id)
 
-		for s := find_session(app, id); s != nil && s.parent != ""; s = find_session(app, s.parent) { mark(bg, s.parent) }
+		// A repeated ancestor already has its entire path in the set.
+		for id != "" && !collections.has(&next, id) {
+			_  = collections.set(&next, id, true)
+			s := find_session(app, id)
+			if s == nil do break
+			id = s.parent
+		}
 	}
+
+	changed := bg.count != next.count
+	if !changed {
+		for entry in next.entries {
+			if entry.state == .Occupied && !collections.has(bg, entry.key) { changed = true; break }
+		}
+	}
+	if !changed do return
+
+	for entry in bg.entries { if entry.state == .Occupied { delete(entry.key) } }
+
+	clear(bg)
+
+	for entry in next.entries {
+		if entry.state == .Occupied { _ = collections.set(bg, strings.clone(entry.key, context.allocator) or_else "", true) }
+	}
+
+	marks_changed(app)
 }
 
 session_in_background :: proc(app: ^App, id: string) -> bool { return collections.get(&app.cx.background, id) or_else false }

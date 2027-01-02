@@ -373,7 +373,8 @@ model_body :: proc(model, provider, variant: string) -> string {
 	return fmt.temp(`{{"model":{{"id":{},"providerID":{},"variant":{}}}}}`, (json.quote(model, context.temp_allocator) or_else `""`), (json.quote(provider, context.temp_allocator) or_else `""`), (json.quote(variant, context.temp_allocator) or_else `""`))
 }
 
-open_chat :: proc(app: ^App, session_id: string) {
+open_chat :: proc(app: ^App, session_id: string, remember := true) {
+	if remember { sidebar_open_add(app, session_id) }
 	pane := main_pane(app)
 	if session_id == pane.chat.id do return
 	if w := session_window_for(app, session_id); w != nil { session_window_return(w); return }
@@ -447,13 +448,14 @@ find_session :: proc(app: ^App, id: string) -> ^Session_Info {
 
 // Only the interface edits the sessions. Workers read the immutable source and title rows.
 Prepared_Sessions :: struct {
-	refs:       int,
-	arena:      mem.Growing_Arena,
-	sessions:   collections.Array(Session_Info),
-	index:      collections.Map(string, int),
-	titles:     []Home_Title,
-	source:     []Session_Info,
-	cursors:    collections.Map(string, bool),
+	refs:     int,
+	arena:    mem.Growing_Arena,
+	sessions: collections.Array(Session_Info),
+	index:    collections.Map(string, int),
+	titles:   []Home_Title,
+	sidebar_titles: []int,
+	source:         []Session_Info,
+	cursors:        collections.Map(string, bool),
 	next:       string,
 	depth:      int,
 	failed:     bool,
@@ -491,7 +493,8 @@ sessions_index :: proc(p: ^Prepared_Sessions) {
 	a       := arena_alloc(&p.arena)
 	p.index  = collections.map_make(string, int, p.sessions.count, a)
 	p.titles = mem.make_slice(Home_Title, p.sessions.count, a) or_else nil
-	p.first_root = ""
+	p.sidebar_titles = sidebar_title_order(to_slice(p.sessions), a)
+	p.first_root     = ""
 
 	for &s, i in to_slice(p.sessions) {
 		if p.first_root == "" && s.parent == "" { p.first_root = s.id }
@@ -511,13 +514,14 @@ sessions_publish :: proc(app: ^App, p: ^Prepared_Sessions) {
 }
 
 sessions_revised :: proc(app: ^App) {
-	app.roster_dirty     = true
 	app.cx.sessions_ver += 1
+	app.cx.roster_ver   += 1
 	app.cx.world_ver    += 1
 }
 
 session_renamed :: proc(app: ^App, s: ^Session_Info, title: string) {
 	s.title = strings.clone(title, arena_alloc(&app.prepared.arena)) or_else ""
+	sidebar_title_renamed(app.prepared, s)
 	session_row_changed(app, s)
 	sessions_revised(app)
 }
@@ -806,7 +810,7 @@ sessions_accept :: proc(app: ^App, p: ^Prepared_Sessions) {
 		reopen := app.cx.reopen
 		if pane.chat.id == "" && find_session(app, reopen.id) != nil {
 			app.opened_first = true
-			open_chat(app, reopen.id)
+			open_chat(app, reopen.id, remember = reopen.bottom)
 			if !reopen.bottom { chat_scroll_event(pane, Scroll_Restore { reopen.msg, reopen.dy }) } // (no message: nothing to go back to)
 		}
 		reopen_clear(app)
@@ -817,9 +821,9 @@ sessions_accept :: proc(app: ^App, p: ^Prepared_Sessions) {
 		switch {
 		case app.prefs.start != "last" || last == LAST_SESSION_HOME:
 		case last != "" && find_session(app, last) != nil: // the one shown when the window closed (still there)
-			open_root(app, last)
+			open_chat(app, last, remember = false)
 		case:
-			if p.first_root != "" { open_chat(app, p.first_root) }
+			if p.first_root != "" { open_chat(app, p.first_root, remember = false) }
 		}
 	}
 }
@@ -1865,6 +1869,7 @@ apply_event :: proc(app: ^App, ev: json.Value) -> (visible: bool) {
 			nav_forget(app, sid)
 			missed_session_gone(app, sid)
 			pins_session_gone(app, sid)
+			sidebar_open_remove(app, sid)
 			outgoing_session_gone(app, sid)
 			preview_session_gone(app, sid)
 			if shown { effect_toast(app, .Warn, i18n.tr("This session was deleted")) } // (elsewhere: what is shown no longer is)
