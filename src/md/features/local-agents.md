@@ -26,6 +26,10 @@ of an agent that ignores EOF. A descendant that leaves the agent's group is outs
 
 The authenticated listener binds only to IPv4 loopback. On Apple Silicon it uses Formula's Darwin
 fiber reactor and ARM64 context switch, with the same request and event lifetimes as on other targets.
+Each listener generates its own Ed25519 key. The service keeps the TLS configuration and key in place
+until the listener stops, then wipes the key. Each handshake uses fresh system entropy.
+Both control requests and event streams require the published certificate and the `tower-acp` name
+before they send a credential. Trusting the certificate does not replace checking the name.
 
 The Darwin service starts directly from the current executable in a new session. Its private
 argument names only an instance inside the current profile. The launcher checks the executable's

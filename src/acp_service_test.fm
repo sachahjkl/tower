@@ -40,6 +40,78 @@ acp_service_fixture_run :: proc(t: ^testing.T, run: proc(t: ^testing.T)) {
 		}, &work)
 }
 
+@(test)
+acp_service_checks_the_certificate_name_for_calls_and_events :: proc(t: ^testing.T) {
+	acp_service_fixture_run(t, proc(t: ^testing.T) {
+			if os.get_env("TOWER_ACP_TLS_FIXTURE", context.temp_allocator) == "1" {
+				acp_service_check_name(t, "tower-acp", .None)
+				acp_service_check_name(t, "other-agent", .Tls_Handshake_Failed)
+				return
+			}
+			// Like the real service, the fiber scheduler needs a process without the renderer's signal handlers.
+			child, err := process.start({
+					command = {process.executable_path()},
+					env     = {fmt.temp("FORMULA_TEST_FILTER={}", t.name), "TOWER_ACP_TLS_FIXTURE=1"},
+					stdout = os.null_file, stderr = os.stderr,
+				})
+			if !testing.expect_value(t, err, os.Error.None) do return
+			defer _ = os.process_close(&child)
+			result, waited := os.process_wait(&child, 20 * time.Second)
+			if !testing.expect(t, waited == .None && result.exited, "TLS fixture did not finish") {
+				_    = os.process_kill(&child)
+				_, _ = os.process_wait(&child, time.Second)
+				return
+			}
+			testing.expect_value(t, result.exit_code, 0)
+		})
+}
+
+acp_service_check_name :: proc(t: ^testing.T, name: string, expected: http.Client_Error) {
+	service: Acp_Service
+	options, ready := acp_service_tls_options(&service, name)
+	if !testing.expect(t, ready) do return
+	defer acp_service_destroy(&service)
+	requests: int
+	handler := proc(_: ^http.Server_Request, response: ^http.Response_Writer, user: rawptr) {
+		count  := (^int)(user)
+		count^ += 1
+		_       = http.response_write_json(response, .Ok, "{}")
+	}
+	if !testing.expect(t, http.server_init(&service.http, options, handler, &requests) == .None) do return
+	if !testing.expect(t, http.server_listen(&service.http) == .None) do return
+	address, err := http.server_local_address(&service.http)
+	if !testing.expect(t, err == .None) do return
+	Listener :: struct { server: ^http.Http_Server, result: http.Server_Error }
+	listener := Listener {server = &service.http}
+	worker := threads.create_and_start_with_data(&listener, proc(data: rawptr) {
+			l       := (^Listener)(data)
+			l.result = http.server_serve(l.server)
+		})
+	if !testing.expect(t, worker != nil) do return
+	defer {
+		http.server_shutdown(&service.http)
+		threads.join(worker)
+		threads.destroy(worker)
+		testing.expect_value(t, listener.result, http.Server_Error.None)
+		// A rejected handshake must not expose the authorization header to the handler.
+		testing.expect_value(t, requests, expected == .None ?2: 0)
+	}
+
+	// Trust the actual certificate in both cases so only the name distinguishes them.
+	endpoint := Acp_Service_Endpoint {port = address.port, certificate = service.certificate, writer = "fixture"}
+	failure: http.Client_Error
+	status, _ := acp_service_call(address.port, service.certificate, endpoint.writer, .Get, "/tower-acp/state",
+		allocator = context.temp_allocator, failure = &failure)
+	testing.expect_value(t, failure, expected)
+	testing.expect_value(t, status, expected == .None ?200: 0)
+	stream, stream_error := acp_service_open_events(&endpoint, 1)
+	if stream_error == .None {
+		testing.expect(t, stream.status == .Ok)
+		http.http_stream_close(&stream)
+	}
+	testing.expect_value(t, stream_error, expected)
+}
+
 Acp_Service_Fixture :: struct {
 	endpoint:       ^Acp_Service_Endpoint,
 	writer, reader: string,

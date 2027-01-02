@@ -31,12 +31,17 @@ ACP_SERVICE_POLL :: 20 * time.Millisecond
 ACP_SERVICE_HEARTBEAT :: 2 * time.Second
 ACP_SERVICE_STREAM\  _TIMEOUT :: 3000
 ACP_SERVICE_CONTROL\ _TIMEOUT :: 4000
+ACP_SERVICE_TLS_NAME :: "tower-acp"
+// Select the server API while the pinned compiler and the candidate are both in use.
+ACP_SERVICE_TLS_CALLBACK :: typeid_of((http.Server_Options {}).tls) == typeid_of(^http.Server_Tls_Config)
 
 Acp_Service :: struct {
 	http:   http.Http_Server,
 	engine: ^Acp,
 	certificate_buffer: [1024]u8,
 	certificate:        []u8,
+	tls_config:         http.Server_Tls_Config,
+	tls_seed: ed25519.Seed,
 	instance: string,
 	// The HTTP scheduler owns the credentials and lease.
 	writer, reader: string,
@@ -78,13 +83,26 @@ acp_service_listen :: proc(service: ^Acp_Service, server: Server, env: []string,
 	service.deadline = time.monotonic_advance(time.monotonic_now(), ACP_SERVICE_LEASE)
 	service.next     = 1
 	service.first    = 1
+	options, ready  := acp_service_tls_options(service, ACP_SERVICE_TLS_NAME)
+	if !ready do return
+	init_error := http.server_init(&service.http, options, acp_service_handle, service)
+	#if !ACP_SERVICE_TLS_CALLBACK {
+		crypto.wipe(options.tls.server_seed)
+	}
+	if init_error != .None do return
+	if http.server_listen(&service.http) != .None do return
+	endpoint, error := http.server_local_address(&service.http)
+	return endpoint.port, error == .None
+}
+
+acp_service_tls_options :: proc(service: ^Acp_Service, certificate_name: string) -> (options: http.Server_Options, ok: bool) {
 	seed: ed25519.Seed
 	crypto.rand_bytes(seed)
 	defer crypto.wipe(seed)
-	certificate, certificate_error := tls.x509_make_self_signed_ed25519(service.certificate_buffer, seed, "tower-acp")
+	certificate, certificate_error := tls.x509_make_self_signed_ed25519(service.certificate_buffer, seed, certificate_name, certificate_name)
 	if certificate_error != .None do return
 	service.certificate = certificate
-	options := http.Server_Options {
+	options = {
 		listen_address    = {address = net.Ip4 {127, 0, 0, 1}},
 		max_connections   = 16,
 		fiber_stack_bytes = 1024 * 1024,
@@ -93,12 +111,38 @@ acp_service_listen :: proc(service: ^Acp_Service, server: Server, env: []string,
 		max_body_bytes    = ACP_SERVICE_BODY_LIMIT,
 		read_header_timeout = 2 * time.Second, read_body_timeout = 5 * time.Second,
 		write_timeout = 3 * time.Second, idle_timeout = 2 * time.Second,
-		tls = {enabled = true, certificate_der = certificate, server_seed = seed},
 	}
-	if http.server_init(&service.http, options, acp_service_handle, service) != .None do return
-	if http.server_listen(&service.http) != .None do return
-	endpoint, error := http.server_local_address(&service.http)
-	return endpoint.port, error == .None
+	#if ACP_SERVICE_TLS_CALLBACK {
+		service.tls_seed   = seed
+		service.tls_config = {accept = acp_service_tls_accept, state = service}
+		options.tls        = &service.tls_config
+	} else {
+		options.tls = {enabled = true, certificate_der = certificate, server_seed = seed}
+	}
+	return options, true
+}
+
+#if ACP_SERVICE_TLS_CALLBACK {
+	@(private = "file")
+	acp_service_tls_accept :: proc(state: rawptr, stream: ^tls.Tls_Stream, tcp: socket.Tcp_Stream) -> tls.Tls_Error {
+		service := (^Acp_Service)(state)
+		entropy: [64]u8
+		crypto.rand_bytes(entropy)
+		defer crypto.wipe(entropy)
+		return tls.tls_accept(stream, tcp, service.tls_seed, service.certificate, entropy)
+	}
+}
+
+@(private = "file")
+acp_service_tls_client_options :: proc(trust: ^tls.Trust_Store, headers: []http.Header, timeout: i32) -> http.Client_Options {
+	options := http.Client_Options {
+		.headers, timeout_milliseconds = timeout, max_response_bytes = ACP_SERVICE_BODY_LIMIT,
+		tls_trust_store = trust, tls_server_name = ACP_SERVICE_TLS_NAME,
+	}
+	#if ACP_SERVICE_TLS_CALLBACK {
+		options.tls_backend = http.Native_Tls {}
+	}
+	return options
 }
 
 // Trust only the certificate published for this instance. Never send a credential
@@ -111,10 +155,7 @@ acp_service_call :: proc(port: u16, certificate: []u8, secret: string, method: h
 	defer tls.trust_store_destroy(&trust)
 	if tls.trust_store_add_der(&trust, certificate) != .None do return
 	headers := [1]http.Header {{name = "Authorization", value = secret}}
-	options := http.Client_Options {
-		headers = headers[:], timeout_milliseconds = timeout, max_response_bytes = ACP_SERVICE_BODY_LIMIT,
-		tls_trust_store = &trust, tls_server_name = "tower-acp", verify_tls_hostname = true,
-	}
+	options := acp_service_tls_client_options(&trust, headers, timeout)
 	response, error := http.http_request(method, fmt.temp("https://127.0.0.1:{}{}", port, path),
 		transmute([]u8) body, options, context.allocator)
 	if failure != nil { failure^ = error }
@@ -128,9 +169,9 @@ acp_service_open_events :: proc(endpoint: ^Acp_Service_Endpoint, cursor: u64) ->
 	defer tls.trust_store_destroy(&trust)
 	if tls.trust_store_add_der(&trust, endpoint.certificate) != .None do return {}, .Invalid_Argument
 	headers := [1]http.Header {{name = "Authorization", value = endpoint.writer}}
+	options := acp_service_tls_client_options(&trust, headers, ACP_SERVICE_STREAM_TIMEOUT)
 	return http.http_stream_open(.Get, fmt.temp("https://127.0.0.1:{}/tower-acp/events?{}", endpoint.port, cursor),
-		options = {headers = headers[:], timeout_milliseconds = ACP_SERVICE_STREAM_TIMEOUT, tls_trust_store = &trust,
-			tls_server_name = "tower-acp", verify_tls_hostname = true})
+		options = options)
 }
 
 acp_service_run :: proc(service: ^Acp_Service) -> bool {
@@ -141,7 +182,11 @@ acp_service_run :: proc(service: ^Acp_Service) -> bool {
 
 acp_service_destroy :: proc(service: ^Acp_Service) {
 	acp_destroy(service.engine)
+	#if !ACP_SERVICE_TLS_CALLBACK {
+		crypto.wipe(service.http.options.tls.server_seed)
+	}
 	http.server_destroy(&service.http)
+	crypto.wipe(service.tls_seed)
 
 	for event in service.events { delete(event) }
 
