@@ -4,6 +4,11 @@ All notable changes to opencode native. The format is based on [Keep a Changelog
 project follows [semantic versioning](https://semver.org). What is not released yet is in `changelog.d/`, not under "Unreleased":
 two branches never conflict on this file.
 
+## [0.116.4] - 2027-01-02 12:30
+
+### Added
+- **Manage your supporter licence.** Open Licence from the trial status or Settings. You can replace a licence or confirm its removal. All features stay free.
+
 ## [0.116.3] - 2027-01-01 16:03
 
 ### Added
@@ -2669,6 +2674,7 @@ Schedules and artifacts are experimental on the server: where its configuration 
 - First version: sessions grouped by folder, the conversation streamed from the event stream with Markdown, reasoning and
   tool cards, the composer with the agent and the model, permission requests, the integrated title bar.
 
+[0.116.4]: https://github.com/sachahjkl/tower/releases/tag/v0.116.4
 [0.116.3]: https://github.com/sachahjkl/tower/releases/tag/v0.116.3
 [0.116.2]: https://github.com/sachahjkl/tower/releases/tag/v0.116.2
 [0.116.1]: https://github.com/sachahjkl/tower/releases/tag/v0.116.1

@@ -5,7 +5,7 @@
 <p align="center"><b>Coding agent client: <a href="https://opencode.ai">opencode</a>, Antigravity and other ACP agents</b></p>
 
 <p align="center">
-<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.116.3-fab283" alt="version 0.116.3"></a>
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.116.4-fab283" alt="version 0.116.4"></a>
 <a href="https://tower.froment.software/"><img src="https://img.shields.io/badge/site-tower.froment.software-56b6c2" alt="site"></a>
 </p>
 
@@ -191,7 +191,9 @@ See [Mac profiles and connections](docs/darwin-development.md#profile-and-connec
   finish, the system's title bar or the program's, the fonts of the interface, the answers, code and the shells (built in,
   or any installed one, in a searched picker, applied at once), text rendering, size, zoom, density, rounding, animations,
   scrolling, keys and delays, where messages go; how the conversation shows; the send key; sub-agents in the sidebar;
-  notifications when a session finishes or asks; the licence that supports the program. And what the server lets one see
+  notifications when a session finishes or asks; the optional supporter licence. Select the trial status beside the version
+  to register. To replace or remove a licence, open Settings → Licence. All features stay free after the trial.
+  Settings also shows what the server lets you see
   or change: its shell, its MCP servers (connect, disconnect), the usage limits and budgets of an OpenCode workspace, the
   saved permissions (revoke), providers, models, agents, skills, commands, the configuration files.
 - **Desktop integration** without administrator rights: Setup installs the running copy for the user, and opens by itself to offer an upgrade when a newer copy starts over an older install. On Windows: a
